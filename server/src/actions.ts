@@ -22900,7 +22900,14 @@ async function strikeDarkStructure(
       DEPTH extra births at the cradle's 20% chance, where
       DEPTH is the deepest party tile's distance in hexes
       from the nearest purified hex (Build 1's plane
-      distance). The births land on free cursed tiles of
+      distance). On top of the chance rolls, each beat
+      GUARANTEES floor(DEPTH / 2) births under the same
+      bars — Nigel's law (ruled 2026-11-20: "the further
+      you travel from purified lands more enemies spawn to
+      push you back") holds reliably, not on average;
+      chance alone let a shallow party out-spawn a deep
+      one in a short window. Depth 0–1 guarantees none, so
+      the edge feels no certain pressure. The births land on free cursed tiles of
       the deepest tile's plane within 2 hexes of it, under
       the cradle's own bars (never on FIGHTING-lit ground,
       never inside a Beacon's protection) and are NOT held
@@ -23252,18 +23259,31 @@ async function settleDepthPressure(ownerKey: string, tiles: any[], rows: any[], 
       const swap = zone[i]; zone[i] = zone[j]; zone[j] = swap;
     }
     let zi = 0;
+    const birthOne = (): boolean => {
+      while (zi < zone.length && occupied.has(zone[zi].id)) zi++;
+      if (zi >= zone.length) return false;
+      const t = zone[zi++];
+      occupied.add(t.id);
+      const kind = kindPool[Math.floor(Math.random() * kindPool.length)];
+      const maxHp = (HOMELAND_DARK_HP[kind] ?? 3) + (kindIntensity - 1);
+      const info = sqlite.prepare("INSERT INTO homeland_wanderers (owner_key, tile_id, kind, spawned_at, hp, pos_q, pos_r, power, lvl, defend_tile_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)")
+        .run(ownerKey, t.id, kind, now, maxHp, t.q, t.r, HOMELAND_DARK_POWER[kind] ?? 1, kindIntensity);
+      rows.push({ id: Number(info.lastInsertRowid), tileId: t.id, kind, posQ: t.q, posR: t.r, hp: maxHp, lvl: kindIntensity });
+      return true;
+    };
+    // THE GUARANTEED TERM (Nigel's law, ruled 2026-11-20):
+    // each beat first births floor(depth / 2) dark ones
+    // outright, under the same bars as the chance rolls —
+    // the deep's pressure is a promise, not a tendency.
+    // Depth 0–1 guarantees none.
+    const guaranteedPerBeat = Math.floor(depth / 2);
     for (let b = 0; b < beats; b++) {
+      for (let g = 0; g < guaranteedPerBeat; g++) {
+        if (!birthOne()) break;
+      }
       for (let roll = 0; roll < depth; roll++) {
         if (Math.random() >= DEPTH_PRESSURE_CHANCE) continue;
-        while (zi < zone.length && occupied.has(zone[zi].id)) zi++;
-        if (zi >= zone.length) break;
-        const t = zone[zi++];
-        occupied.add(t.id);
-        const kind = kindPool[Math.floor(Math.random() * kindPool.length)];
-        const maxHp = (HOMELAND_DARK_HP[kind] ?? 3) + (kindIntensity - 1);
-        const info = sqlite.prepare("INSERT INTO homeland_wanderers (owner_key, tile_id, kind, spawned_at, hp, pos_q, pos_r, power, lvl, defend_tile_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)")
-          .run(ownerKey, t.id, kind, now, maxHp, t.q, t.r, HOMELAND_DARK_POWER[kind] ?? 1, kindIntensity);
-        rows.push({ id: Number(info.lastInsertRowid), tileId: t.id, kind, posQ: t.q, posR: t.r, hp: maxHp, lvl: kindIntensity });
+        if (!birthOne()) break;
       }
     }
     sqlite.prepare("UPDATE depth_pressure_state SET settled_beats = ? WHERE owner_key = ?").run(due, ownerKey);
