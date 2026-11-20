@@ -46,7 +46,7 @@ import { trackPlayer, type TrackData } from "./trackPlayer";
 import Battleground from "./Battleground";
 import BuildingMenu, { buildingImage, wheatStageImage, dreamWeedStageImage } from "./BuildingMenu";
 import WarGrounds from "./WarGrounds";
-import type { MapWorking, GrimoireState, PackView, BuildPiece, MoonShroom, RuneStanding, Shrub, DarkGrowth, StarSeed, IncursionColumn, LootEntry, DropEventView, RoomPackMode } from "./api";
+import type { MapWorking, GrimoireState, PackView, BuildPiece, MoonShroom, RuneStanding, Shrub, DarkGrowth, WardingView, AlchemyView, StarSeed, IncursionColumn, LootEntry, DropEventView, RoomPackMode } from "./api";
 import { BACKPACK_FACE, faceForDrop, filterForDrop, dropSize, type DropLike } from "./dropFaces";
 import {
   axialToPlate, plateToAxial, edgesOf, edgeKeyOf,
@@ -796,6 +796,14 @@ export default function Territory({ tenderItems, assets, onUpdate, initialPatrol
   // them — drawn on the land in the depth pass below, and
   // spoken on the tiles' click cards.
   const [darkGrowth, setDarkGrowth] = useState<DarkGrowth>({ root: null, tendrils: [] });
+  // THE WARDING + ALCHEMY (Dark Builds, Build 2, Nigel,
+  // 2026-11-20): the warding's standing and the land's kept
+  // tiles as the refresh serves them, the brewing shelf,
+  // and the draught whose pour is armed (its tap names the
+  // mark — a tile, or the Awoken standing on it).
+  const [warding, setWarding] = useState<WardingView>({ raised: false, veil: null, keptTileIds: [] });
+  const [alchemy, setAlchemy] = useState<AlchemyView>({ families: [] });
+  const [potionFor, setPotionFor] = useState<{ itemKey: string; name: string } | null>(null);
   // THE WEAPON'S WITNESS (Nigel, 2026-10-20): the server serves
   // the last strike its homeland referee struck; when a NEWER
   // strike arrives, the weapon lunges at that foe's hex on the
@@ -2489,6 +2497,8 @@ export default function Territory({ tenderItems, assets, onUpdate, initialPatrol
     setDefenceWorks(refreshed.defenceWorks ?? []);
     setShrubs(refreshed.shrubs ?? []);
     setDarkGrowth(refreshed.darkGrowth ?? { root: null, tendrils: [] });
+    setWarding(refreshed.warding ?? { raised: false, veil: null, keptTileIds: [] });
+    setAlchemy(refreshed.alchemy ?? { families: [] });
     noteWeaponStrikes(refreshed.weaponStrikes, refreshed.weaponStrike);
     notePlacementStrikes(refreshed.strikes, refreshed.tiles);
     noteRainFalls(refreshed.rainFalls);
@@ -4808,6 +4818,27 @@ export default function Territory({ tenderItems, assets, onUpdate, initialPatrol
       })();
       return;
     }
+    // THE POURED DRAUGHT (Dark Builds, Build 2 — Alchemy):
+    // a draught armed in the bag takes this tap as its mark
+    // — the tile itself, or (for the Mending) the Awoken
+    // standing on it, whom the server names from the tile.
+    // A refusal speaks in plain words and the draught stays
+    // armed, as the channels' orders do.
+    if (potionFor !== null) {
+      const draught = potionFor;
+      void (async () => {
+        try {
+          const r = await api.usePotion({ itemKey: draught.itemKey, tileId: tile.id });
+          setPack(r.pack);
+          setPotionFor(null);
+          await refreshTerritory();
+          showHexNotice(`The ${draught.name} is poured.`);
+        } catch (err) {
+          showHexNotice(err instanceof Error ? err.message : "The draught would not pour.");
+        }
+      })();
+      return;
+    }
     if (pendingMarch) {
       // THE ORDER OBEYS (Nigel, 2026-10-22): the wheel armed
       // the march; this tap IS the order — fired at once, no
@@ -5659,7 +5690,7 @@ export default function Territory({ tenderItems, assets, onUpdate, initialPatrol
                       }
                       // An Awoken stands ON a hex: while a flow is armed,
                       // a tap here is a tap on that hex (round four).
-                      if (purifyTargeting || moveTargeting || patrolSettingFor !== null || pendingMarch || islandMarchFor !== null || moonShroomFor !== null || runeFor !== null || shrubFor !== null) { handleHexTap(t); return; }
+                      if (purifyTargeting || moveTargeting || patrolSettingFor !== null || pendingMarch || islandMarchFor !== null || moonShroomFor !== null || runeFor !== null || shrubFor !== null || potionFor !== null) { handleHexTap(t); return; }
                       if (selectedBuilding) return; // Let tile handle it in build mode
                       if (applyingAspect) {
                         try {
@@ -6123,6 +6154,19 @@ export default function Territory({ tenderItems, assets, onUpdate, initialPatrol
               <path d={hexRingPath(cx, cy, s, 1.08, 1.04)} fill="url(#cursedGlowFade)" fillRule="evenodd" opacity={0.25} stroke="none" />
               <path d={hexRingPath(cx, cy, s, 1.04, 1)} fill="url(#cursedGlowFade)" fillRule="evenodd" opacity={0.5} stroke="none" />
               <polygon points={pts} fill="url(#cursedGlowFade)" stroke="none" />
+            </g>
+          )}
+          {/* KEPT GROUND (Dark Builds, Build 2): a cursed tile
+              crossed under the warding is KEPT — harmless and
+              free to cross, for any tender, while its keeping
+              stands. It wears a distinct quiet sheen: a pale,
+              even silver laid inside the rim over the curse's
+              glow, never the glow's own colour and never a
+              word or a number. */}
+          {t.cursed && warding.keptTileIds.includes(t.id) && (
+            <g className="kept-sheen" pointerEvents="none">
+              <polygon points={hexCellPoints(cx, cy, s, 0.94)} fill="rgba(216,230,244,0.20)" stroke="rgba(226,238,250,0.5)" strokeWidth={1 / zoom} strokeLinejoin="round" />
+              <polygon points={hexCellPoints(cx, cy, s, 0.7)} fill="rgba(216,230,244,0.10)" stroke="none" />
             </g>
           )}
           {/* The cursed tile's numbers stood here — ♥ its curse
@@ -9368,6 +9412,11 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
           Tap an Awokin to apply {applyingAspect.name} — tap here to cancel
         </div>
       )}
+      {potionFor && (
+        <div className="applying-aspect-banner" onClick={() => setPotionFor(null)}>
+          Tap a tile — or the Awokin it should mend — to pour the {potionFor.name} — tap here to cancel
+        </div>
+      )}
       <button
         className="champion-fab"
         onClick={() => setShowChampionTab(!showChampionTab)}
@@ -9599,6 +9648,31 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
               <img className="loot-face small" src={faceForDrop({ kind: "item", itemKey: s.key, qty: s.qty })} alt="" />
               <span>{s.name}</span>
               <span className="pack-qty">×{s.qty}</span>
+              {s.kind === "potion" && (
+                <button
+                  className="abtn small"
+                  onClick={async () => {
+                    const fam = s.key.split(":")[1];
+                    if (fam === "vigor" || fam === "veil") {
+                      // These two land on the drinker — no mark to tap.
+                      try {
+                        const r = await api.usePotion({ itemKey: s.key });
+                        setPack(r.pack);
+                        await refreshTerritory();
+                        showHexNotice(`The ${s.name} is drunk.`);
+                      } catch (err) {
+                        showHexNotice(refusalText(err, "The draught would not pour."));
+                      }
+                    } else {
+                      setPotionFor({ itemKey: s.key, name: s.name });
+                      setBagOpen(false);
+                      showHexNotice(`Tap the mark for the ${s.name} — a tile, or the Awokin it should mend.`);
+                    }
+                  }}
+                >
+                  Use
+                </button>
+              )}
               {roomPack && (
                 <>
                   <input
@@ -9633,6 +9707,44 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
               )}
             </div>
           ))
+        )}
+        {/* BREWING (Dark Builds, Build 2 — Alchemy): the eight
+            families at the strengths the bag's reagents can
+            afford, brewed from the bag wherever the tender
+            stands. One tap brews. Plain names and strength
+            words only — what a brewing wants is spoken on the
+            button's title, never as a paragraph on the face. */}
+        {alchemy.families.length > 0 && (
+          <div className="brew-section">
+            <div className="loot-carried-head">Brewing — from the bag</div>
+            {alchemy.families.map((fam) => (
+              <div key={fam.key} className="brew-row">
+                <span className="brew-name">{fam.name}</span>
+                <span className="brew-btns">
+                  {fam.strengths.map((str) => (
+                    <button
+                      key={str.key}
+                      className="abtn small"
+                      disabled={!str.canBrew}
+                      title={str.lines.map(l => `${l.name} ×${l.qty} — the bag holds ${l.have}`).join(" · ")}
+                      onClick={async () => {
+                        try {
+                          const r = await api.brewPotion({ family: fam.key, strength: str.key });
+                          setPack(r.pack);
+                          setAlchemy(r.alchemy);
+                          showHexNotice(`Brewed — a ${str.word} ${fam.name} rests in the bag.`);
+                        } catch (err) {
+                          showHexNotice(refusalText(err, "The brewing would not take."));
+                        }
+                      }}
+                    >
+                      {str.word}
+                    </button>
+                  ))}
+                </span>
+              </div>
+            ))}
+          </div>
         )}
         {pack.shardCount >= 20 && (
           <div className="pack-forge">
@@ -10754,6 +10866,25 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
             Feed {feedTarget.name} · 10<span className="spark-glow">✦</span>
           </button>
         )}
+        {/* THE WARDING (Dark Builds, Build 2): one tap raises
+            it, one tap drops it — the purse pays its drain
+            while the company stands in the curse, and it
+            falls on its own when the purse empties. It stands
+            beside the purse it spends from. */}
+        <button type="button" className={`warding-btn${warding.raised ? " raised" : ""}`}
+          onClick={async () => {
+            try {
+              const r = await api.setWarding({ raised: !warding.raised });
+              setWarding(r.warding);
+              showHexNotice(r.raised ? "The Warding rises — the company may cross the cursed ground, and the purse pays for the standing." : "The Warding falls.");
+              await refreshTerritory();
+            } catch (err) {
+              showHexNotice(refusalText(err, "The Warding would not answer."));
+            }
+          }}
+          title={warding.raised ? "Drop the Warding" : "Raise the Warding — cross cursed ground under its shelter"}>
+          {warding.raised ? "Drop the Warding" : "Raise the Warding"}
+        </button>
       </div>
       <div className="bottom-dock">
         <div className="hand-label">Your Awokin. Summoning rides the wheel — right-click anywhere, pick an Awokin under the Awoken branch, and they stand at your side.</div>

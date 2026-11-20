@@ -478,8 +478,34 @@ export interface PartyFace {
  *  server serves it — every stack named and counted, the
  *  shard count broken out for the forge control. */
 export interface PackView {
-  stacks: { key: string; name: string; kind: "shard" | "reagent" | "relic"; qty: number }[];
+  stacks: { key: string; name: string; kind: "shard" | "reagent" | "relic" | "potion"; qty: number }[];
   shardCount: number;
+}
+
+/** THE WARDING as the land serves it (Dark Builds, Build 2,
+ *  Nigel, 2026-11-20): whether the warding stands, the
+ *  tender's own Curse Veil while one stands, and the land's
+ *  KEPT tiles — the face draws a quiet sheen on those, and
+ *  nothing else is spoken on the surface. */
+export interface WardingView {
+  raised: boolean;
+  veil: { level: number; until: number } | null;
+  keptTileIds: number[];
+}
+
+/** THE BREWING SHELF as the bag serves it (Dark Builds,
+ *  Build 2): the eight draught families at their three
+ *  strengths, each with its recipe lines and what the bag
+ *  holds against them — plain names and strength words
+ *  only. */
+export interface AlchemyView {
+  families: {
+    key: string; name: string;
+    strengths: {
+      key: string; word: string; itemKey: string; canBrew: boolean;
+      lines: { reagent: string; name: string; qty: number; have: number }[];
+    }[];
+  }[];
 }
 
 /** THE PACK (the loot table fix, 2026-10-25): one
@@ -1037,7 +1063,7 @@ export const api = {
   removeCardFromDeck: (args: { deckId: number; awakenedId: number }) => post<{ ok: true }>("removeCardFromDeck", args),
   setDeckFace: (args: { deckId: number; awakenedId: number }) => post<{ ok: true }>("setDeckFace", args),
   getDeckCards: (args: { deckId: number }) => post<{ deck: { id: number; name: string; faceCardId: number | null }; cardIds: number[] }>("getDeckCards", args),
-  getTerritory: () => post<{ tiles: TerritoryTile[]; placements: FieldPlacement[]; buildings: { id: number; type: string }[]; mood: { mood: string; description: string; endsAt: string }; workings: MapWorking[]; tender: { tileId: number; classKey: string; weaponKey: string | null; hp?: number; maxHp?: number; down?: boolean; downUntil?: number | null; fellCount?: number } | null; wanderers: { id: number; tileId: number; kind: string; posQ: number; posR: number; hp: number; maxHp: number }[]; weaponStrike: { tileId: number; wandererId: number; weaponKey: string; at: number; hit: boolean; dmg: number; felled: boolean } | null; weaponStrikes?: { tileId: number; wandererId: number; weaponKey: string; at: number; hit: boolean; dmg: number; felled: boolean }[]; strikes?: HomelandStrike[]; rainFalls?: HomelandRainFall[]; battle?: { shadowMatter: number; protectionBankMs: number; lighthouseLit: boolean; waveIntensity: number }; defenceWorks?: { id: number; placementId: number; kind: string; nodes: { q: number; r: number; hp: number; maxHp: number; mote?: number; pq?: number; pr?: number; born?: number; bank?: number }[] }[]; islandMarches?: IslandMarchView[]; bricks?: BrickStandView[]; terrainBank?: number; elsewhere: { name: string; element: string; where: "fielded" | "staged" }[]; summoning: { company: { awakenedId: number; name: string; imageUrl: string | null; power: number; toughness: number; level: number | null; cost: number }[]; reinforcements: { awakenedId: number; name: string; imageUrl: string | null; power: number; toughness: number; level: number | null; cost: number }[]; summonersPower: number; standCursed: boolean }; pack?: PackView; dropNotices?: string[]; loot?: LootEntry[]; dropEvents?: DropEventView[]; buildPieces?: BuildPiece[]; moonShrooms?: MoonShroom[]; runes?: RuneStanding[]; shrubs?: Shrub[]; darkGrowth?: DarkGrowth; purifies?: { tileId: number; purifiers: number[] }[] }>("getTerritory", {}),
+  getTerritory: () => post<{ tiles: TerritoryTile[]; placements: FieldPlacement[]; buildings: { id: number; type: string }[]; mood: { mood: string; description: string; endsAt: string }; workings: MapWorking[]; tender: { tileId: number; classKey: string; weaponKey: string | null; hp?: number; maxHp?: number; down?: boolean; downUntil?: number | null; fellCount?: number } | null; wanderers: { id: number; tileId: number; kind: string; posQ: number; posR: number; hp: number; maxHp: number }[]; weaponStrike: { tileId: number; wandererId: number; weaponKey: string; at: number; hit: boolean; dmg: number; felled: boolean } | null; weaponStrikes?: { tileId: number; wandererId: number; weaponKey: string; at: number; hit: boolean; dmg: number; felled: boolean }[]; strikes?: HomelandStrike[]; rainFalls?: HomelandRainFall[]; battle?: { shadowMatter: number; protectionBankMs: number; lighthouseLit: boolean; waveIntensity: number }; defenceWorks?: { id: number; placementId: number; kind: string; nodes: { q: number; r: number; hp: number; maxHp: number; mote?: number; pq?: number; pr?: number; born?: number; bank?: number }[] }[]; islandMarches?: IslandMarchView[]; bricks?: BrickStandView[]; terrainBank?: number; elsewhere: { name: string; element: string; where: "fielded" | "staged" }[]; summoning: { company: { awakenedId: number; name: string; imageUrl: string | null; power: number; toughness: number; level: number | null; cost: number }[]; reinforcements: { awakenedId: number; name: string; imageUrl: string | null; power: number; toughness: number; level: number | null; cost: number }[]; summonersPower: number; standCursed: boolean }; pack?: PackView; dropNotices?: string[]; loot?: LootEntry[]; dropEvents?: DropEventView[]; buildPieces?: BuildPiece[]; moonShrooms?: MoonShroom[]; runes?: RuneStanding[]; shrubs?: Shrub[]; darkGrowth?: DarkGrowth; warding?: WardingView; alchemy?: AlchemyView; purifies?: { tileId: number; purifiers: number[] }[] }>("getTerritory", {}),
   // THE PACK (the drop table, ruled 2026-10-23; built
   // 2026-10-25): the item screen's own read, and the
   // shard forge — twenty rune shards into one attunement
@@ -1244,6 +1270,16 @@ export const api = {
     post<{ ok: true; awakenedId: number; patrolling: boolean; waypoints?: number }>("setPatrol", args),
   setMarch: (args: { awakenedId: number; tileId: number; posQ?: number; posR?: number }) =>
     post<{ ok: true; awakenedId: number; tileId: number; steps: number; seconds: number; energy: number }>("setMarch", args),
+  // THE WARDING + ALCHEMY (Dark Builds, Build 2): one tap
+  // raises or drops the warding; one tap brews a draught
+  // from the bag; a draught is poured on its mark (a tile,
+  // or the Awoken it should mend) by usePotion.
+  setWarding: (args: { raised: boolean }) =>
+    post<{ ok: true; raised: boolean; warding: WardingView }>("setWarding", args),
+  brewPotion: (args: { family: string; strength: string }) =>
+    post<{ ok: true; itemKey: string; pack: PackView; alchemy: AlchemyView }>("brewPotion", args),
+  usePotion: (args: { itemKey: string; tileId?: number; awakenedId?: number }) =>
+    post<{ ok: true; pack: PackView } & Record<string, unknown>>("usePotion", args),
   /** The Tender's body on the homeland (2026-10-19): the client
    *  reports the hex his figure has entered; followers are ordered
    *  to muster to his ring (or released from the order). */

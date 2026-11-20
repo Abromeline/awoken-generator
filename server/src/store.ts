@@ -1430,6 +1430,44 @@ sqlite.exec(`CREATE TABLE IF NOT EXISTS dark_tendrils (
   created_at INTEGER NOT NULL
 );`);
 sqlite.exec(`CREATE INDEX IF NOT EXISTS idx_dark_tendrils_owner ON dark_tendrils (owner_key);`);
+// THE WARDING, KEPT ROADS, BRIGHT DRAUGHTS AND DEPTH
+// PRESSURE (Dark Builds, Build 2, 2026-11-20): see
+// schema.ts (wardingState, veilState, keptTiles,
+// brightDraughts, depthPressureState) for the columns'
+// meanings.
+sqlite.exec(`CREATE TABLE IF NOT EXISTS warding_state (
+  owner_key TEXT PRIMARY KEY,
+  raised INTEGER NOT NULL DEFAULT 0,
+  settled_at INTEGER NOT NULL DEFAULT 0,
+  drain_frac REAL NOT NULL DEFAULT 0
+);`);
+sqlite.exec(`CREATE TABLE IF NOT EXISTS veil_state (
+  owner_key TEXT PRIMARY KEY,
+  level INTEGER NOT NULL DEFAULT 0,
+  until INTEGER NOT NULL DEFAULT 0
+);`);
+sqlite.exec(`CREATE TABLE IF NOT EXISTS kept_tiles (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  owner_key TEXT NOT NULL,
+  tile_id INTEGER NOT NULL,
+  kept_until INTEGER NOT NULL
+);`);
+sqlite.exec(`CREATE INDEX IF NOT EXISTS idx_kept_tiles_owner ON kept_tiles (owner_key);`);
+sqlite.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_kept_tiles_owner_tile ON kept_tiles (owner_key, tile_id);`);
+sqlite.exec(`CREATE TABLE IF NOT EXISTS bright_draughts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  owner_key TEXT NOT NULL,
+  tile_id INTEGER NOT NULL,
+  level INTEGER NOT NULL,
+  neighbours_faint INTEGER NOT NULL DEFAULT 0,
+  until INTEGER NOT NULL
+);`);
+sqlite.exec(`CREATE INDEX IF NOT EXISTS idx_bright_draughts_owner ON bright_draughts (owner_key);`);
+sqlite.exec(`CREATE TABLE IF NOT EXISTS depth_pressure_state (
+  owner_key TEXT PRIMARY KEY,
+  anchor_at INTEGER NOT NULL DEFAULT 0,
+  settled_beats INTEGER NOT NULL DEFAULT 0
+);`);
 // Territory buildings
 sqlite.exec(`CREATE TABLE IF NOT EXISTS territory_buildings (
   id INTEGER PRIMARY KEY AUTOINCREMENT,

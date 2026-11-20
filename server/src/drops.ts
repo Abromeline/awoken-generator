@@ -132,11 +132,49 @@ export function reagentItemKey(reagentKey: string): string {
   return reagentKey === RUNE_SHARD_KEY ? RUNE_SHARD_KEY : `reagent:${reagentKey}`;
 }
 
-export type InventoryItemKind = "shard" | "reagent" | "relic";
+/** BREWED POTIONS (Dark Builds, Build 2 — Alchemy, Nigel,
+ *  2026-11-20): a potion is its own stackable bag item,
+ *  keyed potion:<family>:<strength>. The families and
+ *  their plain names live here so the bag can name them;
+ *  the recipes and effects live with the alchemy module in
+ *  actions.ts. Strengths climb the design's ladder:
+ *  Lesser, Strong, Grand. */
+export const POTION_FAMILIES: { key: string; name: string }[] = [
+  { key: "mending", name: "Mending Draught" },
+  { key: "veil", name: "Curse Veil" },
+  { key: "vigor", name: "Vigor Draught" },
+  { key: "sprig", name: "Sprig Draught" },
+  { key: "shrub", name: "Shrub Draught" },
+  { key: "bramble", name: "Bramble Draught" },
+  { key: "dream", name: "Dream Draught" },
+  { key: "bright", name: "Bright Draught" },
+];
+export const POTION_STRENGTHS: { key: string; word: string }[] = [
+  { key: "lesser", word: "Lesser" },
+  { key: "strong", word: "Strong" },
+  { key: "grand", word: "Grand" },
+];
+const POTION_FAMILY_BY_KEY = new Map(POTION_FAMILIES.map(f => [f.key, f]));
+const POTION_STRENGTH_BY_KEY = new Map(POTION_STRENGTHS.map(s => [s.key, s]));
+
+export function potionItemKey(family: string, strength: string): string {
+  return `potion:${family}:${strength}`;
+}
+
+export function parsePotionKey(itemKey: string): { family: string; strength: string } | null {
+  if (!itemKey.startsWith("potion:")) return null;
+  const parts = itemKey.split(":");
+  if (parts.length !== 3) return null;
+  if (!POTION_FAMILY_BY_KEY.has(parts[1]) || !POTION_STRENGTH_BY_KEY.has(parts[2])) return null;
+  return { family: parts[1], strength: parts[2] };
+}
+
+export type InventoryItemKind = "shard" | "reagent" | "relic" | "potion";
 
 export function itemKindOf(itemKey: string): InventoryItemKind {
   if (itemKey === RUNE_SHARD_KEY) return "shard";
   if (itemKey.startsWith("relic:")) return "relic";
+  if (itemKey.startsWith("potion:")) return "potion";
   return "reagent";
 }
 
@@ -155,6 +193,12 @@ export function itemDisplayName(itemKey: string): string {
     const fx = RELIC_VERBS.find(r => r.verb === verb);
     return fx ? `${fx.label} Relic` : "Relic";
   }
+  const potion = parsePotionKey(itemKey);
+  if (potion) {
+    const fam = POTION_FAMILY_BY_KEY.get(potion.family)!;
+    const str = POTION_STRENGTH_BY_KEY.get(potion.strength)!;
+    return `${str.word} ${fam.name}`;
+  }
   return itemKey;
 }
 
@@ -166,7 +210,18 @@ export interface InventoryView { stacks: InventoryStack[]; shardCount: number }
  *  with the shard count broken out for the forge control. */
 export function inventoryView(ownerKey: string): InventoryView {
   const rows = sqlite.prepare("SELECT item_key AS key, qty FROM tender_inventory WHERE owner_key = ? AND qty > 0").all(ownerKey) as { key: string; qty: number }[];
-  const order = (k: string) => k === RUNE_SHARD_KEY ? 0 : k.startsWith("reagent:") ? 1 + REAGENTS.findIndex(g => `reagent:${g.key}` === k) : k.startsWith("pantry:") ? 50 : 100;
+  const order = (k: string) => {
+    if (k === RUNE_SHARD_KEY) return 0;
+    if (k.startsWith("reagent:")) return 1 + REAGENTS.findIndex(g => `reagent:${g.key}` === k);
+    if (k.startsWith("pantry:")) return 50;
+    const potion = parsePotionKey(k);
+    if (potion) {
+      const fi = POTION_FAMILIES.findIndex(f => f.key === potion.family);
+      const si = POTION_STRENGTHS.findIndex(s => s.key === potion.strength);
+      return 60 + fi * 3 + si;
+    }
+    return 100;
+  };
   const stacks = rows
     .map(r => ({ key: r.key, name: itemDisplayName(r.key), kind: itemKindOf(r.key), qty: Math.max(0, Math.floor(Number(r.qty) || 0)) }))
     .sort((a, b) => order(a.key) - order(b.key) || a.key.localeCompare(b.key));

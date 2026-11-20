@@ -66,10 +66,29 @@ export interface DropLike {
 /** The face a drop wears. Items name their own good;
  *  relics (no art of their own in the folder) wear the
  *  Star Seed's face — flagged in the build report. */
+/** BREWED DRAUGHTS (Dark Builds, Build 2 — Alchemy): a
+ *  potion wears the face of its heart reagent — the good
+ *  its brewing is remembered by. No new art: the bag's own
+ *  faces, as the tendrils wear the dark's own ink. */
+const POTION_FACES: Record<string, string> = {
+  mending: moonPetal,
+  veil: hollowSilk,
+  vigor: emberAsh,
+  sprig: rootSap,
+  shrub: stoneDust,
+  bramble: frayAsh,
+  dream: dreamShroom,
+  bright: starSeed,
+};
+
 export function faceForDrop(drop: DropLike): string {
   if (drop.kind === "energy") return energyOrb;
   if (drop.kind === "attunement") return rootSap;
   if (drop.itemKey && REAGENT_FACES[drop.itemKey]) return REAGENT_FACES[drop.itemKey];
+  if (drop.itemKey?.startsWith("potion:")) {
+    const fam = drop.itemKey.split(":")[1];
+    if (fam && POTION_FACES[fam]) return POTION_FACES[fam];
+  }
   if (drop.itemKey?.startsWith("relic:")) return starSeed;
   return runeShardFace;
 }

@@ -1440,6 +1440,17 @@ body.defeat-flash {
   box-shadow:0 2px 10px rgba(0,0,0,0.5);
 }
 .energy-orb-feed-caption:hover{background:rgba(50,40,10,0.95);}
+/* THE WARDING (Dark Builds, Build 2): the tender-held
+   working's one-tap control, standing under the purse it
+   spends from, in the feed caption's dress. Raised, it
+   wears the pale silver of kept ground. */
+.warding-btn{
+  background:rgba(10,10,20,0.92);border:1px solid #8a6f35;border-radius:999px;
+  color:#e8ddc0;font-size:11px;padding:4px 10px;cursor:pointer;white-space:nowrap;
+  box-shadow:0 2px 10px rgba(0,0,0,0.5);
+}
+.warding-btn:hover{background:rgba(40,34,16,0.95);}
+.warding-btn.raised{border-color:#cfe0f2;color:#eaf3fd;box-shadow:0 0 14px rgba(190,214,240,0.45);}
 /* CLICK INFORMATION OVER THE ENERGY ORB (Nigel, 2026-11-12):
    the tile card and the Awoken card stand here, above the orb
    at the screen's bottom-left — never over the map's middle.
@@ -1755,6 +1766,14 @@ body.defeat-flash {
 .loot-carried-head{border-top:1px solid rgba(138,111,53,0.5);padding-top:5px;margin-top:2px;font-size:12px;color:#ffd98a;letter-spacing:0.4px}
 .pack-empty{color:#b8a06a;font-style:italic}
 .pack-row{display:flex;justify-content:space-between;gap:8px}
+/* BREWING (Dark Builds, Build 2 — Alchemy): the shelf at
+   the Pack's foot — a family a row, its three strengths as
+   small buttons, greyed when the bag cannot afford them. */
+.brew-section{margin-top:2px}
+.brew-row{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:2px 0}
+.brew-name{font-size:12px;color:#e8ddc0}
+.brew-btns{display:flex;gap:4px}
+.brew-btns .abtn:disabled{opacity:0.38;cursor:default}
 .pack-qty{color:#ffd98a}
 .pack-forge{border-top:1px solid rgba(138,111,53,0.5);padding-top:5px;margin-top:2px;display:flex;flex-direction:column;gap:4px}
 .pack-forge-label{color:#b8a06a;font-style:italic}
