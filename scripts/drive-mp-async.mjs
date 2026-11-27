@@ -18,6 +18,14 @@
 //      match; the challenger's 'win' lands exactly once — the
 //      standings then read 1–0 and 0–1 — and a second report
 //      is refused.
+//   §D THE UNRANKED CLIMB (Amendment 2, Nigel, 2026-11-27 —
+//      "the Unranked climb will be ranked against AI"): a
+//      start-unranked against a named champion company opens a
+//      kind-'ai' match with no defender; a bogus company name
+//      is refused; a report without the buy-in is refused; a
+//      reported win raises the challenger's AI record while
+//      the player rank stays 0–0, and a reported loss stands
+//      as the challenger's loss with no winner named.
 // Run AFTER `npm run build:server`:
 //   node scripts/drive-mp-async.mjs
 import { spawn } from "node:child_process";
@@ -84,7 +92,6 @@ await waitUp(srv.child, srv.log);
 const claimA = await call("claimTender", { password: PW, tenderName: "Mp Challenger" });
 const claimB = await call("claimTender", { password: PW, tenderName: "Mp Defender" });
 const claimC = await call("claimTender", { password: PW, tenderName: "Mp Outsider" });
-srv.child.kill("SIGTERM");
 await sleep(500);
 
 /* ── SEED: buy-ins for A and B, rosters for both ──────── */
@@ -237,6 +244,53 @@ console.log("§C the report");
   ok("§C the refused second report changed nothing — still ai 1–0",
     !!fA && fA.ai_wins === 1 && fA.ai_losses === 0, JSON.stringify(fA));
 }
+
+/* ── §D THE UNRANKED CLIMB ────────────────────────────── */
+console.log("§D the unranked climb");
+{
+  const bogus = await mp("/api/mp/start-unranked", { method: "POST", token: tokA, body: { company_name: "The Imaginary Company" } });
+  ok("§D a bogus company name is refused (400)", bogus.status === 400, String(bogus.status));
+  const outsider = await mp("/api/mp/start-unranked", { method: "POST", token: tokC, body: { company_name: "The Small Hours" } });
+  ok("§D a start-unranked without the buy-in is refused (403)", outsider.status === 403, String(outsider.status));
+  const anon = await mp("/api/mp/start-unranked", { method: "POST", body: { company_name: "The Small Hours" } });
+  ok("§D no session is refused (403)", anon.status === 403, String(anon.status));
+  const start = await mp("/api/mp/start-unranked", { method: "POST", token: tokA, body: { company_name: "The Small Hours" } });
+  ok("§D the start-unranked opens a match (200)", start.status === 200, JSON.stringify(start.data));
+  const uId = start.data.match_id, uTok = start.data.token;
+  ok("§D the start deals a match id and a token",
+    Number.isInteger(uId) && uId > 0 && typeof uTok === "string" && uTok.length >= 32,
+    JSON.stringify(start.data).slice(0, 200));
+  const rdb = new Database(join(DATA_DIR, "app.db"), { readonly: true });
+  const urow = rdb.prepare("SELECT mode, kind, status, defender_id, opponent_name FROM mp_matches WHERE id = ?").get(uId);
+  rdb.close();
+  ok("§D the match stands open as mode 'unranked', kind 'ai', no defender, the company named",
+    !!urow && urow.mode === "unranked" && urow.kind === "ai" && urow.status === "open"
+    && urow.defender_id === null && urow.opponent_name === "The Small Hours", JSON.stringify(urow));
+  const noEnt = await mp("/api/mp/report", { method: "POST", token: tokC, body: { match_id: uId, token: uTok, result: "win" } });
+  ok("§D a report without the buy-in is refused (403)", noEnt.status === 403, String(noEnt.status));
+  const good = await mp("/api/mp/report", { method: "POST", token: tokA, body: { match_id: uId, token: uTok, result: "win" } });
+  ok("§D the challenger's report of the company win lands (200)", good.status === 200 && good.data.ok === true, JSON.stringify(good));
+  const after = await mp("/api/mp/tenders", { token: tokA });
+  const rows = after.data.tenders ?? [];
+  const rowA = rows.find((r) => r.id === idA);
+  const rowB = rows.find((r) => r.id === idB);
+  ok("§D the company win raises the AI record only — challenger ai 2–0 / live 0–0, defender untouched ai 0–1",
+    !!rowA && rowA.ai_wins === 2 && rowA.ai_losses === 0 && rowA.live_wins === 0 && rowA.live_losses === 0
+    && !!rowB && rowB.ai_wins === 0 && rowB.ai_losses === 1,
+    JSON.stringify(rows));
+  // A company win over the challenger: the loss is the
+  // challenger's, and no winner is named.
+  const start2 = await mp("/api/mp/start-unranked", { method: "POST", token: tokA, body: { company_name: "The Tidebound" } });
+  const loss = await mp("/api/mp/report", { method: "POST", token: tokA, body: { match_id: start2.data.match_id, token: start2.data.token, result: "loss" } });
+  ok("§D a reported loss to a company lands with no winner named (200, winner null)",
+    loss.status === 200 && loss.data.ok === true && loss.data.winner_id === null, JSON.stringify(loss));
+  const after2 = await mp("/api/mp/tenders", { token: tokA });
+  const rowA2 = (after2.data.tenders ?? []).find((r) => r.id === idA);
+  ok("§D the company loss stands on the AI record — challenger ai 2–1 / live 0–0",
+    !!rowA2 && rowA2.ai_wins === 2 && rowA2.ai_losses === 1 && rowA2.live_wins === 0 && rowA2.live_losses === 0,
+    JSON.stringify(rowA2));
+}
+
 
 srv.child.kill("SIGTERM");
 await sleep(300);

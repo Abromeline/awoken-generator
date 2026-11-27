@@ -82,7 +82,8 @@ CREATE TABLE IF NOT EXISTS beta_codes (
 CREATE TABLE IF NOT EXISTS mp_matches (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   challenger_id INTEGER NOT NULL,
-  defender_id INTEGER NOT NULL,
+  defender_id INTEGER,
+  opponent_name TEXT,
   mode TEXT NOT NULL,
   kind TEXT NOT NULL,
   token TEXT NOT NULL UNIQUE,

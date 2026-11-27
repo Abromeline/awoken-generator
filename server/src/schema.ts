@@ -229,8 +229,10 @@ export const betaCodes = sqliteTable("beta_codes", {
 // start deals a one-use token; the report that carries it back
 // closes the match and names the winner. The tenders list's
 // standings are counted from the finished rows here — nothing
-// else writes this table. mode stands at 'async' for this build;
-// the live shapes will name their own. kind carries Nigel's
+// else writes this table. mode names the source: 'async' for a
+// tender's team fought anytime, 'unranked' for the Unranked
+// climb against a champion company (defenderId null,
+// opponentName set). kind carries Nigel's
 // two-ranks ruling (2026-11-27): 'ai' for a bout against a team
 // the game drives (this build — the record it writes is the AI
 // rank, for both Tenders), 'live' reserved for the tender-
@@ -238,7 +240,10 @@ export const betaCodes = sqliteTable("beta_codes", {
 export const mpMatches = sqliteTable("mp_matches", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   challengerId: integer("challenger_id").notNull(),
-  defenderId: integer("defender_id").notNull(),
+  // Null when the opponent is a champion company (the Unranked
+  // climb) — then opponentName carries the company's name.
+  defenderId: integer("defender_id"),
+  opponentName: text("opponent_name"),
   mode: text("mode").notNull(),
   kind: text("kind").notNull(),
   token: text("token").notNull().unique(),

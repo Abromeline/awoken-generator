@@ -17,6 +17,16 @@
 // the player rank (Nigel's two-ranks ruling, 2026-11-27). The door
 // is the beta door's own: a Tender session, and a buy-in —
 // no row in beta_entitlements, no ranked.
+//
+// AMENDMENT 2 (Nigel, 2026-11-27): "The Unranked climb will be
+// ranked against AI." The ladder against the twelve champion
+// companies is a second source of kind-'ai' matches: start-
+// unranked opens one against a named company (defender_id
+// null, opponent_name set), the same one-use token closes it,
+// and the challenger's AI record takes the result — the
+// companies hold no Tender row, so a company win is simply
+// the challenger's loss. The local climb book in the game
+// keeps its own count as before; this record is an addition.
 import { randomBytes } from "node:crypto";
 import { db, eq, schema, sqlite } from "./store.js";
 import { betaOwned } from "./beta.js";
@@ -32,6 +42,25 @@ async function needOwner(tenderId: number): Promise<void> {
     fail(403, "Ranked opens after the buy-in — the Awokin Beta is Tenders who bought in, playing.");
   }
 }
+
+/** The twelve champion companies the game ships, by name —
+ *  the same book the game's data/champion_teams.json deals
+ *  (kept here so the server can judge an Unranked start
+ *  against the real book; a name outside it is refused). */
+export const CHAMPION_COMPANIES: readonly string[] = [
+  "The Mossbound Company",
+  "Keepers of the Pale Current",
+  "The Buried Bell Choir",
+  "The Upward Yearning",
+  "The Salt and Cinder Court",
+  "The Hollow Embrace",
+  "The Small Hours",
+  "The Lantern Deep",
+  "The First Rain Assembly",
+  "The Stone Shepherds",
+  "The Tidebound",
+  "The Ashen Cartographers",
+];
 
 /** The ranked list: every Tender who has bought in, with the
  *  records the finished matches give them, best first. Two
@@ -52,16 +81,27 @@ export async function listMpTenders(callerId: number) {
   const nameById = new Map(tenderRows.map((r) => [r.id, r.name ?? "Unnamed Tender"]));
   const finished = sqlite
     .prepare("SELECT challenger_id AS c, defender_id AS d, winner_id AS w, kind AS k FROM mp_matches WHERE status = 'done'")
-    .all() as { c: number; d: number; w: number; k: string }[];
+    .all() as { c: number; d: number | null; w: number | null; k: string }[];
   const tally = new Map<number, { ai_wins: number; ai_losses: number; live_wins: number; live_losses: number }>();
   const blank = () => ({ ai_wins: 0, ai_losses: 0, live_wins: 0, live_losses: 0 });
   for (const m of finished) {
-    const wRow = tally.get(m.w) ?? blank();
+    if (m.d == null) {
+      // A champion-company bout (the Unranked climb): only the
+      // challenger's record moves — the win is theirs, anything
+      // else the company took it and winner_id stands null,
+      // the company holding no Tender row to credit.
+      const row = tally.get(m.c) ?? blank();
+      if (m.w === m.c) { if (m.k === "live") row.live_wins += 1; else row.ai_wins += 1; }
+      else { if (m.k === "live") row.live_losses += 1; else row.ai_losses += 1; }
+      tally.set(m.c, row);
+      continue;
+    }
+    const wRow = tally.get(m.w!) ?? blank();
     const loser = m.w === m.c ? m.d : m.c;
     const lRow = tally.get(loser) ?? blank();
     if (m.k === "live") { wRow.live_wins += 1; lRow.live_losses += 1; }
     else { wRow.ai_wins += 1; lRow.ai_losses += 1; }
-    tally.set(m.w, wRow);
+    tally.set(m.w!, wRow);
     tally.set(loser, lRow);
   }
   const tenders = entitled.map((r) => ({
@@ -122,8 +162,38 @@ export async function startMpMatch(caller: TenderRow, defenderId: number) {
   };
 }
 
+/** Open an Unranked-climb match against a champion company
+ *  (Amendment 2, Nigel, 2026-11-27). Same door, same one-use
+ *  token as the async start; the company is named, never a
+ *  Tender — defender_id stands null and opponent_name carries
+ *  the name, so the record can always tell a company bout
+ *  from a tender bout. The name must be one of the twelve
+ *  the game ships. */
+export async function startUnrankedMpMatch(caller: TenderRow, companyName: string) {
+  await needOwner(caller.id);
+  if (typeof companyName !== "string" || !CHAMPION_COMPANIES.includes(companyName)) {
+    fail(400, "That company is not in the book — the Unranked climb names one of the twelve champion companies.");
+  }
+  const token = randomBytes(32).toString("hex");
+  const inserted = await db
+    .insert(schema.mpMatches)
+    .values({
+      challengerId: caller.id,
+      defenderId: null,
+      opponentName: companyName,
+      mode: "unranked",
+      kind: "ai",
+      token,
+      status: "open",
+    })
+    .returning({ id: schema.mpMatches.id });
+  return { match_id: inserted[0].id, token };
+}
+
 /** Close a match with the challenger's own result: 'win' names
- *  the challenger the winner, 'loss' names the defender. The
+ *  the challenger the winner, 'loss' names the defender — or,
+ *  against a champion company, leaves winner_id null: the
+ *  company won, and it holds no Tender row to credit. The
  *  token is the match's own and the close is guarded on the
  *  match still standing open, so a report lands exactly once —
  *  a second is refused, never double-counted. */
@@ -133,6 +203,7 @@ export async function reportMpMatch(
   token: string,
   result: string,
 ) {
+  await needOwner(caller.id);
   if (result !== "win" && result !== "loss") {
     fail(400, "A report carries 'win' or 'loss' — nothing else closes a match.");
   }

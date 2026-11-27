@@ -6,7 +6,7 @@ import { handlers, reconcileXpRecurve, reconcileStatEvery3, type ActionContext, 
 import { convertInventedStacks } from "./drops.js";
 import { stripeConfig, createCheckoutSession, createBetaCheckoutSession, createPortalSession, stripeWebhookHandler } from "./stripe.js";
 import { betaOwned, redeemBetaCode, tenderFromPlayCookie, PLAY_COOKIE } from "./beta.js";
-import { listMpTenders, reportMpMatch, startMpMatch } from "./mp.js";
+import { listMpTenders, reportMpMatch, startMpMatch, startUnrankedMpMatch } from "./mp.js";
 import { BETA_PRICE_CENTS, BETA_PLAY_DIR, formatUsd } from "./config.js";
 import {
   claimFreeWake, claimWelcome, getWelcomeStatus, reconstituteWelcome, seedWelcome, visitorIdFromHeader, welcomeIdentity,
@@ -405,6 +405,14 @@ app.post("/api/mp/start", async (req, res) => {
     if (!tender) { res.status(403).json({ error: "Become a Tender first — ranked is Tenders playing Tenders." }); return; }
     const defenderId = Number((req.body as { defender_id?: unknown } | null)?.defender_id);
     res.json(await startMpMatch(tender, defenderId));
+  } catch (error) { sendError(res, error); }
+});
+app.post("/api/mp/start-unranked", async (req, res) => {
+  try {
+    const tender = await tenderFromToken(tenderTokenFromHeader(req.headers["x-tender-token"]));
+    if (!tender) { res.status(403).json({ error: "Become a Tender first — ranked is Tenders playing Tenders." }); return; }
+    const companyName = (req.body as { company_name?: unknown } | null)?.company_name;
+    res.json(await startUnrankedMpMatch(tender, typeof companyName === "string" ? companyName : ""));
   } catch (error) { sendError(res, error); }
 });
 app.post("/api/mp/report", async (req, res) => {
