@@ -223,6 +223,33 @@ export const betaCodes = sqliteTable("beta_codes", {
     .$defaultFn(() => new Date()),
 });
 
+// MULTIPLAYER, BUILD 1 (Nigel, ruled 2026-11-27 — all three
+// matchmaking shapes are necessary; this is the first): a ranked
+// bout against another Tender's real team, fought anytime. The
+// start deals a one-use token; the report that carries it back
+// closes the match and names the winner. The tenders list's
+// standings are counted from the finished rows here — nothing
+// else writes this table. mode stands at 'async' for this build;
+// the live shapes will name their own. kind carries Nigel's
+// two-ranks ruling (2026-11-27): 'ai' for a bout against a team
+// the game drives (this build — the record it writes is the AI
+// rank, for both Tenders), 'live' reserved for the tender-
+// against-tender bouts to come (the player rank).
+export const mpMatches = sqliteTable("mp_matches", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  challengerId: integer("challenger_id").notNull(),
+  defenderId: integer("defender_id").notNull(),
+  mode: text("mode").notNull(),
+  kind: text("kind").notNull(),
+  token: text("token").notNull().unique(),
+  status: text("status").notNull(),
+  winnerId: integer("winner_id"),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+  finishedAt: integer("finished_at", { mode: "timestamp_ms" }),
+});
+
 // Password-reset seals (Nigel, 2026-10-19 — email reset links): one
 // row per asked-for reset. Only the token's HASH is held; the token
 // itself travels once, inside the emailed link, and dies on use or
