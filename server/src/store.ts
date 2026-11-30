@@ -487,6 +487,7 @@ if (!placementCols.some((col) => col.name === "grass_paid_at")) {
 if (!tileCols.some((col) => col.name === "sprigs")) {
   sqlite.exec(`ALTER TABLE territory_tiles ADD COLUMN sprigs REAL NOT NULL DEFAULT 0`);
 }
+
 // Curse HP for territory tiles.
 if (!tileCols.some((col) => col.name === "curse_hp")) {
   sqlite.exec(`ALTER TABLE territory_tiles ADD COLUMN curse_hp INTEGER`);
@@ -1646,6 +1647,32 @@ for (const [table, cols] of Object.entries(lateCols)) {
     if (!existing.has(name)) {
       sqlite.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${def}`);
     }
+  }
+}
+
+// THE SPRIGS FILL (Nigel, 2026-11-30): every root tile is
+// born with 30 sprigs — and root ground already standing
+// when this law lands is owed the same dealing. This
+// backfill runs ONCE, keyed in settings: a root tile whose
+// tufts damage later breaks to 0 must stay broken (the
+// break law), and a boot-time UPDATE that simply matched
+// "root, purified, below 30" would re-grass it at every
+// restart. The gift the dealing earns lands in hp by the
+// standing measure — floor(30 / 10) less the gift the
+// count already holds — exactly as the birth dealing in
+// actions.ts (grantRootSprigBaseline) writes it. It lives
+// HERE, below the lateCols remedy, because hp reaches a
+// fresh database only in that block: anywhere earlier the
+// UPDATE would meet a territory_tiles with no hp column
+// and die on fresh worlds while production masked it —
+// the very drift named above.
+{
+  const sprigBaselineDone = sqlite.prepare(`SELECT value FROM settings WHERE key = 'sprig_root_baseline_v1'`).get() as { value: string } | undefined;
+  if (!sprigBaselineDone) {
+    sqlite.exec(`UPDATE territory_tiles
+      SET hp = hp + (3 - CAST(sprigs / 10 AS INTEGER)), sprigs = 30
+      WHERE element = 'root' AND cursed = 0 AND sprigs < 30`);
+    sqlite.prepare(`INSERT INTO settings (key, value) VALUES ('sprig_root_baseline_v1', 'done')`).run();
   }
 }
 

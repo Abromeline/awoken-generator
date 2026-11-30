@@ -327,3 +327,26 @@ export function grassTuftSeat(tileId: number, tuftIndex: number): { dx: number; 
     scale: 0.85 + grassHash(tileId, 307 + tuftIndex) * 0.3,
   };
 }
+
+/** THE OUTER SEATS (THE SPRIGS FILL, Nigel, 2026-11-30): the
+ *  tufts past the heart's six — the fill a stand grows as its
+ *  count climbs past the 30-sprig baseline toward the full
+ *  60. The point of the fill is the SEAMS: grass standing out
+ *  at the tile's edges laps over the joins between tiles and
+ *  hides the see-through between them, so these seats ring
+ *  the hex — hashed angles at an edge-ward radius, the ring
+ *  squashed to the ground plane's own ellipse so a tuft's
+ *  base stays on the painted face. Pure hash of the tile and
+ *  the tuft, like the heart seats: these indices were never
+ *  dealt before this law, so no standing tile's deal moves —
+ *  the first six seats are grassTuftSeat's, untouched, and a
+ *  tile's outer ring is the same on every screen. */
+export function grassTuftSeatWide(tileId: number, tuftIndex: number): { dx: number; dy: number; scale: number } {
+  const angle = grassHash(tileId, 401 + tuftIndex) * Math.PI * 2;
+  const radius = 0.44 + grassHash(tileId, 503 + tuftIndex) * 0.2;
+  return {
+    dx: Math.cos(angle) * radius,
+    dy: 0.12 + Math.sin(angle) * radius * 0.42,
+    scale: 0.8 + grassHash(tileId, 601 + tuftIndex) * 0.3,
+  };
+}

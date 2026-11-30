@@ -2562,6 +2562,23 @@ export async function settleTilePress(ownerKey: string, tile: any, nowMs: number
  *  of qualifiers grows it together, each at this rate). */
 export const SPRIGS_PER_HOUR = 6;
 
+/** THE SPRIGS FILL (Nigel, 2026-11-30): the grass is grown
+ *  to FILL THE GAPS — a stand of grass over a tile's seams
+ *  hides the see-through between joined tiles — so the
+ *  counts stand taller than the passive's first measure:
+ *  a ROOT tile is BORN GRASSED, dealt 30 sprigs the moment
+ *  it stands root and purified (grantRootSprigBaseline,
+ *  below; existing root ground was dealt the same by the
+ *  store's one-time backfill), and growth — the garden
+ *  clock's and the programme's alike — climbs toward the
+ *  FULL STAND of 60, the top of the ladder the programme's
+ *  stage mark now climbs (30 → 40 → 50 → 60) and the most
+ *  a tile may hold. The ten-sprig HP measure is untouched:
+ *  a newborn root tile's pool carries its +3 from birth,
+ *  and a full stand lends +6. */
+export const ROOT_SPRIG_BASELINE = 30;
+export const SPRIG_CAP = 60;
+
 /** THE GRASS PASSIVE (Nigel, 2026-11-10): a passive, not a
  *  cast — an Awoken holding at least 2 Root in the sum of its
  *  parts (the registry's "grass" door, judged by the same
@@ -2617,7 +2634,14 @@ export async function settleGrassForTile(ownerKey: string, tile: any, nowMs: num
   }
   if (grown <= 0) return;
   const before = (tile as any).sprigs ?? 0;
-  const after = before + grown;
+  // THE SPRIGS FILL: growth stops at the full stand — a
+  // tile at the cap banks no more, however long it is stood
+  // on (its company's standing is still paid in full above;
+  // only the grass is full). A stand grown past the cap
+  // before this law keeps every sprig — nothing won is
+  // ever taken away; it simply grows no more.
+  if (before >= SPRIG_CAP) return;
+  const after = Math.min(SPRIG_CAP, before + grown);
   const giftBefore = Math.floor(before / 10);
   const giftAfter = Math.floor(after / 10);
   (tile as any).sprigs = after;
@@ -2629,6 +2653,49 @@ export async function settleGrassForTile(ownerKey: string, tile: any, nowMs: num
   await db.update(schema.territoryTiles)
     .set(upd as any)
     .where(eq(schema.territoryTiles.id, tile.id));
+}
+
+/** THE ROOT BASELINE (THE SPRIGS FILL, Nigel, 2026-11-30):
+ *  a tile that stands ROOT and purified is dealt the
+ *  baseline stand — 30 sprigs — at the moment it becomes
+ *  root ground: born under a lift or a build, purified by
+ *  any road, or turned to root by the press's label. The
+ *  gift the new count earns lands in the tile's hp in the
+ *  same write, by the standing measure (floor(sprigs / 10)
+ *  — the fall doors shed exactly this gift from a fallen
+ *  tile's dormant hp, so a baseline tile must HOLD it, or
+ *  the fall would shed health the tile never had). A tile
+ *  already standing at or above the baseline is untouched,
+ *  and cursed or non-root ground is never dealt: cursed
+ *  ground keeps no grass, and the baseline is root's alone.
+ *  This is a BIRTH dealing, not a tending: a root tile
+ *  whose tufts damage later breaks to 0 is NOT re-dealt —
+ *  the break law stands whole (the tufts are permanent
+ *  until damage breaks them all at once, and broken grass
+ *  is regrown by standing, as it always was). Mutates the
+ *  tile row it is handed, as the settles do. */
+export async function grantRootSprigBaseline(tile: any): Promise<void> {
+  if (!tile || tile.cursed || tile.element !== "root") return;
+  const before = Number((tile as any).sprigs ?? 0);
+  if (before >= ROOT_SPRIG_BASELINE) return;
+  const giftDelta = Math.floor(ROOT_SPRIG_BASELINE / 10) - Math.floor(before / 10);
+  (tile as any).sprigs = ROOT_SPRIG_BASELINE;
+  const upd: Record<string, unknown> = { sprigs: ROOT_SPRIG_BASELINE };
+  if (giftDelta > 0) {
+    (tile as any).hp = ((tile as any).hp ?? 10) + giftDelta;
+    upd.hp = (tile as any).hp;
+  }
+  await db.update(schema.territoryTiles)
+    .set(upd as any)
+    .where(eq(schema.territoryTiles.id, tile.id));
+}
+
+/** The baseline dealt by id, for the roads that hold only
+ *  a tile's id at the moment it becomes root ground. */
+export async function grantRootSprigBaselineById(tileId: number): Promise<void> {
+  const rows = await db.select().from(schema.territoryTiles)
+    .where(eq(schema.territoryTiles.id, tileId)).limit(1);
+  if (rows[0]) await grantRootSprigBaseline(rows[0] as any);
 }
 
 /** Settle every clock a placement carries, at its departure
@@ -2697,7 +2764,11 @@ registerPlacementDepartureHook(settlePlacementClocksById);
  * rule). When its tile reaches the mark it moves to the
  * next below the mark; when EVERY eligible tile stands at
  * or above the mark, the mark rises by 10 (10 → 20 → 30 …)
- * and the work continues. A cursed tile is not eligible; a
+ * and the work continues. (THE SPRIGS FILL, 2026-11-30:
+ * the ladder now tops out at 60, the full stand — see
+ * SPRIG_CAP — and root ground joins the programme already
+ * holding its 30-sprig baseline.) A cursed tile is not
+ * eligible; a
  * tile the curse takes back leaves the programme until it
  * is purified again, and damage that breaks a tile's tufts
  * re-opens it through the same below-mark rule, untouched.
@@ -2817,10 +2888,17 @@ export async function settleGrassProgramme(ownerKey: string, nowMs: number = Dat
   // work continues at the new stage. The reckoning counts
   // every purified tile, reachable by road or not — the
   // stage is the land's, not the road's.
+  // THE SPRIGS FILL (Nigel, 2026-11-30): the ladder now
+  // tops out at the full stand — the mark climbs 10 → 20
+  // → 30 → 40 → 50 → 60 and no higher, the cap the garden
+  // clock's growth also stops at. A mark stored above the
+  // cap from before this law is read down to it and the
+  // reading is persisted with the beat's own write.
   let markRow = sqlite.prepare("SELECT mark FROM grass_programme_state WHERE owner_key = ?").get(ownerKey) as any;
   let mark = markRow ? (Number(markRow.mark) || 10) : 10;
   let rose = false;
-  for (let guard = 0; guard < 10000 && eligible.every(t => wholeSprigs(t) >= mark); guard++) {
+  if (mark > SPRIG_CAP) { mark = SPRIG_CAP; rose = true; }
+  for (let guard = 0; guard < 10000 && mark < SPRIG_CAP && eligible.every(t => wholeSprigs(t) >= mark); guard++) {
     mark += 10;
     rose = true;
   }
@@ -3214,6 +3292,9 @@ async function breakCurseForPurify(ownerKey: string, tile: any, breakerAwakenedI
     .where(eq(schema.territoryTiles.id, tile.id));
   tile.cursed = 0; tile.element = element; tile.curseHp = null; tile.curseMaxHp = null; tile.curseDrain = 0; tile.spark = sparked ? 1 : 0;
   Object.assign(tile, PURIFIED_TILE_FIELDS);
+  // THE SPRIGS FILL: ground the break claims as root is
+  // born grassed — the baseline stand, dealt at its birth.
+  await grantRootSprigBaseline(tile);
   // The breaker advances onto the broken land. FIX THE
   // CLOCKS: the advance leaves the old tile — its press span
   // settles before the move.
@@ -3710,6 +3791,9 @@ async function enforceBeaconRings(ownerKey: string, tiles: any[]): Promise<void>
       .where(eq(schema.territoryTiles.id, t.id));
     t.cursed = 0; t.element = "root"; t.curseHp = null; t.curseMaxHp = null;
     Object.assign(t, PURIFIED_TILE_FIELDS);
+    // THE SPRIGS FILL: ring-purified root ground is born
+    // grassed, like every root birth.
+    await grantRootSprigBaseline(t);
   }
 }
 
@@ -3958,6 +4042,13 @@ async function persistMixLedger(tile: any, ledger: MixLedger): Promise<{ turned:
   await db.update(schema.territoryTiles).set({
     mixPoints: tile.mixPoints, element: label,
   } as any).where(eq(schema.territoryTiles.id, tile.id));
+  // THE SPRIGS FILL: ground the press TURNS to root is
+  // dealt the baseline stand at its turning — only at the
+  // turning. A tile already wearing the root label is not
+  // re-dealt here: root ground whose tufts damage broke
+  // stays broken until standing regrows it, exactly as
+  // the break law has always held.
+  if (turned && label === "root") await grantRootSprigBaseline(tile);
   return { turned };
 }
 
@@ -4031,9 +4122,11 @@ async function liftTileByAir(ownerKey: string, tile: any, ledger: MixLedger): Pr
     const { mood } = await getWorldMood();
     const curse = curseHpFor(ring, mood);
     if (birthInRing) {
+      // THE SPRIGS FILL: born root, born grassed — 30 sprigs
+      // and the +3 gift they lend the pool, from birth.
       await db.insert(schema.territoryTiles).values({
         ownerKey, q: tile.q, r: tile.r, element: "root", cursed: 0, spark: 0,
-        hp: 10, height: 1, sealedTrays: 0, growPoints: 0, topPoints: null,
+        hp: 13, sprigs: ROOT_SPRIG_BASELINE, height: 1, sealedTrays: 0, growPoints: 0, topPoints: null,
         z: vacatedZ, buildStage: 0, curseHp: null, curseMaxHp: null,
       } as any);
     } else {
@@ -4105,9 +4198,11 @@ async function completeBuildStage(ownerKey: string, tile: any): Promise<void> {
     // the attunement lift's vacated plane (liftTileByAir).
     const stageTiles = await db.select().from(schema.territoryTiles).where(eq(schema.territoryTiles.ownerKey, ownerKey));
     if (beaconRingKeys(ownerKey, stageTiles as any[]).has(`${tile.q},${tile.r}`)) {
+      // THE SPRIGS FILL: born root, born grassed (as at the
+      // lift's ring birth above).
       await db.insert(schema.territoryTiles).values({
         ownerKey, q: tile.q, r: tile.r, element: "root", cursed: 0, spark: 0,
-        hp: 10, height: 1, sealedTrays: 0, growPoints: 0, topPoints: null, z: 0, buildStage: 0,
+        hp: 13, sprigs: ROOT_SPRIG_BASELINE, height: 1, sealedTrays: 0, growPoints: 0, topPoints: null, z: 0, buildStage: 0,
         curseHp: null, curseMaxHp: null,
       } as any);
     } else {
@@ -4145,6 +4240,9 @@ async function completeBuildStage(ownerKey: string, tile: any): Promise<void> {
     baked: tile.baked ?? 0, lowered: tile.lowered ?? 0,
     buildCharge: tile.buildCharge ?? 0, bankPaid: tile.bankPaid ?? 0,
   } as any).where(eq(schema.territoryTiles.id, tile.id));
+  // THE SPRIGS FILL: the stage that weaves a tile root
+  // (stage 2) deals it the baseline stand as it turns.
+  await grantRootSprigBaseline(tile);
 }
 /** Feed points of an element into the stage now filling: the one
  *  funnel both construction roads pour through. The stage must
@@ -5058,6 +5156,9 @@ async function ensureOneSafeSquare(ownerKey: string, tiles?: any[]): Promise<{ e
   const upd = { cursed: 0, element: "root" as const, curseHp: null, curseMaxHp: null, ...PURIFIED_TILE_FIELDS };
   await db.update(schema.territoryTiles).set(upd as any).where(eq(schema.territoryTiles.id, chosen.id));
   Object.assign(chosen, upd);
+  // THE SPRIGS FILL: the safe square is root ground, and
+  // root ground is born grassed.
+  await grantRootSprigBaseline(chosen);
   return { ensured: true, tileId: chosen.id };
 }
 
@@ -5220,6 +5321,9 @@ async function settleFirstSeedLadder(ownerKey: string, ev: FirstSeedEventRow, se
     await db.update(schema.territoryTiles)
       .set({ cursed: 0, element, curseHp: null, curseMaxHp: null, ...PURIFIED_TILE_FIELDS })
       .where(eq(schema.territoryTiles.id, seed.tile_id));
+    // THE SPRIGS FILL: a bank that claims the center as
+    // root deals it the baseline stand at its birth.
+    await grantRootSprigBaselineById(seed.tile_id);
     // The neighboring cursed land feels the shift — their passive
     // timers start now, as on every purification.
     const center = await db.select({ q: schema.territoryTiles.q, r: schema.territoryTiles.r })
@@ -5537,6 +5641,9 @@ async function purifySeedGroundTile(tileId: number): Promise<void> {
   await db.update(schema.territoryTiles)
     .set({ cursed: 0, element: "root", curseHp: null, curseMaxHp: null, ...PURIFIED_TILE_FIELDS })
     .where(eq(schema.territoryTiles.id, tileId));
+  // THE SPRIGS FILL: a seed's ground purified to root is
+  // born grassed, like every root birth.
+  await grantRootSprigBaselineById(tileId);
 }
 
 /** A seed's rise, made true on the land (the growth cycle):
@@ -7616,6 +7723,9 @@ async function grindHomelandCurse(ownerKey: string, tile: any, harm: number, hue
     .where(eq(schema.territoryTiles.id, tile.id));
   tile.cursed = 0; tile.element = element; tile.curseHp = null; tile.curseMaxHp = null; tile.spark = sparked ? 1 : 0;
   Object.assign(tile, PURIFIED_TILE_FIELDS);
+  // THE SPRIGS FILL: a hue that claims the ground as root
+  // deals it the baseline stand at its birth.
+  await grantRootSprigBaseline(tile);
   await expandFrontier(ownerKey, tile.q, tile.r);
   return { ground, purified: true };
 }
@@ -11821,6 +11931,9 @@ export const handlers = {
     await db.update(schema.territoryTiles)
       .set({ cursed: 0, element: "root", curseHp: null, curseMaxHp: null, ...PURIFIED_TILE_FIELDS })
       .where(eq(schema.territoryTiles.id, tile[0].id));
+    // THE SPRIGS FILL: claimed ground is born root, and
+    // root ground is born grassed.
+    await grantRootSprigBaseline({ ...(tile[0] as any), cursed: 0, element: "root" });
     await expandFrontier(ownerKey, tile[0].q, tile[0].r);
     return { ok: true };
   },
@@ -17199,6 +17312,10 @@ export const handlers = {
               .set({ cursed: 0, element: "root", curseHp: null, curseMaxHp: null, ...PURIFIED_TILE_FIELDS })
               .where(eq(schema.territoryTiles.id, spot.id));
             (spot as any).cursed = 0;
+            (spot as any).element = "root";
+            // THE SPRIGS FILL: the sanctuary's root ground
+            // is born grassed.
+            await grantRootSprigBaseline(spot as any);
           }
         }
         anchor = anchor + hours * 3600000;
@@ -20181,6 +20298,10 @@ export const handlers = {
           await db.update(schema.territoryTiles)
             .set({ cursed: 0, spark: 0, curseHp: null, curseMaxHp: null, hp: 10, ...PURIFIED_TILE_FIELDS })
             .where(eq(schema.territoryTiles.id, target[0].id));
+          // THE SPRIGS FILL: fire-purified ground keeps the
+          // element it wore — where that element is root,
+          // the baseline stand is dealt at this birth too.
+          await grantRootSprigBaselineById(target[0].id);
         }
       }
       // Continue reward: +6 energy, server-side, one-time per victory
