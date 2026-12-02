@@ -5,7 +5,7 @@ import { blobs, DATA_DIR } from "./store.js";
 import { handlers, reconcileXpRecurve, reconcileStatEvery3, type ActionContext, type ActionName } from "./actions.js";
 import { convertInventedStacks } from "./drops.js";
 import { stripeConfig, createCheckoutSession, createBetaCheckoutSession, createPortalSession, stripeWebhookHandler } from "./stripe.js";
-import { betaOwned, redeemBetaCode, tenderFromPlayCookie, PLAY_COOKIE } from "./beta.js";
+import { betaFreeState, betaOwned, claimBetaFreeSeat, redeemBetaCode, setBetaFreeAccess, tenderFromPlayCookie, PLAY_COOKIE } from "./beta.js";
 import { BETA_PRICE_CENTS, BETA_PLAY_DIR, formatUsd } from "./config.js";
 import {
   claimFreeWake, claimWelcome, getWelcomeStatus, reconstituteWelcome, seedWelcome, visitorIdFromHeader, welcomeIdentity,
@@ -346,7 +346,50 @@ app.post("/api/stripe/portal", async (req, res) => {
 app.get("/api/beta/status", async (req, res) => {
   const tender = await tenderFromToken(tenderTokenFromHeader(req.headers["x-tender-token"]));
   if (!tender) { res.status(403).json({ error: "Become a Tender first — the beta is Tenders' to buy into." }); return; }
-  res.json({ owned: await betaOwned(tender.id), priceCents: BETA_PRICE_CENTS, priceLabel: formatUsd(BETA_PRICE_CENTS) });
+  const free = betaFreeState();
+  res.json({
+    owned: await betaOwned(tender.id),
+    priceCents: BETA_PRICE_CENTS,
+    priceLabel: formatUsd(BETA_PRICE_CENTS),
+    // FREE ACCESS (Nigel, 2026-12-02): while an opening stands,
+    // the panel offers a free seat instead of the checkout.
+    freeAccess: { open: free.on && free.seatsLeft > 0, seatsLeft: free.seatsLeft, seatsTotal: free.seatsTotal },
+  });
+});
+// FREE ACCESS (Nigel, 2026-12-02): the workshop button reads and
+// flips the event. Gated by requireWorkshop — the same authority
+// as every workshop-only action (the workshop token, when the
+// workshop lock is set). Reading the state is the workshop's too:
+// the Tender face learns only what /api/beta/status tells it.
+app.get("/api/beta/free-access", (req, res) => {
+  try {
+    requireWorkshop(req);
+    res.json(betaFreeState());
+  } catch (error) {
+    sendError(res, error);
+  }
+});
+app.post("/api/beta/free-access", (req, res) => {
+  try {
+    requireWorkshop(req);
+    const on = (req.body as { on?: unknown } | undefined)?.on;
+    if (typeof on !== "boolean") throw Object.assign(new Error("Say true or false — the toggle takes one word."), { status: 400 });
+    res.json(setBetaFreeAccess(on));
+  } catch (error) {
+    sendError(res, error);
+  }
+});
+// The free claim: a signed-in Tender who does not already own
+// the beta takes one seat. An owner is refused BEFORE the seat
+// is touched — their seat stays for someone else, the same law
+// the redeem codes keep.
+app.post("/api/beta/free-claim", async (req, res) => {
+  const tender = await tenderFromToken(tenderTokenFromHeader(req.headers["x-tender-token"]));
+  if (!tender) { res.status(403).json({ error: "Become a Tender first — the beta is Tenders' to join." }); return; }
+  if (await betaOwned(tender.id)) { res.status(409).json({ error: "You have already bought in — your link plays the game now, and this seat stays for another Tender." }); return; }
+  const claim = claimBetaFreeSeat(tender.id);
+  if (!claim) { res.status(400).json({ error: "The free seats are gone — the payment wall is back up." }); return; }
+  res.json({ owned: true, seatsLeft: claim.seatsLeft });
 });
 app.post("/api/beta/checkout", async (req, res) => {
   try {

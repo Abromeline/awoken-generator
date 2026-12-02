@@ -2,7 +2,7 @@ import { useState, useEffect, useRef } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { setWheatStageOverride, setDreamWeedStageOverride } from "./BuildingMenu";
 import { useEnemyArt, ENEMY_ART_QUERY_KEY } from "./enemyArt";
-import { api, GRIMOIRE_ENGINE_FIELDS, GRIMOIRE_HUES, type GrimoireGlyph, type GrimoireSpell, type GrimoireSpellInput, type GrimoireGlyphSort, type GrimoireSpellKind, type ZodiacGraphNode, type ZodiacFxClause } from "./api";
+import { api, GRIMOIRE_ENGINE_FIELDS, GRIMOIRE_HUES, type BetaFreeAccessState, type GrimoireGlyph, type GrimoireSpell, type GrimoireSpellInput, type GrimoireGlyphSort, type GrimoireSpellKind, type ZodiacGraphNode, type ZodiacFxClause } from "./api";
 import { ElementGlyph } from "./glyphs";
 import { ELEMENTS, ELEMENT_SCHEME, applyElementPalette, elementPalette, isHexColor, type ElementName } from "./palette";
 // Current default sprites (bundled with the app)
@@ -770,6 +770,46 @@ function StarwrightSection() {
   );
 }
 
+// ── Awokin Beta free access (Nigel, 2026-12-02): the workshop
+// button that opens a free opening — the next 5 Tenders to join
+// the beta join free. On shows the seats the opening has left;
+// off is the payment wall, standing as ever. The state is the
+// server's (it survives restarts); this card only reads and
+// flips it.
+function BetaFreeAccessControl() {
+  const [state, setState] = useState<BetaFreeAccessState | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let live = true;
+    api.betaFreeAccess()
+      .then((s) => { if (live) setState(s); })
+      .catch(() => { if (live) setState(null); });
+    return () => { live = false; };
+  }, []);
+  if (!state) return null;
+  const toggle = async () => {
+    setBusy(true);
+    setError("");
+    try {
+      setState(await api.betaSetFreeAccess(!state.on));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "The toggle did not answer.");
+    }
+    setBusy(false);
+  };
+  return (
+    <div className="workspace-card wide" style={{ marginBottom: 16 }}>
+      <h3>🎟️ Awokin Beta — free access</h3>
+      <p style={{ color: "#d8d0b8" }}>{state.on ? `Free access: ${state.seatsLeft} of ${state.seatsTotal} seats left` : "Payment wall up"}</p>
+      {error && <p className="beta-error" role="alert">{error}</p>}
+      <button type="button" className="abtn" onClick={toggle} disabled={busy}>
+        {state.on ? "Turn free access off" : "Turn free access on — next 5 join free"}
+      </button>
+    </div>
+  );
+}
+
 export default function UIWorkspace() {
   const [section, setSection] = useState<Section>("enemies");
   const queryClient = useQueryClient();
@@ -1009,6 +1049,8 @@ export default function UIWorkspace() {
     <div className="ui-workspace">
       <h2>🎨 UI Workspace</h2>
       <p className="quiet">Tweak sprites, stats, and timers. Changes apply immediately.</p>
+
+      <BetaFreeAccessControl />
 
       <div className="workspace-tabs">
         {(["enemies", "buildings", "terrain", "timers", "awakening", "elements", "table", "compendium", "border", "grimoire", "starwright"] as Section[]).map(s => (
