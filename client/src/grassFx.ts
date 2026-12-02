@@ -12,25 +12,41 @@
  * redrawn, recoloured or tinted — the green-gold glow is the
  * art's own, as the bramble's was.
  *
- * THE CYCLE (Nigel, 2026-11-10 — the Grass passive): the sprig
- * animations cycle the three Dreams sequences WITHOUT repeats
- * until all three have shown, then the cycle may begin again.
- * The dealing is a bag, not a shuffle per run: a tile's runs are
- * dealt from a bag holding each sequence once (the bag's order
- * hashed from the tile and the bag's number, so every viewer of
- * the same tile at the same hour sees the same deal — the
- * homeland and the Room are one map), and a fresh bag is dealt
- * only when the old one is empty. Within a run the sequence's
- * own frames play in order at the flipbook tempo; tufts of one
- * stand are staggered through the frames so they never sway in
- * lockstep.
+ * THE DEAL (Nigel, 2026-11-20 — GRASS TUFT PERMANENCE, ruled
+ * from his play; re-ruled 2026-12-02 when he caught the stand
+ * still swapping under Push 107's new counts): each tuft's
+ * sequence is dealt ONCE, from the tile and the tuft's index
+ * alone — a hash of the two names one of the three Dreams —
+ * and a tuft KEEPS that sequence for the life of the tile's
+ * grass. Within its sequence the tuft's own frames play in
+ * order at the flipbook tempo, looping, staggered tuft to
+ * tuft so a stand never sways in lockstep: the same grass,
+ * moving. The variety the three Dreams exist for is ACROSS
+ * the field — the deal's seed differs by tile, so
+ * neighbouring tiles deal different tufts and a stand's mix
+ * is its own — never over time on one tile. When growth adds
+ * a tuft, the tufts already standing keep their sequence,
+ * seat and scale exactly; the newcomer simply takes its own
+ * index's deal. The seats were always index-keyed and never
+ * moved; what jumped was the tuft's SHAPE — each sequence
+ * draws at its own width and height, so a whole-stand
+ * sequence swap re-sized every tuft in place. The permanent
+ * deal ends that too: a tuft's size is its own, forever.
  *
- * A run lasts GRASS_RUN_MS — the longest sequence's whole play
- * (61 frames at 100 ms); the 59-frame Dream 6 holds its last
- * frame for the run's tail. The reckoning is pure — a function
- * of the tile and the clock alone, like the bramble mote's
- * frame off its served age — so no state is kept and no two
- * viewers can disagree.
+ * STRUCK (the defect he reported, 2026-11-20): the dealing
+ * this replaces cycled the three Dreams over time — a bag
+ * keyed to the tile AND the hour dealt the whole stand a new
+ * sequence every run and re-dealt every three runs, so a tuft
+ * that grew in a place animated a little while, vanished, and
+ * another tuft showed in its place. That dealing is gone.
+ * Nothing here reads the clock but the frame step within a
+ * tuft's own fixed sequence.
+ *
+ * The reckoning is pure — a function of the tile, the tuft's
+ * index and (for the frame step alone) the clock, like the
+ * bramble mote's frame off its served age — so no state is
+ * kept and no two viewers can disagree: every viewer of the
+ * same tile sees the same tufts standing in the same seats.
  */
 import dream201 from "./assets/effects/grass/dream2-01.png";
 import dream202 from "./assets/effects/grass/dream2-02.png";
@@ -252,8 +268,6 @@ export const DREAM6_FRAMES = [
 
 /** One frame's hold on the page: 100 ms. */
 export const GRASS_FRAME_MS = 100;
-/** One run's length: the longest sequence played whole. */
-export const GRASS_RUN_MS = 61 * GRASS_FRAME_MS;
 
 export interface GrassSeq {
   /** The sequence's frames, in play order. */
@@ -283,8 +297,8 @@ export const GRASS_SEQS: readonly GrassSeq[] = [
 export const GRASS_DRAW_W = 0.575;
 
 /** A small deterministic hash — the dealing and the seating
- *  read it, so the same tile at the same hour deals and stands
- *  the same on every screen. */
+ *  read it, so the same tile deals and stands the same on
+ *  every screen, at every hour. */
 function grassHash(a: number, b: number): number {
   let h = (a * 2654435761) ^ (b * 40503) ^ 0x9e3779b9;
   h = Math.imul(h ^ (h >>> 15), 2246822519);
@@ -292,35 +306,35 @@ function grassHash(a: number, b: number): number {
   return (h >>> 0) / 4294967296;
 }
 
-/** The bag for one tile and one bag number: each of the three
- *  sequences exactly once, in a hashed order (Fisher–Yates on
- *  the tile's own seed). */
-export function grassBag(tileId: number, bagNo: number): readonly number[] {
-  const bag = [0, 1, 2];
-  for (let i = bag.length - 1; i > 0; i--) {
-    const j = Math.floor(grassHash(tileId * 3 + bagNo, i * 7919) * (i + 1));
-    [bag[i], bag[j]] = [bag[j], bag[i]];
-  }
-  return bag;
+/** The sequence tuft `tuftIndex` of a tile was dealt — the
+ *  sequence it keeps for the life of the tile's grass. The
+ *  deal is a hash of the tile and the index, nothing else:
+ *  no hour, no run, no count of tufts standing, so a tuft
+ *  already standing is untouched when a new tuft joins
+ *  behind it, and the same tile deals the same tufts on
+ *  every screen at every hour. The seed differs by tile, so
+ *  different tiles deal different tufts — the field's
+ *  variety lives between tiles, never within one tile's
+ *  lifetime. The deal's seed (701) stands clear of the
+ *  seating seeds (101/211/307 the heart seats, 401/503/601
+ *  the outer ring): the old fix's draft read 401, which the
+ *  sprigs fill has since given to the outer seats' angle —
+ *  a deal read off the seat's own hash would marry each
+ *  ring tuft's Dream to its seat's quarter of the circle. */
+export function grassSeqFor(tileId: number, tuftIndex: number): number {
+  return Math.floor(grassHash(tileId, 701 + tuftIndex) * GRASS_SEQS.length);
 }
 
-/** Which sequence a tile's grass is showing at an hour: runs
- *  are dealt from the tile's bag in order, three runs to a bag,
- *  so no sequence repeats until all three have shown. */
-export function grassSeqAt(nowMs: number, tileId: number): number {
-  const run = Math.floor(nowMs / GRASS_RUN_MS);
-  const bag = grassBag(tileId, Math.floor(run / 3));
-  return bag[run % 3];
-}
-
-/** One tuft's frame at an hour: the run's sequence, its frames
- *  in order, this tuft staggered seven frames ahead of the last
- *  so a stand never sways in lockstep. */
+/** One tuft's frame: its OWN dealt sequence, its frames in
+ *  order, looping — this tuft staggered seven frames ahead of
+ *  the last so a stand never sways in lockstep. The clock
+ *  steps the frame and nothing else: the sequence, seat and
+ *  scale a tuft was dealt never change. */
 export function grassFrameAt(nowMs: number, tileId: number, tuftIndex: number): { seq: number; src: string; frame: number } {
-  const seq = grassSeqAt(nowMs, tileId);
+  const seq = grassSeqFor(tileId, tuftIndex);
   const frames = GRASS_SEQS[seq].frames;
-  const within = Math.floor((nowMs % GRASS_RUN_MS) / GRASS_FRAME_MS);
-  const frame = (within + tuftIndex * 7) % frames.length;
+  const step = Math.floor(nowMs / GRASS_FRAME_MS);
+  const frame = (((step + tuftIndex * 7) % frames.length) + frames.length) % frames.length;
   return { seq, src: frames[frame], frame };
 }
 

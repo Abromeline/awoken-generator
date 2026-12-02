@@ -32,8 +32,15 @@
 //      read off the DOM's own data-grass groups; the draw
 //      scale in grassFx stands halved (GRASS_DRAW_W 0.575,
 //      the one number every tuft's width — and through it
-//      its height — is measured from); pictures of the
-//      field are kept in ~/workspace/sprigs-fill-proof.
+//      its height — is measured from); and PERMANENCE on
+//      the face (Nigel, 2026-12-02: sprigs must stay in the
+//      original place they were grown): both stands' every
+//      tuft — sequence, x, y, width, height — is read, the
+//      page's clock is moved five hours on, the land loads
+//      again, and every tuft must stand identical. Pictures
+//      of the field are kept in ~/workspace/sprigs-fill-proof
+//      and the two-hour-apart stand portraits in
+//      ~/workspace/sprig-seats-proof.
 //   §C the programme's stage mark tops out at 60: with
 //      every purified tile at the full stand and a stored
 //      mark of 80 (pre-law), a read brings the mark to 60
@@ -350,6 +357,60 @@ ok("§D the painted counts are the server's counts (60 and 30)", !!grassDom && g
   const m = src.match(/export const GRASS_DRAW_W = ([\d.]+);/);
   ok("§D the draw scale stands halved (GRASS_DRAW_W 0.575, was 1.15)", !!m && Number(m[1]) === 0.575, `GRASS_DRAW_W=${m?.[1]}`);
   console.log("  [§D rendered tuft widths, full stand]", JSON.stringify(grassDom?.[born.id]?.widths?.map(w => Math.round(w))));
+}
+/* ══ §D PERMANENCE ON THE FACE: the same stands, five hours
+ * on and a fresh load later, tuft for tuft identical ══════ */
+const SEATSHOTS = "/home/hatch/workspace/sprig-seats-proof";
+mkdirSync(SEATSHOTS, { recursive: true });
+const readStand = (ids) => page.evaluate((ids) => {
+  const out = {};
+  for (const id of ids) {
+    const g = document.querySelector(`[data-grass-tile="${id}"]`);
+    if (g) out[id] = [...g.querySelectorAll("image")].map(im => ({
+      seq: Number(im.getAttribute("data-tuft-seq")),
+      x: im.getAttribute("x"), y: im.getAttribute("y"),
+      w: im.getAttribute("width"), h: im.getAttribute("height"),
+    }));
+  }
+  return Object.keys(out).length ? out : null;
+}, ids).catch(() => null);
+const clipOf = (id) => page.evaluate((id) => {
+  const g = document.querySelector(`[data-grass-tile="${id}"]`);
+  if (!g) return null;
+  const r = g.getBoundingClientRect();
+  return { x: Math.max(0, r.x - 140), y: Math.max(0, r.y - 140), width: Math.min(560, r.width + 280), height: Math.min(560, r.height + 280) };
+}, id).catch(() => null);
+let standA = null;
+for (let i = 0; i < 24 && !standA; i++) { standA = await readStand([born.id, thirtyTile.id]); if (!standA) await sleep(2500); }
+ok("§D the stands read whole for the permanence proof (12 and 6 tufts)", !!standA && standA[born.id]?.length === 12 && standA[thirtyTile.id]?.length === 6, JSON.stringify(standA && { full: standA[born.id]?.length, thirty: standA[thirtyTile.id]?.length }));
+{
+  const box = await clipOf(born.id);
+  if (box && box.width > 0 && box.height > 0) await page.screenshot({ path: join(SEATSHOTS, "sprig-seats-hour0-2026-12-02.png"), clip: box }).catch(() => null);
+}
+// Five hours and change on, a fresh load: the page's clock
+// is offset before any of its scripts run, so the land is
+// reckoned at the later hour from the first frame. The deal
+// reads no clock, so nothing may move — only the frames
+// inside each tuft's own sequence sit at another step.
+await page.evaluateOnNewDocument(() => {
+  const off = 5 * 3600 * 1000 + 37 * 60 * 1000;
+  const realNow = Date.now.bind(Date);
+  Date.now = () => realNow() + off;
+});
+try { await enterTerritory(); } catch (e) {
+  console.log("  [enterTerritory +5h retry after]", String(e).slice(0, 120));
+  await enterTerritory();
+}
+await clearOverlays();
+await sleep(1500);
+let standB = null;
+for (let i = 0; i < 24 && !standB; i++) { standB = await readStand([born.id, thirtyTile.id]); if (!standB) await sleep(2500); }
+const sameStand = (a, b) => !!a && !!b && a.length === b.length && a.every((t, i) => t.seq === b[i].seq && t.x === b[i].x && t.y === b[i].y && t.w === b[i].w && t.h === b[i].h);
+ok("§D five hours on and a fresh load, the full stand is tuft-for-tuft identical — same sequences, same seats, same sizes", sameStand(standA?.[born.id], standB?.[born.id]));
+ok("§D the 30-sprig stand likewise — its six tufts unmoved by the hours", sameStand(standA?.[thirtyTile.id], standB?.[thirtyTile.id]));
+{
+  const box = await clipOf(born.id);
+  if (box && box.width > 0 && box.height > 0) await page.screenshot({ path: join(SEATSHOTS, "sprig-seats-hour5-2026-12-02.png"), clip: box }).catch(() => null);
 }
 await page.screenshot({ path: join(SHOTS, "homeland-sprigs-half-2026-12-02.png") }).catch(() => null);
 {
