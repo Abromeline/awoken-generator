@@ -675,6 +675,16 @@ export const GRIMOIRE_ENGINE_FIELDS: Record<string, { key: string; label: string
 };
 export const GRIMOIRE_HUES = ["unaligned", "tide", "sky", "stone", "root", "fire"] as const;
 
+/** FREE ACCESS (Nigel, 2026-12-02): the workshop's view of the
+ *  beta free-access event — off with the payment wall up, or on
+ *  with the seats an opening has left. */
+export interface BetaFreeAccessState {
+  on: boolean;
+  seatsLeft: number;
+  seatsTotal: number;
+  event: number;
+}
+
 export interface GroveStatus {
   centsAccrued: number;
   dollarsAccrued: string;
@@ -1354,10 +1364,16 @@ export const api = {
   /** THE AWOKIN BETA (Nigel, ruled 2026-11-25): the buy-in door —
    *  status hangs on the Tender's session, checkout opens Stripe,
    *  and enter trades the session for the play cookie. */
-  betaStatus: () => postPath<{ owned: boolean; priceCents: number; priceLabel: string }>("/api/beta/status"),
+  betaStatus: () => postPath<{ owned: boolean; priceCents: number; priceLabel: string; freeAccess: { open: boolean; seatsLeft: number; seatsTotal: number } }>("/api/beta/status"),
   createBetaCheckout: () => postPath<{ url: string }>("/api/beta/checkout", {}),
   betaRedeem: (code: string) => postPath<{ owned: boolean }>("/api/beta/redeem", { code }),
   betaEnter: () => postPath<{ url: string }>("/api/beta/enter", {}),
+  /** FREE ACCESS (Nigel, 2026-12-02): a Tender claims a free
+   *  seat while an opening stands; the workshop reads and flips
+   *  the event (workshop-gated server-side). */
+  betaFreeClaim: () => postPath<{ owned: boolean; seatsLeft: number }>("/api/beta/free-claim", {}),
+  betaFreeAccess: () => postPath<BetaFreeAccessState>("/api/beta/free-access"),
+  betaSetFreeAccess: (on: boolean) => postPath<BetaFreeAccessState>("/api/beta/free-access", { on }),
   getWelcome: () => postPath<WelcomeStatus>("/api/welcome"),
   // The whisper's front-screen lesson registry (Nigel, 2026-10-23
   // 23:23; shape law 23:37): which first-touch lessons this Tender
