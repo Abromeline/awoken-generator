@@ -272,8 +272,15 @@ export const GRASS_SEQS: readonly GrassSeq[] = [
 ] as const;
 
 /** Dream 2's draw width, in hex sizes — the one seating scale
- *  every sequence's own wRel is measured against. */
-export const GRASS_DRAW_W = 1.15;
+ *  every sequence's own wRel is measured against. Every tuft's
+ *  drawn width is this × the sequence's wRel × the seat's
+ *  scale, and its height follows its width, so this one number
+ *  is the whole stand's size. HALVED (Nigel, 2026-12-02 —
+ *  "reduce the size of the sprigs by 50%"): 1.15 → 0.575, the
+ *  same morning the starting count was raised to 60 — more
+ *  sprigs, each smaller. The seats and the dealing are
+ *  untouched: no tile's grass moves, it only stands smaller. */
+export const GRASS_DRAW_W = 0.575;
 
 /** A small deterministic hash — the dealing and the seating
  *  read it, so the same tile at the same hour deals and stands
@@ -330,8 +337,11 @@ export function grassTuftSeat(tileId: number, tuftIndex: number): { dx: number; 
 
 /** THE OUTER SEATS (THE SPRIGS FILL, Nigel, 2026-11-30): the
  *  tufts past the heart's six — the fill a stand grows as its
- *  count climbs past the 30-sprig baseline toward the full
- *  60. The point of the fill is the SEAMS: grass standing out
+ *  count climbs past 30 toward the full 60. (The count ladder
+ *  is unchanged by the 2026-12-02 baseline raise: root tiles
+ *  now stand at 60 from birth, so they wear the full ring
+ *  from the start; the seats still key off the count alone.)
+ *  The point of the fill is the SEAMS: grass standing out
  *  at the tile's edges laps over the joins between tiles and
  *  hides the see-through between them, so these seats ring
  *  the hex — hashed angles at an edge-ward radius, the ring

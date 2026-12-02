@@ -2566,17 +2566,23 @@ export const SPRIGS_PER_HOUR = 6;
  *  to FILL THE GAPS — a stand of grass over a tile's seams
  *  hides the see-through between joined tiles — so the
  *  counts stand taller than the passive's first measure:
- *  a ROOT tile is BORN GRASSED, dealt 30 sprigs the moment
- *  it stands root and purified (grantRootSprigBaseline,
- *  below; existing root ground was dealt the same by the
- *  store's one-time backfill), and growth — the garden
- *  clock's and the programme's alike — climbs toward the
- *  FULL STAND of 60, the top of the ladder the programme's
- *  stage mark now climbs (30 → 40 → 50 → 60) and the most
- *  a tile may hold. The ten-sprig HP measure is untouched:
- *  a newborn root tile's pool carries its +3 from birth,
- *  and a full stand lends +6. */
-export const ROOT_SPRIG_BASELINE = 30;
+ *  a ROOT tile is BORN GRASSED, dealt the baseline stand
+ *  the moment it stands root and purified
+ *  (grantRootSprigBaseline, below; existing root ground
+ *  was dealt the same by the store's one-time backfills),
+ *  and growth — the garden clock's and the programme's
+ *  alike — climbs toward the FULL STAND of 60, the top of
+ *  the ladder the programme's stage mark climbs
+ *  (10 → 20 → 30 → 40 → 50 → 60) and the most a tile may
+ *  hold. The ten-sprig HP measure is untouched: a full
+ *  stand lends +6.
+ *  THE BASELINE RAISED (Nigel, 2026-12-02 — "increase the
+ *  starting number to 60", with the sprigs themselves
+ *  drawn half size): the baseline IS the full stand now —
+ *  a root tile is born wearing all 60 sprigs, and its pool
+ *  carries the full +6 from birth. The store's v2 backfill
+ *  dealt standing root ground the same raise, once. */
+export const ROOT_SPRIG_BASELINE = 60;
 export const SPRIG_CAP = 60;
 
 /** THE GRASS PASSIVE (Nigel, 2026-11-10): a passive, not a
@@ -2657,7 +2663,8 @@ export async function settleGrassForTile(ownerKey: string, tile: any, nowMs: num
 
 /** THE ROOT BASELINE (THE SPRIGS FILL, Nigel, 2026-11-30):
  *  a tile that stands ROOT and purified is dealt the
- *  baseline stand — 30 sprigs — at the moment it becomes
+ *  baseline stand — 60 sprigs, the full stand since the
+ *  2026-12-02 raise — at the moment it becomes
  *  root ground: born under a lift or a build, purified by
  *  any road, or turned to root by the press's label. The
  *  gift the new count earns lands in the tile's hp in the
@@ -2767,7 +2774,8 @@ registerPlacementDepartureHook(settlePlacementClocksById);
  * and the work continues. (THE SPRIGS FILL, 2026-11-30:
  * the ladder now tops out at 60, the full stand — see
  * SPRIG_CAP — and root ground joins the programme already
- * holding its 30-sprig baseline.) A cursed tile is not
+ * holding its baseline, the full stand since 2026-12-02.)
+ * A cursed tile is not
  * eligible; a
  * tile the curse takes back leaves the programme until it
  * is purified again, and damage that breaks a tile's tufts
@@ -4122,11 +4130,12 @@ async function liftTileByAir(ownerKey: string, tile: any, ledger: MixLedger): Pr
     const { mood } = await getWorldMood();
     const curse = curseHpFor(ring, mood);
     if (birthInRing) {
-      // THE SPRIGS FILL: born root, born grassed — 30 sprigs
-      // and the +3 gift they lend the pool, from birth.
+      // THE SPRIGS FILL: born root, born grassed — the
+      // baseline stand (60 sprigs since 2026-12-02) and the
+      // +6 gift they lend the pool, from birth.
       await db.insert(schema.territoryTiles).values({
         ownerKey, q: tile.q, r: tile.r, element: "root", cursed: 0, spark: 0,
-        hp: 13, sprigs: ROOT_SPRIG_BASELINE, height: 1, sealedTrays: 0, growPoints: 0, topPoints: null,
+        hp: 16, sprigs: ROOT_SPRIG_BASELINE, height: 1, sealedTrays: 0, growPoints: 0, topPoints: null,
         z: vacatedZ, buildStage: 0, curseHp: null, curseMaxHp: null,
       } as any);
     } else {
@@ -4202,7 +4211,7 @@ async function completeBuildStage(ownerKey: string, tile: any): Promise<void> {
       // lift's ring birth above).
       await db.insert(schema.territoryTiles).values({
         ownerKey, q: tile.q, r: tile.r, element: "root", cursed: 0, spark: 0,
-        hp: 13, sprigs: ROOT_SPRIG_BASELINE, height: 1, sealedTrays: 0, growPoints: 0, topPoints: null, z: 0, buildStage: 0,
+        hp: 16, sprigs: ROOT_SPRIG_BASELINE, height: 1, sealedTrays: 0, growPoints: 0, topPoints: null, z: 0, buildStage: 0,
         curseHp: null, curseMaxHp: null,
       } as any);
     } else {

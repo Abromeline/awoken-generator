@@ -562,10 +562,13 @@ export const territoryTiles = sqliteTable("territory_tiles", {
      gift leaves with them; partial damage never thins the
      count. Cursed ground grows nothing and keeps none.
      THE SPRIGS FILL (Nigel, 2026-11-30): a tile that
-     becomes root and purified is dealt 30 sprigs at birth
-     (grantRootSprigBaseline in actions.ts; standing root
-     ground was backfilled once, in store.ts), and growth
-     stops at the full stand of 60. */
+     becomes root and purified is dealt the baseline stand
+     at birth (grantRootSprigBaseline in actions.ts;
+     standing root ground was backfilled once, in
+     store.ts), and growth stops at the full stand of 60.
+     The baseline was raised to the full stand itself —
+     60 — on 2026-12-02, with a second run-once backfill
+     (sprig_root_baseline_v2) dealing the raise. */
   sprigs: real("sprigs").notNull().default(0),
   building: text("building"),
   createdAt: integer("created_at", { mode: "timestamp_ms" })

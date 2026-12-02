@@ -117,14 +117,18 @@ const TERRAIN: Record<string, string> = {
  *  timer re-renders this stand alone, never the map. The
  *  group carries the standing sequence and the sprig count
  *  so the proving drives can read the cycle off the DOM.
- *  THE SPRIGS FILL (Nigel, 2026-11-30): past the baseline
- *  stand of 30 the grass THICKENS toward the seams — one
- *  more tuft for every five sprigs past 30, to twelve tufts
- *  at the full stand of 60 — and the added tufts take the
- *  outer seats (grassTuftSeatWide), ringing the hex so the
- *  grass laps over the joins between tiles. At or below 30
- *  the stand is exactly the six heart tufts it has always
- *  been: no standing tile's deal changes by a hair. */
+ *  THE SPRIGS FILL (Nigel, 2026-11-30): past 30 sprigs the
+ *  grass THICKENS toward the seams — one more tuft for
+ *  every five sprigs past 30, to twelve tufts at the full
+ *  stand of 60 — and the added tufts take the outer seats
+ *  (grassTuftSeatWide), ringing the hex so the grass laps
+ *  over the joins between tiles. At or below 30 the stand
+ *  is exactly the six heart tufts it has always been: no
+ *  standing tile's deal changes by a hair. (The thickening
+ *  ladder still keys off the count alone since the
+ *  2026-12-02 raise made the baseline the full stand: a
+ *  root tile now wears all twelve tufts from birth, each
+ *  drawn half size — GRASS_DRAW_W in grassFx.) */
 function GrassStand({ tileId, sprigs, cx, cy, s }: { tileId: number; sprigs: number; cx: number; cy: number; s: number }) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
