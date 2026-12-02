@@ -173,8 +173,15 @@ export async function dealInstanceLand(landOwnerKey: string): Promise<{ tiles: n
   }
   // The seed's hex, purified in the standing shape (the shape
   // settleSeedFeeding writes when the Tender stands on it).
+  // THE SPRIGS FILL (Nigel, 2026-11-30): the hearth is born
+  // root, so it is born grassed — the baseline stand and
+  // the gift it lends the pool (the tile was minted a
+  // moment ago at the pool's plain 10). The baseline is
+  // the full stand of 60 since the 2026-12-02 raise, so
+  // the gift is +6.
   sqlite.prepare(`UPDATE territory_tiles SET cursed = 0, element = 'root', curse_hp = NULL, curse_max_hp = NULL,
-    attune_points = 0, attune_element = NULL, mix_points = NULL, sealed_trays = 0, grow_points = 0, top_points = NULL, height = 1
+    attune_points = 0, attune_element = NULL, mix_points = NULL, sealed_trays = 0, grow_points = 0, top_points = NULL, height = 1,
+    sprigs = 60, hp = hp + 6
     WHERE id = ?`).run(heartId);
   sqlite.prepare("INSERT INTO star_seeds (owner_key, tile_id, level, state, created_at) VALUES (?, ?, 1, 'held', ?)")
     .run(landOwnerKey, heartId, Date.now());

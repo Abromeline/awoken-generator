@@ -560,7 +560,15 @@ export const territoryTiles = sqliteTable("territory_tiles", {
      apart. The tufts stand until damage breaks them ALL at
      once — the count falls to 0 in that one blow and the
      gift leaves with them; partial damage never thins the
-     count. Cursed ground grows nothing and keeps none. */
+     count. Cursed ground grows nothing and keeps none.
+     THE SPRIGS FILL (Nigel, 2026-11-30): a tile that
+     becomes root and purified is dealt the baseline stand
+     at birth (grantRootSprigBaseline in actions.ts;
+     standing root ground was backfilled once, in
+     store.ts), and growth stops at the full stand of 60.
+     The baseline was raised to the full stand itself —
+     60 — on 2026-12-02, with a second run-once backfill
+     (sprig_root_baseline_v2) dealing the raise. */
   sprigs: real("sprigs").notNull().default(0),
   building: text("building"),
   createdAt: integer("created_at", { mode: "timestamp_ms" })
@@ -1155,6 +1163,8 @@ export const awokinLifeRecords = sqliteTable("awokin_life_records", {
 // every eligible tile stands at or above it (10 → 20 →
 // 30 …). Persisted so the stage survives every restart and
 // read; written by the programme's settle alone.
+// THE SPRIGS FILL (2026-11-30): the ladder tops out at 60,
+// the full stand (SPRIG_CAP in actions.ts).
 export const grassProgrammeState = sqliteTable("grass_programme_state", {
   ownerKey: text("owner_key").primaryKey(),
   mark: integer("mark").notNull().default(10),

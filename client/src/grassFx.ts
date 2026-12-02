@@ -272,8 +272,15 @@ export const GRASS_SEQS: readonly GrassSeq[] = [
 ] as const;
 
 /** Dream 2's draw width, in hex sizes — the one seating scale
- *  every sequence's own wRel is measured against. */
-export const GRASS_DRAW_W = 1.15;
+ *  every sequence's own wRel is measured against. Every tuft's
+ *  drawn width is this × the sequence's wRel × the seat's
+ *  scale, and its height follows its width, so this one number
+ *  is the whole stand's size. HALVED (Nigel, 2026-12-02 —
+ *  "reduce the size of the sprigs by 50%"): 1.15 → 0.575, the
+ *  same morning the starting count was raised to 60 — more
+ *  sprigs, each smaller. The seats and the dealing are
+ *  untouched: no tile's grass moves, it only stands smaller. */
+export const GRASS_DRAW_W = 0.575;
 
 /** A small deterministic hash — the dealing and the seating
  *  read it, so the same tile at the same hour deals and stands
@@ -325,5 +332,31 @@ export function grassTuftSeat(tileId: number, tuftIndex: number): { dx: number; 
     dx: (grassHash(tileId, 101 + tuftIndex) - 0.5) * 0.6,
     dy: 0.02 + grassHash(tileId, 211 + tuftIndex) * 0.2,
     scale: 0.85 + grassHash(tileId, 307 + tuftIndex) * 0.3,
+  };
+}
+
+/** THE OUTER SEATS (THE SPRIGS FILL, Nigel, 2026-11-30): the
+ *  tufts past the heart's six — the fill a stand grows as its
+ *  count climbs past 30 toward the full 60. (The count ladder
+ *  is unchanged by the 2026-12-02 baseline raise: root tiles
+ *  now stand at 60 from birth, so they wear the full ring
+ *  from the start; the seats still key off the count alone.)
+ *  The point of the fill is the SEAMS: grass standing out
+ *  at the tile's edges laps over the joins between tiles and
+ *  hides the see-through between them, so these seats ring
+ *  the hex — hashed angles at an edge-ward radius, the ring
+ *  squashed to the ground plane's own ellipse so a tuft's
+ *  base stays on the painted face. Pure hash of the tile and
+ *  the tuft, like the heart seats: these indices were never
+ *  dealt before this law, so no standing tile's deal moves —
+ *  the first six seats are grassTuftSeat's, untouched, and a
+ *  tile's outer ring is the same on every screen. */
+export function grassTuftSeatWide(tileId: number, tuftIndex: number): { dx: number; dy: number; scale: number } {
+  const angle = grassHash(tileId, 401 + tuftIndex) * Math.PI * 2;
+  const radius = 0.44 + grassHash(tileId, 503 + tuftIndex) * 0.2;
+  return {
+    dx: Math.cos(angle) * radius,
+    dy: 0.12 + Math.sin(angle) * radius * 0.42,
+    scale: 0.8 + grassHash(tileId, 601 + tuftIndex) * 0.3,
   };
 }

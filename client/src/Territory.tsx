@@ -86,7 +86,7 @@ import { flightMsForPace, sizeScaleForLevel, arcPoint, shotGrowthScale } from ".
 import { brickFrame } from "./brickArt";
 import { playElementSound } from "./elementSounds";
 import { BRAMBLE_GROW_MS, BRAMBLE_MOTE_GROW_MS, BRAMBLE_ASPECT, BRAMBLE_DRAW_W, BRAMBLE_CENTRE_OFF, BRAMBLE_BASE_OFF, BRAMBLE_MOTE_SCALE, brambleFrameAt, brambleMoteFrameAt } from "./brambleFx";
-import { GRASS_SEQS, GRASS_DRAW_W, grassFrameAt, grassTuftSeat } from "./grassFx";
+import { GRASS_SEQS, GRASS_DRAW_W, grassFrameAt, grassTuftSeat, grassTuftSeatWide } from "./grassFx";
 import { targetProfilesFor, targetWordsFor, profileAccepts } from "./workingTargets";
 import { useEnemyArt } from "./enemyArt";
 import { EnemyFaceSvgImage } from "./EnemyFace";
@@ -116,7 +116,19 @@ const TERRAIN: Record<string, string> = {
  *  during battles would not be standing grass at all. The
  *  timer re-renders this stand alone, never the map. The
  *  group carries the standing sequence and the sprig count
- *  so the proving drives can read the cycle off the DOM. */
+ *  so the proving drives can read the cycle off the DOM.
+ *  THE SPRIGS FILL (Nigel, 2026-11-30): past 30 sprigs the
+ *  grass THICKENS toward the seams — one more tuft for
+ *  every five sprigs past 30, to twelve tufts at the full
+ *  stand of 60 — and the added tufts take the outer seats
+ *  (grassTuftSeatWide), ringing the hex so the grass laps
+ *  over the joins between tiles. At or below 30 the stand
+ *  is exactly the six heart tufts it has always been: no
+ *  standing tile's deal changes by a hair. (The thickening
+ *  ladder still keys off the count alone since the
+ *  2026-12-02 raise made the baseline the full stand: a
+ *  root tile now wears all twelve tufts from birth, each
+ *  drawn half size — GRASS_DRAW_W in grassFx.) */
 function GrassStand({ tileId, sprigs, cx, cy, s }: { tileId: number; sprigs: number; cx: number; cy: number; s: number }) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -125,13 +137,13 @@ function GrassStand({ tileId, sprigs, cx, cy, s }: { tileId: number; sprigs: num
   }, []);
   const whole = Math.floor(sprigs);
   if (whole < 1) return null;
-  const tufts = Math.min(6, whole);
+  const tufts = whole <= 30 ? Math.min(6, whole) : Math.min(12, 6 + Math.ceil((whole - 30) / 5));
   const { seq } = grassFrameAt(now, tileId, 0);
   return (
     <g data-grass-tile={tileId} data-grass-seq={seq} data-grass-sprigs={whole} pointerEvents="none">
       {Array.from({ length: tufts }, (_, i) => {
         const f = grassFrameAt(now, tileId, i);
-        const seat = grassTuftSeat(tileId, i);
+        const seat = i < 6 ? grassTuftSeat(tileId, i) : grassTuftSeatWide(tileId, i);
         const w = GRASS_DRAW_W * s * GRASS_SEQS[f.seq].wRel * seat.scale;
         const h = w * GRASS_SEQS[f.seq].hPerW;
         return <image key={i} href={f.src} x={cx + seat.dx * s - w / 2} y={cy + seat.dy * s - h} width={w} height={h} preserveAspectRatio="none" />;

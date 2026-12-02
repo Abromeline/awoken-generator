@@ -487,6 +487,7 @@ if (!placementCols.some((col) => col.name === "grass_paid_at")) {
 if (!tileCols.some((col) => col.name === "sprigs")) {
   sqlite.exec(`ALTER TABLE territory_tiles ADD COLUMN sprigs REAL NOT NULL DEFAULT 0`);
 }
+
 // Curse HP for territory tiles.
 if (!tileCols.some((col) => col.name === "curse_hp")) {
   sqlite.exec(`ALTER TABLE territory_tiles ADD COLUMN curse_hp INTEGER`);
@@ -1646,6 +1647,57 @@ for (const [table, cols] of Object.entries(lateCols)) {
     if (!existing.has(name)) {
       sqlite.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${def}`);
     }
+  }
+}
+
+// THE SPRIGS FILL (Nigel, 2026-11-30): every root tile is
+// born with the baseline stand (30 sprigs as first dealt;
+// raised to 60 by the v2 backfill below, 2026-12-02) — and root ground already standing
+// when this law lands is owed the same dealing. This
+// backfill runs ONCE, keyed in settings: a root tile whose
+// tufts damage later breaks to 0 must stay broken (the
+// break law), and a boot-time UPDATE that simply matched
+// "root, purified, below 30" would re-grass it at every
+// restart. The gift the dealing earns lands in hp by the
+// standing measure — floor(30 / 10) less the gift the
+// count already holds — exactly as the birth dealing in
+// actions.ts (grantRootSprigBaseline) writes it. It lives
+// HERE, below the lateCols remedy, because hp reaches a
+// fresh database only in that block: anywhere earlier the
+// UPDATE would meet a territory_tiles with no hp column
+// and die on fresh worlds while production masked it —
+// the very drift named above.
+{
+  const sprigBaselineDone = sqlite.prepare(`SELECT value FROM settings WHERE key = 'sprig_root_baseline_v1'`).get() as { value: string } | undefined;
+  if (!sprigBaselineDone) {
+    sqlite.exec(`UPDATE territory_tiles
+      SET hp = hp + (3 - CAST(sprigs / 10 AS INTEGER)), sprigs = 30
+      WHERE element = 'root' AND cursed = 0 AND sprigs < 30`);
+    sqlite.prepare(`INSERT INTO settings (key, value) VALUES ('sprig_root_baseline_v1', 'done')`).run();
+  }
+}
+
+// THE BASELINE RAISED (Nigel, 2026-12-02 — "increase the
+// starting number to 60"): the v2 backfill, the v1 dealing's
+// own sequel. It runs ONCE, keyed in settings like v1, and
+// only after v1 above — a database that never saw v1 is
+// dealt 30 by v1 and then raised to 60 by v2 in the same
+// boot, each step paying only its own gift delta, so the
+// two chain cleanly on any vintage of world. The gift
+// measure is v1's exactly: floor(60 / 10) less the gift the
+// count already holds. Run-once for the same reason as v1:
+// a root tile whose tufts damage later breaks to 0 must
+// stay broken, and a plain boot-time UPDATE matching
+// "root, purified, below 60" would re-grass it at every
+// restart. It lives below the lateCols remedy beside v1,
+// for the same hp-column reason.
+{
+  const sprigBaselineV2Done = sqlite.prepare(`SELECT value FROM settings WHERE key = 'sprig_root_baseline_v2'`).get() as { value: string } | undefined;
+  if (!sprigBaselineV2Done) {
+    sqlite.exec(`UPDATE territory_tiles
+      SET hp = hp + (6 - CAST(sprigs / 10 AS INTEGER)), sprigs = 60
+      WHERE element = 'root' AND cursed = 0 AND sprigs < 60`);
+    sqlite.prepare(`INSERT INTO settings (key, value) VALUES ('sprig_root_baseline_v2', 'done')`).run();
   }
 }
 
