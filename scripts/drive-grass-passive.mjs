@@ -16,14 +16,16 @@
 //      grass keeps growing — two more aged hours carry it
 //      past thirty sprigs and its gift to +3.
 //   §D the browser: the tile wears tufts of the grass
-//      Dreams on the real face; the painted sequences are
-//      the ones the cycle law deals for the hour (the bag
-//      law itself — no repeat until all three have shown —
-//      is proven exactly at the module in §D2, compiled from
-//      the client's own grassFx, because this sandbox
-//      starves the heavy page's clock to ~1 tick a second);
-//      the frames play; the tile's click card speaks its
-//      sprigs and its tile health.
+//      Dreams on the real face; the painted tufts are the
+//      ones the tile was dealt ONCE and keeps — the
+//      permanence law (Nigel, 2026-11-20: a tuft that grows
+//      stays; variety is across the field, never over time
+//      on one tile) is proven exactly at the module in §D2,
+//      compiled from the client's own grassFx, and on the
+//      face here: the stand's dealt sequences never change
+//      across the sampling window while its frames still
+//      play; the tile's click card speaks its sprigs and
+//      its tile health.
 //   §E partial damage does not thin them: a 5-damage blow
 //      leaves every sprig standing (and the HP it spends is
 //      the pool's own — grass gift included, as it should).
@@ -171,39 +173,93 @@ const sprigsB = Math.floor(qB.sprigs ?? 0);
 ok("§C the grass keeps growing — past thirty sprigs after five hours stood", sprigsB >= 30, `sprigs=${qB.sprigs}`);
 ok("§C the gift ripens with the count (hp = 10 + floor(sprigs/10))", qB.hp === 10 + Math.floor(sprigsB / 10), `hp=${qB.hp} sprigs=${sprigsB}`);
 
-/* ══ §D2 THE CYCLE LAW, AT THE MODULE (the client's own
- * grassFx, compiled as the wheel drive compiles the registry):
- * the dealing is a bag — for every tile and every bag, the
- * three runs are the three sequences in some order, never a
- * repeat; and a tuft's frame walks its sequence in order. ══ */
+/* ══ §D2 THE PERMANENCE LAW, AT THE MODULE (the client's
+ * own grassFx, compiled as the wheel drive compiles the
+ * registry): a tuft's deal is fixed — dealt from the tile
+ * and its index alone, the same tile dealt at hour after
+ * hour yields the IDENTICAL sequence for every tuft index;
+ * different tiles deal differently, and the field's stands
+ * among them show all three Dreams; a stand's standing
+ * tufts (sequence, seat, scale) are unchanged when the
+ * stand grows; and a tuft's frame walks its OWN sequence
+ * in order as time passes. ══ */
 {
   const { buildSync } = await import("../node_modules/esbuild/lib/main.js");
   const out = join(tmpdir(), `grassfx-${process.pid}.mjs`);
   buildSync({ entryPoints: [join(process.cwd(), "client/src/grassFx.ts")], outfile: out, bundle: true, format: "esm", platform: "node", loader: { ".png": "dataurl" }, logLevel: "silent" });
   const FX = await import(out);
-  let bagsOk = true;
-  for (let tile = 1; tile <= 200 && bagsOk; tile++) {
-    for (let bag = 0; bag < 50; bag++) {
-      const b = FX.grassBag(tile, bag);
-      if (b.length !== 3 || new Set(b).size !== 3) { bagsOk = false; break; }
+  let dealOk = true;
+  const fieldSeqs = new Set();
+  for (let tile = 1; tile <= 200 && dealOk; tile++) {
+    for (let i = 0; i < 6; i++) {
+      const s = FX.grassSeqFor(tile, i);
+      fieldSeqs.add(s);
+      if (!(s === 0 || s === 1 || s === 2) || FX.grassSeqFor(tile, i) !== s) dealOk = false;
     }
   }
-  ok("§D2 the dealing is a bag — three runs, three sequences, no repeat (200 tiles × 50 bags)", bagsOk);
-  let cycleOk = true;
-  for (const tile of [1, 7, 42, 1000]) {
-    for (let bagNo = 0; bagNo < 100 && cycleOk; bagNo++) {
-      const seqs = [0, 1, 2].map(k => FX.grassSeqAt((bagNo * 3 + k) * FX.GRASS_RUN_MS + 1, tile));
-      if (new Set(seqs).size !== 3) cycleOk = false;
+  ok("§D2 the deal names one of the three Dreams per tuft, the same on every asking (200 tiles × 6 tufts)", dealOk);
+  ok("§D2 all three Dreams are dealt across the field's stands", fieldSeqs.size === 3, `sequences seen: ${[...fieldSeqs].sort().join(",")}`);
+  const DEAL_HOURS = [0, 1, 7, 24, 24 * 365];
+  let permOk = true;
+  for (const tile of [1, 7, 42, 1000, 55555]) {
+    for (let i = 0; i < 6 && permOk; i++) {
+      const want = FX.grassSeqFor(tile, i);
+      for (const h of DEAL_HOURS) {
+        if (FX.grassFrameAt(h * HOUR + 12345, tile, i).seq !== want) { permOk = false; break; }
+      }
     }
   }
-  ok("§D2 grassSeqAt deals each bag's three runs as the three sequences, tile after tile", cycleOk);
+  ok("§D2 a tuft keeps its dealt sequence at every hour — dealt once, never re-dealt (5 tiles × 6 tufts × 5 hours)", permOk);
+  const dealOf = (tile, n) => Array.from({ length: n }, (_, i) => FX.grassSeqFor(tile, i)).join(",");
+  const fieldDeals = new Set();
+  for (let tile = 1; tile <= 60; tile++) fieldDeals.add(dealOf(tile, 6));
+  ok("§D2 different tiles deal different tufts — the field keeps its variety", fieldDeals.size > 1, `${fieldDeals.size} distinct six-tuft deals across 60 tiles`);
+  // Growth: reckon a stand the way GrassStand reckons it — by
+  // index — at three tufts and at four, and require the first
+  // three to stand identical (sequence, seat, scale).
+  const standOf = (tile, n) => Array.from({ length: n }, (_, i) => {
+    const seat = FX.grassTuftSeat(tile, i);
+    return `${FX.grassSeqFor(tile, i)}@${seat.dx},${seat.dy},${seat.scale}`;
+  });
+  let growOk = true;
+  for (const tile of [1, 7, 42, 1000, 55555]) {
+    const three = standOf(tile, 3), four = standOf(tile, 4);
+    for (let i = 0; i < 3; i++) if (three[i] !== four[i]) growOk = false;
+  }
+  ok("§D2 growth leaves the standing tufts untouched — tufts 0..2 identical as the stand grows 3 → 4", growOk);
+  // THE FULL STAND (Push 107's counts, the 2026-12-02
+  // re-rule): twelve tufts — the six heart seats and the six
+  // outer seam seats — reckoned the way GrassStand reckons
+  // them, seat family by index. Every one of the twelve
+  // keeps its sequence at every hour, and the six heart
+  // tufts stand identical when the ring joins behind them.
+  const fullStandOf = (tile, n) => Array.from({ length: n }, (_, i) => {
+    const seat = i < 6 ? FX.grassTuftSeat(tile, i) : FX.grassTuftSeatWide(tile, i);
+    return `${FX.grassSeqFor(tile, i)}@${seat.dx},${seat.dy},${seat.scale}`;
+  });
+  let fullPermOk = true;
+  for (const tile of [1, 7, 42, 1000, 55555]) {
+    for (let i = 0; i < 12 && fullPermOk; i++) {
+      const want = FX.grassSeqFor(tile, i);
+      for (const h of DEAL_HOURS) {
+        if (FX.grassFrameAt(h * HOUR + 54321, tile, i).seq !== want) { fullPermOk = false; break; }
+      }
+    }
+  }
+  ok("§D2 the full stand keeps its deal at every hour — all twelve tufts, heart and ring (5 tiles × 12 tufts × 5 hours)", fullPermOk);
+  let ringGrowOk = true;
+  for (const tile of [1, 7, 42, 1000, 55555]) {
+    const six = fullStandOf(tile, 6), twelve = fullStandOf(tile, 12);
+    for (let i = 0; i < 6; i++) if (six[i] !== twelve[i]) ringGrowOk = false;
+  }
+  ok("§D2 the ring joins without moving the heart — tufts 0..5 identical as the stand grows 6 → 12", ringGrowOk);
   ok("§D2 the three Dreams stand whole in the module (61 · 61 · 59 frames)", FX.GRASS_SEQS.map(s => s.frames.length).join(",") === "61,61,59", FX.GRASS_SEQS.map(s => s.frames.length).join(","));
   const f0 = FX.grassFrameAt(1000, 7, 0), f1 = FX.grassFrameAt(1000 + FX.GRASS_FRAME_MS * 3, 7, 0);
-  ok("§D2 a tuft's frame walks its sequence in order as the hour passes", f1.seq === f0.seq && f1.frame === f0.frame + 3, `${f0.seq}/${f0.frame} -> ${f1.seq}/${f1.frame}`);
+  ok("§D2 a tuft's frame walks its OWN sequence in order as time passes — the sequence never changes", f1.seq === f0.seq && f1.frame === f0.frame + 3, `${f0.seq}/${f0.frame} -> ${f1.seq}/${f1.frame}`);
   globalThis.__FX = FX;
 }
 
-/* ══ §D THE BROWSER: tufts, the cycle, the card ═════════════ */
+/* ══ §D THE BROWSER: tufts, the deal kept, the card ════════ */
 const browser = await puppeteer.launch({ headless: true, args: ["--no-sandbox", "--disable-dev-shm-usage", "--mute-audio", "--autoplay-policy=no-user-gesture-required"] });
 const page = await browser.newPage();
 await page.setViewport({ width: 1400, height: 950, deviceScaleFactor: 1 });
@@ -243,51 +299,57 @@ try { await enterTerritory(); } catch (e) {
 await clearOverlays();
 await sleep(1500);
 
+const FX = globalThis.__FX;
 const grassSel = `g[data-grass-tile="${tileQ.id}"]`;
 const grassDom = await page.evaluate((sel) => {
   const g = document.querySelector(sel);
   if (!g) return null;
   return { seq: g.getAttribute("data-grass-seq"), sprigs: g.getAttribute("data-grass-sprigs"), images: g.querySelectorAll("image").length };
 }, grassSel).catch(() => null);
-ok("§D the qualifier's tile wears grass tufts on the real face", !!grassDom && grassDom.images === Math.min(6, sprigsB), JSON.stringify(grassDom));
+// The painted count follows GrassStand's own ladder
+// (Push 107): six heart tufts to 30 sprigs, then one ring
+// tuft per five past 30, to twelve at the full stand.
+const ladderTufts = (whole) => whole <= 30 ? Math.min(6, whole) : Math.min(12, 6 + Math.ceil((whole - 30) / 5));
+ok("§D the qualifier's tile wears grass tufts on the real face", !!grassDom && grassDom.images === ladderTufts(Math.floor(sprigsB)), JSON.stringify(grassDom));
 ok("§D the painted stand carries the server's sprig count", !!grassDom && Number(grassDom.sprigs) >= 30, JSON.stringify(grassDom));
+const paintedTufts = ladderTufts(Math.floor(sprigsB));
+const wantDeal = Array.from({ length: paintedTufts }, (_, i) => FX.grassSeqFor(tileQ.id, i)).join(",");
+ok("§D the painted stand wears the tile's one deal — the module's sequences for its tufts", !!grassDom && grassDom.seq === wantDeal, `painted=${grassDom && grassDom.seq} dealt=${wantDeal}`);
 
-// THE CYCLE, AS PAINTED: sample the stand's sequence and
-// frame against the wall clock. This sandbox starves the
-// heavy page's main thread (a 100 ms timer fires ~1×/s
-// here, control-proven), so the painted stand may lag the
-// wall clock by seconds — the assertions are shaped for
-// that weather: every painted sequence must be one the
-// module's own law deals for that hour (within a 5 s lag
-// window), the samples must SHOW the cycle turning (all
-// three sequences dealt, in the module's order across
-// time), and the tuft's picture must change. The bag law
-// itself is proven exactly at the module in §D2.
-const FX = globalThis.__FX;
+// PERMANENCE, AS PAINTED: sample the stand's per-tuft
+// sequences and frames across the window. This sandbox
+// starves the heavy page's main thread (a 100 ms timer
+// fires ~1×/s here, control-proven), so the painted stand
+// may lag the wall clock in its FRAMES — but its DEAL can
+// never lag, because the deal reads no clock: every sample
+// must carry the identical per-tuft sequences — the
+// module's own deal for the tile — while the tufts'
+// pictures still change as their frames play within their
+// own sequences. (The assertions this replaces — that the
+// painted sequence is the hour's deal and that the cycle
+// turns over time — asserted the very swapping Nigel
+// struck on 2026-11-20; the coverage is replaced, not
+// dropped: where it proved "the face follows the dealing",
+// it now proves "the face keeps the deal".)
 const samples = [];
 const sampleUntil = Date.now() + 40000;
 while (Date.now() < sampleUntil) {
   const s = await page.evaluate((sel) => {
     const g = document.querySelector(sel);
     if (!g) return null;
-    const img = g.querySelector("image");
-    return { seq: Number(g.getAttribute("data-grass-seq")), href: img ? img.getAttribute("href") : null };
+    const imgs = [...g.querySelectorAll("image")];
+    return { seqs: imgs.map(img => Number(img.getAttribute("data-tuft-seq"))), hrefs: imgs.map(img => img.getAttribute("href")) };
   }, grassSel).catch(() => null);
   if (s) samples.push({ t: Date.now(), ...s });
   await sleep(400);
 }
-let agreeOk = samples.length >= 5;
+let permPaintedOk = samples.length >= 5;
 for (const s of samples) {
-  const dealt = new Set();
-  for (let lag = 0; lag <= 5000; lag += 250) dealt.add(FX.grassSeqAt(s.t - lag, tileQ.id));
-  if (!dealt.has(s.seq)) { agreeOk = false; break; }
+  if (s.seqs.join(",") !== wantDeal) { permPaintedOk = false; break; }
 }
-ok("§D every painted sequence is the one the cycle law deals for that hour (lag-tolerant)", agreeOk, `${samples.length} samples`);
-const seqStream = [];
-for (const s of samples) if (seqStream[seqStream.length - 1] !== s.seq) seqStream.push(s.seq);
-ok("§D the cycle turns on the face — all three Dreams show in the sampling window", new Set(seqStream).size === 3 && seqStream.length >= 3, `stream: ${seqStream.join(",")}`);
-const distinctFrames = new Set(samples.map(s => s.href)).size;
-ok("§D the tufts' pictures change as they sway (frames play)", distinctFrames >= 3, `${distinctFrames} distinct frames sampled`);
+ok("§D the painted tufts never swap — every sample carries the tile's one deal, the whole window long", permPaintedOk, `${samples.length} samples`);
+const distinctFrames = new Set(samples.flatMap(s => s.hrefs)).size;
+ok("§D the tufts' pictures change as they sway (frames play within their own sequences)", distinctFrames >= 3, `${distinctFrames} distinct frames sampled`);
 
 // Centre the grassy tile and photograph it for the record:
 // if the stand sits outside the view, drag the land by it

@@ -104,19 +104,25 @@ const TERRAIN: Record<string, string> = {
   neutral: neutralImg, cursed: cursedImg,
 };
 
-/** THE GRASS PASSIVE's STAND (Nigel, 2026-11-10): one tile's
- *  grass, drawn as tufts of his three grass Dreams — up to six
- *  tufts of however many sprigs stand, each playing the tile's
- *  current sequence out of grassFx's no-repeat dealing (every
- *  viewer deals the same bag from the tile and the hour). The
- *  stand keeps its OWN small clock, as the cast pose keeps its
- *  own brief clock: the map's one clock runs only while
- *  something moves (flights, marches, patrols), and the grass
- *  sways on quiet ground too — a passive that only moved
- *  during battles would not be standing grass at all. The
- *  timer re-renders this stand alone, never the map. The
- *  group carries the standing sequence and the sprig count
- *  so the proving drives can read the cycle off the DOM.
+/** THE GRASS PASSIVE's STAND (Nigel, 2026-11-10; the dealing
+ *  re-ruled 2026-11-20 — GRASS TUFT PERMANENCE, and again
+ *  2026-12-02 when the stand was still swapping under the
+ *  new counts): one tile's grass, drawn as tufts of his
+ *  three grass Dreams — up to six tufts of however many
+ *  sprigs stand, each playing the ONE sequence grassFx dealt
+ *  it from the tile and its index, which it keeps for the
+ *  life of the tile's grass (every viewer deals the same
+ *  tufts from the tile alone — no hour in the deal, no
+ *  re-deal). The stand keeps its OWN small clock, as the
+ *  cast pose keeps its own brief clock: the map's one clock
+ *  runs only while something moves (flights, marches,
+ *  patrols), and the grass sways on quiet ground too — a
+ *  passive that only moved during battles would not be
+ *  standing grass at all. The timer re-renders this stand
+ *  alone, never the map. The group carries the tile's dealt
+ *  sequences and the sprig count, and each tuft's image its
+ *  own sequence, so the proving drives can read the deal off
+ *  the DOM.
  *  THE SPRIGS FILL (Nigel, 2026-11-30): past 30 sprigs the
  *  grass THICKENS toward the seams — one more tuft for
  *  every five sprigs past 30, to twelve tufts at the full
@@ -138,15 +144,15 @@ function GrassStand({ tileId, sprigs, cx, cy, s }: { tileId: number; sprigs: num
   const whole = Math.floor(sprigs);
   if (whole < 1) return null;
   const tufts = whole <= 30 ? Math.min(6, whole) : Math.min(12, 6 + Math.ceil((whole - 30) / 5));
-  const { seq } = grassFrameAt(now, tileId, 0);
+  const deal = Array.from({ length: tufts }, (_, i) => grassFrameAt(now, tileId, i).seq);
   return (
-    <g data-grass-tile={tileId} data-grass-seq={seq} data-grass-sprigs={whole} pointerEvents="none">
+    <g data-grass-tile={tileId} data-grass-seq={deal.join(",")} data-grass-sprigs={whole} pointerEvents="none">
       {Array.from({ length: tufts }, (_, i) => {
         const f = grassFrameAt(now, tileId, i);
         const seat = i < 6 ? grassTuftSeat(tileId, i) : grassTuftSeatWide(tileId, i);
         const w = GRASS_DRAW_W * s * GRASS_SEQS[f.seq].wRel * seat.scale;
         const h = w * GRASS_SEQS[f.seq].hPerW;
-        return <image key={i} href={f.src} x={cx + seat.dx * s - w / 2} y={cy + seat.dy * s - h} width={w} height={h} preserveAspectRatio="none" />;
+        return <image key={i} data-tuft-seq={f.seq} href={f.src} x={cx + seat.dx * s - w / 2} y={cy + seat.dy * s - h} width={w} height={h} preserveAspectRatio="none" />;
       })}
     </g>
   );
