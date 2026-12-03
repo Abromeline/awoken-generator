@@ -13439,11 +13439,11 @@ export const handlers = {
     return pure[0]?.id ?? null;
   },
 
-  async tenderStand(ownerKey: string, tiles: any[]): Promise<{ tileId: number; classKey: string; weaponKey: string | null } | null> {
+  async tenderStand(ownerKey: string, tiles: any[]): Promise<{ tileId: number; classKey: string; weaponKey: string | null; anchorSeq: number } | null> {
     const progress = await getTenderProgress(ownerKey);
     if (!progress.classKey) return null;
     const byId = new Map<number, any>(tiles.map((t: any) => [t.id, t]));
-    const row = sqlite.prepare("SELECT tender_tile_id AS tileId FROM tender_progress WHERE owner_key = ?").get(ownerKey) as { tileId: number | null } | undefined;
+    const row = sqlite.prepare("SELECT tender_tile_id AS tileId, tender_anchor_seq AS anchorSeq FROM tender_progress WHERE owner_key = ?").get(ownerKey) as { tileId: number | null; anchorSeq: number | null } | undefined;
     let tileId = row?.tileId ?? null;
     if (tileId != null && !byId.has(tileId)) tileId = null;
     if (tileId == null) {
@@ -13467,7 +13467,7 @@ export const handlers = {
         .run(ownerKey, Date.now());
       sqlite.prepare("UPDATE tender_progress SET tender_tile_id = ? WHERE owner_key = ?").run(tileId, ownerKey);
     }
-    return { tileId, classKey: progress.classKey, weaponKey: progress.weaponKey };
+    return { tileId, classKey: progress.classKey, weaponKey: progress.weaponKey, anchorSeq: Number(row?.anchorSeq ?? 0) };
   },
 
   /** THE MUSTER (the Table's follow law, come home): followers
@@ -14840,7 +14840,7 @@ export const handlers = {
   async setTenderTile(args: unknown, ctx?: ActionContext) {
     if (!ctx?.tender) throw Object.assign(new Error("Claim your secret code first."), { status: 403 });
     const ownerKey = landKeyFor(ctx);
-    const parsed = z.object({ tileId: z.number().int().positive(), airborne: z.boolean().optional() }).safeParse(args);
+    const parsed = z.object({ tileId: z.number().int().positive(), airborne: z.boolean().optional(), seq: z.number().int().nonnegative().optional() }).safeParse(args);
     if (!parsed.success) badRequest("A hex is needed.");
     const tiles = await db.select().from(schema.territoryTiles).where(eq(schema.territoryTiles.ownerKey, ownerKey));
     const next = tiles.find((t: any) => t.id === parsed.data.tileId) as any;
@@ -14849,7 +14849,17 @@ export const handlers = {
     if (!progress.classKey) badRequest("A Tender shows on his land only once he has chosen a class.");
     // PHASE D: a fallen Tender does not walk. The blackout holds
     // him where he fell until the bastion wake (settleTenderBody).
-    const bodyRow = sqlite.prepare("SELECT down_until AS downUntil, tender_tile_id AS prevId FROM tender_progress WHERE owner_key = ?").get(ownerKey) as any;
+    const bodyRow = sqlite.prepare("SELECT down_until AS downUntil, tender_tile_id AS prevId, tender_anchor_seq AS anchorSeq FROM tender_progress WHERE owner_key = ?").get(ownerKey) as any;
+    // THE SEQUENCED ANCHOR (2026-12-03): a report carries the
+    // client's own rising sequence. One whose sequence is not
+    // newer than the accepted report's is a STALE ARRIVAL —
+    // answered, never obeyed — so a report that lands late
+    // can no longer drag the stand back to where the body
+    // was, which was the snap Nigel felt on the map.
+    const seq = parsed.data.seq;
+    if (seq != null && seq <= Number(bodyRow?.anchorSeq ?? 0)) {
+      return { ok: true, tileId: bodyRow?.prevId ?? parsed.data.tileId, stale: true };
+    }
     if (bodyRow?.downUntil != null && Number(bodyRow.downUntil) > Date.now()) {
       badRequest("Your Tender has fallen — he wakes at the bastion, half-healed, when the blackout lifts.");
     }
@@ -14876,7 +14886,11 @@ export const handlers = {
         }
       }
     }
-    sqlite.prepare("UPDATE tender_progress SET tender_tile_id = ? WHERE owner_key = ?").run(parsed.data.tileId, ownerKey);
+    if (seq != null) {
+      sqlite.prepare("UPDATE tender_progress SET tender_tile_id = ?, tender_anchor_seq = ? WHERE owner_key = ?").run(parsed.data.tileId, seq, ownerKey);
+    } else {
+      sqlite.prepare("UPDATE tender_progress SET tender_tile_id = ? WHERE owner_key = ?").run(parsed.data.tileId, ownerKey);
+    }
     return { ok: true, tileId: parsed.data.tileId };
   },
 

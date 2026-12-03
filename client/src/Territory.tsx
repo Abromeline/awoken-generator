@@ -753,7 +753,7 @@ export default function Territory({ tenderItems, assets, onUpdate, initialPatrol
   // (setTenderTile), so the server keeps the truth of where he
   // stands and his followers muster to that hex. The engine's
   // clocks and mirrors live below, beside refreshTerritory.
-  const [tenderStand, setTenderStand] = useState<{ tileId: number; classKey: string; weaponKey?: string | null; hp?: number; maxHp?: number; down?: boolean; downUntil?: number | null; fellCount?: number } | null>(null);
+  const [tenderStand, setTenderStand] = useState<{ tileId: number; classKey: string; weaponKey?: string | null; hp?: number; maxHp?: number; down?: boolean; downUntil?: number | null; fellCount?: number; anchorSeq?: number } | null>(null);
   // PHASE D — THE BLIND FRAY on the face: the homeland's dark,
   // served by getTerritory beside the Tender's own body — and,
   // since the homeland weapon referee (Nigel, 2026-10-20), with
@@ -1156,9 +1156,21 @@ export default function Territory({ tenderItems, assets, onUpdate, initialPatrol
   const tenderKeysRef = useRef<Set<string>>(new Set());
   const tenderTargetRef = useRef<{ x: number; y: number } | null>(null);
   const tenderFacingRef = useRef<TenderDir>("S");
-  const tenderTravelRef = useRef(0);
   const tenderWasMovingRef = useRef(false);
   const tenderReportRef = useRef(0);
+  // THE SEQUENCED ANCHOR (2026-12-03): every anchor report
+  // carries this client's rising sequence — seeded upward
+  // from the server's accepted word whenever a read brings
+  // it, so a fresh page never restarts beneath the record.
+  // The tiles this client has reported are remembered with
+  // it: the stand effect reads them to tell an echo of this
+  // client's own reporting from another writer's teleport.
+  const tenderReportSeqRef = useRef(0);
+  const tenderReportedTilesRef = useRef<number[]>([]);
+  // The camera this body was last carried through — a pan or
+  // zoom remaps the body's ground place through the change
+  // instead of re-anchoring it (see the camera effect).
+  const tenderCamPrevRef = useRef<{ pan: { x: number; y: number }; zoom: number } | null>(null);
   const tenderRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const tenderTilesRef = useRef<TerritoryTile[]>([]);
   const tenderPanRef = useRef({ x: 0, y: 0 });
@@ -2496,6 +2508,13 @@ export default function Territory({ tenderItems, assets, onUpdate, initialPatrol
     // hands. (The host's own seat carries no override: their
     // stand in the payload IS their stand, one record.)
     setTenderStand(roomSelfStandRef.current ?? refreshed.tender ?? null);
+    // The read carries the server's accepted anchor sequence:
+    // seed the report counter upward from it, so this page's
+    // reports always speak newer than the record (2026-12-03).
+    const anchorSeqSeen = (refreshed.tender as { anchorSeq?: number } | null)?.anchorSeq;
+    if (typeof anchorSeqSeen === "number" && anchorSeqSeen > tenderReportSeqRef.current) {
+      tenderReportSeqRef.current = anchorSeqSeen;
+    }
     setSummoning(refreshed.summoning ?? { company: [], reinforcements: [], summonersPower: 0, standCursed: false });
     setWanderers(refreshed.wanderers ?? []);
     // THE SMOOTH GLIDE: this snapshot's wanderers fold into
@@ -2888,14 +2907,35 @@ export default function Territory({ tenderItems, assets, onUpdate, initialPatrol
     const airborne = !!(cur && crossingNeedsAir(cur, best) && jumpAirborne(tenderJumpRef.current, now));
     tenderAnchorRef.current = best.id;
     tenderReportRef.current = Date.now();
-    void api.setTenderTile({ tileId: best.id, ...(airborne ? { airborne: true } : {}) }).catch(() => {});
+    // The report carries the rising sequence, and the tile
+    // joins this client's remembered reports — the two halves
+    // of the sequenced anchor (2026-12-03): the server
+    // ignores a report that arrives stale, and the stand
+    // effect never lets an echo of these reports drag the
+    // body back.
+    const seq = ++tenderReportSeqRef.current;
+    const reported = tenderReportedTilesRef.current;
+    if (reported[reported.length - 1] !== best.id) {
+      reported.push(best.id);
+      if (reported.length > 64) reported.splice(0, reported.length - 64);
+    }
+    void api.setTenderTile({ tileId: best.id, seq, ...(airborne ? { airborne: true } : {}) }).catch(() => {});
     if (tenderRefreshTimerRef.current) clearTimeout(tenderRefreshTimerRef.current);
     tenderRefreshTimerRef.current = setTimeout(() => { void refreshTerritory(); }, 800);
   };
 
-  // Spawn / re-anchor: when the server's stand first appears — or
-  // changes beneath a still body — the figure takes its tile. A
-  // body mid-glide is never snapped by a read.
+  // Spawn / re-anchor: when the server's stand first appears
+  // the figure takes its tile. After that, a read NEVER drags
+  // the body back over ground this client itself reported
+  // (2026-12-03 — the snap Nigel felt): an echo of this
+  // client's own reporting, older than the body's present
+  // anchor, is ignored while the body walks, and reconciled
+  // only once the body stands still (the one case it can be
+  // the server's true word is a report of ours that never
+  // landed). A stand tile this client NEVER reported is
+  // another writer's doing — the bastion wake, the spawn,
+  // a room stand — and the body lands on it at once, glide
+  // or no glide, its tap-road forgotten.
   useEffect(() => {
     if (!tenderStand) {
       tenderPosRef.current = null;
@@ -2905,14 +2945,30 @@ export default function Territory({ tenderItems, assets, onUpdate, initialPatrol
       setTenderFig(null);
       return;
     }
-    const midGlide = tenderKeysRef.current.size > 0 || tenderTargetRef.current !== null;
-    if (tenderPosRef.current === null || (!midGlide && tenderAnchorRef.current !== tenderStand.tileId)) {
+    // The server's accepted sequence seeds the report
+    // counter upward, here as on the snapshot road.
+    if (typeof tenderStand.anchorSeq === "number" && tenderStand.anchorSeq > tenderReportSeqRef.current) {
+      tenderReportSeqRef.current = tenderStand.anchorSeq;
+    }
+    if (tenderPosRef.current === null) {
       const c = tenderTileCenter(tenderStand.tileId);
       if (c) {
         tenderPosRef.current = { x: c.cx, y: c.cy };
         tenderAnchorRef.current = tenderStand.tileId;
         setTenderFig({ x: c.cx, y: c.cy, dir: tenderFacingRef.current, walking: false, step: 0 });
       }
+      return;
+    }
+    if (tenderStand.tileId === tenderAnchorRef.current) return;
+    const midGlide = tenderKeysRef.current.size > 0 || tenderTargetRef.current !== null;
+    const ownReport = tenderReportedTilesRef.current.includes(tenderStand.tileId);
+    if (ownReport && midGlide) return;
+    if (!ownReport) tenderTargetRef.current = null;
+    const c = tenderTileCenter(tenderStand.tileId);
+    if (c) {
+      tenderPosRef.current = { x: c.cx, y: c.cy };
+      tenderAnchorRef.current = tenderStand.tileId;
+      setTenderFig({ x: c.cx, y: c.cy, dir: tenderFacingRef.current, walking: false, step: 0 });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tenderStand]);
@@ -2926,16 +2982,29 @@ export default function Territory({ tenderItems, assets, onUpdate, initialPatrol
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tenderStand?.tileId]);
 
-  // Camera moves are deliberate: on pan or zoom the body re-anchors
-  // to the hex the server holds, and any tap-road is forgotten.
+  // Camera moves are the reader's, not the body's (2026-12-03):
+  // on pan or zoom the body's ground place — and its tap-road's
+  // mark — is carried through the change by the map's own
+  // inverse (screen → fractional axial → screen), so the figure
+  // keeps its ground and a road in flight keeps its mark. The
+  // camera never re-anchors the body to the server's hex and
+  // never kills a tap target. (The old law snapped the body to
+  // its anchor hex and forgot the road on every camera move.)
   const tenderCamKey = `${pan.x}|${pan.y}|${zoom}`;
   useEffect(() => {
-    if (tenderAnchorRef.current === null) return;
-    const c = tenderTileCenter(tenderAnchorRef.current);
-    if (!c) return;
-    tenderPosRef.current = { x: c.cx, y: c.cy };
-    tenderTargetRef.current = null;
-    setTenderFig(f => (f ? { ...f, x: c.cx, y: c.cy, walking: false } : f));
+    const prev = tenderCamPrevRef.current;
+    tenderCamPrevRef.current = { pan: { x: pan.x, y: pan.y }, zoom };
+    if (!prev) return;
+    if (prev.pan.x === pan.x && prev.pan.y === pan.y && prev.zoom === zoom) return;
+    const remap = (p: { x: number; y: number }) => {
+      const a = screenToAxial(p.x, p.y, prev.pan, prev.zoom);
+      const o = isoOffset(a.q, a.r, HEX_BASE_SIZE * zoom);
+      return { x: 250 + o.px + pan.x, y: 170 + o.py + pan.y };
+    };
+    if (tenderPosRef.current) tenderPosRef.current = remap(tenderPosRef.current);
+    if (tenderTargetRef.current) tenderTargetRef.current = remap(tenderTargetRef.current);
+    const pos = tenderPosRef.current;
+    if (pos) setTenderFig(f => (f ? { ...f, x: pos.x, y: pos.y } : f));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tenderCamKey]);
 
@@ -3758,11 +3827,17 @@ export default function Territory({ tenderItems, assets, onUpdate, initialPatrol
       tenderWasMovingRef.current = true;
       pos.x = nx;
       pos.y = ny;
-      tenderTravelRef.current += stepLen;
       tenderFacingRef.current = tenderDirOf(vx, vy);
       setTenderFig({
         x: pos.x, y: pos.y, dir: tenderFacingRef.current, walking: true,
-        step: Math.floor(tenderTravelRef.current / 14) % 2,
+        // The walk cycle steps on the real clock, exactly as
+        // the Table's does (⌊now/150⌋ into tenderPose, which
+        // reckons the step against the direction's own frame
+        // count) — every direction's full cycle plays
+        // (2026-12-03). The old step, travel distance mod 2,
+        // could only ever show frames 0–1 of cycles that run
+        // to eight.
+        step: Math.floor(now / 150),
         jh, flipU: jpose.flipU,
       });
       if (Date.now() - tenderReportRef.current >= 150) reportTenderAnchor();

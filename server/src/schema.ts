@@ -849,6 +849,12 @@ export const tenderProgress = sqliteTable("tender_progress", {
    *  from and his followers muster around. Null until first
    *  reckoned (then the bastion rule plants him). */
   tenderTileId: integer("tender_tile_id"),
+  /** THE SEQUENCED ANCHOR (2026-12-03): the sequence of the
+   *  newest anchor report the road has accepted. Anchor
+   *  reports carry the client's own rising sequence; one
+   *  whose sequence is not newer than this is a stale
+   *  arrival and never moves the stand. */
+  tenderAnchorSeq: integer("tender_anchor_seq").notNull().default(0),
   /** THE RUNIC WEAPON (Nigel, 2026-10-19): chosen with the class
    *  at Lv 3 — swordshield | sword | spear | arrow. It floats at
    *  his side and lunges on its own; re-picking rides the same
