@@ -827,6 +827,7 @@ try { sqlite.exec(`ALTER TABLE tender_progress ADD COLUMN class_free_rite_used I
 try { sqlite.exec(`ALTER TABLE tender_progress ADD COLUMN reclass_tokens INTEGER NOT NULL DEFAULT 0`); } catch {}
 try { sqlite.exec(`ALTER TABLE tender_progress ADD COLUMN class_chosen_at INTEGER`); } catch {}
 try { sqlite.exec(`ALTER TABLE tender_progress ADD COLUMN tender_tile_id INTEGER`); } catch {}
+try { sqlite.exec(`ALTER TABLE tender_progress ADD COLUMN tender_anchor_seq INTEGER NOT NULL DEFAULT 0`); } catch {}
 try { sqlite.exec(`ALTER TABLE tender_progress ADD COLUMN weapon_key TEXT`); } catch {}
 // PHASE D — THE LIVING HOMELAND (Nigel, 2026-10-19): the Tender's
 // homeland body is real — a stored HP pool drained by the curse

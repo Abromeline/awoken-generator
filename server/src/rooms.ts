@@ -44,6 +44,10 @@ export interface RoomSeat {
   isHost: boolean;
   /** The tile this seat's figure stands on, on the room's land. */
   tileId: number | null;
+  /** THE SEQUENCED ANCHOR (2026-12-03): the sequence of the
+   *  newest stand report accepted for this seat — a report
+   *  that arrives stale never moves the seat's stand. */
+  standSeq: number | null;
   lastSeenAt: number;
 }
 
@@ -499,11 +503,12 @@ export function registerRoomRoutes(app: Express): void {
         watcher: watch || !tender,
         isHost,
         tileId: null,
+        standSeq: null,
         lastSeenAt: Date.now(),
       };
       const key = seatKeyOf(seat);
       const prior = room.seats.get(key);
-      if (prior) { seat.tileId = prior.tileId; }
+      if (prior) { seat.tileId = prior.tileId; seat.standSeq = prior.standSeq; }
       if (seat.tileId == null) {
         if (isHost && tender) {
           const row = sqlite.prepare("SELECT tender_tile_id AS tileId FROM tender_progress WHERE owner_key = ?").get(room.landOwnerKey) as { tileId: number | null } | undefined;
@@ -619,7 +624,18 @@ export function registerRoomRoutes(app: Express): void {
     const tileId = Number((req.body ?? {}).tileId);
     const tile = sqlite.prepare("SELECT id FROM territory_tiles WHERE id = ? AND owner_key = ?").get(tileId, mine.room.landOwnerKey) as { id: number } | undefined;
     if (!tile) { fail(res, 400, "That ground is not this land's."); return; }
+    // THE SEQUENCED ANCHOR (2026-12-03): the same law as the
+    // homeland road — a stand report carries the client's
+    // rising sequence, and one that arrives stale is answered,
+    // never obeyed.
+    const seqRaw = Number((req.body ?? {}).seq);
+    const seq = Number.isFinite(seqRaw) && seqRaw > 0 ? Math.floor(seqRaw) : null;
+    if (seq != null && mine.seat.standSeq != null && seq <= mine.seat.standSeq) {
+      res.json({ ok: true, tileId: mine.seat.tileId, stale: true });
+      return;
+    }
     mine.seat.tileId = tileId;
+    if (seq != null) mine.seat.standSeq = seq;
     // The host's figure has ONE stand record — the homeland's
     // own (tender_progress.tender_tile_id), which the homeland
     // face reads. A host walking in the room walks their
@@ -627,7 +643,11 @@ export function registerRoomRoutes(app: Express): void {
     // stand lives in the seat alone (their own homeland's
     // stand is another land's business).
     if (mine.seat.isHost && mine.room.door === "homeland") {
-      sqlite.prepare("UPDATE tender_progress SET tender_tile_id = ? WHERE owner_key = ?").run(tileId, mine.room.landOwnerKey);
+      if (seq != null) {
+        sqlite.prepare("UPDATE tender_progress SET tender_tile_id = ?, tender_anchor_seq = MAX(tender_anchor_seq, ?) WHERE owner_key = ?").run(tileId, seq, mine.room.landOwnerKey);
+      } else {
+        sqlite.prepare("UPDATE tender_progress SET tender_tile_id = ? WHERE owner_key = ?").run(tileId, mine.room.landOwnerKey);
+      }
     }
     res.json({ ok: true, tileId });
   });
