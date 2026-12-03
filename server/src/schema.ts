@@ -295,12 +295,30 @@ export const creatorGifts = sqliteTable("creator_gifts", {
   seenAt: integer("seen_at", { mode: "timestamp_ms" }),
 });
 
-// DB-backed sessions so logins survive restarts. Token lives in the
-// Tender's localStorage, sent as X-Tender-Token.
+// DB-backed sessions so logins survive restarts. The token lives in
+// the Tender's localStorage, sent as X-Tender-Token; the row holds
+// only `h1:` + sha256 of it, never the token itself (2026-12-03).
+// created_at is renewed on use — the session's twelve months run
+// from its last use, not its minting.
 export const tenderSessions = sqliteTable("tender_sessions", {
   token: text("token").primaryKey(),
   tenderId: integer("tender_id").notNull(),
   createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// Workshop unlock tokens, remembered per device (2026-12-03): the row
+// holds only the sha256 of the token the device keeps, so the unlock
+// survives server restarts and deploys like a Tender sign-in does.
+// last_seen_at renews on use — the token's twelve months run from
+// its last use; locking the workshop deletes the row.
+export const workshopSessions = sqliteTable("workshop_sessions", {
+  tokenHash: text("token_hash").primaryKey(),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+  lastSeenAt: integer("last_seen_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),
 });

@@ -14,7 +14,7 @@ import { tenderFromToken, tenderOwnerKey, tenderTokenFromHeader } from "./tender
 import { getFrontLessonsSeen, markFrontLessonSeen } from "./frontLessons.js";
 import { isEntranceAccount } from "./entrance.js";
 import { groveStatus, recordPlanting } from "./grove.js";
-import { requireWorkshop, unlockWorkshop, workshopLockEnabled, workshopTokenValid } from "./workshopAuth.js";
+import { lockWorkshop, requireWorkshop, unlockWorkshop, workshopLockEnabled, workshopTokenValid } from "./workshopAuth.js";
 import { registerTableRoutes, registerTableSocket, tableDoorMode } from "./table.js";
 import { registerRoomRoutes, resolveRoomSeat } from "./rooms.js";
 import { startMasterClock } from "./masterClock.js";
@@ -292,6 +292,13 @@ app.post("/api/workshop/unlock", async (req, res) => {
     const password = (req.body as { password?: unknown } | null)?.password;
     res.json(unlockWorkshop(password));
   } catch (error) { sendError(res, error); }
+});
+// Locking the workshop: the device presents its own token and the
+// server forgets it — possession of the token is authority enough
+// to give it up. Answers ok whether or not the token was live.
+app.post("/api/workshop/lock", (req, res) => {
+  lockWorkshop(req.headers["x-workshop-token"]);
+  res.json({ ok: true });
 });
 
 // Blob serving: /blobs/<base64url(logical key)> -> stored bytes.

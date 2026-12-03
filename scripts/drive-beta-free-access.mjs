@@ -162,9 +162,9 @@ async function newTender(name) {
 }
 
 /* ── THE WORKSHOP KEY ─────────────────────────────────── */
-// Workshop tokens live in server memory and die at a restart
-// (the faded-word law) — the drive re-unlocks after §G's reboot
-// and asserts on the EVENT's state, which must not fade.
+// Workshop tokens are remembered server-side (2026-12-03: all
+// sign-ins always remember devices) — the token minted here must
+// still work after §G's reboot, and so must the EVENT's state.
 async function unlockWorkshop() {
   const res = await fetch(`${BASE}/api/workshop/unlock`, {
     method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ password: WORKSHOP_PW }),
@@ -295,10 +295,9 @@ console.log("§G restart");
   await sleep(500);
   server = boot();
   await waitUp(server);
-  const faded = await freeState(WS);
-  ok("§G the old workshop token faded at the restart (401)", faded.status === 401, String(faded.status));
-  WS = (await unlockWorkshop()).token;
   const after = await freeState(WS);
+  ok("§G the same workshop token still works after the restart (remembered, not faded)",
+    after.status === 200, String(after.status));
   ok("§G the open event survives the restart, seats intact",
     after.status === 200 && after.data.on === true && after.data.seatsLeft === before.data.seatsLeft
       && after.data.event === before.data.event,

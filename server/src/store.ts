@@ -132,6 +132,11 @@ CREATE TABLE IF NOT EXISTS tender_sessions (
   tender_id INTEGER NOT NULL,
   created_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS workshop_sessions (
+  token_hash TEXT PRIMARY KEY NOT NULL,
+  created_at INTEGER NOT NULL,
+  last_seen_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS decks (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   owner_key TEXT NOT NULL,
