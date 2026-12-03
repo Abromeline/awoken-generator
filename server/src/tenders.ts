@@ -95,22 +95,54 @@ export async function suggestTenderCode(): Promise<string> {
 // Sessions & identity
 // ---------------------------------------------------------------------------
 
-const SESSION_TTL_MS = 90 * 24 * 60 * 60 * 1000; // ~90 days
+// ALL SIGN-INS ALWAYS REMEMBER DEVICES (Nigel, 2026-12-03): a session
+// lives TWELVE MONTHS FROM ITS LAST USE, not from the day it was
+// minted — every successful resolution renews it (throttled to one
+// renewal write per session per day), so a device that keeps playing
+// is never asked to sign in again, and only a device left idle a full
+// year is forgotten. The created_at column therefore reads as the
+// session's last renewal; the expiry check below is its only reader.
+// The token itself is NEVER stored: the row holds `h1:` + sha256 of
+// the token, so a leaked database hands out no live sign-ins. Rows
+// minted before this law hold the raw token; the migration under
+// this section converts them in place on boot, so no signed-in
+// device is logged out by the change.
+const SESSION_TTL_MS = 365 * 24 * 60 * 60 * 1000; // 12 months from last use
+const SESSION_RENEW_AFTER_MS = 24 * 60 * 60 * 1000; // renew at most daily
+
+function storedSessionToken(token: string): string {
+  return `h1:${createHash("sha256").update(token, "utf8").digest("hex")}`;
+}
+
+// One-time, idempotent: hash the raw tokens older rows still hold.
+try {
+  const legacy = sqlite
+    .prepare("SELECT token FROM tender_sessions WHERE token NOT LIKE 'h1:%'")
+    .all() as { token: string }[];
+  const convert = sqlite.prepare("UPDATE tender_sessions SET token = ? WHERE token = ?");
+  for (const row of legacy) convert.run(storedSessionToken(row.token), row.token);
+} catch { /* no table yet in an odd boot order — new rows are born hashed regardless */ }
 
 export async function createSession(tenderId: number): Promise<string> {
   const token = randomBytes(32).toString("hex");
-  await db.insert(schema.tenderSessions).values({ token, tenderId, createdAt: new Date() });
+  await db.insert(schema.tenderSessions).values({ token: storedSessionToken(token), tenderId, createdAt: new Date() });
   return token;
 }
 
 export async function tenderFromToken(token: unknown): Promise<TenderRow | null> {
   if (typeof token !== "string" || !token) return null;
-  const rows = await db.select().from(schema.tenderSessions).where(eq(schema.tenderSessions.token, token)).limit(1);
+  const stored = storedSessionToken(token);
+  const rows = await db.select().from(schema.tenderSessions).where(eq(schema.tenderSessions.token, stored)).limit(1);
   const session = rows[0];
   if (!session) return null;
-  if (Date.now() - session.createdAt.getTime() > SESSION_TTL_MS) {
-    await db.delete(schema.tenderSessions).where(eq(schema.tenderSessions.token, token));
+  const now = Date.now();
+  if (now - session.createdAt.getTime() > SESSION_TTL_MS) {
+    await db.delete(schema.tenderSessions).where(eq(schema.tenderSessions.token, stored));
     return null;
+  }
+  // The remembering: use renews the session, at most once a day.
+  if (now - session.createdAt.getTime() > SESSION_RENEW_AFTER_MS) {
+    await db.update(schema.tenderSessions).set({ createdAt: new Date(now) }).where(eq(schema.tenderSessions.token, stored));
   }
   const tenderRows = await db.select().from(schema.tenders).where(eq(schema.tenders.id, session.tenderId)).limit(1);
   const tender = tenderRows[0] ?? null;
@@ -141,7 +173,7 @@ function stampTenderPresence(tenderId: number): void {
 
 export async function destroySession(token: unknown): Promise<void> {
   if (typeof token !== "string" || !token) return;
-  await db.delete(schema.tenderSessions).where(eq(schema.tenderSessions.token, token));
+  await db.delete(schema.tenderSessions).where(eq(schema.tenderSessions.token, storedSessionToken(token)));
 }
 
 /**
@@ -152,7 +184,7 @@ export async function destroySession(token: unknown): Promise<void> {
 export async function destroyTenderSessions(tenderId: number, exceptToken?: string | null): Promise<void> {
   if (exceptToken) {
     await db.delete(schema.tenderSessions).where(
-      and(eq(schema.tenderSessions.tenderId, tenderId), ne(schema.tenderSessions.token, exceptToken))
+      and(eq(schema.tenderSessions.tenderId, tenderId), ne(schema.tenderSessions.token, storedSessionToken(exceptToken)))
     );
   } else {
     await db.delete(schema.tenderSessions).where(eq(schema.tenderSessions.tenderId, tenderId));

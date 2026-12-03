@@ -823,8 +823,9 @@ export function roomSeatToken(): string | null {
   return roomSeat;
 }
 
-// Workshop lock token: minted by /api/workshop/unlock, kept for the tab
-// only (sessionStorage). Sent on every call; the server ignores it unless
+// Workshop lock token: minted by /api/workshop/unlock, kept in this
+// device's localStorage (the device remembers the unlock — Nigel,
+// 2026-12-03). Sent on every call; the server ignores it unless
 // the workshop is locked.
 const WORKSHOP_TOKEN_KEY = "awoken-workshop-token";
 
@@ -852,12 +853,13 @@ export function storeWorkshopToken(token: string): void {
   }
 }
 
-// THE FADED WORD (Nigel, 2026-10-19): workshop tokens live in server
-// memory and die at every redeploy, while the client keeps the corpse
-// in localStorage. When the server answers a workshop-gated call with
-// its locked word, drop the dead token and raise the event the app
-// shell listens for, so the Keeper is offered the unlock on the spot
-// instead of a dead "Failed:" line.
+// THE FADED WORD (Nigel, 2026-10-19): when the server answers a
+// workshop-gated call with its locked word, the token this device
+// holds is dead — drop it and raise the event the app shell listens
+// for, so the Keeper is offered the unlock on the spot instead of a
+// dead "Failed:" line. Tokens once died at every redeploy; since
+// 2026-12-03 they are remembered server-side too, so a faded word
+// now means the token was locked away or left idle a full year.
 export const WORKSHOP_FADED_EVENT = "awoken:workshop-faded";
 function noteWorkshopFaded(response: Response, data: { error?: string }): void {
   if (response.status !== 401) return;
@@ -1394,6 +1396,7 @@ export const api = {
   workshopStatus: () => postPath<{ locked: boolean }>("/api/workshop/status"),
   unlockWorkshop: (args: { password: string }) =>
     postPath<{ token: string; expiresAt: string }>("/api/workshop/unlock", args),
+  lockWorkshop: () => postPath<{ ok: true }>("/api/workshop/lock", {}),
   getWorkshopStudio: () => post<Studio>("getWorkshopStudio", {}),
   // Self-serve Tender accounts: secret code + password.
   suggestTenderCode: () => post<{ code: string }>("suggestTenderCode", {}),
