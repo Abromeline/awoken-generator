@@ -1085,7 +1085,23 @@ function PoolPanel({ assets }: { assets: LayerAsset[] }) {
   const remove = useMutation({ mutationFn: (id: number) => api.deleteLayerAsset({ id }), onSuccess: () => invalidateStudios(queryClient) });
   const move = useMutation({ mutationFn: (value: { id: number; category: string }) => api.moveLayerAsset(value), onSuccess: () => invalidateStudios(queryClient) });
   const stats = useMutation({ mutationFn: (value: { id: number; power: number; toughness: number }) => api.updateLayerAssetStats(value), onSuccess: () => invalidateStudios(queryClient) });
-  const rename = useMutation({ mutationFn: ({ id, name }: { id: number; name: string }) => api.renameLayerAsset({ id, name }), onSuccess: () => { setEditing(null); invalidateStudios(queryClient); } });
+  const rename = useMutation({ mutationFn: ({ id, name }: { id: number; name: string }) => api.renameLayerAsset({ id, name }), onSuccess: (_data, vars) => { setNameSave((cur) => ({ ...cur, [vars.id]: "saved" })); setEditing((cur) => (cur === vars.id ? null : cur)); invalidateStudios(queryClient); if (nameSaveTimers.current[vars.id]) clearTimeout(nameSaveTimers.current[vars.id]); nameSaveTimers.current[vars.id] = setTimeout(() => { setNameSave((cur) => { if (cur[vars.id] !== "saved") return cur; const next = { ...cur }; delete next[vars.id]; return next; }); }, 2600); }, onError: (error, vars) => { delete nameSubmitted.current[vars.id]; setNameSave((cur) => ({ ...cur, [vars.id]: "error" })); setNameSaveError((cur) => ({ ...cur, [vars.id]: mutationError(error) })); } });
+  // Piece-name autosave (Nigel, 2026-12-04): a typed name must never
+  // depend on remembering the Keep button. Enter, Keep, and simply
+  // leaving the field all commit through this one road; the piece
+  // shows Saving… / Saved / the error so the save is seen, not hoped.
+  const [nameSave, setNameSave] = useState<Record<number, "saving" | "saved" | "error">>({});
+  const [nameSaveError, setNameSaveError] = useState<Record<number, string>>({});
+  const nameSaveTimers = useRef<Record<number, ReturnType<typeof setTimeout>>>({});
+  const nameSubmitted = useRef<Record<number, string>>({});
+  function commitPieceName(id: number, currentName: string) {
+    const next = pieceName.trim();
+    if (next.length < 2 || next === currentName || nameSubmitted.current[id] === next) { setEditing((cur) => (cur === id ? null : cur)); return; }
+    nameSubmitted.current[id] = next;
+    setNameSave((cur) => ({ ...cur, [id]: "saving" }));
+    setNameSaveError((cur) => { const rest = { ...cur }; delete rest[id]; return rest; });
+    rename.mutate({ id, name: next });
+  }
   const setRarity = useMutation({ mutationFn: (value: { id: number; rarity: string }) => api.updateLayerAssetRarity(value), onSuccess: () => invalidateStudios(queryClient) });
   const setElement = useMutation({ mutationFn: (value: { id: number; element: string | null }) => api.updateLayerAssetElement(value), onSuccess: () => invalidateStudios(queryClient) });
   async function chooseFiles(event: ChangeEvent<HTMLInputElement>) {
@@ -1127,7 +1143,10 @@ function PoolPanel({ assets }: { assets: LayerAsset[] }) {
         );
       })()}
       {categories.map((layer) => { const items = assets.filter((asset) => asset.category === layer.id); return <section className="pool-group" key={layer.id}><header><h2>{layer.label}</h2><span>{items.length}</span></header>{!items.length ? <p className="quiet">Nothing rests here yet.</p> : <div className="trait-grid">{items.map((asset) => <article className="trait-tile" key={asset.sourceId}><img src={asset.imageUrl} alt={`${asset.name}, ${layer.label.toLowerCase()} layer`} /><div className="trait-copy">
-        {asset.serverId && editing === asset.serverId ? <form onSubmit={(event: FormEvent) => { event.preventDefault(); if (pieceName.trim()) rename.mutate({ id: asset.serverId ?? 0, name: pieceName }); }}><input aria-label={`New name for ${asset.name}`} value={pieceName} onChange={(event) => setPieceName(event.target.value)} autoFocus /><button>Keep</button></form> : <button className="piece-name" disabled={!asset.serverId} onClick={() => { if (asset.serverId) { setEditing(asset.serverId); setPieceName(asset.name); } }}>{asset.name}</button>}
+        {asset.serverId && editing === asset.serverId ? <form onSubmit={(event: FormEvent) => { event.preventDefault(); commitPieceName(asset.serverId ?? 0, asset.name); }}><input aria-label={`New name for ${asset.name}`} value={pieceName} onChange={(event) => setPieceName(event.target.value)} onBlur={() => commitPieceName(asset.serverId ?? 0, asset.name)} autoFocus /><button>Keep</button></form> : <button className="piece-name" disabled={!asset.serverId} onClick={() => { if (asset.serverId) { setEditing(asset.serverId); setPieceName(asset.name); } }}>{asset.name}</button>}
+        {asset.serverId && nameSave[asset.serverId] === "saving" && <span className="save-note" role="status">Saving…</span>}
+        {asset.serverId && nameSave[asset.serverId] === "saved" && <span className="save-note" role="status">Saved</span>}
+        {asset.serverId && nameSave[asset.serverId] === "error" && <span className="save-note save-error" role="alert">Not saved — {nameSaveError[asset.serverId] ?? "try again"}</span>}
         {asset.serverId ? (
           <label className="rarity-picker"><small>Rarity</small>
             <select aria-label={`Rarity for ${asset.name}`} value={asset.rarity} onChange={(e) => setRarity.mutate({ id: asset.serverId ?? 0, rarity: e.target.value })}>
