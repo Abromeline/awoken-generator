@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api, type Awakened, type TerritoryTile, type FieldPlacement, type IslandMarchView, type BrickStandView } from "./api";
-import { useTerrainArt, terrainImgFor, stageForTile, TERRAIN_LAYER_ORDER, TERRAIN_LAYER_ART, mixLayerOpacity, mixStands, blendedMixFace, cliffSide, floatGroupBody, onMixLayersReady, type TileMix } from "./terrainArt";
+import { useTerrainArt, terrainImgFor, stageForTile, TERRAIN_LAYER_ORDER, TERRAIN_LAYER_ART, mixLayerOpacity, mixStands, blendedMixFace, cliffSide, floatGroupBody, onMixLayersReady, primeMixLayers, mixLayersReady, type TileMix } from "./terrainArt";
 import { triangleFaceFor, squareFaceFor, affineFor, wallSeatFor, FLOOR_FRAME_W, FLOOR_FRAME_H } from "./buildingFaces";
 import { PiecesMenu, isWallKind, type PieceTool, type WallKind } from "./PiecesMenu";
 import { abilityByKey, abilityQualifies, elementSumsOfPlacement, qualifiedAbilities, requirementText } from "./abilities";
@@ -523,6 +523,21 @@ function useClampedAnchor(desired: { xPct: number; yPct: number } | null) {
   return { ref, xPct: eff.xPct as number | null, yPct: eff.yPct as number | null };
 }
 
+/** THE TERRAIN CURTAIN's memory (Nigel, 2026-12-05): the
+ *  loading screen is a curtain for a load, not a toll on
+ *  every visit — once it has lifted in this page session it
+ *  does not stand again (Territory remounts on every entry
+ *  to the map; this module memory is what survives the
+ *  remount). A cold page load earns the curtain again, as
+ *  a cold load should. */
+let terrainCurtainServed = false;
+
+/** The curtain's shortest stay (Nigel's meteor must be
+ *  SEEN crossing, and a warm load must never strobe): the
+ *  lift waits for the load AND for this much of the
+ *  crossing, whichever finishes last. */
+const TERRAIN_CURTAIN_MIN_MS = 900;
+
 export default function Territory({ tenderItems, assets, onUpdate, initialPatrolIds, onOpenZodiac, onToggleDeck, deckOpen, roomSeats, roomSelfStand, roomPack }: Props) {
   const queryClient = useQueryClient();
   // The attunement panel works from this query's cache; the moment an
@@ -532,7 +547,7 @@ export default function Territory({ tenderItems, assets, onUpdate, initialPatrol
   const refreshAspects = () => { queryClient.invalidateQueries({ queryKey: ["aspectAttunement"] }); };
   // The creator's uploaded stage art, shared cache with the workshop's
   // Terrain Stages section; tiles resolve through terrainImgFor below.
-  const { data: terrainArt } = useTerrainArt();
+  const { data: terrainArt, isPending: terrainArtPending } = useTerrainArt();
   // THE BLENDED FACE (Nigel, 2026-11-09): the mix textures
   // composite offscreen (terrainArt's blendedMixFace); the first
   // frames may precede their loading, so repaint once when they
@@ -9176,6 +9191,69 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
     return () => { window.removeEventListener("pointerup", up); window.removeEventListener("pointercancel", cancel); };
   }, []);
 
+  // ── THE TERRAIN CURTAIN (Nigel, 2026-12-05) ─────────────
+  // "create a loading screen for awokin that shows my little
+  // meteor animation traveling across a loading bar as the
+  // terrain loads behind. this will give the map time to load
+  // the heavier screen without the player seeing it"
+  // The curtain stands over the homeland's entry while the
+  // land truly loads behind it, and the meteor's crossing is
+  // paced by the load itself — three real steps, no timer
+  // theatre:
+  //   · the world's data has landed — the first snapshot
+  //     applied whole through the one door (territoryLoaded);
+  //   · the land's faces stand ready — the mix layer textures
+  //     arrived (primed by the curtain itself, so the wait is
+  //     the textures' own) and the stage-art read has settled
+  //     (the map renders whole on bundled art either way; the
+  //     read settling is the honest end of that road);
+  //   · the first full frame of the map has painted — two
+  //     animation frames after both steps above, so what the
+  //     curtain lifts onto is the finished map, not its bones.
+  // Each step moves the meteor its honest share (½, 3/10, ⅕),
+  // in whatever order the steps land. Rooms keep their own
+  // entry in this pass — the curtain is the homeland's — and
+  // once it has lifted in a session it never stands again
+  // (terrainCurtainServed, above). Nothing about the map's
+  // behaviour changes behind or after it: it is a curtain,
+  // not a door.
+  const [curtainOn] = useState(() => !roomSeats && !terrainCurtainServed);
+  const curtainStartRef = useRef(Date.now());
+  const [layersReady, setLayersReady] = useState(() => mixLayersReady());
+  useEffect(() => {
+    if (!curtainOn) return;
+    primeMixLayers();
+    if (mixLayersReady()) { setLayersReady(true); return; }
+    return onMixLayersReady(() => setLayersReady(true));
+  }, [curtainOn]);
+  const facesReady = layersReady && !terrainArtPending;
+  const [firstFramePainted, setFirstFramePainted] = useState(false);
+  useEffect(() => {
+    if (!curtainOn || firstFramePainted || !territoryLoaded || !facesReady) return;
+    let raf2 = 0;
+    const raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => setFirstFramePainted(true));
+    });
+    return () => { cancelAnimationFrame(raf1); if (raf2) cancelAnimationFrame(raf2); };
+  }, [curtainOn, firstFramePainted, territoryLoaded, facesReady]);
+  const curtainProgress = (territoryLoaded ? 0.5 : 0) + (facesReady ? 0.3 : 0) + (firstFramePainted ? 0.2 : 0);
+  const [curtainLifted, setCurtainLifted] = useState(false);
+  const [curtainGone, setCurtainGone] = useState(false);
+  useEffect(() => {
+    if (!curtainOn || !firstFramePainted || curtainLifted) return;
+    const wait = Math.max(0, TERRAIN_CURTAIN_MIN_MS - (Date.now() - curtainStartRef.current));
+    const lift = setTimeout(() => {
+      terrainCurtainServed = true;
+      setCurtainLifted(true);
+    }, wait);
+    return () => clearTimeout(lift);
+  }, [curtainOn, firstFramePainted, curtainLifted]);
+  useEffect(() => {
+    if (!curtainLifted) return;
+    const t = setTimeout(() => setCurtainGone(true), 550);
+    return () => clearTimeout(t);
+  }, [curtainLifted]);
+
   return (
     <div className="territory-view">
       {/* ACORN'S LINE, SEATED (the tutorial redo, 2026-10-23):
@@ -11442,6 +11520,23 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
             <circle cx="22" cy="14" r="2" fill="#ff6600" opacity="0.6"/>
           </svg>
           <div className="spark-text">Fire found!</div>
+        </div>
+      )}
+      {/* THE TERRAIN CURTAIN (Nigel, 2026-12-05): his little
+          meteor crosses the bar while the terrain loads
+          behind — the reckoning stands with the hooks above.
+          The meteor is his meteor-rain gif, the seed's own
+          face, turned to travel the bar. No words stand on
+          the curtain; the meteor is the whole of it. */}
+      {curtainOn && !curtainGone && (
+        <div className={`terrain-curtain${curtainLifted ? " lifting" : ""}`} role="status" aria-label="The terrain is loading">
+          <div className="terrain-curtain-barwrap">
+            <div className="terrain-curtain-track" />
+            <div className="terrain-curtain-fill" style={{ width: `${curtainProgress * 100}%` }} />
+            <span className="terrain-curtain-meteor" style={{ left: `${curtainProgress * 100}%` }}>
+              <img src={meteorGif} alt="" aria-hidden="true" />
+            </span>
+          </div>
         </div>
       )}
     </div>

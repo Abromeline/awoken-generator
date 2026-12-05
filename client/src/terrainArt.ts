@@ -229,6 +229,22 @@ export function onMixLayersReady(fn: () => void): () => void {
   return () => { layerReadySubs.delete(fn); };
 }
 
+/** Start the layer textures loading without waiting for a
+ *  tile to ask for its face — the terrain loading curtain
+ *  (Territory) primes them on entry, so its progress can
+ *  stand on their arrival and the map's first frames land
+ *  with their faces already on. */
+export function primeMixLayers(): void {
+  ensureLayerImages();
+}
+
+/** Whether the layer textures stand ready, read directly —
+ *  for a reader who arrives after they already landed (the
+ *  subscription above only speaks at the landing moment). */
+export function mixLayersReady(): boolean {
+  return layerImagesReady;
+}
+
 /** The mix's signature: its four ledger lines at the precision
  *  the server serves (hundredths of a point). One signature, one
  *  composite — this string IS the cache's whole key. */

@@ -194,6 +194,21 @@
 .territory-map{position:absolute;inset:0;background:transparent;border:none;border-radius:0;overflow:hidden;}
 .territory-view{position:relative;min-height:100vh;overflow:visible;display:flex;flex-direction:column;}
 .territory-view > .territory-map{flex:1;min-height:60vh;}
+/* THE TERRAIN CURTAIN (Nigel, 2026-12-05): the homeland's
+   loading screen — his little meteor crosses the bar while
+   the terrain loads behind it, and the screen lifts when the
+   land stands ready. The meteor is his meteor-rain gif, the
+   seed's own face, turned on its side to travel the bar;
+   screen blend drops its black box against the void, as
+   everywhere his meteor flies. Nothing else stands on the
+   curtain: the meteor, the bar, the dark. */
+.terrain-curtain{position:fixed;inset:0;z-index:900;background:#07070c;display:flex;align-items:center;justify-content:center;opacity:1;transition:opacity .5s ease;}
+.terrain-curtain.lifting{opacity:0;pointer-events:none;}
+.terrain-curtain-barwrap{position:relative;width:min(430px,72vw);height:3px;}
+.terrain-curtain-track{position:absolute;inset:0;background:rgba(245,243,236,.14);border-radius:2px;}
+.terrain-curtain-fill{position:absolute;left:0;top:0;bottom:0;background:linear-gradient(90deg,rgba(125,208,105,.35),#7dd069);border-radius:2px;box-shadow:0 0 8px rgba(125,208,105,.55);transition:width .65s ease;}
+.terrain-curtain-meteor{position:absolute;top:50%;width:0;height:0;pointer-events:none;transition:left .65s ease;}
+.terrain-curtain-meteor img{position:absolute;left:0;top:0;height:52px;width:auto;mix-blend-mode:screen;transform:translate(-50%,-50%) rotate(-90deg);filter:drop-shadow(0 0 10px rgba(125,208,105,.55));}
 .nav-compass{position:fixed;top:100px;right:20px;z-index:50;width:120px;height:160px;pointer-events:none;}
 /* hand-cards removed — now using bottom-dock */
 .territory-hud{position:fixed;top:12px;left:0;right:0;z-index:50;pointer-events:none;padding:0 16px;box-sizing:border-box;}
