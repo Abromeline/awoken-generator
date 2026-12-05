@@ -1233,9 +1233,6 @@ body.defeat-flash {
   border: 2px solid #66aaff; color: #cceeff;
 }
 
-.territory-battle-trigger {
-  display: flex; justify-content: center; margin: 12px 0;
-}
 .battle-cta {
   font-size: 16px; padding: 12px 28px;
   background: linear-gradient(135deg, #3a1a1a, #5a2a2a);
@@ -1576,14 +1573,6 @@ body.defeat-flash {
 .dock-card-name{font-size:9px;color:#ddd;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px;}
 .dock-card-stats{font-size:10px;color:#b8b8b8;font-family:monospace;}
 .dock-empty{color:#b8b8b8;font-style:italic;font-size:12px;padding:20px;}
-
-.territory-battle-trigger{
-  position:relative;z-index:60;pointer-events:all;
-  text-align:center;margin:12px 0;
-}
-.territory-battle-trigger .abtn{
-  position:relative;z-index:61;
-}
 
 .thermometer{
   position:absolute;left:-12px;top:0;width:10px;height:80px;
@@ -3094,19 +3083,6 @@ body.defeat-flash {
 /* THE CURSE'S EYE (the Columns, 2026-10-17): the visible gauge
    of the curse's attention above the battle trigger — a violet
    bar that reddens as it fills, the warnings beneath it. */
-.curse-eye-panel{margin:0 auto 10px;max-width:720px;background:rgba(14,8,22,.92);border:1px solid #4a2a6e;border-radius:6px;padding:10px 14px;color:#e9ddf5}
-.curse-eye-head{display:flex;align-items:center;gap:10px}
-.curse-eye-glyph{font-size:18px}
-.curse-eye-name{font-size:13px;letter-spacing:.04em;white-space:nowrap}
-.curse-eye-bar{flex:1;height:8px;background:#241433;border-radius:4px;overflow:hidden;min-width:60px}
-.curse-eye-fill{height:100%;background:linear-gradient(90deg,#6e3fa3,#b04df0,#ff5340);transition:width .6s ease}
-.curse-eye-num{font-size:13px;font-weight:700}
-.curse-eye-line{margin-top:7px;font-size:13px;line-height:1.45}
-.curse-eye-line.warn{color:#f0b8ff}
-.curse-eye-line.here{color:#ffb0a3}
-.curse-eye-line.rest{color:#b8a8cc}
-.curse-eye-line button{margin-left:10px}
-.curse-eye-invite{margin-top:6px;font-size:12px;color:#d8c8f0;background:rgba(30,16,48,.6);border:1px dashed #6e3fa3;border-radius:4px;padding:6px 8px}
 
 /* THE SEED MISSIONS in the War-Grounds (the Columns, 2026-10-17) */
 .wg-seed{border:1px solid #6e5a1e;background:rgba(24,18,4,.65);border-radius:6px;padding:10px 12px;margin:10px 0}
@@ -3407,14 +3383,6 @@ body.defeat-flash {
 .aspect-home-msg{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);z-index:71;display:flex;gap:10px;align-items:center;background:rgba(16,13,26,0.94);border:1px solid rgba(184,155,94,0.6);color:#e8d5a0;border-radius:10px;padding:9px 13px;font-size:13px;box-shadow:0 6px 24px rgba(0,0,0,0.45)}
 .aspect-home-msg button{background:none;border:none;color:#e8d5a0;cursor:pointer;font-size:13px}
 
-/* The eye glyph in the battle row (Nigel, 2026-10-18):
-   it carries the Eye's word and its little meter, and it
-   warns in red when the dark is close. */
-.eye-toggle{display:inline-flex;align-items:center;gap:8px;border-color:#4a2a6e;color:#e9ddf5}
-.eye-toggle.warn{border-color:#ff5340;box-shadow:0 0 10px rgba(255,83,64,.35)}
-.curse-eye-bar.mini{display:inline-block;width:64px;flex:none;vertical-align:middle}
-.curse-eye-bar.mini .curse-eye-fill{display:block}
-
 /* The hand's tabs and the Spells & Glyphs tray stood here
    until 2026-10-22, when Nigel struck the menu for good:
    the hand keeps one face (the Awoken cards), and casting
@@ -3536,15 +3504,6 @@ body.defeat-flash {
 }
 .aspect-close:hover, .zodiac-close:hover, .packet-close:hover,
 .admin-popup-close:hover, .table-panel-close:hover{filter:brightness(1.12)}
-
-/* The Eye's drawn glyph: crimson line-work (the socket that
-   waits for Nigel's own drawn eye). */
-svg.eye-glyph{
-  width:22px; height:22px; vertical-align:-5px;
-  fill:none; stroke:#8e3a28; stroke-width:1.6; stroke-linecap:round; stroke-linejoin:round;
-  filter:drop-shadow(0 0 6px rgba(232,213,160,0.55));
-}
-svg.eye-glyph .pupil{fill:#8e3a28; stroke:none}
 
 /* The presented card, pocket-sized on phones (Nigel, 2026-10-18):
    on a small screen the birth presentation stands at about half
