@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api, type Awakened, type TerritoryTile, type FieldPlacement, type IslandMarchView, type BrickStandView } from "./api";
 import { useTerrainArt, terrainImgFor, stageForTile, TERRAIN_LAYER_ORDER, TERRAIN_LAYER_ART, mixLayerOpacity, mixStands, blendedMixFace, cliffSide, floatGroupBody, onMixLayersReady, primeMixLayers, mixLayersReady, type TileMix } from "./terrainArt";
@@ -6,6 +7,7 @@ import { triangleFaceFor, squareFaceFor, affineFor, wallSeatFor, FLOOR_FRAME_W, 
 import { PiecesMenu, isWallKind, type PieceTool, type WallKind } from "./PiecesMenu";
 import { abilityByKey, abilityQualifies, elementSumsOfPlacement, qualifiedAbilities, requirementText } from "./abilities";
 import EnergyTimer from "./EnergyTimer";
+import FrontTitle from "./FrontTitle";
 import hallBanner from "./assets/hall-of-champions.jpg";
 import meteorGif from "./assets/meteor-rain.gif";
 // THE STARSEED STAGE FACES (the growth cycle, 2026-10-25):
@@ -9217,6 +9219,17 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
   // (terrainCurtainServed, above). Nothing about the map's
   // behaviour changes behind or after it: it is a curtain,
   // not a door.
+  // Amended at his word the same day: "dont show anything
+  // but the loading bar and the awokin title on the loading
+  // screen" — the curtain now covers the WHOLE screen: it is
+  // portalled to the document body and seated above every
+  // layer the app itself uses, so no piece of the frame —
+  // top bar, bag, music pill, whispers — shows through or
+  // takes a tap while the land loads. Over the void stand
+  // only two things: the Awokin title, in the game's own
+  // treatment (FrontTitle — the title face's own lettering,
+  // mounted verbatim), and the bar with his meteor crossing
+  // it, the title above the bar as the composed pair.
   const [curtainOn] = useState(() => !roomSeats && !terrainCurtainServed);
   const curtainStartRef = useRef(Date.now());
   const [layersReady, setLayersReady] = useState(() => mixLayersReady());
@@ -11526,10 +11539,14 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
           meteor crosses the bar while the terrain loads
           behind — the reckoning stands with the hooks above.
           The meteor is his meteor-rain gif, the seed's own
-          face, turned to travel the bar. No words stand on
-          the curtain; the meteor is the whole of it. */}
-      {curtainOn && !curtainGone && (
+          face, turned to travel the bar. Portalled to the
+          body so it covers the whole screen, frame furniture
+          and all; over the void stand only the Awokin title
+          (FrontTitle, the title face's own treatment) above
+          the bar — nothing else, at his word. */}
+      {curtainOn && !curtainGone && createPortal(
         <div className={`terrain-curtain${curtainLifted ? " lifting" : ""}`} role="status" aria-label="The terrain is loading">
+          <FrontTitle />
           <div className="terrain-curtain-barwrap">
             <div className="terrain-curtain-track" />
             <div className="terrain-curtain-fill" style={{ width: `${curtainProgress * 100}%` }} />
@@ -11537,7 +11554,8 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
               <img src={meteorGif} alt="" aria-hidden="true" />
             </span>
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
     </div>
   );

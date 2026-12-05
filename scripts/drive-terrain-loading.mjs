@@ -8,9 +8,16 @@
 // load deliberately slowed (request interception holds the
 // territory read ~2s and the mix layer textures ~3.6s, so the
 // steps land one by one and can be watched):
-//   §1 the curtain stands on entry, covering the screen —
-//      the element at the viewport's centre is the curtain,
-//      and his meteor stands at the bar's start.
+//   §1 the curtain stands on entry, covering the WHOLE
+//      screen — Nigel amended the same day: "dont show
+//      anything but the loading bar and the awokin title on
+//      the loading screen." So the curtain's rect is the
+//      viewport itself, the frame furniture (top bar, bag,
+//      music pill, whispers) is covered — the element at each
+//      one's seat is the curtain, so none of them shows or
+//      takes a tap — and over the void stand only the Awokin
+//      title (the title face's own treatment) above the bar,
+//      with his meteor at the bar's start.
 //   §2 the world's data lands BEHIND the standing curtain
 //      (the world frame's census shows the tiles while the
 //      curtain still covers them) and the meteor has crossed
@@ -131,17 +138,52 @@ const curtainProbe = () => page.evaluate(() => {
   const mr = meteor?.getBoundingClientRect();
   const cx = window.innerWidth / 2, cy = window.innerHeight / 2;
   const atCentre = document.elementFromPoint(cx, cy);
+  // The amendment's shape: the curtain's rect IS the viewport;
+  // the title stands on it, above the bar; every piece of
+  // frame furniture that is standing is covered (the element
+  // at its seat is the curtain, so it neither shows nor takes
+  // a tap); and nothing visible stands on the curtain outside
+  // the title and the bar.
+  const cr = c?.getBoundingClientRect();
+  const title = c?.querySelector(".front-title");
+  const tr = title?.getBoundingClientRect();
+  const furniture = [];
+  for (const sel of [".tender-tools", ".bag-btn", ".ode-toggle", ".acorn-btn", ".margin-guide", ".homeland-whisper"]) {
+    for (const el of document.querySelectorAll(sel)) {
+      if (c && c.contains(el)) continue;
+      const r = el.getBoundingClientRect();
+      const cs = getComputedStyle(el);
+      if (r.width <= 0 || r.height <= 0 || cs.visibility === "hidden" || cs.display === "none") continue;
+      if (cs.pointerEvents === "none") continue; // takes no tap by its own dress; the paint order is the screenshot's to prove
+      const at = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      furniture.push({ sel, covered: !!at && (at === c || !!at.closest(".terrain-curtain")) });
+    }
+  }
+  const strays = [];
+  if (c) {
+    for (const el of c.querySelectorAll("*")) {
+      if (el.closest(".front-title") || el.closest(".terrain-curtain-barwrap")) continue;
+      const r = el.getBoundingClientRect();
+      const cs = getComputedStyle(el);
+      if (r.width > 0 && r.height > 0 && cs.visibility !== "hidden" && cs.display !== "none") strays.push(el.className && typeof el.className === "string" ? el.className : el.tagName);
+    }
+  }
   return {
     curtain: !!c,
     lifting: !!c?.classList.contains("lifting"),
     meteorFrac: wr && mr ? (mr.left + mr.width / 2 - wr.left) / wr.width : null,
     fillFrac: wr && fill ? fill.getBoundingClientRect().width / wr.width : null,
     centreIsCurtain: !!atCentre && (atCentre === c || !!atCentre.closest(".terrain-curtain")),
+    coversViewport: !!cr && cr.left <= 0 && cr.top <= 0 && cr.width >= window.innerWidth && cr.height >= window.innerHeight,
+    titleText: title ? title.textContent.replace(/\s+/g, "") : null,
+    titleAboveBar: !!tr && !!wr && tr.height > 0 && tr.bottom <= wr.top + 1,
+    furniture,
+    strays,
     frame: (window).__awokenWorldFrame ?? null,
   };
 });
 
-console.log("§1 the curtain stands on entry");
+console.log("§1 the curtain stands on entry — full-screen, title and bar only");
 const entryAt = Date.now();
 await page.click(".deck-button");
 await page.waitForSelector(".terrain-curtain", { timeout: 15000 });
@@ -150,8 +192,14 @@ const p1 = await curtainProbe();
 console.log("   probe:", JSON.stringify(p1));
 ok("the curtain stands on entry to the terrain map", p1.curtain);
 ok("the curtain covers the screen (the centre element is the curtain)", p1.centreIsCurtain);
+ok("the curtain covers the WHOLE screen (its rect is the viewport)", p1.coversViewport);
+ok("the Awokin title stands on the curtain, in the game's own treatment", p1.titleText === "AWOKIN", `title=${p1.titleText}`);
+ok("the title stands above the bar, as the composed pair", p1.titleAboveBar);
+ok("the frame furniture stood to be probed (top bar and bag among them)", p1.furniture.some((f) => f.sel === ".tender-tools") && p1.furniture.some((f) => f.sel === ".bag-btn"), JSON.stringify(p1.furniture));
+ok("every piece of frame furniture is covered — none shows through or takes a tap at its seat", p1.furniture.length > 0 && p1.furniture.every((f) => f.covered), JSON.stringify(p1.furniture));
+ok("nothing but the title and the bar stand over the void", p1.strays.length === 0, JSON.stringify(p1.strays));
 ok("his meteor stands at the bar's start early in the crossing", p1.meteorFrac !== null && p1.meteorFrac < 0.25, `frac=${p1.meteorFrac}`);
-await page.screenshot({ path: join(PROOF, "01-curtain-early.png") });
+await page.screenshot({ path: join(PROOF, "06-curtain-full-early.png") });
 
 console.log("§2 the land loads behind the standing curtain");
 // The honest order on this rig: the curtain primes the layer
@@ -196,13 +244,13 @@ for (let i = 0; i < 40; i++) {
 }
 console.log("   probe:", JSON.stringify(p3));
 ok("the meteor reached the bar's end before the curtain lifted", (p3?.meteorFrac ?? 0) >= 0.9, `frac=${p3?.meteorFrac}`);
-await page.screenshot({ path: join(PROOF, "02-curtain-late.png") });
+await page.screenshot({ path: join(PROOF, "07-curtain-full-lift.png") });
 await page.waitForFunction(() => !document.querySelector(".terrain-curtain"), { timeout: 20000 });
 const liftMs = Date.now() - entryAt;
 console.log(`   the curtain lifted ${(liftMs / 1000).toFixed(1)}s after entry; the world's frame first stood at ${(frameFirstSeenAt / 1000).toFixed(1)}s (reads held 2.0s, faces held 3.6s)`);
 ok("the curtain lifted only after the world's frame stood (never before the data)", frameFirstSeenAt > 0 && liftMs > frameFirstSeenAt, `frameAt=${frameFirstSeenAt} liftAt=${liftMs}`);
 await sleep(900);
-await page.screenshot({ path: join(PROOF, "03-terrain-revealed.png") });
+await page.screenshot({ path: join(PROOF, "08-terrain-revealed-full.png") });
 
 /* ══ THE MAP WORKS BEHIND THE LIFTED CURTAIN ═══════════ */
 delaysOn = false;
@@ -283,14 +331,19 @@ for (let attempt = 1; attempt <= 8 && !summoned; attempt++) {
 }
 ok("right-click opens the action wheel on the revealed terrain", wheelOpened);
 ok("a tap on the Awokin's disc cast its summon — it stands on the field", summoned);
-await page.screenshot({ path: join(PROOF, "04-after-summon.png") });
+await page.screenshot({ path: join(PROOF, "09-after-summon.png") });
 
 /* ══ THE RETURN VISIT: NO SECOND CURTAIN ═══════════════ */
 console.log("§5 the return visit — the curtain does not stand again");
 delaysOn = true;
 await page.click(".deck-button"); // RETURN to the ritual face
 await sleep(1500);
-const frameBefore = await page.evaluate(() => window.__awokenWorldFrame?.id ?? 0);
+// The frame census is written per Territory mount and its
+// number restarts with each mount, so ids cannot be compared
+// across the two visits. The honest witness for the return
+// load: clear the census while the map is away — only a
+// snapshot truly applied by the new mount writes it again.
+await page.evaluate(() => { window.__awokenWorldFrame = null; });
 await page.click(".deck-button"); // Terrain Map again
 let curtainSeen = false;
 for (const wait of [300, 600, 700, 900]) {
@@ -299,11 +352,11 @@ for (const wait of [300, 600, 700, 900]) {
   if (seen) curtainSeen = true;
 }
 ok("no curtain on the return visit, though the read is slowed again", !curtainSeen);
-await page.waitForFunction((id) => !!window.__awokenWorldFrame && window.__awokenWorldFrame.id > id && window.__awokenWorldFrame.tiles > 0, { timeout: 25000 }, frameBefore).catch(() => {});
+await page.waitForFunction(() => !!window.__awokenWorldFrame && window.__awokenWorldFrame.tiles > 0, { timeout: 25000 }).catch(() => {});
 const frameAfter = await page.evaluate(() => window.__awokenWorldFrame ?? null);
-ok("the land still loads on the return visit (a fresh frame painted)", !!frameAfter && frameAfter.id > frameBefore && frameAfter.tiles > 0, JSON.stringify(frameAfter));
+ok("the land still loads on the return visit (the new mount painted a fresh frame, the summoned Awokin still standing on it)", !!frameAfter && frameAfter.tiles > 0 && frameAfter.placements >= 1, JSON.stringify(frameAfter));
 await sleep(600);
-await page.screenshot({ path: join(PROOF, "05-return-visit.png") });
+await page.screenshot({ path: join(PROOF, "10-return-visit.png") });
 
 ok("no page errors across the whole drive", pageErrors.length === 0, pageErrors.join(" | ").slice(0, 300));
 

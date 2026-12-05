@@ -200,9 +200,16 @@
    land stands ready. The meteor is his meteor-rain gif, the
    seed's own face, turned on its side to travel the bar;
    screen blend drops its black box against the void, as
-   everywhere his meteor flies. Nothing else stands on the
-   curtain: the meteor, the bar, the dark. */
-.terrain-curtain{position:fixed;inset:0;z-index:900;background:#07070c;display:flex;align-items:center;justify-content:center;opacity:1;transition:opacity .5s ease;}
+   everywhere his meteor flies. Amended at his word the same
+   day — "dont show anything but the loading bar and the
+   awokin title on the loading screen": the curtain covers
+   the WHOLE screen (it is portalled to the document body and
+   seated above every layer the app itself uses, the frame
+   furniture included), and over the void stand only two
+   things: the Awokin title, in the title face's own
+   treatment (.front-title, mounted verbatim), and beneath
+   it the bar with his meteor crossing. */
+.terrain-curtain{position:fixed;inset:0;z-index:3000;background:#07070c;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:34px;opacity:1;transition:opacity .5s ease;}
 .terrain-curtain.lifting{opacity:0;pointer-events:none;}
 .terrain-curtain-barwrap{position:relative;width:min(430px,72vw);height:3px;}
 .terrain-curtain-track{position:absolute;inset:0;background:rgba(245,243,236,.14);border-radius:2px;}
