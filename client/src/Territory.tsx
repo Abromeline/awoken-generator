@@ -1689,14 +1689,6 @@ export default function Territory({ tenderItems, assets, onUpdate, initialPatrol
   };
   const [moveTargeting, setMoveTargeting] = useState(false); // true when move mode awaits target tile
   const [spendOpenId, setSpendOpenId] = useState<number | null>(null);
-  // The Eye opens at a tap (Nigel, 2026-10-18): the
-  // Curse's Eye panel no longer stands open on the land —
-  // an eye glyph in the battle row opens it to show how
-  // in danger of attack the land stands.
-  const [eyeOpen, setEyeOpen] = useState(false);
-  // THE BASTION (Station 4, Nigel 2026-10-20): the staging
-  // hall's panel opens at a tap, like the Eye's.
-  const [bastionOpen, setBastionOpen] = useState(false);
   const [wave, setWave] = useState<{ waveNumber: number; wavesDefeated: number; frayCount: number; unravelers: number; totalPower: number; nextWaveAt?: string | null; hollows?: number; tangles?: number } | null>(null);
   // THE BATTLE MIRROR IS RETIRED (the Token Strip, Nigel
   // 2026-10-23: "Get rid of all the letters and skull UI").
@@ -2078,9 +2070,6 @@ export default function Territory({ tenderItems, assets, onUpdate, initialPatrol
   const [mood, setMood] = useState<{ mood: string; description: string; endsAt: string } | null>(null);
   const [showFriends, setShowFriends] = useState(false);
   const [waveTarget, setWaveTarget] = useState<{ tile: { id: number; q: number; r: number } | null; defenderIds: number[] } | null>(null);
-  // THE COLUMNS (2026-10-17): the Curse's Eye and its traced
-  // lines — read from the server, refreshed as the land is.
-  const incursionsQ = useQuery({ queryKey: ["incursions"], queryFn: () => api.getIncursions(), refetchInterval: 30000 });
   // THE PARTY (Nigel, 2026-10-20; built 2026-10-21): the
   // membership read — the War-Grounds orders bar below offers
   // adding the chosen Awokin to the party, and says so when
@@ -2101,8 +2090,8 @@ export default function Territory({ tenderItems, assets, onUpdate, initialPatrol
   // (applyWorldSnapshot) from reads that fetch the territory,
   // the seeds and the incursions TOGETHER. The queries
   // themselves still serve the panels that read them (the
-  // curse-eye ledger, the War-Grounds' seed record) — panels
-  // are not the map, and the map no longer paints from them.
+  // War-Grounds' seed record) — panels are not the map,
+  // and the map no longer paints from them.
   const [mapSeeds, setMapSeeds] = useState<StarSeed[]>([]);
   const [mapColumns, setMapColumns] = useState<IncursionColumn[]>([]);
   // THE PILLARS, FILLED (2026-10-26): the land's watchtowers
@@ -2215,23 +2204,7 @@ export default function Territory({ tenderItems, assets, onUpdate, initialPatrol
     setCeremonyOpen(false);
     api.markFrontLesson({ lessonKey: "ceremony" }).catch(() => {});
   };
-  const callsQ = useQuery({ queryKey: ["calls"], queryFn: () => api.getCalls(), refetchInterval: 30000 });
   const bastionQ = useQuery({ queryKey: ["bastion"], queryFn: () => api.getBastion(), refetchInterval: 30000 });
-  const bastionAct = async (act: () => Promise<unknown>, done: string) => {
-    try {
-      await act();
-      showHexNotice(done);
-      void bastionQ.refetch();
-      void refreshTerritory();
-    } catch (e) { showHexNotice(refusalText(e, "The bastion could not answer.")); }
-  };
-  const handleCallToArms = async (args: { columnId?: number; seedId?: number }) => {
-    try {
-      await api.callToArms(args);
-      showHexNotice("The call stands — carry it to your friends in Discord. The game sends nothing; the invitation is yours to give.");
-      void callsQ.refetch();
-    } catch (e) { showHexNotice(refusalText(e, "The call could not be raised.")); }
-  };
   const handleFetchSeed = async (seedId: number, awakenedIds: number[]) => {
     try {
       await api.fetchSeed({ seedId, awakenedIds });
@@ -2249,14 +2222,6 @@ export default function Territory({ tenderItems, assets, onUpdate, initialPatrol
       const rb = await api.getBuildings();
       setBuildings(rb.buildings);
     } catch (e) { showHexNotice(refusalText(e, "The hold could not be raised.")); }
-  };
-  const fmtCountdown = (ms: number) => {
-    const mins = Math.max(0, Math.round(ms / 60000));
-    if (mins < 2) return "moments";
-    if (mins < 90) return `~${mins}m`;
-    const h = Math.floor(mins / 60), m = mins % 60;
-    if (h < 30) return m ? `~${h}h ${m}m` : `~${h}h`;
-    return `~${Math.round(h / 24 * 10) / 10}d`;
   };
   const [showTargetMap, setShowTargetMap] = useState(false);
 
@@ -9771,148 +9736,6 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
 
         </div>
       )}
-      {incursionsQ.data && eyeOpen && (() => {
-        const inc = incursionsQ.data;
-        const nowMs = Date.now();
-        const eyeWord = inc.eye >= 100 ? "Under investigation" : inc.eye >= 60 ? "Drawing attention" : inc.eye >= 25 ? "Stirring" : "Hidden";
-        return (
-          <div className="curse-eye-panel">
-            <div className="curse-eye-head">
-              <span className="curse-eye-glyph">👁</span>
-              <span className="curse-eye-name">The Curse's Eye — {eyeWord}</span>
-              <div className="curse-eye-bar"><div className="curse-eye-fill" style={{ width: `${Math.min(100, inc.eye)}%` }} /></div>
-              <span className="curse-eye-num">{inc.eye}</span>
-            </div>
-            {inc.columns.map(col => {
-              const call = (callsQ.data?.calls ?? []).find(c => c.column_id === col.id);
-              const keyStr = call?.join_key ? ` Key: ${call.join_key}` : "";
-              const invite = col.kind === "siege"
-                ? `⚔️ SIEGE — a force of ${col.size} holds my land. Friends: open the Table, enter my SIEGE key, call your Awokin, and help me take it back.${keyStr}`
-                : call?.kind === "ambush"
-                  ? `⚔️ AMBUSH CALLED — a ${col.kind} of ${col.size} reaches my ${col.targetKind === "seed" ? "fallen seed" : "edge"} in ${fmtCountdown(col.arrivesAt - nowMs)}. Friends: open the Table, enter my AMBUSH key, and muster BEFORE it lands — warned ahead, our Awokin strike with the ambush's edge.${keyStr}`
-                  : `⚔️ BASTION — a ${col.kind} of ${col.size} is at my ${col.targetKind === "seed" ? "seed" : "edge"}. Friends: open the Table, enter my BASTION key, call your Awokin, and hold the tide with me.${keyStr}`;
-              // Only MARCHING columns are served now (the Token
-              // Strip, 2026-10-23): a column that lands stands on
-              // the land as real wanderers and leaves this list —
-              // there is no arrived force left to "face" here,
-              // and no lettered chips standing in for it.
-              return (
-              <div key={col.id} className="curse-eye-line warn">
-                ⚠ ATTACK INCOMING — a {col.kind === "siege" ? "SIEGE" : "raid"} of {col.size} walks for your {col.targetKind === "seed" ? "fallen seed" : "edge"} — here in {fmtCountdown(col.arrivesAt - nowMs)}. Move your companies to meet it.
-                {!call && <button className="abtn small" onClick={() => void handleCallToArms({ columnId: col.id })}>📣 Call to arms — warn your friends</button>}
-                {call && <div className="curse-eye-invite">📣 {call.kind.toUpperCase()} called — carry it to Discord: <em>{invite}</em> Then open the Table together and claim the call.</div>}
-              </div>
-            );
-            })}
-            {inc.columns.length === 0 && inc.breakUntil > nowMs && (
-              <div className="curse-eye-line rest">The land rests — the Eye cannot send another for {fmtCountdown(inc.breakUntil - nowMs)}.</div>
-            )}
-            {inc.columns.length === 0 && inc.breakUntil <= nowMs && inc.eye >= 25 && (
-              <div className="curse-eye-line warn">The Eye is lit — a column is gathering beyond the edge.</div>
-            )}
-            {seedsQ.data && seedsQ.data.seeds.filter(sd => sd.state === "corrupted").map(sd => {
-              const call = (callsQ.data?.calls ?? []).find(c => c.seed_id === sd.id);
-              return (
-                <div key={sd.id} className="curse-eye-line here">
-                  A cursed bastion stands on your land — the seed that was, is theirs. Fell the dark that guards it and the seed is free; or call the siege and take it back together.
-                  {!call && <button className="abtn small" onClick={() => void handleCallToArms({ seedId: sd.id })}>📣 Call a SIEGE</button>}
-                  {call && <div className="curse-eye-invite">📣 SIEGE called — carry it to Discord: <em>⚔️ SIEGE — a cursed bastion stands on my land, and we take it back. Friends: open the Table, enter my SIEGE key, call your Awokin, and help in the taking — this one wants many hands, and the dark will not give it up gently.{call.join_key ? ` Key: ${call.join_key}` : ""}</em></div>}
-                </div>
-              );
-            })}
-            {seedsQ.data && seedsQ.data.seeds.some(sd => sd.state === "fallen") && (
-              <div className="curse-eye-line">⭐ {seedsQ.data.seeds.filter(sd => sd.state === "fallen").length} seed{seedsQ.data.seeds.filter(sd => sd.state === "fallen").length > 1 ? "s lie" : " lies"} fallen on your land — fetch or hold them before the dark does. Open a seed's hex in the War-Grounds to choose.</div>
-            )}
-            {/* THE MIRROR'S DOOR IS RETIRED (the Token Strip,
-                2026-10-23): "Face the Next Unraveling" opened
-                the simulated in-map battle. The Unraveling is
-                fought where it stands now — the living battle
-                on the land itself, read on its own cadence.
-                The boss door that stood below is abolished with
-                its mode (Nigel, 2026-10-24). */}
-          </div>
-        );
-      })()}
-      {bastionOpen && bastionQ.data && (() => {
-        const bv = bastionQ.data;
-        const itemOf = (id: number) => tenderItems.find(a => a.id === id);
-        const faceLine = (f: { name: string; power: number; toughness: number; level: number | null }) =>
-          `${f.name} · Lv ${f.level ?? "?"} · ⚔ ${f.power} · 🛡 ${f.toughness}`;
-        return (
-          <div className="curse-eye-panel">
-            <div className="curse-eye-head">
-              <span className="curse-eye-glyph">🏯</span>
-              <span className="curse-eye-name">The Bastion — the staging hall</span>
-            </div>
-            {!bv.bastion && (
-              <div className="curse-eye-line">No bastion stands yet. Hold a fallen seed — raise its bastion from the seed's hex in the War-Grounds — and this hall opens: Awokin stage here, the field is sent home here, and instances depart from here.</div>
-            )}
-            {bv.bastion && (<>
-              <div className="curse-eye-line">🏯 A held seed of level {bv.bastion.level} stands at ({bv.bastion.q}, {bv.bastion.r}) — a bastion raised before the enemy arrives lends you and your Awokin <strong>+3 AC</strong> against them.</div>
-              <div className="curse-eye-line"><strong>Staged — reinforcements waiting</strong> ({bv.staged.length})</div>
-              {bv.staged.map(s => (
-                <div key={s.awakenedId} className="curse-eye-line">
-                  {faceLine(s)} <span className="quiet">— came by {s.via === "hand" ? "the hand" : s.via === "field" ? "your side" : "the lone road"}</span>
-                  <button className="abtn small" style={{ marginLeft: 8 }} onClick={() => void bastionAct(() => api.unstageAwokin({ awakenedId: s.awakenedId, toField: true }), `${s.name} musters onto the bastion's hex.`)}>⚔ Muster to the field</button>
-                  <button className="abtn small" style={{ marginLeft: 4 }} onClick={() => void bastionAct(() => api.unstageAwokin({ awakenedId: s.awakenedId }), `${s.name} steps back into your hand's play.`)}>Unstage</button>
-                </div>
-              ))}
-              {bv.staged.length === 0 && <div className="curse-eye-line quiet">None staged. Stage from the hand below — the staged company is who an instance carries.</div>}
-              <div className="curse-eye-line">
-                {bv.instanceCall
-                  ? <>🚪 The instance stands open — carry its key to the Table: <strong>{bv.instanceCall.joinKey}</strong> <span className="quiet">Open the Table, enter the key, and claim the call — you will be seated with the staged company in hand.</span></>
-                  : <button className="abtn small" disabled={bv.staged.length === 0} onClick={() => void bastionAct(() => api.createBastionInstance(), "The instance is made — carry its key to the Table.")}>🚪 Create an instance from the staged company</button>}
-              </div>
-              <div className="curse-eye-line"><strong>The hand of twenty</strong> ({bv.hand.ids.length}/{bv.hand.cap}) — only the hand takes the field and the Table</div>
-              {bv.hand.ids.map(id => {
-                const it = itemOf(id);
-                const placed = placedIds.has(id);
-                const staged = bv.staged.some(s => s.awakenedId === id);
-                return (
-                  <div key={id} className="curse-eye-line">
-                    {it ? `${it.name} · ⚔ ${it.power} · 🛡 ${it.toughness}` : `Awokin #${id}`}
-                    {placed && <span className="quiet"> — on the field</span>}
-                    {staged && <span className="quiet"> — staged above</span>}
-                    {!staged && !placed && <button className="abtn small" style={{ marginLeft: 8 }} onClick={() => void bastionAct(() => api.stageAwokin({ awakenedId: id }), `${it?.name ?? "The Awokin"} stages at the bastion.`)}>🏯 Stage</button>}
-                    <button className="abtn small" style={{ marginLeft: 4 }} onClick={() => void bastionAct(() => api.setHandMember({ awakenedId: id, inHand: false }), `${it?.name ?? "The Awokin"} waits in reserve now.`)}>To reserve</button>
-                  </div>
-                );
-              })}
-              {bv.field.length > 0 && <div className="curse-eye-line"><strong>On the field</strong> — send them home to the bastion</div>}
-              {bv.field.map(f => (
-                <div key={f.awakenedId} className="curse-eye-line">
-                  {faceLine(f)} <span className="quiet">— {f.follow ? "follows you: rides home in your company, by clean roads" : "not following: the lone road, slow through the curse"}</span>
-                  <button className="abtn small" style={{ marginLeft: 8 }} disabled={f.marching} onClick={() => void bastionAct(() => api.sendToBastion({ awakenedId: f.awakenedId }), `${f.name} is sent to the bastion.`)}>{f.marching ? "On the march…" : "🏯 Send to the bastion"}</button>
-                </div>
-              ))}
-              {bv.reserveIds.length > 0 && <div className="curse-eye-line"><strong>In reserve</strong> — the deck keeps them all</div>}
-              {bv.reserveIds.map(id => {
-                const it = itemOf(id);
-                return (
-                  <div key={id} className="curse-eye-line">
-                    {it ? `${it.name} · ⚔ ${it.power} · 🛡 ${it.toughness}` : `Awokin #${id}`}
-                    <button className="abtn small" style={{ marginLeft: 8 }} disabled={bv.hand.ids.length >= bv.hand.cap} onClick={() => void bastionAct(() => api.setHandMember({ awakenedId: id, inHand: true }), `${it?.name ?? "The Awokin"} rises into your hand.`)}>Bring into hand</button>
-                  </div>
-                );
-              })}
-            </>)}
-          </div>
-        );
-      })()}
-      <div className="territory-battle-trigger">
-        {incursionsQ.data && (() => {
-          const inc = incursionsQ.data;
-          const danger = inc.eye >= 60 || inc.columns.length > 0;
-          return (
-            <button className={`abtn eye-toggle${danger ? " warn" : ""}`} onClick={() => setEyeOpen(v => !v)} style={{ marginLeft: 8 }} title="The Curse's Eye — open it to see how in danger of attack your land stands">
-              <svg className="eye-glyph" viewBox="0 0 32 32"><path d="M3 16 C7.5 9.5 12 6.5 16 6.5 C20 6.5 24.5 9.5 29 16 C24.5 22.5 20 25.5 16 25.5 C12 25.5 7.5 22.5 3 16 Z"/><circle cx="16" cy="16" r="5"/><circle className="pupil" cx="16" cy="16" r="1.8"/><path d="M10 4.8 L11.2 7"/><path d="M22 4.8 L20.8 7"/><path d="M16 2.8 V5.3"/></svg>
-            </button>
-          );
-        })()}
-        <button className={`abtn eye-toggle${bastionQ.data?.bastion ? "" : " warn"}`} onClick={() => setBastionOpen(v => !v)} style={{ marginLeft: 8 }} title="The Bastion — stage your Awokin, send the field home to it, and create an instance to travel to">
-          🏯 The Bastion{bastionQ.data?.staged.length ? ` — ${bastionQ.data.staged.length} staged` : ""}
-        </button>
-      </div>
 
       {/* The centre-screen attune card stood here until      </div>
 
