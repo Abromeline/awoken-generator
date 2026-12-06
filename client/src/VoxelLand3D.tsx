@@ -21,19 +21,62 @@
 // for the whole island. The window handle (window.__v08)
 // reports the scene's true counts and a measured orbit pass
 // for the drive.
+//
+// THE STARFIELD BUILD (Nigel, 2026-12-06), four rulings on
+// this face: (1) the cursed tiles are NOT drawn — the
+// generator deals them no columns (see voxelGen), the
+// chunks skip them, and the land stands as its clean island
+// over the sky; figures still stand wherever the server
+// stands them, hovering over the deep where their ground is
+// cursed, and the invaders' whole road in from the rim is
+// drawn — no fog, no fade, no pop at the land's edge.
+// (2) The background is a living, swirling NASA starfield
+// built the EVE way: a full-sky nebula backdrop (a real
+// Hubble photograph, layered over itself at a second scale
+// and drift, the way EVE layers its nebula cube maps so the
+// sky is never empty black), with star shells at two depths
+// turning at their own rates — and the field is kept bright
+// enough that the dark invader figures stay readable
+// against it everywhere. (3) The camera does NOT move for
+// any of this: the seat's first-sight framing and distance
+// are Push 115's own, untouched — only the cursed geometry
+// vanishes and the void becomes the sky. (4) The detail
+// tiers are re-dealt on the saving, and the boundary is the
+// Tender's own graphics setting (voxelDetail.ts): Near is
+// Push 115's boundary, Far (the default) deals the fine
+// grain across the whole clean island at the default
+// distance, and Full stands the tiers down entirely.
+// His artwork only: the buildings and growth rows wear the
+// same faces the flat face gives them — the stage art for
+// the crops, his shrub — and the dreamshrooms stand in the
+// voxel-bastion-study's form (his ruling, 2026-12-05,
+// re-asked 2026-12-06): glowing white-blue, colours sampled
+// from his own dream-shroom art, skinny long stems, a real
+// light at each cluster, growing with their served growth.
+// The one early-batch file whose provenance is unproven
+// (the attunement shrine's) is out of this seat's
+// selection, named for his ruling in the build report.
+// The enemies wear his art by the homeland's own binding:
+// the Fray walks its cycle, the other kinds resolve
+// through the shared enemy-art resolver — his live uploads
+// first (the seat once fed the resolver the wrong shape
+// and silently fell back to the bundled stills forever).
 
 import { useEffect, useMemo, useRef } from "react";
 import * as THREE from "three";
-import type { Awakened, DarkGrowth, FieldPlacement, HomelandStrike, MoonShroom, RuneStanding, Shrub, TerritoryTile } from "./api";
+import type { Awakened, DarkGrowth, EnemyArtMap, FieldPlacement, HomelandStrike, MoonShroom, RuneStanding, Shrub, TerritoryTile } from "./api";
 import {
   generateLand, seatTopAt, tileDeal, hash3, mulberry32,
   LATTICE_S, PATCH_RADIUS, type GenColumn, type GenLand, type GenTile, type Skin,
 } from "./voxelGen";
 import { loadImage } from "./wakeShared";
 import { TENDER_CLASSES, tenderPose, type TenderClassId } from "./tenderArt";
-import { enemyImgFor, useEnemyArt } from "./enemyArt";
-import { buildingImage } from "./BuildingMenu";
+import { enemyImgFor, useEnemyArt, FRAY_WALK_FRAMES, frayWalkFrameAt } from "./enemyArt";
+import { buildingImage, wheatStageImage, dreamWeedStageImage } from "./BuildingMenu";
+import { detailDistance, getDetailLevel, onDetailChange, setDetailLevel } from "./voxelDetail";
+import shrubArt from "./assets/shrubs/shrub.png";
 import seedBeaconArt from "./assets/starseed/beacon.png";
+import nebulaSky from "./assets/voxel-sky/nebula-tarantula.jpg";
 import rockColor from "./assets/voxel/rock-color.jpg";
 import rockNormal from "./assets/voxel/rock-normalgl.jpg";
 import grassColor from "./assets/voxel/grass-color.jpg";
@@ -107,8 +150,9 @@ class Bucket {
 
 /** One unit prism: top face into topBucket, sides+bottom into
  *  sideBucket (the studies' split, so a grass prism wears dirt
- *  sides). Per-column seat/radius jitter — the studies' own —
- *  keeps neighbouring faces from ever lying exactly coplanar. */
+ *  sides). Columns draw at the exact tiling radius on their exact
+ *  lattice seats (Nigel, 2026-12-06 — the studies' per-column
+ *  seat/radius jitter was ruled out). */
 // the lattice direction across each side of the prism
 // (side k spans corners k→k+1; its outward normal stands at
 // 60+60k degrees, and the lattice dirs land on the same six
@@ -328,20 +372,68 @@ function growTree(x: number, y: number, z: number, seed: string, trunkLen: numbe
   out.leaf.push(...cards);
 }
 
-/* ── dreamshrooms: modelled stem + cap; Nigel's later
-      ruling stands in their proportions — stems skinny and
-      long, caps in the white-blue glow of his own
-      dream-shroom art (the bastion study's sampling) ───── */
+/* ── HIS ARTWORK ONLY (Nigel, 2026-12-06): the seat wears
+      the faces the flat face gives his drawn things — never
+      a dreamed stand-in. The crops wear their growth stage
+      art through the flat face's own stage functions; the
+      dreamshrooms stand in the study's glowing form below,
+      their colours sampled from his dream-shroom art. One
+      file is OUT of this seat's selection: the attunement
+      shrine's face (assets/buildings/attunement-shrine.png)
+      is an early-batch file whose provenance no record
+      proves is his — the seat draws no billboard for that
+      building until he rules on it (the flat face, which
+      shares the file, is untouched). ──── */
+/** The dreamshroom's cap gradient, sampled from Nigel's
+ *  own dream-shroom art (assets/drops/dream-shroom.png) —
+ *  the voxel-bastion-study's construction, carried into the
+ *  seat whole (Nigel, 2026-12-06: "the example had blue
+ *  growing mushrooms for dream shroom — where did those
+ *  go?"): a white-hot pole (his art's hottest pixels), pale
+ *  ice-cyan, the bright cyan body, and the saturated blue
+ *  rim (his art's bluest pixels). Drawn once on a canvas,
+ *  as the study drew it, and worn by every dreamshroom cap. */
+function makeShroomCapTexture(): THREE.CanvasTexture {
+  const c = document.createElement("canvas");
+  c.width = 128; c.height = 256;
+  const g = c.getContext("2d")!;
+  const grad = g.createLinearGradient(0, 0, 0, 256);
+  grad.addColorStop(0.0, "#FFFFFF");
+  grad.addColorStop(0.26, "#D9FAFD");
+  grad.addColorStop(0.46, "#54DCEC");
+  grad.addColorStop(0.58, "#16BFFC");
+  grad.addColorStop(1.0, "#16BFFC");
+  g.fillStyle = grad; g.fillRect(0, 0, 128, 256);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/** One dreamshroom, the study's form: a tall skinny stem
+ *  (1.7 long, radii 0.05/0.085 — twice the old height at
+ *  under half the old thickness) under the gradient cap,
+ *  grown at scale s. The growth is alive — the seat scales
+ *  the form by the shroom's served growth. */
 function growShroom(x: number, y: number, z: number, s: number, yaw: number, stems: THREE.BufferGeometry[], caps: THREE.BufferGeometry[]) {
-  const stem = new THREE.CylinderGeometry(0.055, 0.09, 1.7, 7);
+  const stem = new THREE.CylinderGeometry(0.05, 0.085, 1.7, 7);
   stem.translate(0, 0.85, 0); stem.rotateX(Math.PI / 2);
-  const cap = new THREE.SphereGeometry(0.52, 12, 7, 0, Math.PI * 2, 0, 1.85);
-  cap.scale(1, 0.62, 1); cap.translate(0, 1.66, 0); cap.rotateX(Math.PI / 2);
+  const cap = new THREE.SphereGeometry(0.5, 14, 8, 0, Math.PI * 2, 0, 1.85);
+  cap.scale(1, 0.58, 1); cap.translate(0, 1.62, 0); cap.rotateX(Math.PI / 2);
   const m = new THREE.Matrix4().makeTranslation(x, y, z)
     .multiply(new THREE.Matrix4().makeRotationZ(yaw))
     .multiply(new THREE.Matrix4().makeScale(s, s, s));
   stem.applyMatrix4(m); cap.applyMatrix4(m);
   stems.push(whiteColors(stem)); caps.push(whiteColors(cap));
+}
+/** The seat's building face: the flat face's own treatment,
+ *  resolved per building row where the flat face resolves it
+ *  per row (the crops' stages), and the shared building face
+ *  otherwise — minus the one unproven file named above. */
+function seatBuildingArt(type: string, row: { status?: string; readyAt?: string | null; lastHarvestAt?: string | null; growHours?: number; buildingType?: string } | undefined): string {
+  if (type === "dream-wheat") return wheatStageImage(row ?? { buildingType: type, status: "active" });
+  if (type === "dream-weed") return dreamWeedStageImage(row ?? { status: "active" });
+  if (type === "attunement-shrine") return "";
+  return buildingImage(type);
 }
 
 /* ══ THE COMPONENT ═══════════════════════════════════════ */
@@ -349,8 +441,10 @@ export interface VoxelLand3DProps {
   tiles: TerritoryTile[];
   /** The land's building rows (the same getBuildings record
    *  the flat face draws from — buildings live there, not on
-   *  the tile record). */
-  buildings: { tileId: number; buildingType: string }[];
+   *  the tile record). The stage fields ride along because
+   *  the seat resolves the crops' faces through the flat
+   *  face's own stage functions, which read them. */
+  buildings: { tileId: number; buildingType: string; status?: string; readyAt?: string | null; lastHarvestAt?: string | null; growHours?: number }[];
   placements: FieldPlacement[];
   tenderItems: Awakened[];
   assets: { sourceId: string; name: string; imageUrl: string; category: string }[];
@@ -401,6 +495,12 @@ export interface VoxelLand3DProps {
 
 interface Glide {
   spr: THREE.Sprite;
+  /** wanderers only: the dark kind this glide carries, and
+   *  the face (texture URL) it currently wears — the Fray's
+   *  face changes with its walking cycle, and any kind's
+   *  face changes when his live art does. */
+  kind: string;
+  faceUrl: string;
   curQ: number; curR: number; tgtQ: number; tgtR: number;
   /** tiles per second, in the figure's own pace */
   speed: number;
@@ -434,6 +534,13 @@ interface Runtime {
   beaconLight: THREE.PointLight;
   glowMat: THREE.MeshStandardMaterial;
   glowBarkMat: THREE.MeshStandardMaterial;
+  /** The dreamshrooms' own lights and materials — the
+   *  study's form (see growShroom): the caps wear the
+   *  gradient sampled from his art as map AND emissive map,
+   *  and each cluster carries a small real light. */
+  shroomLights: THREE.PointLight[];
+  shroomStemMat: THREE.MeshStandardMaterial;
+  shroomCapMat: THREE.MeshStandardMaterial;
   shardTex: THREE.Texture;
   hemi: THREE.HemisphereLight;
   keyLight: THREE.DirectionalLight;
@@ -448,9 +555,16 @@ interface Runtime {
   leafMat: THREE.MeshStandardMaterial;
   tuftMat: THREE.MeshStandardMaterial;
   tuftGeo: THREE.BufferGeometry;
-  stemMat: THREE.MeshStandardMaterial;
-  capMat: THREE.MeshStandardMaterial;
   waterMat: THREE.MeshStandardMaterial;
+  /** The sky: a group that rides on the camera, and the
+   *  spin each of its layers turns at (radians a second) —
+   *  the layers turning at different rates is what makes
+   *  the field swirl rather than slide. */
+  skyGroup: THREE.Group;
+  skySpin: { obj: THREE.Object3D; rate: number }[];
+  /** The detail distance the tiers are currently dealt by
+   *  (the Tender's graphics setting, voxelDetail.ts). */
+  detailDist: number;
   cam: { az: number; el: number; radius: number; tx: number; ty: number; tz: number };
   goal: { az: number; el: number; radius: number; tx: number; ty: number; tz: number };
   chunks: Map<string, { group: THREE.Group; tier: number }>;
@@ -466,7 +580,13 @@ interface Runtime {
 
 const CHUNK_SPAN = 6;
 const TIER_NEAR = 0, TIER_MID = 1, TIER_FAR = 2;
-const NEAR_DIST = 55, MID_DIST = 160;
+/** Past the detail distance, the mid grain reaches this
+ *  much farther before the far grain takes over. The detail
+ *  distance itself is the Tender's setting (voxelDetail.ts)
+ *  — Push 115 dealt it fixed at 55 with the wide view barred
+ *  from the fine grain entirely; the cursed tiles' removal
+ *  pays for the re-deal (Nigel, 2026-12-06). */
+const MID_REACH = 170;
 
 export default function VoxelLand3D(props: VoxelLand3DProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -475,8 +595,16 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
   propsRef.current = props;
   _propsRef = propsRef;
   const { data: enemyArtData } = useEnemyArt();
-  const enemyArtRef = useRef(enemyArtData);
-  enemyArtRef.current = enemyArtData;
+  // the resolver's answer is the ART MAP inside the response
+  // ({ art, selection }) — the seat once handed the whole
+  // response to enemyImgFor, which found no kind in it and
+  // fell back to the bundled faces forever: his uploaded
+  // enemy art never reached this face (Nigel, 2026-12-06:
+  // "the enemies are not my artwork"). The map is what
+  // every other surface passes.
+  const enemyArtMap = enemyArtData?.art ?? null;
+  const enemyArtRef = useRef<EnemyArtMap | null>(null);
+  enemyArtRef.current = enemyArtMap;
 
   const terrainSig = useMemo(() => props.tiles.map((t) =>
     `${t.id}:${t.q},${t.r}:${t.cursed}:${t.height ?? ""}:${t.element}:${t.building ?? ""}:${t.mix ? `${Math.round(t.mix.sky)}/${Math.round(t.mix.stone)}/${Math.round(t.mix.tide)}/${Math.round(t.mix.root)}` : ""}:${t.attuneElement ?? ""}${t.attunePoints ?? ""}`,
@@ -513,8 +641,12 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     host.appendChild(renderer.domElement);
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x0b0d14);
-    scene.fog = new THREE.Fog(0x0b0d14, 300, 700);
+    // the fallback colour behind the sky (seen only until
+    // the photograph loads) and the fog's colour both sit in
+    // the nebula's own deep register, so the land's far edge
+    // fades toward the sky it stands in, not toward black
+    scene.background = new THREE.Color(0x0c1f13);
+    scene.fog = new THREE.Fog(0x0c1f13, 300, 700);
     const camera = new THREE.PerspectiveCamera(42, 1, 0.5, 1200);
     camera.up.set(0, 0, 1);
 
@@ -540,23 +672,90 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     const beaconLight = new THREE.PointLight(0xcfffd4, 0, 36, 1.9);
     scene.add(beaconLight);
 
-    // backdrop: the studies' dusk gradient + stars
-    {
-      const bc = document.createElement("canvas"); bc.width = 1024; bc.height = 800;
-      const g = bc.getContext("2d")!;
-      const grad = g.createRadialGradient(512, 336, 80, 512, 400, 760);
-      grad.addColorStop(0, "#141824"); grad.addColorStop(1, "#07080d");
-      g.fillStyle = grad; g.fillRect(0, 0, 1024, 800);
-      const srng = mulberry32(99); g.fillStyle = "rgba(210,220,255,0.5)";
-      for (let i = 0; i < 80; i++) { g.globalAlpha = 0.12 + srng() * 0.3; g.fillRect(srng() * 1024, srng() * 800, 1.6, 1.6); }
-      g.globalAlpha = 1;
-      const tex = new THREE.CanvasTexture(bc); tex.colorSpace = THREE.SRGBColorSpace;
-      const plane = new THREE.Mesh(new THREE.PlaneGeometry(1500, 1170), new THREE.MeshBasicMaterial({ map: tex, fog: false }));
-      plane.position.set(-320, -320, -160); plane.lookAt(60, 60, 60);
-      scene.add(plane);
-    }
-
     const texLoader = new THREE.TextureLoader();
+
+    /* ── THE SKY (Nigel, 2026-12-06): a living, swirling
+       NASA starfield, built the EVE way. EVE's space scenes
+       hang on a full-sky nebula backdrop — layered nebula
+       imagery so the sky is never empty black in any
+       direction — with stars standing at their own depths
+       in front of it. Here the layers are one real
+       photograph, NASA's Hubble view of the Tarantula
+       Nebula (PIA14415, public domain), dealt three ways:
+       the backdrop sphere itself; the same photograph
+       re-dealt at a second scale and drift, translucent,
+       turning against the first, so the clouds have depth
+       and the whole field slowly swirls; and two shells of
+       stars at different radii turning at their own rates.
+       The group rides on the camera, so the sky is a true
+       backdrop — it never moves the world, and the world
+       never reaches its edge. The materials carry a
+       brightness lift (a colour multiplier over the
+       photograph): Nigel's floor — the field must never be
+       so dark that the dark invader figures vanish against
+       it. Fog never touches the sky or the figures.
+       The photograph itself is graded at the asset (Nigel's
+       steering, later the same day — "more green, not
+       purple; the green will match Awokin more"): its
+       magenta/pink family is hue-shifted into the greens,
+       blues into teal-greens, star points left near-white,
+       and value untouched, so the field is green-dominant
+       and the brightness floor stands exactly as lifted.
+       The lift multipliers lean green to match. ──── */
+    const skyGroup = new THREE.Group();
+    scene.add(skyGroup);
+    const skySpin: { obj: THREE.Object3D; rate: number }[] = [];
+    {
+      const skyTex = texLoader.load(nebulaSky);
+      skyTex.colorSpace = THREE.SRGBColorSpace;
+      skyTex.wrapS = THREE.MirroredRepeatWrapping; // the wrap seam mirrors itself shut
+      const backdrop = new THREE.Mesh(
+        new THREE.SphereGeometry(880, 40, 24),
+        new THREE.MeshBasicMaterial({ map: skyTex, side: THREE.BackSide, fog: false, depthWrite: false }),
+      );
+      (backdrop.material as THREE.MeshBasicMaterial).color.setRGB(1.2, 1.3, 1.14);
+      backdrop.renderOrder = -10;
+      skyGroup.add(backdrop);
+      skySpin.push({ obj: backdrop, rate: 0.006 });
+
+      const washTex = skyTex.clone();
+      washTex.wrapS = THREE.MirroredRepeatWrapping;
+      washTex.wrapT = THREE.MirroredRepeatWrapping;
+      washTex.repeat.set(1.7, 1.7);
+      washTex.offset.set(0.37, 0.11);
+      washTex.needsUpdate = true;
+      const wash = new THREE.Mesh(
+        new THREE.SphereGeometry(845, 40, 24),
+        new THREE.MeshBasicMaterial({ map: washTex, side: THREE.BackSide, fog: false, depthWrite: false, transparent: true, opacity: 0.38 }),
+      );
+      (wash.material as THREE.MeshBasicMaterial).color.setRGB(1.08, 1.18, 1.06);
+      wash.rotation.z = 2.1;
+      wash.renderOrder = -9;
+      skyGroup.add(wash);
+      skySpin.push({ obj: wash, rate: -0.004 });
+
+      const starShell = (n: number, radius: number, size: number, opacity: number, seed: number) => {
+        const pos = new Float32Array(n * 3);
+        const rng = mulberry32(seed);
+        for (let i = 0; i < n; i++) {
+          const u = rng() * 2 - 1, th = rng() * Math.PI * 2;
+          const s = Math.sqrt(1 - u * u);
+          pos[i * 3] = radius * s * Math.cos(th);
+          pos[i * 3 + 1] = radius * s * Math.sin(th);
+          pos[i * 3 + 2] = radius * u;
+        }
+        const g = new THREE.BufferGeometry();
+        g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+        const pts = new THREE.Points(g, new THREE.PointsMaterial({
+          color: 0xdfe8ff, size, sizeAttenuation: true, transparent: true, opacity, fog: false, depthWrite: false,
+        }));
+        pts.renderOrder = -8;
+        skyGroup.add(pts);
+        return pts;
+      };
+      skySpin.push({ obj: starShell(900, 800, 2.4, 0.95, 7101), rate: 0.0026 });
+      skySpin.push({ obj: starShell(1700, 755, 1.4, 0.75, 7207), rate: 0.0044 });
+    }
     const loadTex = (file: string, srgb: boolean) => {
       const t = texLoader.load(file);
       t.wrapS = t.wrapT = THREE.RepeatWrapping;
@@ -582,13 +781,6 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
       color: new THREE.Color(0.85, 0.9, 0.8), vertexColors: true,
     });
     const tuftMat = new THREE.MeshStandardMaterial({ vertexColors: true, side: THREE.DoubleSide, roughness: 1, metalness: 0 });
-    const stemMat = new THREE.MeshStandardMaterial({
-      map: loadTex(PACKS.dirt.c, true), color: new THREE.Color(1.7, 1.75, 1.9), roughness: 0.9, vertexColors: true, side: THREE.DoubleSide,
-    });
-    const capMat = new THREE.MeshStandardMaterial({
-      color: new THREE.Color(0.55, 1.5, 1.9), emissive: new THREE.Color(0x1a4a66), emissiveIntensity: 0.7,
-      roughness: 0.55, vertexColors: true, side: THREE.DoubleSide,
-    });
     const waterMat = new THREE.MeshStandardMaterial({
       color: new THREE.Color("#bcd9ee"), side: THREE.DoubleSide, transparent: true, opacity: 0.84,
       roughness: 0.16, metalness: 0.05, emissive: new THREE.Color("#16283a"), emissiveIntensity: 0.55, depthWrite: false,
@@ -609,18 +801,42 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
       color: new THREE.Color(0.8, 0.9, 0.8), emissive: new THREE.Color(0x59c96a), emissiveIntensity: 0.95,
       roughness: 0.8, metalness: 0, vertexColors: true, side: THREE.DoubleSide,
     });
+    // the dreamshrooms' materials, the study's own values:
+    // stems in the dirt matter lifted pale, breathing a
+    // little cyan; caps in the gradient sampled from his
+    // art, lit from inside at the study's strength
+    const shroomCapTex = makeShroomCapTexture();
+    const shroomStemMat = new THREE.MeshStandardMaterial({
+      map: mats.dirt.map, color: new THREE.Color(1.35, 1.55, 1.58), roughness: 0.85,
+      emissive: new THREE.Color("#6FB7C9"), emissiveIntensity: 0.35, vertexColors: true, side: THREE.DoubleSide,
+    });
+    const shroomCapMat = new THREE.MeshStandardMaterial({
+      map: shroomCapTex, color: new THREE.Color("#8FA8B8"), roughness: 0.5,
+      emissive: new THREE.Color("#FFFFFF"), emissiveMap: shroomCapTex, emissiveIntensity: 1.5,
+      vertexColors: true, side: THREE.DoubleSide,
+    });
     const rt: Runtime = {
       renderer, scene, camera, worldGroup, figureGroup, stillGroup, flightGroup,
       glides: new Map(), flights: [], glowLights: [], beaconLight, glowMat, glowBarkMat,
+      shroomLights: [], shroomStemMat, shroomCapMat,
       shardTex: shardTexture(), hemi, keyLight: key, rain: null,
       tileKeys: null, strikesInit: false, lastStrikeId: 0, lastWeaponAt: 0,
       hitMesh: null,
-      mats, barkMat, leafMat, tuftMat, tuftGeo: tuftGeometry(), stemMat, capMat, waterMat,
+      mats, barkMat, leafMat, tuftMat, tuftGeo: tuftGeometry(), waterMat,
+      skyGroup, skySpin, detailDist: detailDistance(),
       cam: { az: Math.PI / 4, el: 0.62, radius: 190, tx: 0, ty: 0, tz: 0 },
       goal: { az: Math.PI / 4, el: 0.62, radius: 190, tx: 0, ty: 0, tz: 0 },
       chunks: new Map(), buildQueue: [], land: null, raf: 0, settleTimer: 0, disposed: false, standingFired: false,
     };
     rtRef.current = rt;
+
+    // the Tender's detail setting, live: when the choice
+    // changes, the boundary moves in this same session —
+    // the chunks re-deal at the new distance, no reload
+    const offDetail = onDetailChange(() => {
+      rt.detailDist = detailDistance();
+      retierAll(rt);
+    });
 
     const resize = () => {
       const w = host.clientWidth || 1, h = host.clientHeight || 1;
@@ -642,6 +858,9 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
       advanceGlides(rt, dt);
       advanceFlights(rt, dt);
       advanceRain(rt, dt);
+      // the sky lives: each layer turns at its own rate, so
+      // the field swirls slowly against itself
+      for (const s of rt.skySpin) s.obj.rotation.z += s.rate * dt;
       // build queue: ~7ms a frame
       const deadline = now + 7;
       while (rt.buildQueue.length && performance.now() < deadline) {
@@ -660,6 +879,9 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
         c.tz + c.radius * se,
       );
       camera.lookAt(c.tx, c.ty, c.tz);
+      // the sky rides on the camera — a backdrop, never a
+      // place the world can reach or the camera can leave
+      rt.skyGroup.position.copy(camera.position);
       renderer.render(scene, camera);
       // the land is standing: a whole-land build was queued,
       // the queue has drained, and this frame rendered with
@@ -685,6 +907,10 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
         scheduleTierCheck(rt);
       },
       measurePerf: (frames = 90) => measurePerf(rt, frames),
+      detail: () => getDetailLevel(),
+      setDetail: (level: string) => {
+        if (level === "near" || level === "far" || level === "full") setDetailLevel(level);
+      },
       tapAt: (q: number, r: number) => {
         const p = projectAxial(rt, host, q, r);
         if (!p) return false;
@@ -694,6 +920,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
 
     return () => {
       rt.disposed = true;
+      offDetail();
       cancelAnimationFrame(rt.raf);
       window.clearTimeout(rt.settleTimer);
       ro.disconnect();
@@ -754,6 +981,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
       rt.buildQueue = [];
       const chunkMap = new Map<string, GenTile[]>();
       for (const gt of land.tiles) {
+        if (gt.tile.cursed) continue; // the cursed are in no chunk (Nigel, 2026-12-06)
         const key = chunkKeyOf(gt.tile.q, gt.tile.r);
         const arr = chunkMap.get(key) ?? [];
         arr.push(gt); chunkMap.set(key, arr);
@@ -786,9 +1014,20 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
         arr.push(gt); byChunk.set(key, arr);
       }
       // a chunk rebuild needs the chunk's WHOLE tile set, not
-      // only the affected few — gather them from the land
+      // only the affected few — gather them from the land,
+      // counting only the tiles the seat draws
       for (const key of byChunk.keys()) {
-        queueChunk(key, land.tiles.filter((gt) => chunkKeyOf(gt.tile.q, gt.tile.r) === key));
+        const chunkTiles = land.tiles.filter((gt) => !gt.tile.cursed && chunkKeyOf(gt.tile.q, gt.tile.r) === key);
+        if (!chunkTiles.length) {
+          // the chunk's ground has all left the view (its
+          // last drawn tile was cursed): take its geometry
+          // down rather than queue an empty build
+          const old = rt.chunks.get(key);
+          if (old) { rt.worldGroup.remove(old.group); disposeGroup(old.group); rt.chunks.delete(key); }
+          rt.buildQueue = rt.buildQueue.filter((j) => j.key !== key);
+          continue;
+        }
+        queueChunk(key, chunkTiles);
       }
     }
     (window as unknown as Record<string, unknown>).__v08BuildMs = Math.round(performance.now() - t0);
@@ -801,9 +1040,9 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
   useEffect(() => {
     const rt = rtRef.current;
     if (!rt || !rt.land) return;
-    updateFigures(rt, props, enemyArtData);
+    updateFigures(rt, props, enemyArtMap);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [figureSig, enemyArtData]);
+  }, [figureSig, enemyArtMap]);
 
   /* ── the standing stills rebuild on their own record ── */
   useEffect(() => {
@@ -931,23 +1170,27 @@ function panBy(rt: Runtime, dx: number, dy: number) {
 
 function tierFor(rt: Runtime, cx: number, cy: number): number {
   const d = Math.hypot(cx - rt.goal.tx, cy - rt.goal.ty);
-  if (rt.goal.radius > 85) return d < MID_DIST ? TIER_MID : TIER_FAR;
-  return d < NEAR_DIST ? TIER_NEAR : d < MID_DIST ? TIER_MID : TIER_FAR;
+  if (d < rt.detailDist) return TIER_NEAR;
+  if (d < rt.detailDist + MID_REACH) return TIER_MID;
+  return TIER_FAR;
+}
+/** Queue a re-deal for every chunk whose tier the current
+ *  eye-point and detail distance no longer earn. Only tiles
+ *  the seat draws take part — a cursed tile is in no chunk. */
+function retierAll(rt: Runtime) {
+  if (rt.disposed || !rt.land) return;
+  for (const [key, ch] of rt.chunks) {
+    const cx = ch.group.userData.cx as number, cy = ch.group.userData.cy as number;
+    const want = tierFor(rt, cx, cy);
+    if (want !== ch.tier && !rt.buildQueue.some((j) => j.key === key)) {
+      const tiles = rt.land.tiles.filter((t) => !t.tile.cursed && `${Math.floor(t.tile.q / CHUNK_SPAN)},${Math.floor(t.tile.r / CHUNK_SPAN)}` === key);
+      if (tiles.length) rt.buildQueue.push({ key, tiles, tier: want, cx, cy });
+    }
+  }
 }
 function scheduleTierCheck(rt: Runtime) {
   window.clearTimeout(rt.settleTimer);
-  rt.settleTimer = window.setTimeout(() => {
-    if (rt.disposed || !rt.land) return;
-    for (const [key, ch] of rt.chunks) {
-      // re-tier by the chunk's stored centre (kept on the group)
-      const cx = ch.group.userData.cx as number, cy = ch.group.userData.cy as number;
-      const want = tierFor(rt, cx, cy);
-      if (want !== ch.tier && !rt.buildQueue.some((j) => j.key === key)) {
-        const tiles = rt.land.tiles.filter((t) => `${Math.floor(t.tile.q / CHUNK_SPAN)},${Math.floor(t.tile.r / CHUNK_SPAN)}` === key);
-        if (tiles.length) rt.buildQueue.push({ key, tiles, tier: want, cx, cy });
-      }
-    }
-  }, 300);
+  rt.settleTimer = window.setTimeout(() => retierAll(rt), 300);
 }
 
 function disposeGroup(g: THREE.Group) {
@@ -979,7 +1222,6 @@ function buildChunk(rt: Runtime, job: { key: string; tiles: GenTile[]; tier: num
   const waterBucket = new Bucket();
   const tuftXforms: { x: number; y: number; z: number; s: number; rot: number; hue: number }[] = [];
   const treeOut: TreeOut = { bark: [], leaf: [] };
-  const stems: THREE.BufferGeometry[] = [], caps: THREE.BufferGeometry[] = [];
 
   const colSlope = (c: GenColumn): number => {
     let s = 0;
@@ -993,9 +1235,10 @@ function buildChunk(rt: Runtime, job: { key: string; tiles: GenTile[]; tier: num
 
   for (const gt of job.tiles) {
     const t = gt.tile;
+    if (t.cursed) continue; // never drawn (Nigel, 2026-12-06) — the queue already keeps them out; this is the belt to its braces
     const isDark = darkTiles.has(t.id);
     if (job.tier === TIER_FAR) {
-      const skin: Skin = isDark ? "darkgrowth" : t.cursed ? "crust" : t.building ? "pad"
+      const skin: Skin = isDark ? "darkgrowth" : t.building ? "pad"
         : t.element === "root" ? "grass" : t.element === "stone" ? "rock" : t.element === "sky" ? "skyrock" : t.element === "tide" ? "wetrock" : t.element === "fire" ? "clay" : "dirt";
       const def = MATTER[skin];
       addStretchedPrism(bucketFor(skin), gt.cx, gt.cy, gt.crown, gt.crown - (4 + Math.round(gt.crown / 3)), PRISM_R * 5.9, def.span, [1, 1, 1], [0.8, 0.8, 0.8]);
@@ -1009,10 +1252,7 @@ function buildChunk(rt: Runtime, job: { key: string; tiles: GenTile[]; tier: num
     for (const col of gt.columns) {
       const drawCol: GenColumn = isDark ? { ...col, skin: col.skin === "crust" ? "crust" : "darkgrowth" } : col;
       const slope = colSlope(col);
-      const sj = 0.95 + hash3(col.x * 7, col.y * 7, 1) * 0.09;
-      const jx = (hash3(col.x * 3, col.y * 5, 2) - 0.5) * 0.06;
-      const jy = (hash3(col.x * 5, col.y * 3, 3) - 0.5) * 0.06;
-      const cx = col.x + jx, cy = col.y + jy, rad = PRISM_R * sj;
+      const cx = col.x, cy = col.y, rad = PRISM_R;
       for (let z = col.bottom; z <= col.top; z++) {
         // the shell rule, per face: the top only where the
         // prism crowns the column, the bottom only where it
@@ -1081,10 +1321,6 @@ function buildChunk(rt: Runtime, job: { key: string; tiles: GenTile[]; tier: num
   if (treeOut.bark.length) {
     const barkMesh = new THREE.Mesh(mergeGeoms(treeOut.bark), rt.barkMat); group.add(barkMesh);
     const leafMesh = new THREE.Mesh(mergeGeoms(treeOut.leaf), rt.leafMat); group.add(leafMesh);
-  }
-  if (stems.length) {
-    group.add(new THREE.Mesh(mergeGeoms(stems), rt.stemMat));
-    group.add(new THREE.Mesh(mergeGeoms(caps), rt.capMat));
   }
   rt.worldGroup.add(group);
   rt.chunks.set(job.key, { group, tier: job.tier });
@@ -1316,7 +1552,11 @@ function composeFigureTexture(awoken: Awakened, assets: VoxelLand3DProps["assets
 }
 
 function makeSprite(height: number, widthRatio: number): THREE.Sprite {
-  const mat = new THREE.SpriteMaterial({ transparent: true, depthWrite: false });
+  // fog: false — a figure is never faded by distance. The
+  // invaders enter from the far rim of the dark, and their
+  // whole road inward is drawn: no fog, no fade, no pop at
+  // the land's edge (Nigel, 2026-12-06).
+  const mat = new THREE.SpriteMaterial({ transparent: true, depthWrite: false, fog: false });
   const s = new THREE.Sprite(mat);
   s.scale.set(height * widthRatio, height, 1);
   s.center.set(0.5, 0);
@@ -1349,7 +1589,22 @@ function aspectElementOf(aw: Awakened | undefined): string | null {
   const l = aw?.layers?.find((x) => (x.category || "").toLowerCase() === "aspect") as { element?: string } | undefined;
   return l?.element ?? null;
 }
-function updateFigures(rt: Runtime, p: VoxelLand3DProps, enemyArt: unknown) {
+/* Enemy face textures, cached across swaps: the Fray's
+   walking cycle changes its face ten times a second, and a
+   frame must never wait on the network twice. */
+const faceTexLoader = new THREE.TextureLoader();
+const faceTexCache = new Map<string, THREE.Texture>();
+function faceTexture(url: string, onReady: (tex: THREE.Texture) => void) {
+  const hit = faceTexCache.get(url);
+  if (hit) { onReady(hit); return; }
+  faceTexLoader.load(url, (tex) => {
+    tex.colorSpace = THREE.SRGBColorSpace;
+    faceTexCache.set(url, tex);
+    onReady(tex);
+  });
+}
+
+function updateFigures(rt: Runtime, p: VoxelLand3DProps, enemyArt: EnemyArtMap | null | undefined) {
   const land = rt.land; if (!land) return;
   const byId = new Map(p.tenderItems.map((a) => [a.id, a]));
   const loader = new THREE.TextureLoader();
@@ -1364,7 +1619,7 @@ function updateFigures(rt: Runtime, p: VoxelLand3DProps, enemyArt: unknown) {
       // ray happens to meet behind it (Nigel, 2026-12-06)
       spr.userData.glideKey = key;
       rt.figureGroup.add(spr);
-      g = { spr, curQ: q, curR: r, tgtQ: q, tgtR: r, speed, climb, dispZ: null, floater };
+      g = { spr, kind: "", faceUrl: "", curQ: q, curR: r, tgtQ: q, tgtR: r, speed, climb, dispZ: null, floater };
       rt.glides.set(key, g);
       dress(spr);
     } else {
@@ -1377,6 +1632,7 @@ function updateFigures(rt: Runtime, p: VoxelLand3DProps, enemyArt: unknown) {
     const surf = seatTopAt(land, g.curQ, g.curR);
     if (g.dispZ === null) g.dispZ = surf;
     g.spr.position.set(w.x, w.y, (floater ? surf + FIGURE_HOVER : g.dispZ));
+    return g;
   };
   // the fielded Awokin, front-facing, floating on their ground
   for (const pl of p.placements) {
@@ -1404,14 +1660,26 @@ function updateFigures(rt: Runtime, p: VoxelLand3DProps, enemyArt: unknown) {
     }
   }
   // the wanderers of the war — the server's road, glided;
-  // their height climbs only as their kind allows
+  // their height climbs only as their kind allows. Their
+  // faces are the homeland's own binding (EnemyFace.tsx):
+  // the Fray WALKS — its cycle, Nigel's uploaded "Fray 1",
+  // is its standing face on the map outright — and every
+  // other kind wears its own face through the shared
+  // resolver, his live workshop upload first, the bundled
+  // still behind it. No silhouette stands in for a drawing.
   for (const wd of p.wanderers) {
-    const url = enemyImgFor(wd.kind, enemyArt as never);
+    const url = wd.kind === "fray"
+      ? FRAY_WALK_FRAMES[frayWalkFrameAt(Date.now())]
+      : enemyImgFor(wd.kind, enemyArt);
     if (!url) continue;
     const pace = WANDERER_PACE[wd.kind] ?? { speed: 1.3, climb: 2.0 };
-    upsert(`wd:${wd.id}`, wd.posQ, wd.posR, 6.8, pace.speed, pace.climb, false, (spr) => {
-      loader.load(url, (tex) => { tex.colorSpace = THREE.SRGBColorSpace; dressSprite(spr, tex, 6.8); });
-    });
+    const g = upsert(`wd:${wd.id}`, wd.posQ, wd.posR, 6.8, pace.speed, pace.climb, false, () => {});
+    g.kind = wd.kind;
+    if (g.faceUrl !== url) {
+      g.faceUrl = url;
+      const spr = g.spr;
+      faceTexture(url, (tex) => { if (spr.parent) dressSprite(spr, tex, 6.8); });
+    }
   }
   for (const [key, g] of rt.glides) {
     if (!seen.has(key)) { rt.figureGroup.remove(g.spr); (g.spr.material as THREE.Material).dispose(); rt.glides.delete(key); }
@@ -1431,11 +1699,22 @@ function updateStills(rt: Runtime, p: VoxelLand3DProps, loader: THREE.TextureLoa
   }
   for (const l of rt.glowLights) rt.scene.remove(l);
   rt.glowLights = [];
+  for (const l of rt.shroomLights) rt.scene.remove(l);
+  rt.shroomLights = [];
   const addGlowLight = (x: number, y: number, z: number, intensity: number, distance: number) => {
     if (rt.glowLights.length >= 4) return;
     const l = new THREE.PointLight(0xcfffd4, intensity, distance, 1.9);
     l.position.set(x, y, z);
     rt.scene.add(l); rt.glowLights.push(l);
+  };
+  // the dreamshrooms' own light, the study's measure: one
+  // small pale cyan-white point light per cluster, standing
+  // just over the caps and washing the ground around them
+  const addShroomLight = (x: number, y: number, z: number) => {
+    if (rt.shroomLights.length >= 3) return;
+    const l = new THREE.PointLight(0xCFF6FF, 16, 7, 2);
+    l.position.set(x, y, z);
+    rt.scene.add(l); rt.shroomLights.push(l);
   };
   const seedByTile = new Map(p.seeds.map((s) => [s.tileId, s]));
   // THE BEACON'S LIGHT (the lighthouse, Nigel 2026-12-06):
@@ -1477,8 +1756,13 @@ function updateStills(rt: Runtime, p: VoxelLand3DProps, loader: THREE.TextureLoa
       rt.beaconLight.intensity = 0;
     }
   }
+  const buildingRowByTile = new Map(p.buildings.map((b) => [b.tileId, b]));
   // buildings stand as their current art on their pads —
-  // except the bastion, whose voxel form stands below
+  // except the bastion, whose voxel form stands below. The
+  // face is the seat's own resolution of his artwork (see
+  // seatBuildingArt): the crops at their growth stage, the
+  // rest as the flat face shows them, and the one unproven
+  // file (the attunement shrine's) not at all.
   for (const gt of land.tiles) {
     const t = gt.tile;
     if (!t.building) continue;
@@ -1488,7 +1772,7 @@ function updateStills(rt: Runtime, p: VoxelLand3DProps, loader: THREE.TextureLoa
       rt.stillGroup.add(form.mesh); addGlowLight(form.heart.x, form.heart.y, form.heart.z, 240, 30);
       continue;
     }
-    const url = buildingImage(t.building);
+    const url = seatBuildingArt(t.building, buildingRowByTile.get(t.id));
     if (!url) continue;
     const h = t.building === "watchtower" ? 11 : t.building === "hall-of-champions" ? 9.5 : 7.6;
     const spr = makeSprite(h, 0.9);
@@ -1522,32 +1806,47 @@ function updateStills(rt: Runtime, p: VoxelLand3DProps, loader: THREE.TextureLoa
     rt.stillGroup.add(spr);
     loader.load(seedBeaconArt, (tex) => { tex.colorSpace = THREE.SRGBColorSpace; dressSprite(spr, tex, 7); });
   }
-  // the growth rows: shrubs as young trees, moon shrooms as
-  // dreamshrooms, runes as rising stones
-  const treeOut: TreeOut = { bark: [], leaf: [] };
-  const stems: THREE.BufferGeometry[] = [], caps: THREE.BufferGeometry[] = [];
+  // the growth rows (Nigel, 2026-12-06): a shrub wears his
+  // shrub drawing, growing with its served growth
+  // (full-grown a third of a Tender tall, the flat face's
+  // own measure — the seat's earlier young-tree stand-in is
+  // gone, it was never his drawing). A moon shroom stands
+  // in the study's dreamshroom form (growShroom above):
+  // the glowing white-blue mushrooms of his example, their
+  // scale alive with the shroom's served growth — a young
+  // shroom a bud beside its elders, a full-grown one
+  // standing with its companions — and a real light over
+  // each of the first clusters, washing the ground the way
+  // the study washed it.
+  const centreTop = (gt: GenTile): { x: number; y: number; top: number } => {
+    if (!gt.columns.length) return { x: gt.cx, y: gt.cy, top: gt.crown };
+    const cc = gt.columns.reduce((best, c) => (c.dist < best.dist ? c : best), gt.columns[0]);
+    return { x: cc.x, y: cc.y, top: cc.top };
+  };
   for (const sh of p.shrubs) {
     const gt = land.byTileId.get(sh.tileId);
     if (!gt) continue;
-    const cc = gt.columns.reduce((best, c) => (c.dist < best.dist ? c : best), gt.columns[0]);
-    const s = 0.4 + sh.growth * 0.75;
-    growTree(cc.x, cc.y, cc.top, `v08-shrub-${sh.id}`, 1.5 * s, 0.13 * s, 2, 0.62 * s, treeOut);
+    const cc = centreTop(gt);
+    const h = 0.8 + sh.growth * 1.7;
+    const spr = makeSprite(h, 0.9);
+    spr.position.set(cc.x, cc.y, cc.top - 0.05);
+    rt.stillGroup.add(spr);
+    loader.load(shrubArt, (tex) => { tex.colorSpace = THREE.SRGBColorSpace; dressSprite(spr, tex, h); });
   }
+  const shroomStems: THREE.BufferGeometry[] = [], shroomCaps: THREE.BufferGeometry[] = [];
   for (const ms of p.moonShrooms) {
     const gt = land.byTileId.get(ms.tileId);
     if (!gt) continue;
-    const cc = gt.columns.reduce((best, c) => (c.dist < best.dist ? c : best), gt.columns[0]);
-    const s = 0.5 + ms.growth * 1.1;
-    growShroom(cc.x, cc.y, cc.top, s, hash3(cc.x, cc.y, 5) * Math.PI * 2, stems, caps);
-    if (ms.growth > 0.4) growShroom(cc.x + 0.8, cc.y + 0.4, cc.top, s * 0.62, hash3(cc.y, cc.x, 6) * Math.PI * 2, stems, caps);
+    const cc = centreTop(gt);
+    const s = 0.35 + ms.growth * 0.85;
+    growShroom(cc.x, cc.y, cc.top, s, hash3(cc.x, cc.y, 5) * Math.PI * 2, shroomStems, shroomCaps);
+    if (ms.growth > 0.4) growShroom(cc.x + 0.55, cc.y + 0.3, cc.top, s * 0.68, hash3(cc.y, cc.x, 6) * Math.PI * 2, shroomStems, shroomCaps);
+    if (ms.growth > 0.7) growShroom(cc.x - 0.42, cc.y + 0.5, cc.top, s * 0.55, hash3(cc.x, cc.y, 7) * Math.PI * 2, shroomStems, shroomCaps);
+    addShroomLight(cc.x, cc.y, cc.top + 1.7 * s);
   }
-  if (treeOut.bark.length) {
-    rt.stillGroup.add(new THREE.Mesh(mergeGeoms(treeOut.bark), rt.barkMat));
-    rt.stillGroup.add(new THREE.Mesh(mergeGeoms(treeOut.leaf), rt.leafMat));
-  }
-  if (stems.length) {
-    rt.stillGroup.add(new THREE.Mesh(mergeGeoms(stems), rt.stemMat));
-    rt.stillGroup.add(new THREE.Mesh(mergeGeoms(caps), rt.capMat));
+  if (shroomStems.length) {
+    rt.stillGroup.add(new THREE.Mesh(mergeGeoms(shroomStems), rt.shroomStemMat));
+    rt.stillGroup.add(new THREE.Mesh(mergeGeoms(shroomCaps), rt.shroomCapMat));
   }
   for (const rn of p.runes) {
     const gt = land.byTileId.get(rn.tileId);
@@ -1679,6 +1978,17 @@ function buildBastionForm(cx: number, cy: number, baseZ: number, seedKey: string
 function advanceGlides(rt: Runtime, dt: number) {
   const land = rt.land; if (!land || dt <= 0) return;
   for (const [, g] of rt.glides) {
+    // the Fray walks: its face is the cycle's current stride,
+    // read off the same wall clock every surface reads, so
+    // the seat's Frays march in step with the homeland's
+    if (g.kind === "fray") {
+      const url = FRAY_WALK_FRAMES[frayWalkFrameAt(Date.now())];
+      if (url !== g.faceUrl) {
+        g.faceUrl = url;
+        const spr = g.spr;
+        faceTexture(url, (tex) => { if (spr.parent) dressSprite(spr, tex, 6.8); });
+      }
+    }
     const dx = g.tgtQ - g.curQ, dy = g.tgtR - g.curR;
     const dist = Math.hypot(dx, dy);
     if (dist > 0.0001) {
@@ -1728,7 +2038,7 @@ function shardTexture(): THREE.Texture {
   return t;
 }
 function spawnFlight(rt: Runtime, fx: number, fy: number, fz: number, tx: number, ty: number, tz: number, tint: string, durScale = 1) {
-  const mat = new THREE.SpriteMaterial({ map: rt.shardTex, color: new THREE.Color(tint), transparent: true, depthWrite: false });
+  const mat = new THREE.SpriteMaterial({ map: rt.shardTex, color: new THREE.Color(tint), transparent: true, depthWrite: false, fog: false });
   const spr = new THREE.Sprite(mat);
   const dist = Math.hypot(tx - fx, ty - fy);
   const dur = Math.max(0.18, Math.min(0.95, dist * 0.028)) * durScale;
@@ -1864,6 +2174,7 @@ function readStats(rt: Runtime) {
       y: Math.round(rt.beaconLight.position.y * 10) / 10,
       z: Math.round(rt.beaconLight.position.z * 10) / 10,
     } : null,
+    detail: getDetailLevel(),
     figures,
     triangles: info.triangles,
     drawCalls: info.calls,

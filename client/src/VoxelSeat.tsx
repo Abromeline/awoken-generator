@@ -8,10 +8,11 @@
 // same taps, the same outcomes — only the face differs.
 // The 2D homeland is not touched by anything here.
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api, workshopToken, storeWorkshopToken, type BattleStateView } from "./api";
 import Territory from "./Territory";
 import Zodiac from "./Zodiac";
+import { DETAIL_LEVELS, getDetailLevel, setDetailLevel, setDetailOwner, type DetailLevel } from "./voxelDetail";
 
 export interface VoxelSeatProps {
   tenderItems: Parameters<typeof Territory>[0]["tenderItems"];
@@ -95,6 +96,23 @@ export default function VoxelSeat({ tenderItems, assets, tenderName, hasTender, 
     }
   }
 
+  // The detail-distance setting (Nigel, 2026-12-06): the
+  // seat's header carries it for now — three stops, Near /
+  // Far / Full — applying live to the land below and saved
+  // under this Tender's name on this device. (Placement
+  // named as a gap in the build report: it sits in the
+  // seat's own furniture because the seat carries no other
+  // settings surface of the game's.)
+  const [detail, setDetail] = useState<DetailLevel>(() => getDetailLevel());
+  useEffect(() => {
+    setDetailOwner(tenderName);
+    setDetail(getDetailLevel());
+  }, [tenderName]);
+  const chooseDetail = (level: DetailLevel) => {
+    setDetailLevel(level);
+    setDetail(level);
+  };
+
   const unlock = async () => {
     if (!password.trim() || busy) return;
     setBusy(true); setNote("");
@@ -156,6 +174,26 @@ export default function VoxelSeat({ tenderItems, assets, tenderName, hasTender, 
     <div className="voxel-seat">
       <header className="voxel-seat-head">
         <span className="voxel-seat-title">Awokin v0.8 3D{tenderName ? ` — ${tenderName}'s land` : ""}</span>
+        <span className="voxel-seat-detail" style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 12, opacity: 0.95 }}>
+          <span style={{ marginRight: 2 }}>Detail distance</span>
+          {DETAIL_LEVELS.map((d) => (
+            <button
+              key={d.id}
+              type="button"
+              onClick={() => chooseDetail(d.id)}
+              aria-pressed={detail === d.id}
+              title={d.id === "full" ? "Full detail at every distance — no tiers" : `Fine grain drawn out to ${d.dist} world units`}
+              style={{
+                font: "inherit", fontSize: 12, padding: "2px 8px", borderRadius: 999, cursor: "pointer",
+                border: "1px solid rgba(217,164,65,0.65)",
+                background: detail === d.id ? "rgba(217,164,65,0.28)" : "transparent",
+                color: "inherit", fontWeight: detail === d.id ? 700 : 400,
+              }}
+            >
+              {d.label}
+            </button>
+          ))}
+        </span>
         <ReturnToTenderPageButton />
       </header>
       {beaconBattle && <button type="button" className={`beacon-switch${beaconBattle.lighthouseLit ? " lit" : ""}`} disabled={beaconSwitchBusy} onClick={() => void toggleBeaconLight()}>{beaconBattle.lighthouseLit ? "🔆 Douse the beacon" : "🗼 Light the beacon"}</button>}
