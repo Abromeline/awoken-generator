@@ -15,6 +15,18 @@
 // radius 5 lattice steps. One tile height level = 2 cubes of
 // rise (design §1). Cursed ground never rises: one cube of
 // crust at ground level over a stub underside (§5).
+//
+// THE CURSED LEAVE THE 3D VIEW (Nigel, 2026-12-06): in this
+// version the seat draws no cursed tile at all — no columns,
+// no discs, no crust. A cursed tile generates an empty patch:
+// the record still names its ground (its crown is 0, and a
+// figure the server stands on it seats at that height and
+// hovers over the starfield), but no matter is dealt for it.
+// On a land like Nigel's — 611 cursed of 680 tiles — that is
+// nine-tenths of the old geometry gone, and the saving is
+// what lets the fine grain carry from a greater distance
+// (the detail-distance re-deal in VoxelLand3D). The 2D game
+// never reads this module; its faces are untouched.
 
 import type { TerritoryTile } from "./api";
 
@@ -198,7 +210,22 @@ export function generateLand(tiles: TerritoryTile[]): GenLand {
     const crown = crownOf(t);
     const centre = tileCentreLattice(t.q, t.r);
     const cw = latticeToWorld(centre.i, centre.j);
+    // The land's bounds are counted from every tile's CENTRE
+    // (widened by the patch's reach below), never from the
+    // columns a tile happens to deal — so the frame the seat
+    // opens on is the whole land's frame whether or not a
+    // tile deals matter, exactly as it was when every tile
+    // dealt its 91 (the patch's extreme columns stand at
+    // ±PATCH_RADIUS steps from the centre, on both axes).
+    if (cw.x < minX) minX = cw.x; if (cw.x > maxX) maxX = cw.x;
+    if (cw.y < minY) minY = cw.y; if (cw.y > maxY) maxY = cw.y;
     const cursed = !!t.cursed;
+    if (cursed) {
+      // No columns, no crust, no disc (Nigel, 2026-12-06):
+      // the tile is a place in the record, not a thing drawn.
+      genTiles.push({ tile: t, cx: cw.x, cy: cw.y, crown, waterTop: null, columns: [] });
+      continue;
+    }
     const pad = !!t.building;
     // Neighbour crowns, by direction — the border negotiation
     // reads their DATA only (design §3), so the answer never
@@ -262,8 +289,6 @@ export function generateLand(tiles: TerritoryTile[]): GenLand {
       };
       cols.push(col);
       columns.set(`${i},${j}`, col);
-      if (w.x < minX) minX = w.x; if (w.x > maxX) maxX = w.x;
-      if (w.y < minY) minY = w.y; if (w.y > maxY) maxY = w.y;
     }
     // Water (design §3 layer 5, first form): a tide hex that
     // sits in a dip — its crown no higher than every
@@ -276,8 +301,10 @@ export function generateLand(tiles: TerritoryTile[]): GenLand {
     genTiles.push({ tile: t, cx: cw.x, cy: cw.y, crown, waterTop, columns: cols });
   }
 
+  const extentX = PATCH_RADIUS * LATTICE_S;
+  const extentY = PATCH_RADIUS * LATTICE_S * SQRT3_2;
   const centre = { x: (minX + maxX) / 2 || 0, y: (minY + maxY) / 2 || 0 };
-  const radius = Math.max(maxX - minX, maxY - minY) / 2 || 30;
+  const radius = Math.max((maxX - minX) / 2 + extentX, (maxY - minY) / 2 + extentY) || 30;
   return { tiles: genTiles, byTileId: new Map(genTiles.map((g) => [g.tile.id, g])), columns, centre, radius };
 }
 
