@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, lazy, Suspense, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { api, type Awakened, type TerritoryTile, type FieldPlacement, type IslandMarchView, type BrickStandView } from "./api";
+import { api, type Awakened, type TerritoryTile, type FieldPlacement, type IslandMarchView, type BrickStandView, type LevitationView, type PeakFlightView } from "./api";
 import { useTerrainArt, terrainImgFor, stageForTile, TERRAIN_LAYER_ORDER, TERRAIN_LAYER_ART, mixLayerOpacity, mixStands, blendedMixFace, cliffSide, floatGroupBody, onMixLayersReady, primeMixLayers, mixLayersReady, type TileMix } from "./terrainArt";
 import { triangleFaceFor, squareFaceFor, affineFor, wallSeatFor, FLOOR_FRAME_W, FLOOR_FRAME_H } from "./buildingFaces";
 import { PiecesMenu, isWallKind, type PieceTool, type WallKind } from "./PiecesMenu";
@@ -657,6 +657,18 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
   const [brickStands, setBrickStands] = useState<BrickStandView[]>([]);
   const brickStandsRef = useRef<BrickStandView[]>([]);
   brickStandsRef.current = brickStands;
+  // CUT AND LEVITATE (Nigel, 2026-12-06): the peaks held
+  // aloft on this land, served with every snapshot — the
+  // voxel seat draws them over their holders — and the
+  // freshest landed flight, flown once by the seat. The two
+  // armed orders of the working: the Awoken whose Cut order
+  // is armed (its tap names the stack to sever), and the
+  // Awoken whose Throw order is armed (its tap names the
+  // landing point).
+  const [levitations, setLevitations] = useState<LevitationView[]>([]);
+  const [peakFlight, setPeakFlight] = useState<PeakFlightView | null>(null);
+  const [cutFor, setCutFor] = useState<number | null>(null);
+  const [peakThrowFor, setPeakThrowFor] = useState<number | null>(null);
   // The First Seed (Nigel via Wake, 2026-10-17): a fresh Tender holds
   // no ground — the empty state is where the Last Bastion begins, not
   // a dead end. The world is sown on mount (ensureFirstSeed), and the
@@ -2503,6 +2515,8 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
     setTiles(refreshed.tiles); setPlacements(refreshed.placements); setElsewhere(refreshed.elsewhere ?? []);
     setIslandMarches(refreshed.islandMarches ?? []);
     setBrickStands(refreshed.bricks ?? []);
+    setLevitations(refreshed.levitations ?? []);
+    setPeakFlight(refreshed.peakFlight ?? null);
     setBuildPieces(refreshed.buildPieces ?? []);
     setMoonShrooms(refreshed.moonShrooms ?? []);
     setPurifies(refreshed.purifies ?? []);
@@ -3416,6 +3430,19 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
   const beginAbility = (key: string, leadId: number) => {
     const lead = placements.find(p => p.awakenedId === leadId);
     if (!lead) return;
+    if (key === "cut") {
+      // CUT (Nigel, 2026-12-05, Amendment 2; the shaping flow
+      // of Amendment 15): the order arms like the Shrub's —
+      // the next tap on the land names the raised stack to
+      // sever, and the cut HAPPENS at the tap: no confirmation
+      // anywhere. The server judges the power-and-aspect gate
+      // and the reach at its own door, in plain words.
+      setAbilityLeadId(null);
+      setCutFor(leadId);
+      setSelectedAwoken(leadId);
+      showHexNotice(`Cut — tap the raised stack ${lead.name} should sever: the stack it stands on, or the one beside it. Its peak lifts and is held aloft on your energy.`);
+      return;
+    }
     if (key === "the-shrub") {
       // THE SHRUB (Nigel, 2026-11-10): the order arms like
       // the island's — the next tap on the land is the
@@ -3524,8 +3551,22 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
     const t = tiles.find(x => x.id === p.tileId);
     return (p.level ?? 1) > 3 && !!t && tileFloats(t) && !t.cursed && (elementSumsOfPlacement(p).sky ?? 0) >= 1;
   };
+  /** CUT at the wheel (Nigel, 2026-12-06): the registry's Cut
+   *  asks no element sum — its gate is the Awokin's POWER and
+   *  its ASPECT's level, served on the placement. The door is
+   *  offered only to an Awokin standing at the gate, exactly
+   *  as Island March's door is; the figures here mirror the
+   *  server's CUT_MIN_POWER / CUT_MIN_ASPECT, and the server
+   *  judges again at its own door regardless, in plain words.
+   *  (Keeper-set figures, awaiting Nigel's ruling — the
+   *  server's constants are the ones that judge.) */
+  const CUT_MIN_POWER_AT_WHEEL = 10;
+  const CUT_MIN_ASPECT_AT_WHEEL = 3;
+  const cutGateOpen = (p: FieldPlacement): boolean =>
+    (p.power ?? 0) >= CUT_MIN_POWER_AT_WHEEL && (p.aspectLevel ?? 0) >= CUT_MIN_ASPECT_AT_WHEEL;
   const qualifiedForWheel = (p: FieldPlacement) =>
-    qualifiedAbilities(elementSumsOfPlacement(p)).filter(def => def.key !== "island-march" || islandGateOpen(p));
+    qualifiedAbilities(elementSumsOfPlacement(p)).filter(def =>
+      (def.key !== "island-march" || islandGateOpen(p)) && (def.key !== "cut" || cutGateOpen(p)));
 
   const buildOrdersEntries = (ids: number[]): WheelEntry[] => {
     if (ids.length > 1) {
@@ -3568,6 +3609,16 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
     // ending here, where the march's Halt stands.
     if (shrubs.some(s => s.channelers.includes(id))) {
       entries.push({ key: "ord-shrub-end", emoji: "🌿", label: "End channel", act: () => { void (async () => { try { await api.stopShrubChannel({ awakenedId: id }); await refreshTerritory(); showHexNotice(`${p.name} ends its channel. The Shrub keeps every inch it has grown.`); } catch (err) { showHexNotice(err instanceof Error ? err.message : "The ending was refused."); } })(); } } as WheelEntry);
+    }
+    // CUT AND LEVITATE (Nigel, 2026-12-06): an Awoken holding
+    // a peak aloft carries its throw here, where the march's
+    // Halt stands — the order arms like the others, and the
+    // next tap on the land names the landing point. The throw
+    // HAPPENS at the tap (Amendment 15 — no confirmation);
+    // range is its only gate, judged at the server's door.
+    const myPeak = levitations.find(l => l.awakenedId === id);
+    if (myPeak) {
+      entries.push({ key: "ord-throw-peak", emoji: "⛏️", label: "Throw the peak", lit: peakThrowFor === id, act: () => { setPeakThrowFor(id); setSelectedAwoken(id); showHexNotice(`Throw the peak — tap the ground ${p.name} should drop ${myPeak.hexWorths} hex-worths of severed peak on.`); } } as WheelEntry);
     }
     // PURIFY (Nigel, 2026-11-15): an ORDER, not a stance —
     // Purify replaced Attack whole, and there is no attack
@@ -4893,6 +4944,49 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
       })();
       return;
     }
+    // CUT (Nigel, 2026-12-06): the armed Cut order takes this
+    // tap as the stack to sever — one call, and the peak is
+    // cut and held aloft (Amendment 15: the act happens at
+    // the tap, no confirmation). A refusal speaks in plain
+    // words and the order stays armed.
+    if (cutFor !== null) {
+      const awId = cutFor;
+      void (async () => {
+        try {
+          const r = await api.cutPeak({ awakenedId: awId, tileId: tile.id });
+          setCutFor(null);
+          await refreshTerritory();
+          showHexNotice(`The peak is severed — ${r.severed} hex-worths of rock hang above its holder, held on your energy. Throw it from the holder's orders.`);
+        } catch (err) {
+          showHexNotice(err instanceof Error ? err.message : "The cut was refused.");
+        }
+      })();
+      return;
+    }
+    // THROW THE PEAK (Nigel, 2026-12-06): the armed Throw
+    // order takes this tap as the landing point — one call,
+    // and the peak flies, shatters and settles where it lands
+    // (Amendment 19). A refusal speaks in plain words and the
+    // order stays armed.
+    if (peakThrowFor !== null) {
+      const awId = peakThrowFor;
+      void (async () => {
+        try {
+          const r = await api.throwPeak({ awakenedId: awId, tileId: tile.id });
+          setPeakThrowFor(null);
+          await refreshTerritory();
+          const words: string[] = [`The peak lands — ${r.harm} harm across the ground it struck.`];
+          if (r.felled.length) words.push(`${r.felled.length} of the dark ${r.felled.length === 1 ? "is" : "are"} crushed.`);
+          if (r.buried.length) words.push(`${r.buried.length} ${r.buried.length === 1 ? "survivor lies" : "survivors lie"} buried in the rubble.`);
+          if (r.ownHurt.some(o => o.felled)) words.push("One of your own was caught under it and dispersed.");
+          words.push("The rubble stands as a hill.");
+          showHexNotice(words.join(" "));
+        } catch (err) {
+          showHexNotice(err instanceof Error ? err.message : "The throw was refused.");
+        }
+      })();
+      return;
+    }
     // THE SHRUB (Nigel, 2026-11-10): the armed Shrub order
     // takes this tap as the shrub's ground — one call opens
     // the channel, and the shrub begins its emergence under
@@ -5763,7 +5857,7 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
                       }
                       // An Awoken stands ON a hex: while a flow is armed,
                       // a tap here is a tap on that hex (round four).
-                      if (purifyTargeting || moveTargeting || patrolSettingFor !== null || pendingMarch || islandMarchFor !== null || moonShroomFor !== null || runeFor !== null || shrubFor !== null) { handleHexTap(t); return; }
+                      if (purifyTargeting || moveTargeting || patrolSettingFor !== null || pendingMarch || islandMarchFor !== null || moonShroomFor !== null || runeFor !== null || shrubFor !== null || cutFor !== null || peakThrowFor !== null) { handleHexTap(t); return; }
                       if (selectedBuilding) return; // Let tile handle it in build mode
                       if (applyingAspect) {
                         try {
@@ -10039,6 +10133,8 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
               runes={runes}
               darkGrowth={darkGrowth}
               wanderers={wanderers}
+              levitations={levitations}
+              peakFlight={peakFlight}
               tenderStand={tenderStand}
               seeds={seedsQ.data?.seeds ?? []}
               mood={mood}
@@ -10055,7 +10151,7 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
                 // orders wheel at the tap — the game's own
                 // wheel, in the game's own shape (Nigel,
                 // 2026-12-05: all current UI, wheels and all).
-                if (purifyTargeting || moveTargeting || patrolSettingFor !== null || pendingMarch || islandMarchFor !== null || moonShroomFor !== null || runeFor !== null || shrubFor !== null) { void handleHexTap(t); return; }
+                if (purifyTargeting || moveTargeting || patrolSettingFor !== null || pendingMarch || islandMarchFor !== null || moonShroomFor !== null || runeFor !== null || shrubFor !== null || cutFor !== null || peakThrowFor !== null) { void handleHexTap(t); return; }
                 const pl = placements.find((p) => p.tileId === t.id);
                 if (!pl) { void handleHexTap(t); return; }
                 setSelectedAwoken(pl.awakenedId);
@@ -10071,7 +10167,7 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
                 // the land's door; otherwise his wheel — the
                 // zodiac wheel, with its branches — blooms
                 // where he was touched.
-                if (purifyTargeting || moveTargeting || patrolSettingFor !== null || pendingMarch || islandMarchFor !== null || moonShroomFor !== null || runeFor !== null || shrubFor !== null) { void handleHexTap(t); return; }
+                if (purifyTargeting || moveTargeting || patrolSettingFor !== null || pendingMarch || islandMarchFor !== null || moonShroomFor !== null || runeFor !== null || shrubFor !== null || cutFor !== null || peakThrowFor !== null) { void handleHexTap(t); return; }
                 setTenderRadial({ x: cx, y: cy });
               }}
               onTileTap={(t, pt) => { void handleHexTap(t, pt); }}

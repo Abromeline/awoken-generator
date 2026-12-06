@@ -143,6 +143,11 @@ export interface GenColumn {
   tileId: number;
   /** Distance from the patch centre, in steps (0 centre, 5 rim). */
   dist: number;
+  /** CUT AND LEVITATE (2026-12-06): the rubble stretch of
+   *  this column's top, in cubes — settled rock a thrown peak
+   *  left on this hex, counted in `top` and worn as scree.
+   *  Zero on every column no peak has ever landed on. */
+  rubble: number;
 }
 export interface GenTile {
   tile: TerritoryTile;
@@ -167,6 +172,21 @@ export function crownOf(t: TerritoryTile): number {
   if (t.cursed) return 0;
   const h = typeof t.height === "number" ? t.height : Math.min(6, (t.traysSealed ?? 0) + 1);
   return Math.max(0, Math.min(6, h)) * CUBES_PER_LEVEL;
+}
+
+/** CUT AND LEVITATE (2026-12-06): the rubble a tile carries,
+ *  dealt as a mound — a tile's rubble_height tray-levels of
+ *  settled rock stand highest over the hex's centre and fall
+ *  away toward its rim, scree-fashion, so a landed peak reads
+ *  as a HILL and not a second stack. In cubes, at a patch
+ *  offset's distance from the centre. Cursed ground deals
+ *  these columns and no others: thrown rock rests where it
+ *  fell, on cursed ground as on clean (Amendment 19). */
+export function rubbleCubesAt(t: TerritoryTile, dist: number): number {
+  const levels = Math.max(0, Math.floor(t.rubbleHeight ?? 0));
+  if (levels <= 0) return 0;
+  const cubes = levels * CUBES_PER_LEVEL;
+  return Math.max(0, Math.round(cubes * (1 - dist / (PATCH_RADIUS + 1))));
 }
 
 function skinOfElement(el: string, draw: number): Skin {
@@ -228,10 +248,32 @@ export function generateLand(tiles: TerritoryTile[]): GenLand {
     if (cw.x < minX) minX = cw.x; if (cw.x > maxX) maxX = cw.x;
     if (cw.y < minY) minY = cw.y; if (cw.y > maxY) maxY = cw.y;
     const cursed = !!t.cursed;
-    if (cursed) {
+    if (cursed && (t.rubbleHeight ?? 0) <= 0) {
       // No columns, no crust, no disc (Nigel, 2026-12-06):
       // the tile is a place in the record, not a thing drawn.
       genTiles.push({ tile: t, cx: cw.x, cy: cw.y, crown, waterTop: null, columns: [] });
+      continue;
+    }
+    if (cursed) {
+      // CUT AND LEVITATE (2026-12-06): cursed ground that a
+      // thrown peak landed on deals its rubble and nothing
+      // else — a scree mound standing on the one floor, drawn
+      // because the rock is real terrain now (Amendment 19),
+      // though the curse beneath it still draws nothing.
+      const cols: GenColumn[] = [];
+      for (const off of PATCH_OFFSETS) {
+        const i = centre.i + off.di, j = centre.j + off.dj;
+        const w = latticeToWorld(i, j);
+        const rubble = rubbleCubesAt(t, off.dist);
+        const col: GenColumn = {
+          i, j, x: w.x, y: w.y, top: rubble, bottom: LAND_FLOOR,
+          skin: "scree",
+          tileId: t.id, dist: off.dist, rubble,
+        };
+        cols.push(col);
+        columns.set(`${i},${j}`, col);
+      }
+      genTiles.push({ tile: t, cx: cw.x, cy: cw.y, crown, waterTop: null, columns: cols });
       continue;
     }
     const pad = !!t.building;
@@ -284,6 +326,13 @@ export function generateLand(tiles: TerritoryTile[]): GenLand {
         }
         top = Math.max(0, top);
       }
+      // CUT AND LEVITATE (2026-12-06): settled rubble rides
+      // on top of the dealt ground — the mound profile over
+      // this tile's own relief, counted into the column's top
+      // so figures seat on the hill by the same seatTopAt
+      // every figure reads.
+      const rubble = rubbleCubesAt(t, off.dist);
+      top += rubble;
       // The underside: every column roots to the one floor
       // (LAND_FLOOR) — no dealt shallow depths, no hanging
       // undersides (Nigel, 2026-12-06). The chunk builder's
@@ -295,7 +344,7 @@ export function generateLand(tiles: TerritoryTile[]): GenLand {
       const col: GenColumn = {
         i, j, x: w.x, y: w.y, top, bottom,
         skin: columnSkin(t, i * 131 + j * 17),
-        tileId: t.id, dist: off.dist,
+        tileId: t.id, dist: off.dist, rubble,
       };
       cols.push(col);
       columns.set(`${i},${j}`, col);

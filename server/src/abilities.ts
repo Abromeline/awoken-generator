@@ -125,6 +125,24 @@ export const ABILITY_REGISTRY: readonly AbilityDef[] = [
     name: "Grass",
     requires: { root: 2 },
   },
+  {
+    // CUT (Nigel, 2026-12-05, the voxel design's Amendment 2;
+    // built 2026-12-06): sever a raised stack's peak and hold
+    // it aloft — the Levitate hold and the Throw are the same
+    // working's other faces, in actions.ts. The registry's
+    // elemental face asks NOTHING: this gate is not an element
+    // sum. It is the Awoken's POWER and its ASPECT's level,
+    // judged at the cut's own door in actions.ts (the
+    // CUT_MIN_POWER / CUT_MIN_ASPECT constants there), where
+    // power and aspect are read — as Island March's level and
+    // standing are judged at its own door. An empty
+    // requirement here means only that the wheel may carry
+    // the row; the door itself refuses, in plain words, any
+    // Awoken whose power or aspect falls short.
+    key: "cut",
+    name: "Cut",
+    requires: {},
+  },
 ];
 
 export function abilityByKey(key: string): AbilityDef | undefined {

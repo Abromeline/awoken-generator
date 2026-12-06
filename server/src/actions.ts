@@ -2419,6 +2419,250 @@ async function growStack(ownerKey: string, t: any, pts: number) {
   await persistTray(t);
 }
 
+/** CUT AND LEVITATE (Nigel, 2026-12-05, the voxel design's
+ *  Amendments 2, 19 and 22; built 2026-12-06). A mountain is
+ *  a tall attunement-built stack (Amendment 23 — no birth-
+ *  relief, no dealt mountains); an Awoken whose POWER and
+ *  whose ASPECT both stand high enough severs the stack's
+ *  top CLEAN ACROSS and lifts the whole peak — a levitated
+ *  rock — held aloft by ENERGY: an upkeep per hex-worth of
+ *  weight, discounted by the holder's POWER and — THE PILOT
+ *  LAW (Nigel, 2026-12-06 ~16:01: fire Awokin are the pilots
+ *  of the world; fire attunement makes tiles float easier) —
+ *  by the holder's FIRE ASPECT when it wears one, the two
+ *  discounts multiplied (the Keeper's reading of how they
+ *  combine, flagged at LEVITATE_FIRE_PILOT_PER_LEVEL),
+ *  charged on the
+ *  game's real clock in the lazy-settle manner (this section
+ *  runs from getTerritory and from the acts themselves, never
+ *  from a timer). When the holder's energy cannot pay, the
+ *  rock falls where it hangs and resolves as a landing. A
+ *  thrown peak lands the same way, aimed: everything standing
+ *  in the landing area is DAMAGED, survivors are BURIED a
+ *  short period and cannot move, the rest are killed — and
+ *  the piece SHATTERS AND SETTLES into a hill of real terrain
+ *  (rubble_height difference rows on the shared world), its
+ *  particles crediting their landing tiles' attunement banks
+ *  at 0.05 of their value (the shatter contract, Amendment
+ *  22).
+ *
+ *  EVERY NUMBER IN THIS BLOCK IS THE KEEPER'S, SET FROM THE
+ *  DESIGN'S SPIRIT AND FLAGGED FOR NIGEL'S RULING — the
+ *  design names the laws (power and aspect both high enough;
+ *  upkeep per hex-worth, power-discounted; buried a short
+ *  period) and rules no figures. Each constant below says so
+ *  in its own comment; changing any of them is one line. */
+const CUT_MIN_POWER = 10; // Keeper-set, awaiting Nigel's ruling: the acting Awokin's POWER (the payload sum — Mor-Gul-Dunn, the strongest of the collection, holds 14).
+const CUT_MIN_ASPECT = 3; // Keeper-set, awaiting Nigel's ruling: the aspect layer's level (the I–IV ladder) — "aspect high enough" read as level III.
+const CUT_MIN_STACK = 3; // Keeper-set, awaiting Nigel's ruling: the shortest stack worth severing, in tray-levels (a born-clean stack stands 1).
+const CUT_REACH_TILES = 1; // Keeper-set, awaiting Nigel's ruling: the cut is worked on the stack the Awokin stands on or beside — no hex-lock, a plain range.
+const LEVITATE_UPKEEP_PER_HEXWORTH_MIN = 1; // Keeper-set, awaiting Nigel's ruling: energy per hex-worth per minute BEFORE the discounts.
+const LEVITATE_FIRE_PILOT_PER_LEVEL = 0.25; // Keeper-set, awaiting Nigel's ruling: THE PILOT LAW (Nigel, 2026-12-06 ~16:01) — FIRE AWOKIN ARE THE PILOTS OF THE WORLD: fire attunement makes floating things cheaper to keep aloft. A holder whose aspect element is FIRE discounts the upkeep by 1 / (1 + this × its fire aspect level) — Fire I ×0.8, Fire IV ×0.5. THE COMBINATION IS THE KEEPER'S READING, FLAGGED FOR HIS WORD: the pilot discount multiplies the standing Amendment 19 power discount (10 / (10 + power)); neither replaces the other. The bastion-flight half of the law (a bastion rising on its fire Awokin) is NOT in this build — it is carried as a named follow-on; this discount is the law's shape where this build's levitation lives, on cut rock.
+const PEAK_THROW_RANGE_TILES = 6; // Keeper-set, awaiting Nigel's ruling: RANGE is the throw's only casting gate (the no-hex-lock law) — six hexes from the holder's standing tile.
+const PEAK_DAMAGE_PER_HEXWORTH = 2; // Keeper-set, awaiting Nigel's ruling: harm to everything in the landing area, per hex-worth of the piece.
+const PEAK_BURY_MS = 30000; // Keeper-set, awaiting Nigel's ruling: "buried a short period" — thirty seconds.
+const PEAK_PARTICLES_PER_HEXWORTH = 6; // Keeper-set, awaiting Nigel's ruling: shatter particles per hex-worth; each carries an equal share of the piece's attunement value (hex-worths × TRAY_SEAL points).
+const PEAK_FLIGHT_SERVE_MS = 20000; // how long a landed flight is served for the seat to fly it (client pacing, not a law).
+
+type LevitatedRockRow = {
+  id: number; ownerKey: string; holderAwakenedId: number; holderTileId: number; sourceTileId: number;
+  hexWorths: number; element: string; cutAt: number; settledAt: number; upkeepBank: number; state: string;
+};
+function loadLevitatedRocks(ownerKey: string): LevitatedRockRow[] {
+  return (sqlite.prepare(`SELECT id, owner_key AS ownerKey, holder_awakened_id AS holderAwakenedId, holder_tile_id AS holderTileId, source_tile_id AS sourceTileId,
+      hex_worths AS hexWorths, element, cut_at AS cutAt, settled_at AS settledAt, upkeep_bank AS upkeepBank, state
+    FROM levitated_rocks WHERE owner_key = ? ORDER BY id`).all(ownerKey) as any[])
+    .map((r) => ({ ...r, id: Number(r.id), holderAwakenedId: Number(r.holderAwakenedId), holderTileId: Number(r.holderTileId), sourceTileId: Number(r.sourceTileId), hexWorths: Number(r.hexWorths), cutAt: Number(r.cutAt), settledAt: Number(r.settledAt), upkeepBank: Number(r.upkeepBank) }));
+}
+function levitationView(r: LevitatedRockRow) {
+  return { id: r.id, awakenedId: r.holderAwakenedId, holderTileId: r.holderTileId, sourceTileId: r.sourceTileId, hexWorths: r.hexWorths, element: r.element, cutAt: r.cutAt };
+}
+/** The aspect level an Awoken wears — read from its
+ *  composition exactly as igniteWildfire reads it (the aspect
+ *  layer's I–IV ladder); no aspect worn reads 0. */
+function aspectLevelOf(aw: any): number {
+  let layers: any[] = [];
+  try { layers = JSON.parse(aw?.compositionJson ?? "[]"); } catch { layers = []; }
+  const aspect = Array.isArray(layers) ? layers.find((l: any) => l && String(l.category ?? "") === "aspect") : null;
+  if (!aspect) return 0;
+  return Math.max(1, Math.min(4, Number(aspect.aspectLevel) || 1));
+}
+/** The element of the aspect an Awoken wears ("" when it wears
+ *  none) — the pilot law reads the holder's aspect through this:
+ *  a fire-aspect holder is a fire Awokin, the world's pilot. */
+function aspectElementOf(aw: any): string {
+  let layers: any[] = [];
+  try { layers = JSON.parse(aw?.compositionJson ?? "[]"); } catch { layers = []; }
+  const aspect = Array.isArray(layers) ? layers.find((l: any) => l && String(l.category ?? "") === "aspect") : null;
+  return aspect ? String(aspect.aspectElement ?? "").toLowerCase() : "";
+}
+
+/** Resolve a peak's landing on targetTile — the one road both
+ *  a throw and an unpaid fall walk. Damage and burial fall on
+ *  every figure standing in the area (the target hex and its
+ *  ring): wanderers take the harm whole (the felled leave the
+ *  field, as the weapon roads fell them; survivors are buried
+ *  — held_until carries the movement law, buried_until the
+ *  burial's face), and the Tender's own fielded Awoken in the
+ *  area take the same harm against their bodies, the felled
+ *  dispersing as a curse-fall disperses them. The piece then
+ *  shatters and settles: its hex-worths stand as rubble_height
+ *  on the area's tiles (the centre takes the greater share),
+ *  and its particles — equal shares of the piece's attunement
+ *  value — credit their landing tiles' banks at 0.05 of value
+ *  through pressMixIntoTile, the land's own funnel. Cursed
+ *  ground holds no ledger by the land's own law, so a
+ *  particle that lands on cursed ground is counted, not
+ *  credited — the rubble itself stands there regardless. */
+async function resolvePeakLanding(ownerKey: string, rock: LevitatedRockRow, targetTile: any, now: number, kind: "throw" | "fall") {
+  const tiles = await db.select().from(schema.territoryTiles).where(eq(schema.territoryTiles.ownerKey, ownerKey)) as any[];
+  const byId = new Map<number, any>(tiles.map((t: any) => [Number(t.id), t]));
+  const area = tiles.filter((t: any) => hexDistTiles(targetTile, t) <= 1)
+    .sort((a: any, b: any) => (hexDistTiles(targetTile, a) - hexDistTiles(targetTile, b)) || (Number(a.id) - Number(b.id)));
+  const areaIds = new Set(area.map((t: any) => Number(t.id)));
+  const harm = rock.hexWorths * PEAK_DAMAGE_PER_HEXWORTH;
+  const buryUntil = now + PEAK_BURY_MS;
+  // — the dark standing in the area
+  const felled: number[] = [];
+  const buried: number[] = [];
+  const wanderers = sqlite.prepare("SELECT id, kind, hp, lvl, pos_q AS posQ, pos_r AS posR FROM homeland_wanderers WHERE owner_key = ?").all(ownerKey) as any[];
+  for (const w of wanderers) {
+    const dq = Number(w.posQ ?? 0) - Number(targetTile.q);
+    const dr = Number(w.posR ?? 0) - Number(targetTile.r);
+    const dist = (Math.abs(dq) + Math.abs(dr) + Math.abs(dq + dr)) / 2;
+    if (dist > 1.5) continue;
+    const maxHp = (HOMELAND_DARK_HP[String(w.kind ?? "fray")] ?? 3) + Math.max(0, (Number(w.lvl) || 1) - 1);
+    const next = (w.hp == null ? maxHp : Number(w.hp)) - harm;
+    if (next <= 0) {
+      sqlite.prepare("DELETE FROM homeland_wanderers WHERE id = ?").run(Number(w.id));
+      felled.push(Number(w.id));
+    } else {
+      sqlite.prepare("UPDATE homeland_wanderers SET hp = ?, held_until = MAX(held_until, ?), buried_until = ? WHERE id = ?").run(next, buryUntil, buryUntil, Number(w.id));
+      buried.push(Number(w.id));
+    }
+  }
+  // — the Tender's own fielded Awoken standing in the area
+  const ownHurt: { awakenedId: number; hp: number; felled: boolean }[] = [];
+  const placements = await db.select().from(schema.fieldPlacements).where(eq(schema.fieldPlacements.ownerKey, ownerKey)) as any[];
+  for (const p of placements) {
+    if (!areaIds.has(Number(p.tileId))) continue;
+    const payload = await awakenedPayloadById(Number(p.awakenedId));
+    const maxHp = payload ? payload.toughness : 1;
+    const next = (p.hp == null ? maxHp : Number(p.hp)) - harm;
+    if (next <= 0) {
+      await db.delete(schema.fieldPlacements).where(eq(schema.fieldPlacements.id, Number(p.id)));
+      sqlite.prepare("UPDATE awakened SET dispersed_until = ? WHERE id = ?").run(now + 4 * 60 * 60 * 1000, Number(p.awakenedId));
+      ownHurt.push({ awakenedId: Number(p.awakenedId), hp: 0, felled: true });
+    } else {
+      await db.update(schema.fieldPlacements).set({ hp: next } as any).where(eq(schema.fieldPlacements.id, Number(p.id)));
+      ownHurt.push({ awakenedId: Number(p.awakenedId), hp: next, felled: false });
+    }
+  }
+  // — the hill: the piece's hex-worths stand as rubble on the
+  // area, the centre taking the greater share, the ring the
+  // rest dealt in the land's stored order.
+  const centreShare = Math.ceil(rock.hexWorths / 2);
+  let rest = rock.hexWorths - centreShare;
+  const hill: { tileId: number; rubbleHeight: number }[] = [];
+  for (const t of area) {
+    const share = t.id === targetTile.id ? centreShare : (rest > 0 ? 1 : 0);
+    if (t.id !== targetTile.id && share > 0) rest -= 1;
+    if (share <= 0) continue;
+    const next = (Number(t.rubbleHeight) || 0) + share;
+    await db.update(schema.territoryTiles).set({ rubbleHeight: next } as any).where(eq(schema.territoryTiles.id, Number(t.id)));
+    t.rubbleHeight = next;
+    hill.push({ tileId: Number(t.id), rubbleHeight: next });
+  }
+  // — the shatter's particles (Amendment 22): the piece's
+  // attunement value (hex-worths × the tray seal of 30) split
+  // evenly among its particles; each settles on an area tile,
+  // dealt by a scatter seeded on the rock itself so a landing
+  // always reads the same, and credits that tile's bank 0.05
+  // of its value in stone — the peak was rock.
+  const particleCount = Math.max(1, rock.hexWorths * PEAK_PARTICLES_PER_HEXWORTH);
+  const particleValue = (rock.hexWorths * TRAY_SEAL) / particleCount;
+  const grantPerParticle = 0.05 * particleValue;
+  let seed = (rock.id * 7919 + now) % 2147483647;
+  const scatter = () => { seed = (seed * 48271) % 2147483647; return seed; };
+  const grantByTile = new Map<number, number>();
+  let particlesLostToCurse = 0;
+  for (let i = 0; i < particleCount; i++) {
+    const t = area[scatter() % area.length];
+    if (!t) continue;
+    if (t.cursed) { particlesLostToCurse += 1; continue; }
+    grantByTile.set(Number(t.id), (grantByTile.get(Number(t.id)) ?? 0) + grantPerParticle);
+  }
+  const grants: { tileId: number; points: number }[] = [];
+  for (const [tileId, points] of grantByTile) {
+    const t = byId.get(tileId);
+    if (!t) continue;
+    await pressMixIntoTile(ownerKey, t, { stone: roundMix(points) });
+    grants.push({ tileId, points: roundMix(points) });
+  }
+  const flight = { id: rock.id, fromTileId: rock.holderTileId, toTileId: Number(targetTile.id), at: now, hexWorths: rock.hexWorths, kind };
+  sqlite.prepare("UPDATE levitated_rocks SET state = 'landed', flight = ?, landed_at = ? WHERE id = ?").run(JSON.stringify(flight), now, rock.id);
+  return { flight, harm, felled, buried, ownHurt, hill, grants, particles: particleCount, particlesLostToCurse };
+}
+
+/** The levitate hold's settle (Amendment 19): each held rock
+ *  accrues its upkeep on the real clock since its watermark —
+ *  hex-worths × the per-hex-worth rate, discounted by the
+ *  holder's POWER as base × 10/(10+power) — banked fractionally
+ *  and charged in whole energy points through spendEnergy, the
+ *  purse's own door. A whole point owed that the purse cannot
+ *  pay drops the rock where it hangs: it lands on the tile its
+ *  holder stands on and resolves as any landing. The holder's
+ *  standing tile is refreshed from its placement each settle,
+ *  so a held rock follows its holder at the float law's terms.
+ *  Landed rows older than their flight's serving are purged. */
+async function settleLevitations(ownerKey: string): Promise<void> {
+  const now = Date.now();
+  sqlite.prepare("DELETE FROM levitated_rocks WHERE owner_key = ? AND state = 'landed' AND landed_at < ?").run(ownerKey, now - 60000);
+  const rocks = loadLevitatedRocks(ownerKey).filter((r) => r.state === "held");
+  if (!rocks.length) return;
+  const placements = await db.select().from(schema.fieldPlacements).where(eq(schema.fieldPlacements.ownerKey, ownerKey)) as any[];
+  const tiles = await db.select().from(schema.territoryTiles).where(eq(schema.territoryTiles.ownerKey, ownerKey)) as any[];
+  const tileById = new Map<number, any>(tiles.map((t: any) => [Number(t.id), t]));
+  for (const rock of rocks) {
+    const placement = placements.find((p: any) => Number(p.awakenedId) === rock.holderAwakenedId);
+    const holderTileId = placement ? Number(placement.tileId) : rock.holderTileId;
+    const payload = await awakenedPayloadById(rock.holderAwakenedId);
+    const power = payload ? payload.power : 0;
+    // THE PILOT LAW (Nigel, 2026-12-06 ~16:01): the holder's
+    // fire attunement lightens the hold — read live each settle
+    // from the holder's own aspect, so a fire pilot's growing
+    // aspect cheapens the hold as it grows. The combination
+    // (multiplied against the power discount) is the Keeper's
+    // reading, flagged at LEVITATE_FIRE_PILOT_PER_LEVEL.
+    const [holderRow] = await db.select().from(schema.awakened).where(eq(schema.awakened.id, rock.holderAwakenedId)) as any[];
+    const firePilotLevel = holderRow && aspectElementOf(holderRow) === "fire" ? aspectLevelOf(holderRow) : 0;
+    const pilotFactor = 1 / (1 + LEVITATE_FIRE_PILOT_PER_LEVEL * firePilotLevel);
+    const ratePerMin = rock.hexWorths * LEVITATE_UPKEEP_PER_HEXWORTH_MIN * (10 / (10 + power)) * pilotFactor;
+    const elapsedMin = Math.max(0, (now - rock.settledAt) / 60000);
+    let bank = rock.upkeepBank + elapsedMin * ratePerMin;
+    const whole = Math.floor(bank);
+    let fell = false;
+    if (whole > 0) {
+      const energy = await getEnergyFor(ownerKey);
+      const pay = Math.min(energy, whole);
+      if (pay > 0) await spendEnergy(ownerKey, pay);
+      if (pay < whole) {
+        const holderTile = tileById.get(holderTileId);
+        if (holderTile) {
+          sqlite.prepare("UPDATE levitated_rocks SET settled_at = ?, upkeep_bank = 0, holder_tile_id = ? WHERE id = ?").run(now, holderTileId, rock.id);
+          await resolvePeakLanding(ownerKey, { ...rock, holderTileId }, holderTile, now, "fall");
+          fell = true;
+        }
+      } else {
+        bank -= whole;
+      }
+    }
+    if (!fell) {
+      sqlite.prepare("UPDATE levitated_rocks SET settled_at = ?, upkeep_bank = ?, holder_tile_id = ? WHERE id = ?").run(now, bank, holderTileId, rock.id);
+    }
+  }
+}
+
 /** Settle one tile's press by the spans its company actually
  *  stood (FIX THE CLOCKS): the window since the company's
  *  cursors is SLICED at every placement and cursor boundary,
@@ -13750,12 +13994,12 @@ export const handlers = {
     // prepared Tender's reckoning, and the reign's own
     // escalation, stand exactly as they stood.
     let intensity = Math.max(1, Number(prow?.intensity) || 1);
-    const viewOf = (w: { id: number; tileId: number; kind: string; posQ: number | null; posR: number | null; hp: number | null; lvl: number }) => {
+    const viewOf = (w: { id: number; tileId: number; kind: string; posQ: number | null; posR: number | null; hp: number | null; lvl: number; buriedUntil?: number | null }) => {
       const t = byId.get(w.tileId);
       const maxHp = (HOMELAND_DARK_HP[w.kind] ?? 3) + Math.max(0, (Number(w.lvl) || 1) - 1);
-      return { id: w.id, tileId: w.tileId, kind: w.kind, posQ: w.posQ == null ? (t?.q ?? 0) : Number(w.posQ), posR: w.posR == null ? (t?.r ?? 0) : Number(w.posR), hp: w.hp == null ? maxHp : Number(w.hp), maxHp };
+      return { id: w.id, tileId: w.tileId, kind: w.kind, posQ: w.posQ == null ? (t?.q ?? 0) : Number(w.posQ), posR: w.posR == null ? (t?.r ?? 0) : Number(w.posR), hp: w.hp == null ? maxHp : Number(w.hp), maxHp, buriedUntil: Number(w.buriedUntil ?? 0) };
     };
-    let rows = sqlite.prepare("SELECT id, tile_id AS tileId, kind, pos_q AS posQ, pos_r AS posR, hp, lvl FROM homeland_wanderers WHERE owner_key = ?").all(ownerKey) as any[];
+    let rows = sqlite.prepare("SELECT id, tile_id AS tileId, kind, pos_q AS posQ, pos_r AS posR, hp, lvl, buried_until AS buriedUntil FROM homeland_wanderers WHERE owner_key = ?").all(ownerKey) as any[];
     // A wanderer whose tile is gone from the world is gone
     // with it; every other standing figure keeps its point.
     rows = rows.filter(w => {
@@ -14118,6 +14362,12 @@ export const handlers = {
     // The first seed's waves land before the territory is read
     // (Nigel via Wake, 2026-10-17): the hold's lazy settle.
     await settleFirstSeedEvent(ownerKey);
+    // CUT AND LEVITATE (2026-12-06): the hold's upkeep is
+    // charged on the game's real clock at every read — and a
+    // rock whose upkeep cannot be paid falls here, before the
+    // snapshot is drawn, so the served world already holds
+    // its hill.
+    await settleLevitations(ownerKey);
     // THE DRAW (the growth cycle, 2026-10-25): every living
     // seed drinks while the Tender herself stands on its
     // hex — feeding settles here, on the field's own read,
@@ -14288,11 +14538,11 @@ export const handlers = {
       // fresh views below are read after this pass) and
       // their fight begins with the next read's window.
       await spawnFirstSeedRising(ownerKey, tiles as any[]);
-      wandererViews = (sqlite.prepare("SELECT id, tile_id AS tileId, kind, pos_q AS posQ, pos_r AS posR, hp, lvl FROM homeland_wanderers WHERE owner_key = ?").all(ownerKey) as any[])
+      wandererViews = (sqlite.prepare("SELECT id, tile_id AS tileId, kind, pos_q AS posQ, pos_r AS posR, hp, lvl, buried_until AS buriedUntil FROM homeland_wanderers WHERE owner_key = ?").all(ownerKey) as any[])
         .map(w => {
           const t = (tiles as any[]).find((x: any) => x.id === w.tileId);
           const maxHp = (HOMELAND_DARK_HP[String(w.kind ?? "fray")] ?? 3) + Math.max(0, (Number(w.lvl) || 1) - 1);
-          return { id: Number(w.id), tileId: Number(w.tileId), kind: String(w.kind ?? "fray"), posQ: w.posQ == null ? (t?.q ?? 0) : Number(w.posQ), posR: w.posR == null ? (t?.r ?? 0) : Number(w.posR), hp: w.hp == null ? maxHp : Number(w.hp), maxHp };
+          return { id: Number(w.id), tileId: Number(w.tileId), kind: String(w.kind ?? "fray"), posQ: w.posQ == null ? (t?.q ?? 0) : Number(w.posQ), posR: w.posR == null ? (t?.r ?? 0) : Number(w.posR), hp: w.hp == null ? maxHp : Number(w.hp), maxHp, buriedUntil: Number(w.buriedUntil ?? 0) };
         });
       const body = await this.tenderBodyView(ownerKey);
       if (body) tenderView = { ...tenderStand, ...body };
@@ -14670,6 +14920,13 @@ export const handlers = {
       // island-march gate reads it at the wheel, as the
       // flight law reads it from the strikes).
       (p as any).level = aw ? Math.max(1, awokenLevelOf((aw as any).experience ?? 0)) : 1;
+      // CUT's GATE, served beside the sums (2026-12-06): the
+      // Awoken's POWER and its ASPECT's level, so the wheel
+      // offers the Cut door only to those the server's door
+      // would accept — the server judges again at the door
+      // regardless, in plain words.
+      (p as any).power = aw ? (await awakenedPayloadById(Number(p.awakenedId)))?.power ?? 0 : 0;
+      (p as any).aspectLevel = aw ? aspectLevelOf(aw) : 0;
     }
     const placedIdSet = new Set(placements.map(p => p.awakenedId));
     const stagedIdSet = new Set(stagedIdsFor(actorKeyFor(ctx)));
@@ -14822,7 +15079,15 @@ export const handlers = {
       }
       guestAwoken = await awakenedPayloadsForRows(foreignRows);
     }
-    return { guestAwoken, tiles, placements, buildings, mood, workings, islandMarches: this.islandMarchView(ownerKey), bricks: brickViews, tender: tenderView, wanderers: wandererViews, weaponStrike: weaponStrikeView, weaponStrikes: recentHomelandWeaponStrikes(ownerKey), strikes: recentHomelandStrikes(ownerKey), rainFalls: recentHomelandRainFalls(ownerKey), terrainBank: await terrainBankFor(ownerKey), elsewhere, summoning, battle: await battleStateView(ownerKey), pack: inventoryView(ctx?.room ? actorKeyFor(ctx) : ownerKey), dropNotices: drainDropNotices(ctx?.room ? actorKeyFor(ctx) : ownerKey), loot: homelandPackView(ownerKey), dropEvents: drainDropEvents(ownerKey), buildPieces, moonShrooms, runes, shrubs, purifies, darkGrowth, defenceWorks: [...(sqlite.prepare("SELECT id, placement_id AS placementId, kind, nodes FROM defence_works WHERE owner_key = ?").all(ownerKey) as any[]).map(w => { let nodes: { q: number; r: number; hp: number; maxHp: number; mote?: number; pq?: number; pr?: number; born?: number; bank?: number }[] = []; try { nodes = JSON.parse(w.nodes ?? "[]"); } catch { nodes = []; } return { id: Number(w.id), placementId: Number(w.placementId), kind: String(w.kind), nodes }; }), ...shrubWorks] };
+    // CUT AND LEVITATE (2026-12-06): the peaks held aloft on
+    // this land, and the freshest landed flight — the seat
+    // draws the held rocks over their holders and flies a
+    // landing once, exactly as the server judged it.
+    const levitations = loadLevitatedRocks(ownerKey).filter(r => r.state === "held").map(levitationView);
+    const landedRow = sqlite.prepare("SELECT flight FROM levitated_rocks WHERE owner_key = ? AND state = 'landed' AND flight IS NOT NULL ORDER BY landed_at DESC LIMIT 1").get(ownerKey) as any;
+    let peakFlight: any = null;
+    if (landedRow?.flight) { try { const f = JSON.parse(landedRow.flight); if (Date.now() - Number(f.at) < PEAK_FLIGHT_SERVE_MS) peakFlight = f; } catch { peakFlight = null; } }
+    return { guestAwoken, tiles, placements, buildings, mood, workings, islandMarches: this.islandMarchView(ownerKey), bricks: brickViews, levitations, peakFlight, tender: tenderView, wanderers: wandererViews, weaponStrike: weaponStrikeView, weaponStrikes: recentHomelandWeaponStrikes(ownerKey), strikes: recentHomelandStrikes(ownerKey), rainFalls: recentHomelandRainFalls(ownerKey), terrainBank: await terrainBankFor(ownerKey), elsewhere, summoning, battle: await battleStateView(ownerKey), pack: inventoryView(ctx?.room ? actorKeyFor(ctx) : ownerKey), dropNotices: drainDropNotices(ctx?.room ? actorKeyFor(ctx) : ownerKey), loot: homelandPackView(ownerKey), dropEvents: drainDropEvents(ownerKey), buildPieces, moonShrooms, runes, shrubs, purifies, darkGrowth, defenceWorks: [...(sqlite.prepare("SELECT id, placement_id AS placementId, kind, nodes FROM defence_works WHERE owner_key = ?").all(ownerKey) as any[]).map(w => { let nodes: { q: number; r: number; hp: number; maxHp: number; mote?: number; pq?: number; pr?: number; born?: number; bank?: number }[] = []; try { nodes = JSON.parse(w.nodes ?? "[]"); } catch { nodes = []; } return { id: Number(w.id), placementId: Number(w.placementId), kind: String(w.kind), nodes }; }), ...shrubWorks] };
   },
 
   /** The Tender walks his own land: the client reports the hex
@@ -16971,6 +17236,106 @@ export const handlers = {
     else sqlite.prepare("UPDATE homeland_wanderers SET hp = ? WHERE id = ?").run(next, wanderer.id);
     if (felled) await creditBattleKill(ownerKey, String(wanderer.kind ?? "fray"), markTile.element ?? null, null, undefined, { q: Number(markTile.q), r: Number(markTile.r) });
     return { ok: true as const, loosed: true as const, workingId: loosedBlades[0].workingId, fromTileId: loosedBlades[0].fromTileId, targetId: wandererId, harm: totalHarm, felled, chargesLeft: loosedBlades[0].chargesLeft, loosedBlades };
+  },
+
+  // CUT A PEAK (Cut, Nigel 2026-12-05, the voxel design's
+  // Amendment 2; built 2026-12-06): the shaping flow's first
+  // act — the Awoken is chosen at the wheel, the land by the
+  // tap, and the act happens: no confirmation anywhere
+  // (Amendment 15). The door judges the Awoken's POWER and
+  // its ASPECT against the gate (CUT_MIN_POWER /
+  // CUT_MIN_ASPECT — Keeper-set numbers, flagged in the
+  // section above for Nigel's ruling) and the stack against
+  // CUT_MIN_STACK within CUT_REACH_TILES of the Awoken's
+  // standing tile. The sever takes the stack's top half,
+  // rounded up — clean across, the lower stack standing as it
+  // stood — and the piece becomes a levitated rock held by
+  // that Awoken (settleLevitations keeps its upkeep). A
+  // stack under a building is not severed under it; cursed
+  // ground holds no stack to sever.
+  async cutPeak(args: unknown, ctx?: ActionContext) {
+    if (!ctx?.tender) throw Object.assign(new Error("Claim your secret code first."), { status: 403 });
+    const parsed = z.object({ awakenedId: z.number().int().positive(), tileId: z.number().int().positive() }).safeParse(args);
+    if (!parsed.success) badRequest("The cut needs an Awoken and a stack of ground to name.");
+    const { awakenedId, tileId } = parsed.data;
+    const ownerKey = landKeyFor(ctx);
+    await settleLevitations(ownerKey);
+    const placement = (await db.select().from(schema.fieldPlacements).where(eq(schema.fieldPlacements.ownerKey, ownerKey)) as any[])
+      .find(p => Number(p.awakenedId) === awakenedId);
+    if (!placement) throw badRequest("That Awoken is not standing on your field — a peak is cut by an Awoken standing beside it.");
+    const aw = (await db.select().from(schema.awakened).where(eq(schema.awakened.id, awakenedId)))[0] as any;
+    if (!aw || String(aw.ownerKey) !== ownerKey) throw badRequest("That Awoken is not yours to cut with.");
+    const payload = await awakenedPayloadById(awakenedId);
+    const power = payload ? payload.power : 0;
+    const name = String(aw.name ?? "That Awoken");
+    if (power < CUT_MIN_POWER) {
+      throw badRequest(`Cutting a peak asks Power ${CUT_MIN_POWER} or more — ${name} holds ${power}. The stack stands whole.`);
+    }
+    const aspectLevel = aspectLevelOf(aw);
+    if (aspectLevel < CUT_MIN_ASPECT) {
+      throw badRequest(`Cutting a peak asks an aspect of level ${CUT_MIN_ASPECT} or more — ${name} wears ${aspectLevel > 0 ? `level ${aspectLevel}` : "no aspect"}. The stack stands whole.`);
+    }
+    if (loadLevitatedRocks(ownerKey).some(r => r.state === "held" && r.holderAwakenedId === awakenedId)) {
+      throw badRequest(`${name} already holds a peak aloft — one pair of hands, one peak. Throw it or let it fall first.`);
+    }
+    const tiles = await db.select().from(schema.territoryTiles).where(eq(schema.territoryTiles.ownerKey, ownerKey)) as any[];
+    const tile = tiles.find((t: any) => Number(t.id) === tileId);
+    if (!tile) throw badRequest("That ground is not part of this land.");
+    if (tile.cursed) throw badRequest("Cursed ground holds no stack to sever — the peak must be cut from raised, living land.");
+    if (tile.building) throw badRequest("A building stands on that ground — the stack is not severed out from under it.");
+    if (tile.buildUnderway) throw badRequest("A work is rising on that ground — the stack is not severed out from under it.");
+    const standTile = tiles.find((t: any) => Number(t.id) === Number(placement.tileId));
+    if (!standTile || hexDistTiles(standTile, tile) > CUT_REACH_TILES) {
+      throw badRequest(`${name} must stand on the stack or beside it to cut it.`);
+    }
+    const height = trayStackHeight(tile);
+    if (height < CUT_MIN_STACK) {
+      throw badRequest(`That ground stands only ${height} ${height === 1 ? "tray" : "trays"} high — a peak worth severing asks ${CUT_MIN_STACK} or more.`);
+    }
+    const severed = Math.ceil(height / 2);
+    const remaining = height - severed;
+    tile.sealedTrays = Math.max(0, remaining - 1);
+    tile.growPoints = 0;
+    tile.topPoints = null;
+    await persistTray(tile);
+    const now = Date.now();
+    const info = sqlite.prepare(`INSERT INTO levitated_rocks (owner_key, holder_awakened_id, holder_tile_id, source_tile_id, hex_worths, element, cut_at, settled_at, upkeep_bank, state)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 'held')`)
+      .run(ownerKey, awakenedId, Number(placement.tileId), tileId, severed, String(tile.element ?? "stone"), now, now);
+    const rock = loadLevitatedRocks(ownerKey).find(r => r.id === Number(info.lastInsertRowid));
+    return { ok: true as const, rock: rock ? levitationView(rock) : null, sourceTileId: tileId, sourceHeight: remaining, severed };
+  },
+
+  // THROW THE PEAK (Cut's second face, Amendment 19): the
+  // holder aims at a point of ground and lets the peak go.
+  // RANGE is the only casting gate (the no-hex-lock law):
+  // PEAK_THROW_RANGE_TILES from the holder's standing tile,
+  // nothing else. The landing is judged whole by
+  // resolvePeakLanding — damage, burial, the shatter and the
+  // hill — and the flight is served back (and on the next
+  // snapshot) so the seat flies exactly what was judged.
+  async throwPeak(args: unknown, ctx?: ActionContext) {
+    if (!ctx?.tender) throw Object.assign(new Error("Claim your secret code first."), { status: 403 });
+    const parsed = z.object({ awakenedId: z.number().int().positive(), tileId: z.number().int().positive() }).safeParse(args);
+    if (!parsed.success) badRequest("The throw needs an Awoken and a landing point to name.");
+    const { awakenedId, tileId } = parsed.data;
+    const ownerKey = landKeyFor(ctx);
+    await settleLevitations(ownerKey);
+    const rock = loadLevitatedRocks(ownerKey).find(r => r.state === "held" && r.holderAwakenedId === awakenedId);
+    if (!rock) throw badRequest("That Awoken holds no peak aloft — there is nothing to throw.");
+    const placement = (await db.select().from(schema.fieldPlacements).where(eq(schema.fieldPlacements.ownerKey, ownerKey)) as any[])
+      .find(p => Number(p.awakenedId) === awakenedId);
+    if (!placement) throw badRequest("That Awoken is not standing on your field — its peak has nowhere to be thrown from.");
+    const tiles = await db.select().from(schema.territoryTiles).where(eq(schema.territoryTiles.ownerKey, ownerKey)) as any[];
+    const target = tiles.find((t: any) => Number(t.id) === tileId);
+    if (!target) throw badRequest("That ground is not part of this land.");
+    const standTile = tiles.find((t: any) => Number(t.id) === Number(placement.tileId));
+    if (!standTile || hexDistTiles(standTile, target) > PEAK_THROW_RANGE_TILES) {
+      throw badRequest(`The peak cannot be thrown that far — ${PEAK_THROW_RANGE_TILES} hexes is the reach of a throw.`);
+    }
+    const now = Date.now();
+    const reckoning = await resolvePeakLanding(ownerKey, { ...rock, holderTileId: Number(placement.tileId) }, target, now, "throw");
+    return { ok: true as const, ...reckoning };
   },
 
   // RAISE BRICKS (Brick, Nigel 2026-10-27 / 2026-11-10 /

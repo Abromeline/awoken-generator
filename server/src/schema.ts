@@ -672,6 +672,16 @@ export const territoryTiles = sqliteTable("territory_tiles", {
   // fraction persists on the tile across pauses and across
   // purifiers, so a half-worn curse is never forgotten.
   curseDrain: real("curse_drain").notNull().default(0),
+  // CUT AND LEVITATE (Nigel, 2026-12-06; design Amendments 2
+  // and 19): the settled rubble standing on this hex — whole
+  // tray-levels of real terrain a thrown peak left where it
+  // shattered and settled. It is a difference the voxel face
+  // adds over the tile's own stack (voxelGen reads it as the
+  // column's rubble stretch); it is NOT trays — no element
+  // claims it, no press grows it, and the stack self-heal
+  // never zeroes it, because thrown rock rests where it fell,
+  // on cursed ground as on clean. Only a landing writes it.
+  rubbleHeight: integer("rubble_height").notNull().default(0),
 });
 
 // Terrain stage art (Nigel, 2026-10-15): the creator's uploaded faces for
