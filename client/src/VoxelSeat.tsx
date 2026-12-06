@@ -9,7 +9,7 @@
 // The 2D homeland is not touched by anything here.
 
 import { useState } from "react";
-import { api, workshopToken, storeWorkshopToken } from "./api";
+import { api, workshopToken, storeWorkshopToken, type BattleStateView } from "./api";
 import Territory from "./Territory";
 import Zodiac from "./Zodiac";
 
@@ -27,6 +27,51 @@ export default function VoxelSeat({ tenderItems, assets, tenderName, hasTender, 
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
+  // THE BEACON SWITCH (Nigel, 2026-12-06 — missing from the
+  // 3D seat, button and light both): on the flat face the
+  // switch stands in App's header beside the Terrain/Return
+  // button, reading the patrol territory read's battle view
+  // and firing the standing setLighthouse act. The seat
+  // never reaches App's header — App returns this seat
+  // before that header is built — so the switch stands
+  // HERE, in the seat's own header furniture, on the same
+  // terms: it appears the moment a battle view stands
+  // (Territory hands each snapshot's view up through
+  // onBeaconBattle, so the seat's switch and the land's
+  // beacon light read the one record, and a light the
+  // server's settle burns out flips this switch on the next
+  // snapshot, exactly as the flat face's refetch flips its
+  // own), it wears the flat switch's own classes and labels,
+  // and one tap fires the same act — same bank and upkeep
+  // rules, a refusal back in the server's own words beside
+  // the button. Its screen seat is the flat switch's own:
+  // the .beacon-switch classes are fixed-positioned, so the
+  // pill stands over the land at the very place it stands
+  // at home, above the corner's standing furniture.
+  const [beaconBattle, setBeaconBattle] = useState<BattleStateView | null>(null);
+  const [beaconSwitchBusy, setBeaconSwitchBusy] = useState(false);
+  const [beaconSwitchNote, setBeaconSwitchNote] = useState("");
+
+  // The flat face's own handler (App's toggleBeaconLight),
+  // carried whole: one tap fires the standing setLighthouse
+  // act with the light's opposite state; the answer's battle
+  // view stands on the switch at once, and Territory's next
+  // snapshot confirms it through the wire above.
+  async function toggleBeaconLight() {
+    if (!beaconBattle || beaconSwitchBusy) return;
+    setBeaconSwitchBusy(true);
+    setBeaconSwitchNote("");
+    try {
+      const r = await api.setLighthouse({ lit: !beaconBattle.lighthouseLit });
+      setBeaconBattle(r.battle);
+    } catch (e) {
+      const msg = (e as { message?: string })?.message;
+      setBeaconSwitchNote(msg && msg !== "Failed to fetch" ? msg : "The beacon refused.");
+      window.setTimeout(() => setBeaconSwitchNote(""), 7000);
+    } finally {
+      setBeaconSwitchBusy(false);
+    }
+  }
 
   const unlock = async () => {
     if (!password.trim() || busy) return;
@@ -91,8 +136,10 @@ export default function VoxelSeat({ tenderItems, assets, tenderName, hasTender, 
         <span className="voxel-seat-title">Awokin v0.8 3D{tenderName ? ` — ${tenderName}'s land` : ""}</span>
         <a className="voxel-seat-back" href="/">← The 2D homeland</a>
       </header>
+      {beaconBattle && <button type="button" className={`beacon-switch${beaconBattle.lighthouseLit ? " lit" : ""}`} disabled={beaconSwitchBusy} onClick={() => void toggleBeaconLight()}>{beaconBattle.lighthouseLit ? "🔆 Douse the beacon" : "🗼 Light the beacon"}</button>}
+      {beaconSwitchNote && <div className="beacon-switch-note" role="status">{beaconSwitchNote}</div>}
       <div className="voxel-seat-body">
-        <Territory face3d tenderItems={tenderItems} assets={assets} onUpdate={onUpdate} onOpenZodiac={() => setShowZodiac(true)} />
+        <Territory face3d tenderItems={tenderItems} assets={assets} onUpdate={onUpdate} onOpenZodiac={() => setShowZodiac(true)} onBeaconBattle={(b) => setBeaconBattle(b)} />
       </div>
       {showZodiac && <Zodiac onClose={() => setShowZodiac(false)} onChooseClass={() => setShowZodiac(false)} />}
     </div>

@@ -52,7 +52,7 @@ import { trackPlayer, type TrackData } from "./trackPlayer";
 import Battleground from "./Battleground";
 import BuildingMenu, { buildingImage, wheatStageImage, dreamWeedStageImage } from "./BuildingMenu";
 import WarGrounds from "./WarGrounds";
-import type { MapWorking, GrimoireState, PackView, BuildPiece, MoonShroom, RuneStanding, Shrub, DarkGrowth, StarSeed, IncursionColumn, LootEntry, DropEventView, RoomPackMode } from "./api";
+import type { MapWorking, GrimoireState, PackView, BuildPiece, MoonShroom, RuneStanding, Shrub, DarkGrowth, StarSeed, IncursionColumn, LootEntry, DropEventView, RoomPackMode, BattleStateView } from "./api";
 import { BACKPACK_FACE, faceForDrop, filterForDrop, dropSize, type DropLike } from "./dropFaces";
 import {
   axialToPlate, plateToAxial, edgesOf, edgeKeyOf,
@@ -446,6 +446,19 @@ interface Props {
     isHost: boolean;
     seats: { tenderId: number; name: string }[];
   } | null;
+  /** THE BEACON SWITCH'S WIRE (AWOKIN v0.8 3D, Nigel
+   *  2026-12-06 — the switch and the beacon's light missing
+   *  from the 3D seat): on the flat face the switch stands in
+   *  App's header, reading the patrol read's battle view —
+   *  App's own stand, which the /3d seat never reaches (App
+   *  returns the seat before its header is ever built). The
+   *  battle view rides every territory snapshot this
+   *  component applies, so a host that carries the switch
+   *  itself (the seat) receives the slice here, the moment a
+   *  snapshot lands it: the same record, the same conditions,
+   *  handed up instead of read twice. Absent at home, where
+   *  App's header switch stands as it always has. */
+  onBeaconBattle?: (battle: BattleStateView | null) => void;
 }
 
 
@@ -550,7 +563,7 @@ let terrainCurtainServed = false;
  *  crossing, whichever finishes last. */
 const TERRAIN_CURTAIN_MIN_MS = 900;
 
-export default function Territory({ face3d, tenderItems, assets, onUpdate, initialPatrolIds, onOpenZodiac, onToggleDeck, deckOpen, roomSeats, roomSelfStand, roomPack }: Props) {
+export default function Territory({ face3d, tenderItems, assets, onUpdate, initialPatrolIds, onOpenZodiac, onToggleDeck, deckOpen, roomSeats, roomSelfStand, roomPack, onBeaconBattle }: Props) {
   const queryClient = useQueryClient();
   // The attunement panel works from this query's cache; the moment an
   // aspect is spent (applied or combined away), the cache must die —
@@ -629,6 +642,15 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
   // 2026-10-18); null lets the popup rest on the first free wedge.
   const [pendingWedge, setPendingWedge] = useState<number | null>(null);
   const [tiles, setTiles] = useState<TerritoryTile[]>([]);
+  // THE BEACON'S SERVED STATE (the lighthouse switch's own
+  // record): every territory snapshot carries the battle
+  // view, and until the 3D seat asked for it this component
+  // set it down unread — the flat face reads its own copy in
+  // App's header, but the seat's switch and the voxel land's
+  // beacon light both read THIS one: kept here, handed up to
+  // the seat's switch (onBeaconBattle) and down to the voxel
+  // land (the lighthouseLit prop) from the one snapshot.
+  const [beaconBattle, setBeaconBattle] = useState<BattleStateView | null>(null);
   // The latest served world's mirror for the strike
   // flights' late endpoint sample (the launched-shot fix,
   // 2026-11-10): a flight's mark is re-read from these at
@@ -1184,6 +1206,11 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
   // a ref so the snapshot applier reads the seat's latest stand.
   const roomSelfStandRef = useRef<{ tileId: number; classKey: string; weaponKey?: string | null } | null>(null);
   roomSelfStandRef.current = roomSelfStand ?? null;
+  // The beacon switch's wire, kept in a ref the same way —
+  // the snapshot applier hands the battle view up the moment
+  // it lands, reading the host's latest callback.
+  const onBeaconBattleRef = useRef<((battle: BattleStateView | null) => void) | undefined>(undefined);
+  onBeaconBattleRef.current = onBeaconBattle;
   const tenderPosRef = useRef<{ x: number; y: number } | null>(null);
   const tenderAnchorRef = useRef<number | null>(null);
   const tenderKeysRef = useRef<Set<string>>(new Set());
@@ -2493,6 +2520,14 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
     appliedTokenRef.current = snap.token;
     const refreshed = snap.t;
     setTiles(refreshed.tiles); setPlacements(refreshed.placements); setElsewhere(refreshed.elsewhere ?? []);
+    // The snapshot's battle view is the beacon switch's
+    // record: keep it, and hand it up to a host carrying the
+    // switch (the 3D seat) in the same batch — a light lit,
+    // doused, or burned out on the server's own settle is
+    // standing on the seat's switch and in the voxel land's
+    // beacon light with this very snapshot, no second read.
+    setBeaconBattle(refreshed.battle ?? null);
+    onBeaconBattleRef.current?.(refreshed.battle ?? null);
     setIslandMarches(refreshed.islandMarches ?? []);
     setBrickStands(refreshed.bricks ?? []);
     setBuildPieces(refreshed.buildPieces ?? []);
@@ -9971,6 +10006,7 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
               wanderers={wanderers}
               tenderStand={tenderStand}
               seeds={seedsQ.data?.seeds ?? []}
+              lighthouseLit={beaconBattle?.lighthouseLit ?? false}
               mood={mood}
               strikes={servedStrikes}
               weaponStrikes={servedWeaponStrikes}
