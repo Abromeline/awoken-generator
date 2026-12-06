@@ -1145,9 +1145,21 @@ function buildHitMesh(rt: Runtime, land: GenLand): THREE.Mesh {
   return mesh;
 }
 
-/** The tap itself: raycast the hit-mesh, name the tile, and
+/** The tap itself: raycast the figures first and the
+ *  hit-mesh under them, name what the ray truly met, and
  *  walk through the same door the flat face uses. Returns
- *  whether a tile was named. */
+ *  whether a tile was named.
+ *
+ *  THE FIGURE IS PICKED, NOT ONLY ITS GROUND (Nigel,
+ *  2026-12-06: "i also can't click awokin because left
+ *  click always moves the screen"): a figure stands tall
+ *  over its tile, so a click on its body sends the ray
+ *  into the ground BEHIND it — the old tap named that
+ *  ground and the Awokin was never chosen. Now the ray is
+ *  cast against the figure sprites themselves, and the
+ *  nearer meeting wins: a figure in front of the ground
+ *  it occludes is the thing that was clicked, exactly as
+ *  a click on its figure is at home. */
 function dispatchTap(rt: Runtime, host: HTMLElement, px: number, py: number): boolean {
   if (!rt.hitMesh || !rt.land) return false;
   const rect = host.getBoundingClientRect();
@@ -1157,13 +1169,36 @@ function dispatchTap(rt: Runtime, host: HTMLElement, px: number, py: number): bo
   const hits = ray.intersectObject(rt.hitMesh, false);
   const p = _propsRef?.current;
   if (!p) return false;
+  const clientX = rect.left + px, clientY = rect.top + py;
+  const w = window as unknown as Record<string, unknown>;
+  // the figures themselves, nearest first; a figure hit
+  // that stands nearer than the ground hit is the click's
+  // true object
+  const figHits = ray.intersectObjects(rt.figureGroup.children, false);
+  const groundDist = hits.length ? hits[0].distance : Infinity;
+  for (const fh of figHits) {
+    if (fh.distance > groundDist) break;
+    const key = (fh.object as THREE.Sprite).userData.glideKey as string | undefined;
+    if (!key) continue;
+    if (key === "tender" && p.tenderStand) {
+      const gt = rt.land.byTileId.get(p.tenderStand.tileId);
+      if (gt) { w.__v08LastTap = { tileId: gt.tile.id, figure: "tender", at: Date.now() }; p.onTenderTap(gt.tile, clientX, clientY); return true; }
+    } else if (key.startsWith("aw:")) {
+      const pl = p.placements.find((x) => x.awakenedId === Number(key.slice(3)));
+      const gt = pl ? rt.land.byTileId.get(pl.tileId) : undefined;
+      if (gt) { w.__v08LastTap = { tileId: gt.tile.id, figure: key, at: Date.now() }; p.onFigureTap(gt.tile, clientX, clientY); return true; }
+    } else if (key.startsWith("wd:")) {
+      const wd = p.wanderers.find((x) => x.id === Number(key.slice(3)));
+      const gt = wd ? rt.land.byTileId.get(wd.tileId) : undefined;
+      if (gt && wd) { w.__v08LastTap = { tileId: gt.tile.id, figure: key, at: Date.now() }; p.onTileTap(gt.tile, { q: wd.posQ, r: wd.posR }); return true; }
+    }
+  }
   if (!hits.length) { p.onEmptyTap(); return false; }
   const hit = hits[0];
   const attr = rt.hitMesh.geometry.getAttribute("aTile");
   const tileId = hit.face ? attr.getX(hit.face.a) : null;
   const gt = tileId !== null ? rt.land.byTileId.get(tileId) : undefined;
   if (!gt) { p.onEmptyTap(); return false; }
-  const w = window as unknown as Record<string, unknown>;
   // fractional axial from the hit point, in tile units
   const inv = worldToAxialLocal(hit.point.x, hit.point.y);
   const frac = { q: inv.q, r: inv.r };
@@ -1174,7 +1209,6 @@ function dispatchTap(rt: Runtime, host: HTMLElement, px: number, py: number): bo
   // the Tender. Territory's own routing decides what an
   // armed order does with either — the view only names
   // whose ground was touched, and where on the screen.
-  const clientX = rect.left + px, clientY = rect.top + py;
   if (p.placements.some((pl) => pl.tileId === gt.tile.id)) { p.onFigureTap(gt.tile, clientX, clientY); return true; }
   if (p.tenderStand && p.tenderStand.tileId === gt.tile.id) { p.onTenderTap(gt.tile, clientX, clientY); return true; }
   p.onTileTap(gt.tile, frac);
@@ -1282,6 +1316,10 @@ function updateFigures(rt: Runtime, p: VoxelLand3DProps, enemyArt: unknown) {
     let g = rt.glides.get(key);
     if (!g) {
       const spr = makeSprite(height, 0.77);
+      // the tap's figure-picking reads this tag: a click on a
+      // figure's BODY names the figure, never the ground the
+      // ray happens to meet behind it (Nigel, 2026-12-06)
+      spr.userData.glideKey = key;
       rt.figureGroup.add(spr);
       g = { spr, curQ: q, curR: r, tgtQ: q, tgtR: r, speed, climb, dispZ: null, floater };
       rt.glides.set(key, g);
@@ -1740,6 +1778,7 @@ function readStats(rt: Runtime) {
     drawCalls: info.calls,
     projectiles: rt.flights.length,
     glides: rt.glides.size,
+    glideList: [...rt.glides.entries()].map(([k, g]) => ({ k, cur: [Math.round(g.curQ * 100) / 100, Math.round(g.curR * 100) / 100], tgt: [g.tgtQ, g.tgtR] })),
     tufts,
     chunks: rt.chunks.size,
     queued: rt.buildQueue.length,
