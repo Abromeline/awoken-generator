@@ -4060,6 +4060,115 @@ async function persistMixLedger(tile: any, ledger: MixLedger): Promise<{ turned:
   return { turned };
 }
 
+/* ── COLUMN-GRAIN ATTUNEMENT + THE RISE BANK (Amendments
+ * 21 + 24, Nigel, 2026-12-06) ─────────────────────────────
+ * Attune in the 3D seat aims at the TINY COLUMNS inside a
+ * hex, and a tile rises whole when its bank stands full —
+ * the two records those laws need live here: the tile's
+ * rise bank (a field on its row) and the shaped columns
+ * (the difference list, territory_column_state). */
+
+/** The five elements the rise bank counts — each ELEMENT
+ *  (Amendment 24's answer to Amendment 21's open point).
+ *  Fire stands among them: the rise bank is not the
+ *  terrain ledger, and fire rests here even though it
+ *  stands out of that ledger. */
+const RISE_BANK_ELEMENTS = ["root", "tide", "sky", "stone", "fire"] as const;
+type RiseBankElement = (typeof RISE_BANK_ELEMENTS)[number];
+type RiseBank = Record<RiseBankElement, number>;
+
+/** THE RISE THRESHOLD (Amendment 21, as restated by
+ *  Amendment 24): a tile rises when its bank holds this
+ *  many points of EACH element. THE ARITHMETIC STANDS
+ *  OPEN (asked of Nigel, 2026-12-06): five elements at 10
+ *  apiece banks 50 points before a rise spends them,
+ *  where his first dictation of the rule said "those 30
+ *  points are spent". The constants stand named so his
+ *  word changes one line: the per-element threshold here,
+ *  and the spent set — on a rise, EVERY banked point is
+ *  spent and the bank returns to zero, as he dictated. */
+const RISE_PER_ELEMENT_POINTS = 10;
+
+/** A column's seal: the tray's own 30 points, at column
+ *  grain — the fill at which a tiny column's shaping
+ *  completes and the column itself rises (Amendment 24). */
+const COLUMN_SEAL_POINTS = TRAY_SEAL;
+
+/** One sealed shaping raises a column by ONE CUBE — one
+ *  hex voxel, Amendment 21's own unit for a rise ("forming
+ *  a new hex voxel"). The whole-tile rise moves by a
+ *  LEVEL (a tray), as it always has; the column is the
+ *  finer grain in height as in footprint. (A reading,
+ *  named: the design says the column rises, and the voxel
+ *  is the column's own measure.) */
+const COLUMN_RISE_CUBES = 1;
+
+/** The column lattice, server-side: tile centres stand
+ *  2·PATCH_RADIUS+1 = 11 lattice steps apart and a tile's
+ *  dealt patch reaches 5 — the client's voxelGen
+ *  constants, named here because the attune door must
+ *  judge whether a named column is truly of the named
+ *  tile. A point may stand 6 steps out and still belong
+ *  to its tile where the tile's full cell reaches past
+ *  its patch (the border law: every lattice point is
+ *  owned by exactly one tile, its nearest centre) — so
+ *  ownership, not the patch alone, is the door's test. */
+const COLUMN_LATTICE_STEP = 11;
+const COLUMN_PATCH_REACH = 6;
+
+function emptyRiseBank(): RiseBank { return { root: 0, tide: 0, sky: 0, stone: 0, fire: 0 }; }
+
+/** A tile's rise bank, read from rise_bank. Cursed ground
+ *  banks nothing — its bank died with the fall, as its
+ *  terrain ledger did. */
+function riseBankOf(tile: any): RiseBank {
+  const bank = emptyRiseBank();
+  if (tile.cursed) return bank;
+  if (tile.riseBank != null && tile.riseBank !== "") {
+    try {
+      const raw = JSON.parse(tile.riseBank as string);
+      for (const el of RISE_BANK_ELEMENTS) bank[el] = Math.max(0, Number(raw?.[el]) || 0);
+    } catch { /* a torn bank reads as empty rather than inventing points */ }
+  }
+  return bank;
+}
+
+async function persistRiseBank(tile: any, bank: RiseBank): Promise<void> {
+  tile.riseBank = JSON.stringify({
+    root: roundMix(bank.root), tide: roundMix(bank.tide), sky: roundMix(bank.sky),
+    stone: roundMix(bank.stone), fire: roundMix(bank.fire),
+  });
+  await db.update(schema.territoryTiles).set({ riseBank: tile.riseBank } as any)
+    .where(eq(schema.territoryTiles.id, tile.id));
+}
+
+/** One shaped column's stored state, or undefined when
+ *  the column stands exactly as generated. */
+function columnStateOf(ownerKey: string, tileId: number, colI: number, colJ: number): { offset: number; bank: number } | undefined {
+  return sqlite.prepare("SELECT offset_cubes AS offset, bank FROM territory_column_state WHERE owner_key = ? AND tile_id = ? AND col_i = ? AND col_j = ?")
+    .get(ownerKey, tileId, colI, colJ) as { offset: number; bank: number } | undefined;
+}
+
+function persistColumnState(ownerKey: string, tileId: number, colI: number, colJ: number, offset: number, bank: number): void {
+  sqlite.prepare(`INSERT INTO territory_column_state (owner_key, tile_id, col_i, col_j, offset_cubes, bank)
+    VALUES (?, ?, ?, ?, ?, ?)
+    ON CONFLICT (owner_key, tile_id, col_i, col_j) DO UPDATE SET offset_cubes = excluded.offset_cubes, bank = excluded.bank`)
+    .run(ownerKey, tileId, colI, colJ, offset, roundMix(bank));
+}
+
+/** Every shaped column of a land, grouped by tile — the
+ *  difference list getTerritory serves with the tiles. */
+function columnStatesByTile(ownerKey: string): Map<number, { i: number; j: number; offset: number; bank: number }[]> {
+  const rows = sqlite.prepare("SELECT tile_id AS tileId, col_i AS i, col_j AS j, offset_cubes AS offset, bank FROM territory_column_state WHERE owner_key = ? ORDER BY col_i, col_j").all(ownerKey) as any[];
+  const byTile = new Map<number, { i: number; j: number; offset: number; bank: number }[]>();
+  for (const row of rows) {
+    const list = byTile.get(row.tileId) ?? [];
+    list.push({ i: row.i, j: row.j, offset: row.offset, bank: Math.round(row.bank * 100) / 100 });
+    byTile.set(row.tileId, list);
+  }
+  return byTile;
+}
+
 /** THE LIFT GATE — FULL ATTUNEMENT (Nigel, 2026-11-12,
  *  restating his ten-cap law of 2026-10-26): "make sure that
  *  the terrain system only allows tiles to raise that have a
@@ -14586,6 +14695,10 @@ export const handlers = {
     // stack's power (points / 10), and height as the stack's total
     // trays (Z). All tray math is the server's; the client renders
     // what it is told. Enemy reach reads these fields next.
+    // COLUMN-GRAIN ATTUNEMENT, gathered once for the loop
+    // below (Amendment 24): the land's shaped columns, by
+    // tile — the difference list the voxel generator reads.
+    const columnMap = columnStatesByTile(ownerKey);
     for (const t of tiles) {
       const sealed = (t as any).sealedTrays ?? 0;
       const grow = (t as any).growPoints ?? 0;
@@ -14621,6 +14734,31 @@ export const handlers = {
           sky: roundMix(ledger.sky), stone: roundMix(ledger.stone),
           tide: roundMix(ledger.tide), root: roundMix(ledger.root),
         };
+      }
+      // COLUMN-GRAIN ATTUNEMENT, served (Amendment 24): the
+      // tile's shaped columns ride the tile — lattice
+      // address, rise above its crown in cubes, and the
+      // column's growing fill — and so does its rise bank
+      // (Amendment 21). Cursed ground holds neither: its
+      // difference rows and its stored bank are struck
+      // here, on read, in the same spirit as the tray-stack
+      // cleaning above — the curse takes the shaping with
+      // everything else, and nothing resurfaces if the
+      // ground is won back.
+      if (t.cursed) {
+        if (columnMap.has((t as any).id)) {
+          sqlite.prepare("DELETE FROM territory_column_state WHERE owner_key = ? AND tile_id = ?")
+            .run(ownerKey, (t as any).id);
+          columnMap.delete((t as any).id);
+        }
+        if ((t as any).riseBank != null) {
+          sqlite.prepare("UPDATE territory_tiles SET rise_bank = NULL WHERE id = ?").run((t as any).id);
+        }
+        (t as any).columns = null;
+        (t as any).riseBank = emptyRiseBank();
+      } else {
+        (t as any).columns = columnMap.get((t as any).id) ?? null;
+        (t as any).riseBank = riseBankOf(t as any);
       }
     }
     const workings = (sqlite.prepare("SELECT id, spell_key AS spellKey, engine, kind, hue, tile_id AS tileId, edge_key AS edgeKey, q, r, dir, nums, hp, stops, charges, pour, max_hp AS maxHp FROM territory_workings WHERE owner_key = ? ORDER BY id")
@@ -15179,6 +15317,154 @@ export const handlers = {
       attuneElement: element as string, attunePoints: Math.round(hold * 100) / 100,
       growPoints: tile.growPoints ?? 0, sealedTrays: tile.sealedTrays ?? 0, turned,
       working: workingName, laid,
+      pool: await aspectPoolFor(actorKeyFor(ctx), element),
+    };
+  },
+
+  /* ── ATTUNE AT COLUMN GRAIN (Amendment 24, Nigel,
+   *  2026-12-06: "change it so that the Awoken Attune is
+   *  more detailed affecting the tinier in each large hex
+   *  individually") — the 3D seat's attune door. The door
+   *  is attuneTile's own — the same claim, the same stand,
+   *  the same reach measured to the column's TILE, the
+   *  same refusals in the same plain words, the same spend
+   *  of one pool point and the same laid reckoning (the
+   *  Binder's gift and the attunement rate ride it, as at
+   *  every Attune door) — re-aimed: the tap names a tiny
+   *  column inside the hex, and the shaping lands on THAT
+   *  column. What is read differently here, named plainly:
+   *   - THE SHAPING SINK: at tile grain a matching pour
+   *     grows the tile's growing tray; at column grain the
+   *     laid points grow the COLUMN's own fill, and at the
+   *     tray's own seal (30 points) the column itself
+   *     rises one cube, the remainder staying banked on
+   *     the column. The column has no element of its own
+   *     to match, so its fill grows on every lay, whatever
+   *     element is in hand — the composition is kept where
+   *     composition belongs, in the tile's bank.
+   *   - THE TILE'S RISE BANK (Amendment 21): the laid
+   *     points also bank on the tile, in the spent
+   *     element's line of the rise bank — an attunement
+   *     act lands on the tile through its column. When
+   *     every element's line stands at
+   *     RISE_PER_ELEMENT_POINTS the tile RISES: one tray
+   *     seals (its crown rises one level), every banked
+   *     point is spent and the bank returns to zero, its
+   *     element does not change, and every column's offset
+   *     stands exactly as it stood — the rise carries the
+   *     tile's attunement-made relief up whole (Amendment
+   *     24: "the different heights of the separate columns
+   *     within stay the same"). A tile whose trays already
+   *     stand at the cap cannot rise; its bank is NOT
+   *     spent and waits, as a full stack's growing tray
+   *     waits (growTrayGrowth's own cap law).
+   *   - NO TERRAIN LEDGER, NO TRAY: this door pours
+   *     nothing into the tile's mix ledger and grows no
+   *     tray — the ledger is the tile's elemental
+   *     identity, fed by the standing press and the flat
+   *     face's Attune, and no label turns and no Air lift
+   *     rides on a column act. FIRE RESTS HERE, though
+   *     the ledger refuses it there: the rise bank counts
+   *     each ELEMENT, fire among them, so this door takes
+   *     fire into the bank and the column's fill — it has
+   *     a line to land on at last, and the line is this
+   *     bank, not the terrain. */
+  async attuneColumn(args: unknown, ctx?: ActionContext) {
+    if (!ctx?.tender) throw Object.assign(new Error("Claim your secret code first."), { status: 403 });
+    const ownerKey = landKeyFor(ctx);
+    const parsed = z.object({
+      element: z.enum(["root", "tide", "sky", "stone", "fire"]),
+      tileId: z.number().int().positive(),
+      colI: z.number().int(),
+      colJ: z.number().int(),
+    }).safeParse(args);
+    if (!parsed.success) badRequest("Name an element, a hex of your land, and one of its tiny columns to attune.");
+    const { element, tileId, colI, colJ } = parsed.data;
+    // The stand and the reach are attuneTile's own (see
+    // its door): in a room, the seat's stand on this land;
+    // at home, the progress row's.
+    const stand = ctx?.room
+      ? { tileId: ctx.room.seatTileId ?? null }
+      : sqlite.prepare("SELECT tender_tile_id AS tileId FROM tender_progress WHERE owner_key = ?").get(ownerKey) as any;
+    if (!stand?.tileId) badRequest("You stand nowhere on your land — step onto the ground you would attune.");
+    const standRows = await db.select().from(schema.territoryTiles)
+      .where(and(eq(schema.territoryTiles.id, Number(stand.tileId)), eq(schema.territoryTiles.ownerKey, ownerKey))).limit(1);
+    const standTile = standRows[0] as any;
+    if (!standTile) badRequest("The ground beneath you is not yours to attune.");
+    const rows = await db.select().from(schema.territoryTiles)
+      .where(and(eq(schema.territoryTiles.id, tileId), eq(schema.territoryTiles.ownerKey, ownerKey))).limit(1);
+    const tile = rows[0] as any;
+    if (!tile) badRequest("That hex is not yours to attune.");
+    if (tile.id !== standTile.id) {
+      const reach = 1 + attuneReachFor(actorKeyFor(ctx));
+      if (hexDistTiles(standTile, tile) > reach) {
+        badRequest(`That ground lies beyond your attuning reach — Attune touches your own hex and its ring${reach > 1 ? `, and ${reach - 1} ring${reach > 2 ? "s" : ""} more by your skill` : ""}. Step closer, and attune again.`);
+      }
+    }
+    if (tile.cursed) badRequest("That ground is still cursed — attunement rests only on purified land. Win it first, and the ground will turn.");
+    if (buildUnderway(tile)) badRequest("A work is rising on that ground — its pours are the builder's, ten at a time. Attune it when it stands finished, or stand elsewhere.");
+    if ((tile as any).baked) badRequest("That ground is baked sealed — the kiln shut its ledger, and no attunement pours into it.");
+    // THE COLUMN MUST BE THE TILE'S OWN: its lattice
+    // address read against the tile's centre (centres
+    // stand COLUMN_LATTICE_STEP apart), and — where the
+    // address stands past the dealt patch, in the tile's
+    // full cell — no neighbour's centre strictly nearer:
+    // the border law's ownership, so the door judges the
+    // very columns the generator deals.
+    const ci = COLUMN_LATTICE_STEP * (tile.q as number), cj = COLUMN_LATTICE_STEP * (tile.r as number);
+    const di = colI - ci, dj = colJ - cj;
+    const dist = (Math.abs(di) + Math.abs(dj) + Math.abs(di + dj)) / 2;
+    if (dist > COLUMN_PATCH_REACH) badRequest("That column is not part of that hex — attune a column the hex itself holds.");
+    if (dist > 5) {
+      const allTiles = await db.select().from(schema.territoryTiles).where(eq(schema.territoryTiles.ownerKey, ownerKey));
+      for (const n of allTiles as any[]) {
+        if (n.id === tile.id || (n.z ?? 0) !== (tile.z ?? 0)) continue;
+        const ni = COLUMN_LATTICE_STEP * (n.q as number) - colI, nj = COLUMN_LATTICE_STEP * (n.r as number) - colJ;
+        const nd = (Math.abs(ni) + Math.abs(nj) + Math.abs(ni + nj)) / 2;
+        if (nd < dist) badRequest("That column belongs to the neighbouring hex — attune it under its own tile.");
+      }
+    }
+    // The spend and the lay are attuneTile's own reckoning:
+    // one point leaves the pool; what it lays is reckoned
+    // by the book (pourLaidFor) and the attunement rate.
+    const attuneProgress = await getTenderProgress(actorKeyFor(ctx));
+    const laidPoints = pourLaidFor(attuneProgress.classKey, null, 1) * (1 + fxSum(ownerKey, "attunementRate"));
+    const spent = await spendAttunement(actorKeyFor(ctx), element, 1);
+    if (!spent.ok) badRequest(`Attuning the ground costs 1 ${element} point — your ${element} pool holds ${Math.floor(spent.held)}.`);
+    // THE COLUMN'S OWN FILL: the tray's arithmetic at
+    // column grain — the fill grows by the laid points,
+    // each full seal raises the column one cube, and the
+    // remainder stays banked on the column.
+    const before = columnStateOf(ownerKey, tile.id, colI, colJ);
+    let colOffset = before?.offset ?? 0;
+    let colBank = (before?.bank ?? 0) + laidPoints;
+    let colSeals = 0;
+    while (colBank >= COLUMN_SEAL_POINTS) { colBank -= COLUMN_SEAL_POINTS; colOffset += COLUMN_RISE_CUBES; colSeals += 1; }
+    persistColumnState(ownerKey, tile.id, colI, colJ, colOffset, colBank);
+    // THE TILE'S RISE BANK — and, when it stands full, the
+    // rise itself: a tray seals, the bank empties, the
+    // element stands as it stood, and no column's offset
+    // is touched (persistTray writes the tray fields
+    // only), so the tile's relief rides up whole.
+    const bank = riseBankOf(tile);
+    bank[element as RiseBankElement] = roundMix(bank[element as RiseBankElement] + laidPoints);
+    let rose = false;
+    if (RISE_BANK_ELEMENTS.every((el) => bank[el] >= RISE_PER_ELEMENT_POINTS)) {
+      if ((tile.sealedTrays ?? 0) < TRAY_CAP) {
+        tile.sealedTrays = (tile.sealedTrays ?? 0) + 1;
+        await persistTray(tile);
+        for (const el of RISE_BANK_ELEMENTS) bank[el] = 0;
+        rose = true;
+      }
+    }
+    await persistRiseBank(tile, bank);
+    return {
+      ok: true as const, tileId: tile.id, colI, colJ,
+      element: tile.element as string, attuneElement: element as string,
+      colBank: Math.round(colBank * 100) / 100, colOffset, colSeals,
+      riseBank: bank, rose,
+      sealedTrays: tile.sealedTrays ?? 0, height: tile.cursed ? 0 : trayStackHeight(tile),
+      laid: laidPoints,
       pool: await aspectPoolFor(actorKeyFor(ctx), element),
     };
   },

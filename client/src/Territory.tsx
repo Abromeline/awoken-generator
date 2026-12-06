@@ -2761,9 +2761,31 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
   // sticky — tap on to lay on — and only the pool's dry
   // refusal sets it down unasked, as a cast run ends on
   // the purse's refusal.
-  const handleAttuneTap = async (tile: { id: number }, elementOverride?: string) => {
+  const handleAttuneTap = async (tile: { id: number }, elementOverride?: string, pt?: { colI?: number; colJ?: number } | null) => {
     const element = elementOverride ?? attuneElement;
     if (!element) return;
+    // ATTUNE AT COLUMN GRAIN (Amendment 24): when the tap
+    // names a tiny column inside the hex — the 3D seat's
+    // taps do; the flat face's never do — the same armed
+    // Attune lands on that column through the column door:
+    // its fill grows toward its own rise, and the tile's
+    // rise bank takes the points. Same button, same cost,
+    // same pool; only the grain is finer.
+    if (pt && pt.colI != null && pt.colJ != null) {
+      try {
+        const res = await api.attuneColumn({ element, tileId: tile.id, colI: pt.colI, colJ: pt.colJ });
+        await refreshTerritory();
+        await fetchBuildPools();
+        if (res.rose) showHexNotice(`The hex rises — its bank of every element stands spent, the whole hex lifts a tray, and every column's shape is carried up whole, its element held.`);
+        else if (res.colSeals > 0) showHexNotice(`The tiny column rises ${res.colSeals > 1 ? `${res.colSeals} cubes` : "a cube"} — its attunement filled to the seal, and the column stands taller.`);
+        else showHexNotice(`Attunement rests on the tiny column — its fill stands at ${Math.floor(res.colBank)} of 30, and the hex's rise bank takes the ${element}.`);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "The attuning was refused.";
+        showHexNotice(msg);
+        if (/pool holds 0/.test(msg)) setAttuneElement(null);
+      }
+      return;
+    }
     try {
       const res = await api.attuneTile({ element, tileId: tile.id });
       await refreshTerritory();
@@ -4794,7 +4816,7 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
     return true;
   };
 
-  const handleHexTap = async (tile: { id: number; cursed: number | boolean }, pt?: { q: number; r: number } | null) => {
+  const handleHexTap = async (tile: { id: number; cursed: number | boolean }, pt?: { q: number; r: number; colI?: number; colJ?: number } | null) => {
     if (bandJustClosed()) return; // a drag just ended here — it was a choosing, not a tap
     // Every hex tap names its tile over the energy orb (Nigel,
     // 2026-11-12): the tile card stands there with the hex's
@@ -4802,7 +4824,10 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
     // thorns. The armed flows below keep their taps exactly as
     // they stood; the card is information added, never a step.
     setOrbInfo({ kind: "tile", tileId: tile.id });
-    if (attuneElement) { void handleAttuneTap(tile); return; }
+    // The 3D seat's tap point may name the tiny column under
+    // the tap — the attune pour then lands at column grain
+    // (Amendment 24); the flat face's taps name none.
+    if (attuneElement) { void handleAttuneTap(tile, undefined, pt); return; }
     if (castMode && castSpellKey) {
       // THE SHADE UNDER THE TAP (target profiles, Nigel
       // 2026-10-24): a ground tap whose point names a dark
@@ -9974,7 +9999,7 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
               mood={mood}
               strikes={servedStrikes}
               weaponStrikes={servedWeaponStrikes}
-              onFigureTap={(t, cx, cy) => {
+              onFigureTap={(t, cx, cy, tap) => {
                 // A tap on a fielded Awokin's ground is a tap
                 // on the Awokin. An armed order takes the tap
                 // through the land's own door, as the tile's
@@ -9984,7 +10009,10 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
                 // orders wheel at the tap — the game's own
                 // wheel, in the game's own shape (Nigel,
                 // 2026-12-05: all current UI, wheels and all).
-                if (purifyTargeting || moveTargeting || patrolSettingFor !== null || pendingMarch || islandMarchFor !== null || moonShroomFor !== null || runeFor !== null || shrubFor !== null) { void handleHexTap(t); return; }
+                // Attune armed rides the tap point through, so
+                // the pour can land on the tapped tiny column
+                // (Amendment 24), as every armed order here does.
+                if (attuneElement || purifyTargeting || moveTargeting || patrolSettingFor !== null || pendingMarch || islandMarchFor !== null || moonShroomFor !== null || runeFor !== null || shrubFor !== null) { void handleHexTap(t, tap); return; }
                 const pl = placements.find((p) => p.tileId === t.id);
                 if (!pl) { void handleHexTap(t); return; }
                 setSelectedAwoken(pl.awakenedId);
@@ -9994,13 +10022,13 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
                 setMoveTargeting(false);
                 setOrdersWheel({ ids: [pl.awakenedId], x: cx, y: cy });
               }}
-              onTenderTap={(t, cx, cy) => {
+              onTenderTap={(t, cx, cy, tap) => {
                 // A tap on the Tender's own ground is a tap on
                 // the Tender: an armed order takes it through
                 // the land's door; otherwise his wheel — the
                 // zodiac wheel, with its branches — blooms
                 // where he was touched.
-                if (purifyTargeting || moveTargeting || patrolSettingFor !== null || pendingMarch || islandMarchFor !== null || moonShroomFor !== null || runeFor !== null || shrubFor !== null) { void handleHexTap(t); return; }
+                if (attuneElement || purifyTargeting || moveTargeting || patrolSettingFor !== null || pendingMarch || islandMarchFor !== null || moonShroomFor !== null || runeFor !== null || shrubFor !== null) { void handleHexTap(t, tap); return; }
                 setTenderRadial({ x: cx, y: cy });
               }}
               onTileTap={(t, pt) => { void handleHexTap(t, pt); }}

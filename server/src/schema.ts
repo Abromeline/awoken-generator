@@ -619,6 +619,19 @@ export const territoryTiles = sqliteTable("territory_tiles", {
   // OUT of the terrain ledger: no Fire texture exists in his sheet,
   // and Fire's place on terrain is an open pencil.
   mixPoints: text("mix_points"),
+  // THE RISE BANK (Amendments 21 + 24, Nigel, 2026-12-06):
+  // the tile's own attunement bank toward its whole-tile
+  // rise — JSON points per element, ALL FIVE elements
+  // ({"root":n,"tide":n,"sky":n,"stone":n,"fire":n}), unlike
+  // the terrain ledger above: the rise counts each ELEMENT,
+  // fire included, so fire rests here even though it stands
+  // out of the terrain ledger. Banked by attunement acts
+  // landing on the tile (in the 3D seat, through its tiny
+  // columns — attuneColumn in actions.ts); when every line
+  // stands at the rise threshold the tile rises one level,
+  // the bank empties to zero, and the tile's element does
+  // not change. NULL = never banked (reads as all zeros).
+  riseBank: text("rise_bank"),
   // The day-long quest clock (Nigel, 2026-10-16): when the standing
   // company's press was last settled on this tile. The press accrues
   // by the hour while the company stands (see the settle in
@@ -672,6 +685,33 @@ export const territoryTiles = sqliteTable("territory_tiles", {
   // fraction persists on the tile across pauses and across
   // purifiers, so a half-worn curse is never forgotten.
   curseDrain: real("curse_drain").notNull().default(0),
+});
+
+// COLUMN-GRAIN ATTUNEMENT (Amendment 24, Nigel, 2026-12-06):
+// the difference list for the voxel land's tiny columns.
+// A tile in the 3D version is a patch of tiny columns on the
+// column lattice (client voxelGen: centres 11 steps apart,
+// patch radius 5); generation deals every column at its
+// tile's crown — born level (Amendment 23) — and a column
+// stands higher only where attunement has raised it, which
+// is what these rows record: one row per shaped column,
+// keyed by its tile and its lattice address (col_i, col_j).
+// offset_cubes is the column's rise above its tile's crown,
+// in cubes (one sealed shaping = one cube — see
+// attuneColumn in actions.ts); bank is the column's own
+// growing fill toward its next seal, the growing tray's
+// arithmetic at column grain. A tile with no rows stands
+// exactly as generated. Cursed tiles hold no rows: the
+// curse takes the shaping with everything else (enforced
+// on read in getTerritory, as the tray stacks are).
+export const territoryColumnState = sqliteTable("territory_column_state", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  ownerKey: text("owner_key").notNull(),
+  tileId: integer("tile_id").notNull(),
+  colI: integer("col_i").notNull(),
+  colJ: integer("col_j").notNull(),
+  offsetCubes: integer("offset_cubes").notNull().default(0),
+  bank: real("bank").notNull().default(0),
 });
 
 // Terrain stage art (Nigel, 2026-10-15): the creator's uploaded faces for

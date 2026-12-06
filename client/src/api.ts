@@ -210,6 +210,20 @@ export interface TerritoryTile {
    *  all zeros; an untouched ledger stands all zeros too, and the
    *  hex then draws its tray face as it always did. */
   mix?: { sky: number; stone: number; tide: number; root: number } | null;
+  /** COLUMN-GRAIN ATTUNEMENT (Amendment 24, Nigel,
+   *  2026-12-06): the tile's shaped columns, as getTerritory
+   *  serves them — the difference list of tiny columns
+   *  attunement has raised inside this hex: the column's
+   *  lattice address (i, j), its rise above the tile's
+   *  crown in cubes (offset), and its growing fill toward
+   *  the next seal (bank). Absent/null = no column of this
+   *  tile has been shaped; the tile stands as generated. */
+  columns?: { i: number; j: number; offset: number; bank: number }[] | null;
+  /** THE RISE BANK (Amendments 21 + 24): points of each
+   *  ELEMENT banked on this tile toward its whole-tile
+   *  rise — all five elements, fire among them. Absent on
+   *  tiles served before the bank stood. */
+  riseBank?: { root: number; tide: number; sky: number; stone: number; fire: number } | null;
   /** Terraforming trays (Nigel, 2026-10-15): the hex's stack as the
    *  server settles it — sealed trays, the growing tray's points,
    *  the TOP tray's stage (what the tile renders) and HP, and the
@@ -1275,6 +1289,12 @@ export const api = {
     post<{ ok: true; tileId: number; buildStage: number; buildPoints: number; buildBranch: string | null; buildFinish: string | null; baked: number; lowered: number; z: number; element: string; wanted: string | null; pool: number; terrainBank: number; maxEnergy: number }>("pourBuild", args),
   attuneTile: (args: { element: string; tileId?: number }) =>
     post<{ ok: true; tileId: number; element: string; attuneElement: string | null; attunePoints: number; growPoints: number; sealedTrays: number; turned: boolean; working: string | null; pool: number }>("attuneTile", args),
+  /** Attune at column grain (Amendment 24): the 3D seat's
+   *  Attune aimed at one tiny column inside a hex — the
+   *  laid points fill that column toward its own rise and
+   *  bank on the tile toward the whole-tile rise. */
+  attuneColumn: (args: { element: string; tileId: number; colI: number; colJ: number }) =>
+    post<{ ok: true; tileId: number; colI: number; colJ: number; element: string; attuneElement: string; colBank: number; colOffset: number; colSeals: number; riseBank: { root: number; tide: number; sky: number; stone: number; fire: number }; rose: boolean; sealedTrays: number; height: number; laid: number; pool: number }>("attuneColumn", args),
   setPlacementFollow: (args: { placementId: number; follow: boolean }) =>
     post<{ ok: true; follow: boolean }>("setPlacementFollow", args),
   recallMarch: (args: { awakenedId: number }) =>

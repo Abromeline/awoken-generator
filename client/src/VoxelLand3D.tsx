@@ -462,12 +462,16 @@ export interface VoxelLand3DProps {
   weaponStrikes: { tileId: number; at: number; felled: boolean }[];
   /** A tap on a fielded Awokin's tile, with the tap's client
    *  point — Territory opens the Awokin's own orders wheel
-   *  there, exactly as a click on its figure does at home. */
-  onFigureTap: (tile: TerritoryTile, clientX: number, clientY: number) => void;
+   *  there, exactly as a click on its figure does at home.
+   *  The tap point rides along (fractional axial + the
+   *  tapped tiny column, when the ground point names one of
+   *  the tile's own) for the flows that aim finer than a
+   *  tile — Attune at column grain (Amendment 24). */
+  onFigureTap: (tile: TerritoryTile, clientX: number, clientY: number, tap?: { q: number; r: number; colI?: number; colJ?: number }) => void;
   /** A tap on the Tender's own tile — his wheel blooms at
    *  the point, as it does at home. */
-  onTenderTap: (tile: TerritoryTile, clientX: number, clientY: number) => void;
-  onTileTap: (tile: TerritoryTile, pt: { q: number; r: number }) => void;
+  onTenderTap: (tile: TerritoryTile, clientX: number, clientY: number, tap?: { q: number; r: number; colI?: number; colJ?: number }) => void;
+  onTileTap: (tile: TerritoryTile, pt: { q: number; r: number; colI?: number; colJ?: number }) => void;
   onEmptyTap: () => void;
 }
 
@@ -577,7 +581,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
   enemyArtRef.current = enemyArtMap;
 
   const terrainSig = useMemo(() => props.tiles.map((t) =>
-    `${t.id}:${t.q},${t.r}:${t.cursed}:${t.height ?? ""}:${t.element}:${t.building ?? ""}:${t.mix ? `${Math.round(t.mix.sky)}/${Math.round(t.mix.stone)}/${Math.round(t.mix.tide)}/${Math.round(t.mix.root)}` : ""}:${t.attuneElement ?? ""}${t.attunePoints ?? ""}`,
+    `${t.id}:${t.q},${t.r}:${t.cursed}:${t.height ?? ""}:${t.element}:${t.building ?? ""}:${t.mix ? `${Math.round(t.mix.sky)}/${Math.round(t.mix.stone)}/${Math.round(t.mix.tide)}/${Math.round(t.mix.root)}` : ""}:${t.attuneElement ?? ""}${t.attunePoints ?? ""}:${t.columns ? t.columns.map((c) => `${c.i},${c.j}+${c.offset}`).join(",") : ""}`,
   ).join("|") + `#${props.darkGrowth.root?.tileId ?? ""}:${props.darkGrowth.tendrils.map((x) => x.tileId).join(",")}` + `#${props.buildings.map((b) => `${b.tileId}:${b.buildingType}`).join(",")}`, [props.tiles, props.darkGrowth, props.buildings]);
   const figureSig = useMemo(() => [
     props.placements.map((p) => `${p.awakenedId}@${p.posQ ?? ""},${p.posR ?? ""}:${p.tileId}`).join("|"),
@@ -1388,7 +1392,23 @@ function dispatchTap(rt: Runtime, host: HTMLElement, px: number, py: number): bo
   // fractional axial from the hit point, in tile units
   const inv = worldToAxialLocal(hit.point.x, hit.point.y);
   const frac = { q: inv.q, r: inv.r };
-  w.__v08LastTap = { tileId: gt.tile.id, q: frac.q, r: frac.r, at: Date.now() };
+  // THE TAPPED COLUMN (Amendment 24, Nigel, 2026-12-06):
+  // the tap's ground point also names a tiny column — the
+  // lattice point nearest the point, when the generated
+  // land holds that column and it is the tapped tile's own.
+  // The columns tile the plane edge to edge, so the nearest
+  // centre is the column under the tap. The seat's Attune
+  // aims at this column; every other flow reads the tile
+  // exactly as it always did. A point the land holds no
+  // column for (the orphan ring at a junction, until the
+  // border law's ownership reaches this branch) names no
+  // column, and the tap stays a tile tap, whole.
+  const tapLj = hit.point.y / (LATTICE_S * (Math.sqrt(3) / 2));
+  const tapLi = hit.point.x / LATTICE_S - tapLj / 2;
+  const colI = Math.round(tapLi), colJ = Math.round(tapLj);
+  const tappedCol = rt.land.columns.get(`${colI},${colJ}`);
+  const tap: { q: number; r: number; colI?: number; colJ?: number } = tappedCol && tappedCol.tileId === gt.tile.id ? { ...frac, colI, colJ } : frac;
+  w.__v08LastTap = { tileId: gt.tile.id, q: frac.q, r: frac.r, colI: tap.colI, colJ: tap.colJ, at: Date.now() };
   // a tap on a fielded Awokin's ground is a tap on the
   // Awokin (its wheel opens, as a click on its figure opens
   // it at home); a tap on the Tender's ground is a tap on
@@ -1396,9 +1416,9 @@ function dispatchTap(rt: Runtime, host: HTMLElement, px: number, py: number): bo
   // armed order does with either — the view only names
   // whose ground was touched, and where on the screen.
   const clientX = rect.left + px, clientY = rect.top + py;
-  if (p.placements.some((pl) => pl.tileId === gt.tile.id)) { p.onFigureTap(gt.tile, clientX, clientY); return true; }
-  if (p.tenderStand && p.tenderStand.tileId === gt.tile.id) { p.onTenderTap(gt.tile, clientX, clientY); return true; }
-  p.onTileTap(gt.tile, frac);
+  if (p.placements.some((pl) => pl.tileId === gt.tile.id)) { p.onFigureTap(gt.tile, clientX, clientY, tap); return true; }
+  if (p.tenderStand && p.tenderStand.tileId === gt.tile.id) { p.onTenderTap(gt.tile, clientX, clientY, tap); return true; }
+  p.onTileTap(gt.tile, tap);
   return true;
 }
 function worldToAxialLocal(x: number, y: number): { q: number; r: number } {

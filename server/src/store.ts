@@ -529,6 +529,32 @@ if (!tileCols.some((col) => col.name === "attune_anchor_at")) {
 if (!tileCols.some((col) => col.name === "mix_points")) {
   sqlite.exec(`ALTER TABLE territory_tiles ADD COLUMN mix_points TEXT`);
 }
+// THE RISE BANK (Amendments 21 + 24, Nigel, 2026-12-06): the
+// tile's per-element bank toward its whole-tile rise — JSON
+// points for all five elements. NULL = never banked; the
+// bank is written only by attuneColumn and read by
+// riseBankOf (actions.ts) — the column itself is the whole
+// migration.
+if (!tileCols.some((col) => col.name === "rise_bank")) {
+  sqlite.exec(`ALTER TABLE territory_tiles ADD COLUMN rise_bank TEXT`);
+}
+// COLUMN-GRAIN ATTUNEMENT (Amendment 24, Nigel, 2026-12-06):
+// the difference list for the voxel land's tiny columns —
+// one row per shaped column (its tile, its lattice address,
+// its rise above the tile's crown in cubes, and its growing
+// fill toward the next seal). Born empty: a world is born
+// level, and every row here is an attunement act's record.
+sqlite.exec(`CREATE TABLE IF NOT EXISTS territory_column_state (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  owner_key TEXT NOT NULL,
+  tile_id INTEGER NOT NULL,
+  col_i INTEGER NOT NULL,
+  col_j INTEGER NOT NULL,
+  offset_cubes INTEGER NOT NULL DEFAULT 0,
+  bank REAL NOT NULL DEFAULT 0,
+  UNIQUE (owner_key, tile_id, col_i, col_j)
+)`);
+sqlite.exec(`CREATE INDEX IF NOT EXISTS idx_territory_column_state_owner ON territory_column_state (owner_key);`);
 // THE BUILDING SYSTEM (Nigel, 2026-10-19): the creation stages on
 // territory tiles — the tile's plane (z), the stage now filling,
 // its fill, the branch chosen at the sky/tide fork, the fire

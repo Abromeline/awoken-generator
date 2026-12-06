@@ -11,7 +11,13 @@
 // is born level (Amendment 23, Nigel, 2026-12-06) — every
 // column of a tile stands at the tile's served crown, and
 // every step in the world sits at a tile boundary, tracing
-// to the attunement that raised the tile (Amendment 20).
+// to the attunement that raised the tile (Amendment 20). The
+// one relief the generator reads rather than deals is a
+// column's attunement offset (Amendment 24): column-grain
+// attune acts raise individual tiny columns, the server
+// stores the offsets as the tile's difference list, and a
+// column stands at crown + its offset — so within-tile
+// relief exists, and every cube of it is attunement's work.
 //
 // The grain is the studies' finer division (Amendment 5): 11
 // prisms across a hex — a patch of 91 columns in a hex of
@@ -142,6 +148,13 @@ export interface GenColumn {
   x: number; y: number;
   /** Top and bottom cube levels (world z of the top face = top). */
   top: number; bottom: number;
+  /** The column's attunement offset: cubes it stands above
+   *  its tile's crown (Amendment 24). Generation never deals
+   *  it — it is read from the tile's served difference list
+   *  (TerritoryTile.columns), the stored record of column-
+   *  grain attune acts. 0 for every column of an unshaped
+   *  tile, which is every column at a world's birth. */
+  offset: number;
   skin: Skin;
   tileId: number;
   /** Distance from the patch centre, in steps (0 centre, 5 rim). */
@@ -238,6 +251,13 @@ export function generateLand(tiles: TerritoryTile[]): GenLand {
       continue;
     }
     const pad = !!t.building;
+    // The tile's shaped columns (Amendment 24): the served
+    // difference list, by lattice address. A column named
+    // here stands its offset above the crown; every other
+    // column stands at the crown — the list is attunement's
+    // stored work, never a dealing of this generator's.
+    const shaped = new Map<string, number>();
+    if (t.columns) for (const c of t.columns) shaped.set(`${c.i},${c.j}`, c.offset);
     // Neighbour crowns, by direction — the water layer's
     // read: a basin is a TILE-LEVEL low (its crown no higher
     // than every neighbour's), the only lows a level-born
@@ -260,7 +280,14 @@ export function generateLand(tiles: TerritoryTile[]): GenLand {
       // boundary and traces to attunement, which is what
       // served tile heights ARE (Amendment 20: steps are
       // attunement's record).
-      const top = crown;
+      // The one height this generator does not deal but
+      // READS: a shaped column's offset (Amendment 24) —
+      // attunement's own stored work on that column, served
+      // in the tile's difference list. It is relief, but it
+      // is relief attunement made, column by column, which
+      // is the only relief the law allows.
+      const offset = shaped.get(`${i},${j}`) ?? 0;
+      const top = crown + offset;
       // The underside: every column roots to the one floor
       // (LAND_FLOOR) — no dealt shallow depths, no hanging
       // undersides (Nigel, 2026-12-06). The chunk builder's
@@ -270,7 +297,7 @@ export function generateLand(tiles: TerritoryTile[]): GenLand {
       // the land's rim, and across the sky over cursed tiles.
       const bottom = LAND_FLOOR;
       const col: GenColumn = {
-        i, j, x: w.x, y: w.y, top, bottom,
+        i, j, x: w.x, y: w.y, top, bottom, offset,
         skin: columnSkin(t, i * 131 + j * 17),
         tileId: t.id, dist: off.dist,
       };
