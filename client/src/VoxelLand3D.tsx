@@ -1876,47 +1876,300 @@ function bastionGathered(sd: { level?: number; fedEnergy?: number }): number {
   return (sd.fedEnergy ?? 0) + ((sd.level ?? 1) - 1) * 30;
 }
 
-interface CrownBud { at: number; az: number; tilt: number; segs: number }
-interface CrownLimb { az: number; tilt: number; segs: number; buds: CrownBud[] }
-function crownByEvents(seedKey: string, gathered: number): { limbs: CrownLimb[]; creep: number; events: number } {
+/* ── THE CROWN, PORTED WHOLE FROM THE BASTION STUDY ─────
+   The construction that stood here dotted vertical one-cube
+   prisms along each limb's heading at 0.673-unit steps with
+   radii of 0.13–0.32; touching needs r ≥ 0.337, so every
+   bead stood in clear air BY CONSTRUCTION, at every age —
+   the downgrade ledger's item 1 (Nigel, 2026-12-06: "the
+   tree branches not lining up right in fractal fashion is
+   pretty offensive"). What stands here now is the study
+   rig's own construction (voxel-bastion-study/bastion.html,
+   growBudCrown), carried over whole:
+
+   EVERY SEGMENT BEGINS WHERE ITS PARENT ENDED. A limb is an
+   arc of four tapered hex segments laid between consecutive
+   arc points, so neighbours share endpoints; a child sprouts
+   at a point ON its parent's arc (pointAlong, at a junction
+   distance fixed when the child was scheduled) with a bud
+   swelling at that junction; and an element's thickness is
+   a function of its OWN age only, never of its generation —
+   bud, then twig, then branch, nothing popping in fat.
+
+   The driver is the ruled one, unchanged in kind
+   (Amendments 19 + 13): the gathered meter still counts
+   events of ten with a fractional creep, and that count now
+   advances the study's single growth quantity G — 3.5 of
+   growth per event, so the 48-event cap stands at G = 168,
+   the study schedule's own horizon. Along that axis the
+   schedule speaks the Amendment's rhythm in its own
+   grammar: limb starts arrive as births (the primaries
+   across the first events, their descendants after); every
+   advance of G lengthens every still-growing limb a little
+   — length is a smooth function of G, and the creep moves G
+   between events, so the crown is never still and never
+   pops in whole; and a split is always a bud off a limb
+   that has already grown long enough to bear it at its
+   junction — never off the newest limb, which has no length
+   yet and has scheduled no children. Every draw an element
+   makes comes from an RNG stream keyed by the element's
+   PATH and the bastion's seed, so the whole schedule is a
+   pure function of (seed, G): the same seed at the same
+   growth rebuilds the same crown on any load, and a
+   different seed grows a different tree. */
+
+/* the study's glow buckets, as materials: the beacon art's
+   own values (core #FFFFFF, body #E0F0E0, mid #BEFFC2, the
+   neon edge #70F070) carried as emissive over dark bark-dark
+   bases, each depth of the crown wearing its own — the
+   gradient that lets the crown read as a tree silhouette
+   instead of a blow-out of white dashes. (The study also
+   runs a grain emissive-map over these, so no two pieces
+   glow quite alike; that one texture is not carried — the
+   seat has no such map in hand, and the lack is named here
+   rather than smoothed over.) */
+const CROWN_MATS = {
+  core: new THREE.MeshStandardMaterial({ color: new THREE.Color("#2A3A2E"), roughness: 0.35, metalness: 0.05, emissive: new THREE.Color("#FFFFFF"), emissiveIntensity: 3.4, vertexColors: true, side: THREE.DoubleSide }),
+  body: new THREE.MeshStandardMaterial({ color: new THREE.Color("#223528"), roughness: 0.4, metalness: 0.05, emissive: new THREE.Color("#E0F0E0"), emissiveIntensity: 2.6, vertexColors: true, side: THREE.DoubleSide }),
+  mid: new THREE.MeshStandardMaterial({ color: new THREE.Color("#223528"), roughness: 0.42, metalness: 0.05, emissive: new THREE.Color("#BEFFC2"), emissiveIntensity: 2.2, vertexColors: true, side: THREE.DoubleSide }),
+  neon: new THREE.MeshStandardMaterial({ color: new THREE.Color("#16301A"), roughness: 0.4, metalness: 0.05, emissive: new THREE.Color("#70F070"), emissiveIntensity: 3.0, vertexColors: true, side: THREE.DoubleSide }),
+} as const;
+type CrownBucketName = keyof typeof CROWN_MATS;
+
+/* one tapered hex segment between two points — the study's
+   addHexSegTaper, in its own shape: a hex ring at each end,
+   sized r0 and r1, facing along the segment, capped at both
+   ends, so two segments that share a point MEET there */
+function addHexSegTaper(b: Bucket, p0: THREE.Vector3, p1: THREE.Vector3, r0: number, r1: number) {
+  const dir = p1.clone().sub(p0); const len = dir.length(); dir.normalize();
+  const axv = Math.abs(dir.z) < 0.9 ? new THREE.Vector3(0, 0, 1) : new THREE.Vector3(1, 0, 0);
+  const u = new THREE.Vector3().crossVectors(axv, dir).normalize();
+  const v = new THREE.Vector3().crossVectors(dir, u);
+  const i0: number[] = [], i1: number[] = [];
+  for (let k = 0; k < 6; k++) {
+    const th = (Math.PI / 180) * (30 + 60 * k), co = Math.cos(th), si = Math.sin(th);
+    const nrm = new THREE.Vector3().addScaledVector(u, co).addScaledVector(v, si);
+    const a = p0.clone().addScaledVector(nrm, r0), c = p1.clone().addScaledVector(nrm, r1);
+    i0.push(b.vert(a.x, a.y, a.z, nrm.x, nrm.y, nrm.z, k / 3, 0, 1, 1, 1));
+    i1.push(b.vert(c.x, c.y, c.z, nrm.x, nrm.y, nrm.z, k / 3, len * 0.8, 1, 1, 1));
+  }
+  for (let k = 0; k < 6; k++) { const k2 = (k + 1) % 6; b.quad(i0[k], i0[k2], i1[k2], i1[k]); }
+  const c0 = b.vert(p0.x, p0.y, p0.z, -dir.x, -dir.y, -dir.z, 0.5, 0, 1, 1, 1);
+  const c1 = b.vert(p1.x, p1.y, p1.z, dir.x, dir.y, dir.z, 0.5, len * 0.8, 1, 1, 1);
+  for (let k = 0; k < 6; k++) { const k2 = (k + 1) % 6; b.tri(c0, i0[k2], i0[k]); b.tri(c1, i1[k], i1[k2]); }
+}
+
+const crownClamp01 = (x: number) => Math.max(0, Math.min(1, x));
+const crownSS = (a: number, b: number, x: number) => { const t = crownClamp01((x - a) / (b - a)); return t * t * (3 - 2 * t); };
+
+interface CrownEl {
+  path: string; depth: number; parent: CrownEl | null;
+  basePos: THREE.Vector3 | null; dir0: THREE.Vector3;
+  birthG: number; maxLen: number; maxRad: number; junctionDist: number;
+  lenSpan: number; bendAxis: THREE.Vector3; bendAng: number;
+  kids: CrownEl[]; _pts: THREE.Vector3[]; _cum: number[];
+}
+
+interface CrownStats {
+  gathered: number; events: number; creep: number; growth: number;
+  elements: number; scheduled: number; buds: number; twigs: number; branches: number;
+  pieces: number; tris: number; reach: number; span: number; hash: string;
+}
+
+/* the growth axis: the event model counted as it always was
+   — an event per ten gathered, capped at 48, the remainder
+   carried as creep — advancing the study's growth quantity
+   at 3.5 per event */
+const CROWN_G_PER_EVENT = 3.5;
+function crownGrowthOf(gathered: number): { events: number; creep: number; growth: number } {
   const events = Math.max(0, Math.min(48, Math.floor(gathered / 10)));
   const creep = Math.max(0, Math.min(1, (gathered - Math.floor(gathered / 10) * 10) / 10));
-  const rng = mulberry32(hashStr(seedKey + ":crown"));
-  const limbs: CrownLimb[] = [];
-  for (let e = 0; e < events; e++) {
-    if (!limbs.length || rng() < 0.5) {
-      // a limb starts — a bud of two small hexes at a fresh
-      // bearing; the golden angle keeps the starts from
-      // bunching on one side of the crown
-      const az = limbs.length * 2.39996 + (rng() - 0.5) * 0.8;
-      limbs.push({ az, tilt: 0.95 + rng() * 0.35, segs: 2, buds: [] });
-      continue;
-    }
-    // a standing limb grows: longer — or a bud off it. The
-    // bud is never off the limb that just started, and its
-    // bearing is its own hash, so no split is ever a mirror
-    // of another and no two buds are the same size twice.
-    const pool = limbs.length > 1 ? limbs.slice(0, -1) : limbs;
-    const limb = pool[Math.floor(rng() * pool.length)];
-    if (rng() < 0.55) limb.segs += 2;
-    else limb.buds.push({
-      at: 1 + Math.floor(rng() * Math.max(1, limb.segs - 1)),
-      az: limb.az + (rng() - 0.5) * 1.5,
-      tilt: Math.max(0.5, limb.tilt - 0.25 + rng() * 0.3),
-      segs: 2,
-    });
+  return { events, creep, growth: (events + creep) * CROWN_G_PER_EVENT };
+}
+
+/* the study's growBudCrown, seated: the whole tree of births
+   scheduled from the bastion's seed alone, then rendered at
+   the growth the gathered meter has reached. veinTops are
+   the bastion body's own ring-1 column tops, where the
+   study roots its veins. */
+function growCrown(buckets: Record<CrownBucketName, Bucket>, cx: number, cy: number, baseZ: number, seedKey: string, veinTops: { x: number; y: number; z: number }[], gathered: number): CrownStats {
+  const { events, creep, growth: G } = crownGrowthOf(gathered);
+  const BUD_TIME = 2.2, THICK_SPAN = 40;
+  const els: CrownEl[] = []; const byPath = new Map<string, CrownEl>();
+  function ssInv(y: number): number {
+    y = crownClamp01(y); let lo = 0, hi = 1;
+    for (let i = 0; i < 24; i++) { const mid = (lo + hi) / 2; if (mid * mid * (3 - 2 * mid) < y) lo = mid; else hi = mid; }
+    return (lo + hi) / 2;
   }
-  return { limbs, creep, events };
+  function lenAt(el: CrownEl, g: number): number {
+    const a = g - el.birthG; if (a <= BUD_TIME) return 0;
+    return el.maxLen * crownSS(0, el.lenSpan, a - BUD_TIME);
+  }
+  function radAt(el: CrownEl, g: number): number {
+    const a = g - el.birthG; if (a <= 0) return 0;
+    if (a <= BUD_TIME) return 0.07 + 0.06 * crownSS(0, BUD_TIME, a);
+    return Math.max(0.030, el.maxRad * (0.16 + 0.84 * crownSS(0, THICK_SPAN, a - BUD_TIME)));
+  }
+  // ---- the schedule: the whole tree of births, from the seed alone ----
+  function makeEl(path: string, depth: number, parent: CrownEl | null, basePos: THREE.Vector3 | null, dir0: THREE.Vector3, birthG: number, maxLen: number, maxRad: number, junctionDist: number): CrownEl {
+    const el: CrownEl = {
+      path, depth, parent, basePos, dir0, birthG, maxLen, maxRad, junctionDist,
+      lenSpan: 9 + maxLen * 3.2, bendAxis: new THREE.Vector3(1, 0, 0), bendAng: 0,
+      kids: [], _pts: [], _cum: [],
+    };
+    // the element's own arc: a droop bend (deepening with
+    // depth, as the oak law asks) blended with a drawn
+    // irregularity — from its own stream
+    const erng = mulberry32(hashStr(seedKey + ":bend:" + path));
+    let axis = new THREE.Vector3().crossVectors(new THREE.Vector3(0, 0, 1), dir0);
+    if (axis.lengthSq() < 0.02) axis.set(1, 0, 0); axis.normalize();
+    const jit = new THREE.Vector3(erng() - 0.5, erng() - 0.5, erng() - 0.5).cross(dir0);
+    if (jit.lengthSq() > 0.001) axis.lerp(jit.normalize(), 0.3).normalize();
+    el.bendAxis = axis;
+    el.bendAng = 0.05 + depth * 0.09 + erng() * 0.14 + (erng() - 0.55) * 0.26;
+    els.push(el); byPath.set(path, el);
+    // children: count, junctions, staggers, directions, sizes
+    // — all drawn now, in a fixed order, from the element's
+    // own stream
+    if (depth < 5) {
+      const crng = mulberry32(hashStr(seedKey + ":kids:" + path));
+      const fertile = birthG + BUD_TIME + el.lenSpan * (0.60 + crng() * 0.30);
+      let nKids: number;
+      if (depth === 0) nKids = 2 + (crng() < 0.5 ? 1 : 0);
+      else if (depth === 1) nKids = 1 + (crng() < 0.6 ? 1 : 0);
+      else if (depth === 2) nKids = 1 + (crng() < 0.6 ? 1 : 0);
+      else if (depth === 3) nKids = crng() < 0.75 ? 1 : 0;
+      else nKids = crng() < 0.35 ? 1 : 0;
+      for (let k = 0; k < nKids; k++) {
+        const frac = 0.50 + crng() * 0.45;
+        const jDist = frac * maxLen;
+        let cBirth = fertile + crng() * 13 + depth * 4;
+        // a bud cannot sprout where the parent has not yet
+        // grown: the birth waits until the parent's length
+        // passes the junction
+        const need = jDist * 1.04 / maxLen;
+        if (need >= 1) continue;
+        const gAtLen = birthG + BUD_TIME + el.lenSpan * ssInv(need);
+        if (cBirth < gAtLen) cBirth = gAtLen;
+        if (cBirth > 170) continue;
+        const rv = new THREE.Vector3(crng() - 0.5, crng() - 0.5, crng() - 0.5);
+        let ax2 = new THREE.Vector3().crossVectors(dir0, rv);
+        if (ax2.lengthSq() < 0.02) ax2.set(1, 0, 0); ax2.normalize();
+        const nd = dir0.clone().applyAxisAngle(ax2, 0.38 + crng() * 0.38);
+        nd.z -= 0.04 + depth * 0.045 + crng() * 0.07;          // the oak droop, deepening with depth
+        if (depth >= 2 && nd.z > 0.25) nd.z *= 0.8;           // outer growth flattens toward the horizontal
+        nd.normalize();
+        const kid = makeEl(path + "." + k, depth + 1, el, null, nd, cBirth,
+          maxLen * (0.60 + crng() * 0.16), Math.max(0.045, maxRad * (0.64 + crng() * 0.14)), jDist);
+        el.kids.push(kid);
+      }
+    }
+    return el;
+  }
+  // primary buds: on the tower's crown shoulder (the great
+  // limbs) and on the ring-1 column tops (the veins) — every
+  // site and birth drawn from the seed, spread across early
+  // growth. The shoulder here is this bastion's own: the
+  // sites stand at baseZ + 9.2, on the centre column's crown,
+  // spread 0.35–0.8 off the axis, as the study's do.
+  const srng = mulberry32(hashStr(seedKey + ":sites"));
+  const nLimb = 8;
+  for (let k = 0; k < nLimb; k++) {
+    const az = k / nLimb * Math.PI * 2 + srng() * 0.7, tilt = 0.95 + srng() * 0.35, off = 0.35 + srng() * 0.45;
+    const dir = new THREE.Vector3(Math.cos(az) * Math.sin(tilt), Math.sin(az) * Math.sin(tilt), Math.cos(tilt)).normalize();
+    makeEl("L" + k, 0, null, new THREE.Vector3(cx + Math.cos(az) * off, cy + Math.sin(az) * off, baseZ + 9.2 + srng() * 1.1),
+      dir, 3 + srng() * 22, 2.6 + srng() * 1.0, PRISM_R * (0.46 + srng() * 0.10), 0);
+  }
+  let vi = 0;
+  for (const t of veinTops) {
+    const out = Math.atan2(t.y - cy, t.x - cx), tilt = 0.5 + srng() * 0.3;
+    const dir = new THREE.Vector3(Math.cos(out) * Math.sin(tilt), Math.sin(out) * Math.sin(tilt), Math.cos(tilt)).normalize();
+    makeEl("V" + (vi++), 0, null, new THREE.Vector3(t.x, t.y, t.z - 0.1),
+      dir, 6 + srng() * 22, 1.2 + srng() * 0.5, PRISM_R * 0.30, 0);
+  }
+  // ---- render the scheduled tree at growth G ----
+  let buds = 0, twigs = 0, branches = 0, crownPieces = 0, reach = 0;
+  const hashParts: string[] = [];
+  function pointAlong(pts: THREE.Vector3[], cum: number[], dist: number): THREE.Vector3 {
+    if (dist <= 0) return pts[0].clone();
+    for (let i = 0; i < cum.length; i++) {
+      if (dist <= cum[i]) {
+        const segLen = cum[i] - (i ? cum[i - 1] : 0), f = segLen > 0 ? (dist - (i ? cum[i - 1] : 0)) / segLen : 0;
+        return pts[i].clone().lerp(pts[i + 1], f);
+      }
+    }
+    return pts[pts.length - 1].clone();
+  }
+  function drawBud(pos: THREE.Vector3, dir: THREE.Vector3, scale: number) {
+    const back = pos.clone().addScaledVector(dir, -0.025 * scale);
+    const p1 = pos.clone().addScaledVector(dir, 0.09 * scale);
+    const p2 = pos.clone().addScaledVector(dir, 0.18 * scale);
+    addHexSegTaper(buckets.neon, back, p1, 0.06 * scale, 0.115 * scale);
+    addHexSegTaper(buckets.neon, p1, p2, 0.115 * scale, 0.05 * scale);
+    crownPieces += 2;
+  }
+  function renderEl(el: CrownEl) {
+    if (G < el.birthG) return;
+    const age = G - el.birthG;
+    // the base point: a primary's drawn site, or the junction
+    // on the parent's CURRENT arc — the junction's distance
+    // was fixed at scheduling, and the parent has only grown
+    // since, so it still sits on it
+    const base = el.parent ? pointAlong(el.parent._pts, el.parent._cum, el.junctionDist) : (el.basePos as THREE.Vector3);
+    if (age <= BUD_TIME) {
+      drawBud(base, el.dir0, 1.0 + 0.25 * crownSS(0, BUD_TIME, age));
+      buds++;
+      el._pts = [base.clone(), base.clone().addScaledVector(el.dir0, 0.16)]; el._cum = [0.16];
+      hashParts.push(el.path + "@" + Math.round(el.birthG * 10) + ":bud");
+      return;
+    }
+    const len = lenAt(el, G), rad = radAt(el, G);
+    const growing = (age - BUD_TIME) < el.lenSpan;
+    // the element's arc: four sub-segments, the direction
+    // bending a little further at each step around its drawn
+    // axis — consecutive segments share endpoints by
+    // construction, so the limb is one continuous rod
+    const pts = [base.clone()]; const cum: number[] = []; let acc = 0, p = base.clone();
+    for (let i = 0; i < 4; i++) {
+      const d = el.dir0.clone().applyAxisAngle(el.bendAxis, el.bendAng * (i / 4));
+      const np = p.clone().addScaledVector(d, len / 4);
+      pts.push(np); acc += len / 4; cum.push(acc); p = np;
+    }
+    el._pts = pts; el._cum = cum;
+    const bucket = buckets[el.depth === 0 ? "core" : el.depth === 1 ? "body" : "mid"];
+    for (let i = 0; i < 4; i++) {
+      const t0 = i / 4, t1 = (i + 1) / 4;
+      addHexSegTaper(bucket, pts[i], pts[i + 1], rad * (1 - 0.38 * t0), rad * (1 - 0.38 * t1));
+      crownPieces++;
+    }
+    const tip = pts[4];
+    const rr = Math.hypot(tip.x - cx, tip.y - cy); if (rr > reach) reach = rr;
+    if (growing) { drawBud(tip, el.dir0.clone().applyAxisAngle(el.bendAxis, el.bendAng), 1.0); twigs++; }
+    else branches++;
+    hashParts.push(el.path + "@" + Math.round(el.birthG * 10) + ":" + tip.x.toFixed(2) + "," + tip.y.toFixed(2) + "," + tip.z.toFixed(2));
+    for (const kid of el.kids) renderEl(kid);
+  }
+  for (const el of els) if (!el.parent) renderEl(el);
+  void byPath;
+  return {
+    gathered, events, creep, growth: G,
+    elements: els.filter((e) => G >= e.birthG).length, scheduled: els.length,
+    buds, twigs, branches, pieces: crownPieces, tris: crownPieces * 24,
+    reach: Math.round(reach * 100) / 100, span: Math.round(reach * 200) / 100,
+    hash: hashStr(hashParts.join("|")).toString(16),
+  };
 }
 
 /* The full-grown bastion, built OUT OF HEXES (Nigel,
    2026-12-05): the world's own small hex prisms — a slim
    body stepping up, a spire spearing from its own top, and
    the fractal crown sprawling from the crown shoulder like
-   a southern live oak, its limbs chains of the same small
-   hexes, thinning as they young. Seeded per bastion, so
-   every bastion's crown is its own. */
-function buildBastionForm(cx: number, cy: number, baseZ: number, seedKey: string, gathered: number, mat: THREE.Material): { mesh: THREE.Mesh; heart: { x: number; y: number; z: number } } {
+   a southern live oak. The crown's construction is the
+   bastion study's, ported whole (growCrown, above): limbs
+   grown as arcs of tapered hex segments sharing endpoints,
+   bud-born and continuous at every age. Seeded per bastion,
+   so every bastion's crown is its own. */
+function buildBastionForm(cx: number, cy: number, baseZ: number, seedKey: string, gathered: number, mat: THREE.Material): { mesh: THREE.Object3D; heart: { x: number; y: number; z: number }; crown: CrownStats } {
   const bucket = new Bucket();
   const rng = mulberry32(hashStr(seedKey));
   const rad = PRISM_R;
@@ -1926,11 +2179,15 @@ function buildBastionForm(cx: number, cy: number, baseZ: number, seedKey: string
     for (let z = 0; z < h; z++) addPrism(bucket, bucket, c.x, c.y, baseZ + z, rad * rScale, 3);
   };
   // the body: nineteen columns, five across, stepping inward
+  // (the ring-1 tops are remembered as they stand — the
+  // crown's veins root on them, as the study's do)
   const RING: [number, number][] = [[0, 0], [1, 0], [1, -1], [0, -1], [-1, 0], [-1, 1], [0, 1], [2, 0], [2, -1], [2, -2], [1, -2], [0, -2], [-1, -1], [-2, 0], [-2, 1], [-2, 2], [-1, 2], [0, 2], [1, 1]];
+  const veinTops: { x: number; y: number; z: number }[] = [];
   for (const [i, j] of RING) {
     const d = (Math.abs(i) + Math.abs(j) + Math.abs(i + j)) / 2;
     const h = d === 0 ? 10 : d === 1 ? 8 + Math.floor(rng() * 2) : 6 + Math.floor(rng() * 2);
     stack(i, j, h);
+    if (d === 1) { const c = colAt(i, j); veinTops.push({ x: c.x, y: c.y, z: baseZ + h }); }
   }
   // the spire: the centre column's own continuation, stepping
   // to a point, up through where the crown will sprawl
@@ -1939,39 +2196,29 @@ function buildBastionForm(cx: number, cy: number, baseZ: number, seedKey: string
   for (const rs of [1, 0.78, 0.55, 0.34]) { addPrism(bucket, bucket, cc.x, cc.y, sz, rad * rs, 3); sz += 1; }
   addPrism(bucket, bucket, cc.x, cc.y, sz, rad * 0.16, 3);
   const topZ = sz + 1;
-  // the crown: grown by the event model off the gathered
-  // meter — limbs that STARTED as buds off the crown
-  // shoulder, lengthened and bud-split by later events,
-  // sprawling like the southern oak; the creep between
-  // events lengthens every limb a touch, so the crown is
-  // never still between starts and never pops in whole
-  const shoulderZ = baseZ + 9.2;
-  const { limbs, creep, events } = crownByEvents(seedKey, gathered);
-  const maturity = Math.min(1, 0.25 + events / 24);
-  const segStep = LATTICE_S * 0.92;
-  const drawChain = (from: THREE.Vector3, dir: THREE.Vector3, segs: number, r0: number) => {
-    const n = Math.max(1, Math.round(segs * (1 + creep * 0.2)));
-    let pos = from.clone();
-    const stepV = dir.clone().multiplyScalar(segStep);
-    for (let s = 0; s < n; s++) {
-      const r = r0 * (1 - (s / n) * 0.45);
-      addPrism(bucket, bucket, pos.x, pos.y, pos.z, Math.max(0.09, r), 3);
-      pos = pos.clone().add(stepV);
-    }
-  };
-  const dirOf = (az: number, tilt: number) => new THREE.Vector3(Math.sin(tilt) * Math.cos(az), Math.sin(tilt) * Math.sin(az), Math.cos(tilt)).normalize();
-  const shoulder = new THREE.Vector3(cx, cy, shoulderZ);
-  for (const limb of limbs) {
-    const dir = dirOf(limb.az, limb.tilt);
-    const r0 = rad * (0.3 + 0.45 * maturity);
-    drawChain(shoulder, dir, limb.segs, r0);
-    for (const bud of limb.buds) {
-      const bfrom = shoulder.clone().add(dir.clone().multiplyScalar(segStep * bud.at));
-      drawChain(bfrom, dirOf(bud.az, bud.tilt), bud.segs, r0 * 0.6);
-    }
+  // the crown: the study's bud-born construction, grown by
+  // the gathered meter through the event model's growth
+  // axis (growCrown, above) — every segment beginning where
+  // its parent ended, sprawling like the southern oak from
+  // the crown shoulder and the ring-1 veins
+  const crownBuckets: Record<CrownBucketName, Bucket> = { core: new Bucket(), body: new Bucket(), mid: new Bucket(), neon: new Bucket() };
+  const crown = growCrown(crownBuckets, cx, cy, baseZ, seedKey, veinTops, gathered);
+  const group = new THREE.Group();
+  const bodyMesh = bucket.build(mat);
+  if (bodyMesh) group.add(bodyMesh);
+  for (const name of Object.keys(CROWN_MATS) as CrownBucketName[]) {
+    const m = crownBuckets[name].build(CROWN_MATS[name]);
+    if (m) group.add(m);
   }
-  const mesh = bucket.build(mat) ?? new THREE.Mesh(new THREE.BufferGeometry(), mat);
-  return { mesh, heart: { x: cx, y: cy, z: baseZ + 6 } };
+  // the drive's census of crowns (the window handle's
+  // pattern): each bastion's grown crown, counted and
+  // hashed from its own schedule — the same seed at the
+  // same growth reads identically on any load
+  const w = window as unknown as Record<string, unknown>;
+  const census = (w.__v08Crowns as Record<string, CrownStats> | undefined) ?? {};
+  census[seedKey] = crown;
+  w.__v08Crowns = census;
+  return { mesh: group, heart: { x: cx, y: cy, z: baseZ + 6 }, crown };
   void topZ;
 }
 
