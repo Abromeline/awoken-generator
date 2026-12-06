@@ -21,6 +21,28 @@ export interface VoxelSeatProps {
   onUpdate: () => void;
 }
 
+// THE WAY OUT (Nigel, 2026-12-06, from live play: "there is
+// also no button to return to the tender page and there
+// should be."). One real button, standing in the seat's
+// header in every state of the seat — gate, no-Tender, and
+// the land itself — never inside a menu and never covered
+// by the land. One tap goes straight to the Tender page
+// (the flat game's root face, same session); no
+// confirmation, no intermediate screen. Leaving the seat
+// leaves a view of the same world: nothing is saved or
+// lost by the exit itself.
+function ReturnToTenderPageButton() {
+  return (
+    <button
+      type="button"
+      className="voxel-seat-return"
+      onClick={() => { window.location.href = "/"; }}
+    >
+      Return to the Tender page
+    </button>
+  );
+}
+
 export default function VoxelSeat({ tenderItems, assets, tenderName, hasTender, onUpdate }: VoxelSeatProps) {
   const [showZodiac, setShowZodiac] = useState(false);
   const [unlocked, setUnlocked] = useState<boolean>(() => !!workshopToken());
@@ -47,7 +69,7 @@ export default function VoxelSeat({ tenderItems, assets, tenderName, hasTender, 
       <div className="voxel-seat voxel-seat-gate">
         <header className="voxel-seat-head">
           <span className="voxel-seat-title">Awokin v0.8 3D</span>
-          <a className="voxel-seat-back" href="/">← The 2D homeland</a>
+          <ReturnToTenderPageButton />
         </header>
         <div className="voxel-seat-gatebox">
           <p>This is the workshop's own ground for now — the 3D land is being built, and it opens to the workshop key first.</p>
@@ -75,7 +97,7 @@ export default function VoxelSeat({ tenderItems, assets, tenderName, hasTender, 
       <div className="voxel-seat voxel-seat-gate">
         <header className="voxel-seat-head">
           <span className="voxel-seat-title">Awokin v0.8 3D</span>
-          <a className="voxel-seat-back" href="/">← The 2D homeland</a>
+          <ReturnToTenderPageButton />
         </header>
         <div className="voxel-seat-gatebox">
           <p>The workshop key opened — but this device carries no Tender sign-in, and the 3D land is the signed-in Tender's own land. Sign in on the homeland first, then come back.</p>
@@ -89,7 +111,7 @@ export default function VoxelSeat({ tenderItems, assets, tenderName, hasTender, 
     <div className="voxel-seat">
       <header className="voxel-seat-head">
         <span className="voxel-seat-title">Awokin v0.8 3D{tenderName ? ` — ${tenderName}'s land` : ""}</span>
-        <a className="voxel-seat-back" href="/">← The 2D homeland</a>
+        <ReturnToTenderPageButton />
       </header>
       <div className="voxel-seat-body">
         <Territory face3d tenderItems={tenderItems} assets={assets} onUpdate={onUpdate} onOpenZodiac={() => setShowZodiac(true)} />
