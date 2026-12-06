@@ -1,0 +1,308 @@
+// AWOKIN v0.8 3D — THE MATTER GENERATION (Piece 1, Nigel
+// 2026-12-05). The voxel land is GENERATED, never stored: this
+// module works out every column of every hex from the tile
+// record getTerritory already serves, by the recipe in the
+// design of record (awokin-elemental-matter-voxel-engine-
+// design-2026-12-05.md §3, Amendments 1–5): seeded per tile so
+// the same land shows the same face on every machine and every
+// visit; five layers (skeleton, earth, skin, life, water) drawn
+// from separate seeds so one layer's change never reshuffles
+// the others; borders negotiated with the neighbours' DATA
+// (never their draws) so no hex grid shows on the surface.
+//
+// The grain is the studies' finer division (Amendment 5): 11
+// prisms across a hex — a patch of 91 columns in a hex of
+// radius 5 lattice steps. One tile height level = 2 cubes of
+// rise (design §1). Cursed ground never rises: one cube of
+// crust at ground level over a stub underside (§5).
+
+import type { TerritoryTile } from "./api";
+
+/** The engine version rides in every seed (design §6): a
+ *  recipe revision re-faces every land at once, so the version
+ *  changes only by Nigel's word (open call 10). */
+export const VOXEL_ENGINE_VERSION = 1;
+
+/** The column lattice step — the studies' S at 11 across. */
+export const LATTICE_S = 1.15 * (7 / 11);
+const SQRT3_2 = Math.sqrt(3) / 2;
+/** Hex patch radius in lattice steps: 3·5·6+1 = 91 columns. */
+export const PATCH_RADIUS = 5;
+/** One tile height level, in cubes. */
+export const CUBES_PER_LEVEL = 2;
+
+export type Skin =
+  | "rock" | "rockFace" | "rockDark" | "wetrock" | "scree"
+  | "dirt" | "grass" | "clay" | "skyrock" | "crust" | "darkgrowth" | "pad";
+
+/* ── seeded draws (the studies' own hashes) ─────────────── */
+export function mulberry32(a: number) {
+  return function () {
+    a |= 0; a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+export function hashStr(s: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
+  return h >>> 0;
+}
+export function hash3(a: number, b: number, c: number): number {
+  let h = 2166136261;
+  const mix = (n: number) => { h ^= Math.round(n * 997) & 0xffff; h = Math.imul(h, 16777619); h ^= h >>> 13; };
+  mix(a * 7 + 13); mix(b * 13 + 71); mix(c * 29 + 7);
+  return ((h >>> 0) % 10000) / 10000;
+}
+
+/** A tile's seed: its own identity (id + axial address) and the
+ *  engine version. Tile ids are unique across every land in
+ *  the world, so a land's face is its own; the address keeps
+ *  the face steady if a record is ever re-read. */
+function tileSeed(t: TerritoryTile, layer: number): number {
+  return hashStr(`v${VOXEL_ENGINE_VERSION}:${t.id}:${t.q},${t.r}:L${layer}`);
+}
+function tileDraw(t: TerritoryTile, layer: number, salt: number): number {
+  return hash3(t.id * 0.913 + salt * 17.31, t.q * 3.7 - t.r * 1.3, layer * 101 + salt);
+}
+
+/* ── axial helpers ──────────────────────────────────────── */
+export function hexDist(dq: number, dr: number): number {
+  return (Math.abs(dq) + Math.abs(dr) + Math.abs(dq + dr)) / 2;
+}
+/** The six axial directions, in the lattice's own order. */
+export const AXIAL_DIRS: [number, number][] = [[1, 0], [1, -1], [0, -1], [-1, 0], [-1, 1], [0, 1]];
+
+/** Lattice axial → world (the studies' pointy lattice). */
+export function latticeToWorld(i: number, j: number): { x: number; y: number } {
+  return { x: LATTICE_S * (i + j / 2), y: LATTICE_S * SQRT3_2 * j };
+}
+/** A tile's centre in lattice axial: hexes tile the plane when
+ *  their centres stand 2·PATCH_RADIUS+1 steps apart. */
+export function tileCentreLattice(q: number, r: number): { i: number; j: number } {
+  const step = 2 * PATCH_RADIUS + 1;
+  return { i: step * q, j: step * r };
+}
+export function tileCentreWorld(q: number, r: number): { x: number; y: number } {
+  const c = tileCentreLattice(q, r);
+  return latticeToWorld(c.i, c.j);
+}
+/** Fractional tile axial (the tap door's own measure) → world. */
+export function axialToWorld(q: number, r: number): { x: number; y: number } {
+  const step = 2 * PATCH_RADIUS + 1;
+  return latticeToWorld(step * q, step * r);
+}
+export function worldToAxial(x: number, y: number): { q: number; r: number } {
+  const step = 2 * PATCH_RADIUS + 1;
+  const j = y / (LATTICE_S * SQRT3_2);
+  const i = x / LATTICE_S - j / 2;
+  return { q: i / step, r: j / step };
+}
+
+/** The patch offsets: every lattice step within the hex. */
+export const PATCH_OFFSETS: { di: number; dj: number; dist: number }[] = (() => {
+  const out: { di: number; dj: number; dist: number }[] = [];
+  for (let di = -PATCH_RADIUS; di <= PATCH_RADIUS; di++) {
+    for (let dj = -PATCH_RADIUS; dj <= PATCH_RADIUS; dj++) {
+      const d = hexDist(di, dj);
+      if (d <= PATCH_RADIUS) out.push({ di, dj, dist: d });
+    }
+  }
+  return out;
+})();
+
+/* ── the generated land ─────────────────────────────────── */
+export interface GenColumn {
+  /** Lattice axial address (global — neighbours share edges). */
+  i: number; j: number;
+  x: number; y: number;
+  /** Top and bottom cube levels (world z of the top face = top). */
+  top: number; bottom: number;
+  skin: Skin;
+  tileId: number;
+  /** Distance from the patch centre, in steps (0 centre, 5 rim). */
+  dist: number;
+}
+export interface GenTile {
+  tile: TerritoryTile;
+  cx: number; cy: number;
+  /** The tile's crown level in cubes (its height, counted). */
+  crown: number;
+  /** Settled water surface for a basin tile, else null. */
+  waterTop: number | null;
+  columns: GenColumn[];
+}
+export interface GenLand {
+  tiles: GenTile[];
+  byTileId: Map<number, GenTile>;
+  /** Every column in the land, by lattice address — the
+   *  neighbour lookup the shell rule and the seatings read. */
+  columns: Map<string, GenColumn>;
+  centre: { x: number; y: number };
+  radius: number;
+}
+
+export function crownOf(t: TerritoryTile): number {
+  if (t.cursed) return 0;
+  const h = typeof t.height === "number" ? t.height : Math.min(6, (t.traysSealed ?? 0) + 1);
+  return Math.max(0, Math.min(6, h)) * CUBES_PER_LEVEL;
+}
+
+function skinOfElement(el: string, draw: number): Skin {
+  switch (el) {
+    case "root": return "grass";
+    case "stone": return "rock";
+    case "sky": return "skyrock";
+    case "tide": return "wetrock";
+    case "fire": return "clay";
+    default: return draw < 0.45 ? "dirt" : draw < 0.72 ? "grass" : "rock";
+  }
+}
+
+/** The skin a column wears: the tile's own element claims most
+ *  of the surface; the attunement ledger (mix) and a pressing
+ *  attunement claim patches in proportion to their points —
+ *  a half-attuned hex SHOWS half-converted ground (design §3,
+ *  layer 3). */
+function columnSkin(t: TerritoryTile, salt: number): Skin {
+  if (t.cursed) return "crust";
+  if (t.building) return "pad";
+  const own = skinOfElement(t.element, tileDraw(t, 3, salt + 500));
+  const entries: { skin: Skin; w: number }[] = [{ skin: own, w: 1 }];
+  if (t.mix) {
+    for (const el of ["sky", "stone", "tide", "root"] as const) {
+      const pts = t.mix[el] ?? 0;
+      if (pts > 0) entries.push({ skin: skinOfElement(el, tileDraw(t, 3, salt + 700)), w: (pts / 10) * 0.9 });
+    }
+  }
+  if (t.attuneElement && (t.attunePoints ?? 0) > 0) {
+    entries.push({ skin: skinOfElement(t.attuneElement, tileDraw(t, 3, salt + 900)), w: ((t.attunePoints ?? 0) / 10) * 0.9 });
+  }
+  const total = entries.reduce((s, e) => s + e.w, 0);
+  let u = tileDraw(t, 3, salt) * total;
+  for (const e of entries) { u -= e.w; if (u <= 0) return e.skin; }
+  return own;
+}
+
+/** Generate the whole land from the served tiles. Pure: the
+ *  same tiles in, the same land out, on any machine. */
+export function generateLand(tiles: TerritoryTile[]): GenLand {
+  const byAxial = new Map<string, TerritoryTile>();
+  for (const t of tiles) byAxial.set(`${t.q},${t.r}`, t);
+  const genTiles: GenTile[] = [];
+  const columns = new Map<string, GenColumn>();
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+
+  for (const t of tiles) {
+    const crown = crownOf(t);
+    const centre = tileCentreLattice(t.q, t.r);
+    const cw = latticeToWorld(centre.i, centre.j);
+    const cursed = !!t.cursed;
+    const pad = !!t.building;
+    // Neighbour crowns, by direction — the border negotiation
+    // reads their DATA only (design §3), so the answer never
+    // depends on the order hexes are visited.
+    const nCrowns = AXIAL_DIRS.map(([dq, dr]) => {
+      const n = byAxial.get(`${t.q + dq},${t.r + dr}`);
+      return n ? crownOf(n) : null;
+    });
+    const cols: GenColumn[] = [];
+    for (const off of PATCH_OFFSETS) {
+      const i = centre.i + off.di, j = centre.j + off.dj;
+      const w = latticeToWorld(i, j);
+      const dEdge = PATCH_RADIUS - off.dist; // 5 at the centre, 0 at the rim
+      let top: number;
+      if (cursed) {
+        top = 0; // §5: flat, dead, one cube thick, never rises
+      } else if (pad) {
+        top = crown; // a building's footprint flattens to one level
+      } else {
+        const amp = 0.35 + 0.65 * (dEdge / PATCH_RADIUS);
+        const jit = (tileDraw(t, 1, i * 31 + j * 7) - 0.5) * 2 * amp;
+        top = Math.round(crown + jit);
+        // Amendment 1: high ground steps inward to a POINT —
+        // mountains are never flat-topped mesas.
+        if (crown >= 8) {
+          const peak = crown - Math.max(0, off.dist - 1.5) * 1.1 + (tileDraw(t, 1, i * 13 + j * 3) - 0.5) * 0.8;
+          top = Math.round(Math.min(top, peak));
+          if (off.dist === 0) top = crown + 1;
+        }
+        // Border negotiation: rim columns lean toward the
+        // neighbour in their direction, so no step or cliff
+        // runs exactly along a hex line unless the land's
+        // real height difference demands it.
+        if (dEdge <= 1 && (off.di !== 0 || off.dj !== 0)) {
+          // the neighbour whose centre the offset leans toward
+          let best = -1, bestDot = -Infinity;
+          const ow = latticeToWorld(off.di, off.dj);
+          const olen = Math.hypot(ow.x, ow.y) || 1;
+          for (let d = 0; d < 6; d++) {
+            const dw = latticeToWorld(AXIAL_DIRS[d][0], AXIAL_DIRS[d][1]);
+            const dot = (ow.x * dw.x + ow.y * dw.y) / (olen * (Math.hypot(dw.x, dw.y) || 1));
+            if (dot > bestDot) { bestDot = dot; best = d; }
+          }
+          const nc = best >= 0 ? nCrowns[best] : null;
+          const wgt = dEdge === 0 ? 0.5 : 0.22;
+          if (nc !== null) top = Math.round(top * (1 - wgt) + nc * wgt);
+          else if (dEdge === 0 && top > 0) top -= 1; // the land's own edge falls away
+        }
+        top = Math.max(0, top);
+      }
+      // The underside: a root of rock into the void, deepest
+      // under the crown, thinning to the edges; a cursed hex
+      // gets a stub — even from below, cursed ground does not
+      // reach (design §3).
+      const depth = cursed ? 1 : 3 + Math.round(2.2 * (dEdge / PATCH_RADIUS)) + Math.round(crown / 3);
+      const bottom = top - depth;
+      const col: GenColumn = {
+        i, j, x: w.x, y: w.y, top, bottom,
+        skin: columnSkin(t, i * 131 + j * 17),
+        tileId: t.id, dist: off.dist,
+      };
+      cols.push(col);
+      columns.set(`${i},${j}`, col);
+      if (w.x < minX) minX = w.x; if (w.x > maxX) maxX = w.x;
+      if (w.y < minY) minY = w.y; if (w.y > maxY) maxY = w.y;
+    }
+    // Water (design §3 layer 5, first form): a tide hex that
+    // sits in a dip — its crown no higher than every
+    // neighbour's — holds water over its low columns.
+    let waterTop: number | null = null;
+    if (!cursed && t.element === "tide") {
+      const present = nCrowns.filter((c): c is number => c !== null);
+      if (present.length > 0 && crown <= Math.min(...present)) waterTop = crown + 0.4;
+    }
+    genTiles.push({ tile: t, cx: cw.x, cy: cw.y, crown, waterTop, columns: cols });
+  }
+
+  const centre = { x: (minX + maxX) / 2 || 0, y: (minY + maxY) / 2 || 0 };
+  const radius = Math.max(maxX - minX, maxY - minY) / 2 || 30;
+  return { tiles: genTiles, byTileId: new Map(genTiles.map((g) => [g.tile.id, g])), columns, centre, radius };
+}
+
+/** The ground height a figure stands on at a fractional axial
+ *  point: the top of the column nearest the point. */
+export function seatTopAt(land: GenLand, q: number, r: number): number {
+  const w = axialToWorld(q, r);
+  const t = land.tiles.find((g) => g.tile.q === Math.round(q) && g.tile.r === Math.round(r))
+    ?? land.tiles.reduce<GenTile | null>((best, g) => {
+      const d = (g.cx - w.x) ** 2 + (g.cy - w.y) ** 2;
+      return !best || d < (best.cx - w.x) ** 2 + (best.cy - w.y) ** 2 ? g : best;
+    }, null);
+  if (!t) return 0;
+  let best: GenColumn | null = null, bd = Infinity;
+  for (const c of t.columns) {
+    const d = (c.x - w.x) ** 2 + (c.y - w.y) ** 2;
+    if (d < bd) { bd = d; best = c; }
+  }
+  return best ? best.top : t.crown;
+}
+
+/** A deterministic dealing from a tile (grass tufts, trees):
+ *  the same tile deals the same hand on every visit — the
+ *  dealing idea the flat face's grass already keeps. */
+export function tileDeal(t: TerritoryTile, salt: number): number {
+  return tileDraw(t, 4, salt);
+}
+export { tileSeed };

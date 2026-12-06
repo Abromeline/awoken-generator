@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, lazy, Suspense, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api, type Awakened, type TerritoryTile, type FieldPlacement, type IslandMarchView, type BrickStandView } from "./api";
@@ -8,6 +8,10 @@ import { PiecesMenu, isWallKind, type PieceTool, type WallKind } from "./PiecesM
 import { abilityByKey, abilityQualifies, elementSumsOfPlacement, qualifiedAbilities, requirementText } from "./abilities";
 import EnergyTimer from "./EnergyTimer";
 import FrontTitle from "./FrontTitle";
+/* AWOKIN v0.8 3D (Piece 1, Nigel 2026-12-05): the voxel face
+   loads only for the seat that asks for it — its textures and
+   its Three.js chunk never ride the flat homeland's wire. */
+const VoxelLand3D = lazy(() => import("./VoxelLand3D"));
 import hallBanner from "./assets/hall-of-champions.jpg";
 import meteorGif from "./assets/meteor-rain.gif";
 // THE STARSEED STAGE FACES (the growth cycle, 2026-10-25):
@@ -396,6 +400,12 @@ function shroomWedgeOf(b: any, siblingsByAge: any[]): number {
  *  edge geometry (grimEdgeTiles). */
 const WALL_DIR_DELTAS: [number, number][] = [[0, -1], [1, -1], [1, 0], [0, 1], [-1, 1], [-1, 0]];
 interface Props {
+  /** AWOKIN v0.8 3D (Piece 1, Nigel 2026-12-05): when set, the
+   *  map's face is the voxel land instead of the flat svg —
+   *  the same Territory underneath, the same taps walking the
+   *  same door. Only the /3d seat passes it; the homeland's
+   *  own face is untouched. */
+  face3d?: boolean;
   tenderItems: Awakened[];
   assets: { sourceId: string; name: string; imageUrl: string; category: string }[];
   onUpdate: () => void;
@@ -540,7 +550,7 @@ let terrainCurtainServed = false;
  *  crossing, whichever finishes last. */
 const TERRAIN_CURTAIN_MIN_MS = 900;
 
-export default function Territory({ tenderItems, assets, onUpdate, initialPatrolIds, onOpenZodiac, onToggleDeck, deckOpen, roomSeats, roomSelfStand, roomPack }: Props) {
+export default function Territory({ face3d, tenderItems, assets, onUpdate, initialPatrolIds, onOpenZodiac, onToggleDeck, deckOpen, roomSeats, roomSelfStand, roomPack }: Props) {
   const queryClient = useQueryClient();
   // The attunement panel works from this query's cache; the moment an
   // aspect is spent (applied or combined away), the cache must die —
@@ -857,6 +867,7 @@ export default function Territory({ tenderItems, assets, onUpdate, initialPatrol
     const blows = list && list.length ? list : (latest ? [latest] : []);
     const fresh = blows.filter(s => s && typeof s.at === "number" && s.at > strikeSeenRef.current);
     if (!fresh.length) return;
+    setServedWeaponStrikes((prev) => [...prev.slice(-30), ...fresh]);
     strikeSeenRef.current = Math.max(strikeSeenRef.current, ...fresh.map(s => s.at));
     const now = Date.now();
     const firstAt = Math.min(...fresh.map(s => s.at));
@@ -889,6 +900,10 @@ export default function Territory({ tenderItems, assets, onUpdate, initialPatrol
   // every live flight of the ruled density — it once held
   // 25, and the eldest live flight fell unseen.
   const STRIKE_FLIGHT_KEEP = 240;
+  // The 3D seat's projectile feed: the fresh served strikes,
+  // raw — the voxel view flies them in its own space.
+  const [servedStrikes, setServedStrikes] = useState<import("./api").HomelandStrike[]>([]);
+  const [servedWeaponStrikes, setServedWeaponStrikes] = useState<{ tileId: number; at: number; felled: boolean }[]>([]);
   const [strikeFlights, setStrikeFlights] = useState<{ id: string; fx: number; fy: number; tx: number; ty: number; hit: boolean; element: string; startsAt: number; flightMs: number; dark: boolean; level: number; brick?: boolean; variant?: number }[]>([]);
   const strikeIdSeenRef = useRef(0);
   const strikeWitnessInitRef = useRef(false);
@@ -902,6 +917,7 @@ export default function Territory({ tenderItems, assets, onUpdate, initialPatrol
     }
     const fresh = strikes.filter(s => s.id > strikeIdSeenRef.current);
     if (!fresh.length) return;
+    setServedStrikes((prev) => [...prev.slice(-30), ...fresh]);
     strikeIdSeenRef.current = maxId;
     // A witnessed blow is the battle's first touch, struck
     // from the real fight (the tutorial redo, 2026-10-23):
@@ -2745,9 +2761,9 @@ export default function Territory({ tenderItems, assets, onUpdate, initialPatrol
   // sticky — tap on to lay on — and only the pool's dry
   // refusal sets it down unasked, as a cast run ends on
   // the purse's refusal.
-  const handleAttuneTap = async (tile: { id: number }) => {
-    if (!attuneElement) return;
-    const element = attuneElement;
+  const handleAttuneTap = async (tile: { id: number }, elementOverride?: string) => {
+    const element = elementOverride ?? attuneElement;
+    if (!element) return;
     try {
       const res = await api.attuneTile({ element, tileId: tile.id });
       await refreshTerritory();
@@ -3621,7 +3637,12 @@ export default function Territory({ tenderItems, assets, onUpdate, initialPatrol
    *  state keeps the map's own coordinates; the Ground's
    *  wheel is a screen-fixed overlay, projected out here. */
   const wheelClientPoint = (): { x: number; y: number } | null => {
-    if (!tenderRadial || !svgRef.current) return null;
+    if (!tenderRadial) return null;
+    // AWOKIN v0.8 3D: in the seat the radial's point is a
+    // client point in its own right — the canvas names where
+    // the Tender was touched, in the client's own measure.
+    if (face3d) return { x: tenderRadial.x, y: tenderRadial.y };
+    if (!svgRef.current) return null;
     const ctm = svgRef.current.getScreenCTM();
     if (!ctm) return null;
     const p = new DOMPoint(tenderRadial.x, tenderRadial.y).matrixTransform(ctm);
@@ -9935,6 +9956,62 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
             moves, and a stamp that changed with every applied
             snapshot would break it. The root is outside the
             land; the census on the window carries the rest. */}
+        {face3d ? (
+          <Suspense fallback={null}>
+            <VoxelLand3D
+              tiles={tiles}
+              buildings={buildings}
+              placements={placements}
+              tenderItems={tenderItems}
+              assets={assets}
+              moonShrooms={moonShrooms}
+              shrubs={shrubs}
+              runes={runes}
+              darkGrowth={darkGrowth}
+              wanderers={wanderers}
+              tenderStand={tenderStand}
+              seeds={seedsQ.data?.seeds ?? []}
+              mood={mood}
+              strikes={servedStrikes}
+              weaponStrikes={servedWeaponStrikes}
+              onFigureTap={(t, cx, cy) => {
+                // A tap on a fielded Awokin's ground is a tap
+                // on the Awokin. An armed order takes the tap
+                // through the land's own door, as the tile's
+                // click does at home; otherwise the tap does
+                // what a click on its figure does: chooses it,
+                // stands its card over the orb, and opens ITS
+                // orders wheel at the tap — the game's own
+                // wheel, in the game's own shape (Nigel,
+                // 2026-12-05: all current UI, wheels and all).
+                if (purifyTargeting || moveTargeting || patrolSettingFor !== null || pendingMarch || islandMarchFor !== null || moonShroomFor !== null || runeFor !== null || shrubFor !== null) { void handleHexTap(t); return; }
+                const pl = placements.find((p) => p.tileId === t.id);
+                if (!pl) { void handleHexTap(t); return; }
+                setSelectedAwoken(pl.awakenedId);
+                setOrbInfo({ kind: "awoken", awakenedId: pl.awakenedId });
+                setSelectedGroup([]);
+                setPurifyTargeting(false);
+                setMoveTargeting(false);
+                setOrdersWheel({ ids: [pl.awakenedId], x: cx, y: cy });
+              }}
+              onTenderTap={(t, cx, cy) => {
+                // A tap on the Tender's own ground is a tap on
+                // the Tender: an armed order takes it through
+                // the land's door; otherwise his wheel — the
+                // zodiac wheel, with its branches — blooms
+                // where he was touched.
+                if (purifyTargeting || moveTargeting || patrolSettingFor !== null || pendingMarch || islandMarchFor !== null || moonShroomFor !== null || runeFor !== null || shrubFor !== null) { void handleHexTap(t); return; }
+                setTenderRadial({ x: cx, y: cy });
+              }}
+              onTileTap={(t, pt) => { void handleHexTap(t, pt); }}
+              onEmptyTap={() => {
+                setSelectedAwoken(null); setOrbInfo(null); setSelectedGroup([]);
+                setPurifyTargeting(false); setMoveTargeting(false); setTargetHexId(null);
+                clearHexConfirm();
+              }}
+            />
+          </Suspense>
+        ) : (
         <svg ref={svgRef} viewBox="0 0 500 340" className="territory-svg" data-frame={frameId} style={{ width: "100%", height: "100%" }}
           onContextMenu={(e) => e.preventDefault()}
           onMouseDown={(e) => {
@@ -10348,6 +10425,7 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
             />
           )}
         </svg>
+        )}
         {/* THE TENDER CONTROLLER (Nigel, 2026-10-19): popped by
             tapping the Tender himself on a touch hand — the
             glide pad on the left driving the stride engine's

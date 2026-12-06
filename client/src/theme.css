@@ -3727,3 +3727,26 @@ body.defeat-flash {
 .entrance-trio-one{margin:0;width:min(84vw,300px);display:flex;flex-direction:column;gap:10px}
 .entrance-trio .ceremony-card-wrap{width:100%;margin:0}
 .entrance-whisper{font-style:italic;line-height:1.45;text-align:center}
+
+/* AWOKIN v0.8 3D — THE SEAT (Piece 1, Nigel 2026-12-05):
+   the 3D version's own door and frame. The seat fills the
+   screen; the Territory inside it fills what the head leaves,
+   and the voxel canvas fills the Territory's map ground. */
+.voxel-seat{position:fixed;inset:0;display:flex;flex-direction:column;background:#0b0d14;color:#e8e4d8}
+.voxel-seat-head{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:10px 16px;border-bottom:1px solid rgba(216,164,65,.35);background:rgba(10,11,16,.92);z-index:5}
+.voxel-seat-title{font-size:15px;letter-spacing:.14em;text-transform:uppercase;color:#d8a441}
+.voxel-seat-back{color:#b9c4de;font-size:13px;text-decoration:none}
+.voxel-seat-back:hover{color:#fff;text-decoration:underline}
+.voxel-seat-body{position:relative;flex:1;min-height:0}
+.voxel-seat-body .territory-view{position:absolute;inset:0;min-height:0}
+.voxel-seat-gate{align-items:stretch}
+.voxel-seat-gatebox{margin:auto;max-width:440px;padding:28px 26px;border:1px solid rgba(216,164,65,.4);border-radius:10px;background:rgba(16,18,26,.95);display:flex;flex-direction:column;gap:14px;line-height:1.5}
+.voxel-seat-gatebox label{display:flex;flex-direction:column;gap:6px;font-size:13px;letter-spacing:.06em}
+.voxel-seat-gatebox input{padding:9px 10px;border-radius:6px;border:1px solid rgba(185,196,222,.4);background:#0b0d14;color:#e8e4d8;font-size:15px}
+.voxel-seat-gatebox button{padding:10px 14px;border-radius:6px;border:1px solid #d8a441;background:rgba(216,164,65,.14);color:#f0d9a0;font-size:14px;cursor:pointer}
+.voxel-seat-gatebox button:disabled{opacity:.45;cursor:default}
+.voxel-seat-note{color:#e08a8a;font-size:13px;margin:0}
+
+/* The 3D seat's order strip: the chosen Awokin's orders and
+   the shaping verbs — select the Awokin, select the land,
+   select the act, and it happens. */
