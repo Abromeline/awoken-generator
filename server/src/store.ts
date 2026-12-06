@@ -492,6 +492,21 @@ if (!placementCols.some((col) => col.name === "grass_paid_at")) {
 if (!tileCols.some((col) => col.name === "sprigs")) {
   sqlite.exec(`ALTER TABLE territory_tiles ADD COLUMN sprigs REAL NOT NULL DEFAULT 0`);
 }
+// CUT AND LEVITATE (Nigel, 2026-12-06; design Amendments 2
+// and 19): the settled rubble standing on a tile — the hill a
+// thrown peak leaves where it shatters. Every standing tile
+// starts with no rubble on it.
+if (!tileCols.some((col) => col.name === "rubble_height")) {
+  sqlite.exec(`ALTER TABLE territory_tiles ADD COLUMN rubble_height INTEGER NOT NULL DEFAULT 0`);
+}
+// FIRE IMBUIED INTO THE LAND (Nigel, 2026-12-06, Amendment
+// 26 as corrected): the fire attunement worked into a tile's
+// ground, which makes anything lifted from that ground
+// cheaper to keep aloft. Every standing tile starts with no
+// fire worked into it.
+if (!tileCols.some((col) => col.name === "imbued_fire")) {
+  sqlite.exec(`ALTER TABLE territory_tiles ADD COLUMN imbued_fire REAL NOT NULL DEFAULT 0`);
+}
 
 // Curse HP for territory tiles.
 if (!tileCols.some((col) => col.name === "curse_hp")) {
@@ -854,6 +869,39 @@ sqlite.exec(`CREATE TABLE IF NOT EXISTS homeland_wanderers (
   spawned_at INTEGER NOT NULL
 );`);
 sqlite.exec(`CREATE INDEX IF NOT EXISTS idx_homeland_wanderers_owner ON homeland_wanderers (owner_key);`);
+// CUT AND LEVITATE (Nigel, 2026-12-06; design Amendments 2,
+// 19 and 22): a peak an Awokin has severed and holds aloft.
+// One row is the whole record: who holds it, where it was cut
+// from, its weight in hex-worths (tray-levels of rock), the
+// upkeep clock (settled_at watermark + the fractional energy
+// bank, in tender_resources' own lazy-settle manner), and —
+// once it lands, by a throw or by an unpaid fall — its flight
+// record, which getTerritory serves briefly so the seat can
+// fly what the server has already judged. Landed rows are
+// purged by the settle once their flight is stale.
+sqlite.exec(`CREATE TABLE IF NOT EXISTS levitated_rocks (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  owner_key TEXT NOT NULL,
+  holder_awakened_id INTEGER NOT NULL,
+  holder_tile_id INTEGER NOT NULL,
+  source_tile_id INTEGER NOT NULL,
+  hex_worths INTEGER NOT NULL,
+  element TEXT NOT NULL DEFAULT 'stone',
+  cut_at INTEGER NOT NULL,
+  settled_at INTEGER NOT NULL,
+  upkeep_bank REAL NOT NULL DEFAULT 0,
+  state TEXT NOT NULL DEFAULT 'held',
+  flight TEXT,
+  landed_at INTEGER
+);`);
+sqlite.exec(`CREATE INDEX IF NOT EXISTS idx_levitated_rocks_owner ON levitated_rocks (owner_key);`);
+// THE BURIAL (Amendment 19): a wanderer a thrown peak did not
+// kill stands buried until this moment — the Hold Rune's
+// held_until carries the movement law (it neither wanders
+// nor chews while held); buried_until is the burial's own
+// face of the same span, served so the seat can draw the
+// dark sunk in the rubble until it digs free.
+try { sqlite.exec(`ALTER TABLE homeland_wanderers ADD COLUMN buried_until INTEGER NOT NULL DEFAULT 0`); } catch { /* exists */ }
 // THE HOMELAND WEAPON REFEREE (Nigel, 2026-10-20): his runic
 // weapon's cadence clock and its last strike's record ride the
 // progress row, and the Blind Fray gains a wound track of its

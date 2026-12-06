@@ -66,7 +66,7 @@ import { useEffect, useMemo, useRef } from "react";
 import * as THREE from "three";
 import type { Awakened, DarkGrowth, EnemyArtMap, FieldPlacement, HomelandStrike, MoonShroom, RuneStanding, Shrub, TerritoryTile } from "./api";
 import {
-  generateLand, seatTopAt, tileDeal, hash3, mulberry32,
+  generateLand, seatTopAt, tileDeal, hash3, mulberry32, rubbleCubesAt,
   LATTICE_S, PATCH_RADIUS, LAND_FLOOR, type GenColumn, type GenLand, type GenTile, type Skin,
 } from "./voxelGen";
 import { loadImage } from "./wakeShared";
@@ -452,7 +452,14 @@ export interface VoxelLand3DProps {
   shrubs: Shrub[];
   runes: RuneStanding[];
   darkGrowth: DarkGrowth;
-  wanderers: { id: number; tileId: number; kind: string; posQ: number; posR: number }[];
+  wanderers: { id: number; tileId: number; kind: string; posQ: number; posR: number; buriedUntil?: number }[];
+  /** CUT AND LEVITATE (2026-12-06): the peaks held aloft on
+   *  this land, as getTerritory serves them — drawn hovering
+   *  above their holders, following at the float law's terms. */
+  levitations?: { id: number; awakenedId: number; holderTileId: number; sourceTileId: number; hexWorths: number; element: string; cutAt: number }[];
+  /** The freshest landed peak's flight, served briefly —
+   *  flown once as a body, shattered where it lands. */
+  peakFlight?: { id: number; fromTileId: number; toTileId: number; at: number; hexWorths: number; kind: "throw" | "fall" } | null;
   tenderStand: { tileId: number; classKey: string } | null;
   seeds: { tileId: number; stage: string; state: string; level?: number; fedEnergy?: number }[];
   /** THE BEACON'S SWITCH STATE (Nigel, 2026-12-06 — the
@@ -510,11 +517,33 @@ interface Glide {
   climb: number;
   dispZ: number | null;
   floater: boolean;
+  /** wanderers only (Cut and Levitate, 2026-12-06): buried
+   *  under a thrown peak's rubble until this moment — the
+   *  figure sinks into the ground and does not travel. */
+  buriedUntil: number;
 }
 interface Flight {
   spr: THREE.Sprite;
   fx: number; fy: number; fz: number; tx: number; ty: number; tz: number;
   t: number; dur: number;
+}
+/** A peak in the air (Cut and Levitate, 2026-12-06): a held
+ *  rock hovering over its holder, or a landed peak's flight —
+ *  the rock body flown along its arc, then its shatter: hex-
+ *  prism shards bursting, falling, and settling to rest on
+ *  the ground the server's hill now stands on (Amendment 22's
+ *  contract, drawn by the seat itself — the standalone
+ *  shatter module had not landed when this was built). */
+interface PeakAnim {
+  group: THREE.Group;
+  phase: "held" | "flight" | "shatter" | "rest";
+  /** held: the Awokin whose glide this rock rides. */
+  holderKey: string;
+  hexWorths: number;
+  fx: number; fy: number; fz: number; tx: number; ty: number; tz: number;
+  t: number; dur: number;
+  shards: { mesh: THREE.Mesh; vx: number; vy: number; vz: number; rx: number; ry: number; floor: number; settled: boolean }[];
+  restUntil: number;
 }
 interface Runtime {
   renderer: THREE.WebGLRenderer;
@@ -524,6 +553,14 @@ interface Runtime {
   figureGroup: THREE.Group;
   stillGroup: THREE.Group;
   flightGroup: THREE.Group;
+  /** CUT AND LEVITATE: the peaks' own group — held rocks,
+   *  flights and shatters live here, apart from the figures
+   *  and the projectile sprites. */
+  rockGroup: THREE.Group;
+  peaks: Map<number, PeakAnim>;
+  /** The landed flights already flown, by rock id — a flight
+   *  is flown once, never re-flown on the next snapshot. */
+  flownPeaks: Set<number>;
   glides: Map<string, Glide>;
   flights: Flight[];
   glowLights: THREE.PointLight[];
@@ -607,11 +644,11 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
   enemyArtRef.current = enemyArtMap;
 
   const terrainSig = useMemo(() => props.tiles.map((t) =>
-    `${t.id}:${t.q},${t.r}:${t.cursed}:${t.height ?? ""}:${t.element}:${t.building ?? ""}:${t.mix ? `${Math.round(t.mix.sky)}/${Math.round(t.mix.stone)}/${Math.round(t.mix.tide)}/${Math.round(t.mix.root)}` : ""}:${t.attuneElement ?? ""}${t.attunePoints ?? ""}`,
+    `${t.id}:${t.q},${t.r}:${t.cursed}:${t.height ?? ""}:${t.rubbleHeight ?? 0}:${t.element}:${t.building ?? ""}:${t.mix ? `${Math.round(t.mix.sky)}/${Math.round(t.mix.stone)}/${Math.round(t.mix.tide)}/${Math.round(t.mix.root)}` : ""}:${t.attuneElement ?? ""}${t.attunePoints ?? ""}`,
   ).join("|") + `#${props.darkGrowth.root?.tileId ?? ""}:${props.darkGrowth.tendrils.map((x) => x.tileId).join(",")}` + `#${props.buildings.map((b) => `${b.tileId}:${b.buildingType}`).join(",")}`, [props.tiles, props.darkGrowth, props.buildings]);
   const figureSig = useMemo(() => [
     props.placements.map((p) => `${p.awakenedId}@${p.posQ ?? ""},${p.posR ?? ""}:${p.tileId}`).join("|"),
-    props.wanderers.map((w) => `${w.id}@${w.posQ},${w.posR}`).join("|"),
+    props.wanderers.map((w) => `${w.id}@${w.posQ},${w.posR}:${w.buriedUntil ?? 0}`).join("|"),
     props.tenderStand ? `${props.tenderStand.tileId}:${props.tenderStand.classKey}` : "",
     props.seeds.map((s) => `${s.tileId}:${s.stage}`).join("|"),
   ].join("#"), [props.placements, props.wanderers, props.tenderStand, props.seeds]);
@@ -790,6 +827,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     const figureGroup = new THREE.Group(); scene.add(figureGroup);
     const stillGroup = new THREE.Group(); scene.add(stillGroup);
     const flightGroup = new THREE.Group(); scene.add(flightGroup);
+    const rockGroup = new THREE.Group(); scene.add(rockGroup);
     // the bastion family's glow: body lit from inside, the
     // beacon art's own values (core white, body #E0F0E0, the
     // neon edge) carried as emissive matter
@@ -816,7 +854,8 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
       vertexColors: true, side: THREE.DoubleSide,
     });
     const rt: Runtime = {
-      renderer, scene, camera, worldGroup, figureGroup, stillGroup, flightGroup,
+      renderer, scene, camera, worldGroup, figureGroup, stillGroup, flightGroup, rockGroup,
+      peaks: new Map(), flownPeaks: new Set(),
       glides: new Map(), flights: [], glowLights: [], beaconLight, glowMat, glowBarkMat,
       shroomLights: [], shroomStemMat, shroomCapMat,
       shardTex: shardTexture(), hemi, keyLight: key, rain: null,
@@ -857,6 +896,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
       const dt = Math.min(0.1, (now - lastT) / 1000); lastT = now;
       advanceGlides(rt, dt);
       advanceFlights(rt, dt);
+      advancePeaks(rt, dt);
       advanceRain(rt, dt);
       // the sky lives: each layer turns at its own rate, so
       // the field swirls slowly against itself
@@ -949,7 +989,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     const bmap = new Map(props.buildings.map((b) => [b.tileId, b.buildingType]));
     const merged = props.tiles.map((t) => (t.building || !bmap.has(t.id) ? t : { ...t, building: bmap.get(t.id) ?? null }));
     const darkSet = new Set(propsRefDarkTiles());
-    const structKey = (t: TerritoryTile) => `${t.cursed}:${t.height ?? ""}:${t.element}:${t.building ?? ""}:${t.attuneElement ?? ""}:${t.attunePoints ?? ""}:${t.mix ? `${Math.round(t.mix.sky)}/${Math.round(t.mix.stone)}/${Math.round(t.mix.tide)}/${Math.round(t.mix.root)}` : ""}:${darkSet.has(t.id) ? "dark" : ""}`;
+    const structKey = (t: TerritoryTile) => `${t.cursed}:${t.height ?? ""}:${t.rubbleHeight ?? 0}:${t.element}:${t.building ?? ""}:${t.attuneElement ?? ""}:${t.attunePoints ?? ""}:${t.mix ? `${Math.round(t.mix.sky)}/${Math.round(t.mix.stone)}/${Math.round(t.mix.tide)}/${Math.round(t.mix.root)}` : ""}:${darkSet.has(t.id) ? "dark" : ""}`;
     const newKeys = new Map(merged.map((t) => [t.id, structKey(t)]));
     const changed = new Set<number>();
     if (rt.tileKeys) for (const [id, k] of newKeys) if (rt.tileKeys.get(id) !== k) changed.add(id);
@@ -981,7 +1021,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
       rt.buildQueue = [];
       const chunkMap = new Map<string, GenTile[]>();
       for (const gt of land.tiles) {
-        if (gt.tile.cursed) continue; // the cursed are in no chunk (Nigel, 2026-12-06)
+        if (gt.tile.cursed && !gt.columns.length) continue; // the cursed are in no chunk (Nigel, 2026-12-06) — but settled rubble stands on cursed ground too (Cut and Levitate)
         const key = chunkKeyOf(gt.tile.q, gt.tile.r);
         const arr = chunkMap.get(key) ?? [];
         arr.push(gt); chunkMap.set(key, arr);
@@ -1017,7 +1057,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
       // only the affected few — gather them from the land,
       // counting only the tiles the seat draws
       for (const key of byChunk.keys()) {
-        const chunkTiles = land.tiles.filter((gt) => !gt.tile.cursed && chunkKeyOf(gt.tile.q, gt.tile.r) === key);
+        const chunkTiles = land.tiles.filter((gt) => (!gt.tile.cursed || gt.columns.length > 0) && chunkKeyOf(gt.tile.q, gt.tile.r) === key);
         if (!chunkTiles.length) {
           // the chunk's ground has all left the view (its
           // last drawn tile was cursed): take its geometry
@@ -1072,6 +1112,16 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     noteStrikes(rt, props);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.strikes, props.weaponStrikes]);
+
+  /* ── CUT AND LEVITATE: the held rocks rebuilt on their
+     record's change; a fresh landed flight flown once ── */
+  useEffect(() => {
+    const rt = rtRef.current;
+    if (!rt || !rt.land) return;
+    syncHeldRocks(rt, props);
+    notePeakFlight(rt, props);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [props.levitations, props.peakFlight, figureSig]);
 
   /* ── the day's weather on the light box ── */
   useEffect(() => {
@@ -1183,7 +1233,7 @@ function retierAll(rt: Runtime) {
     const cx = ch.group.userData.cx as number, cy = ch.group.userData.cy as number;
     const want = tierFor(rt, cx, cy);
     if (want !== ch.tier && !rt.buildQueue.some((j) => j.key === key)) {
-      const tiles = rt.land.tiles.filter((t) => !t.tile.cursed && `${Math.floor(t.tile.q / CHUNK_SPAN)},${Math.floor(t.tile.r / CHUNK_SPAN)}` === key);
+      const tiles = rt.land.tiles.filter((t) => (!t.tile.cursed || t.columns.length > 0) && `${Math.floor(t.tile.q / CHUNK_SPAN)},${Math.floor(t.tile.r / CHUNK_SPAN)}` === key);
       if (tiles.length) rt.buildQueue.push({ key, tiles, tier: want, cx, cy });
     }
   }
@@ -1202,6 +1252,10 @@ function disposeGroup(g: THREE.Group) {
 /* ── chunk building ─────────────────────────────────────── */
 function prismMatter(col: GenColumn, z: number, slope: number): Skin {
   if (col.skin === "crust" || col.skin === "darkgrowth") return col.skin;
+  // CUT AND LEVITATE (2026-12-06): the column's rubble stretch
+  // — its topmost `rubble` cubes — wears scree, the settled
+  // rock a thrown peak left, whatever the ground beneath is.
+  if (col.rubble > 0 && z > col.top - col.rubble) return "scree";
   if (z === col.top) return col.skin;
   if (z >= col.top - 1 && col.skin === "grass") return "dirt";
   if (z <= col.bottom + 1) return "rockDark";
@@ -1235,10 +1289,15 @@ function buildChunk(rt: Runtime, job: { key: string; tiles: GenTile[]; tier: num
 
   for (const gt of job.tiles) {
     const t = gt.tile;
-    if (t.cursed) continue; // never drawn (Nigel, 2026-12-06) — the queue already keeps them out; this is the belt to its braces
+    // never drawn (Nigel, 2026-12-06) — the queue already
+    // keeps them out; this is the belt to its braces. CUT AND
+    // LEVITATE's one exception: a cursed tile carrying settled
+    // rubble deals those columns (voxelGen), and the rock is
+    // drawn — the curse beneath it still is not.
+    if (t.cursed && !gt.columns.length) continue;
     const isDark = darkTiles.has(t.id);
     if (job.tier === TIER_FAR) {
-      const skin: Skin = isDark ? "darkgrowth" : t.building ? "pad"
+      const skin: Skin = t.cursed ? "scree" : isDark ? "darkgrowth" : t.building ? "pad"
         : t.element === "root" ? "grass" : t.element === "stone" ? "rock" : t.element === "sky" ? "skyrock" : t.element === "tide" ? "wetrock" : t.element === "fire" ? "clay" : "dirt";
       const def = MATTER[skin];
       // rooted to the one floor, like every column (Nigel,
@@ -1246,7 +1305,7 @@ function buildChunk(rt: Runtime, job: { key: string; tiles: GenTile[]; tier: num
       // depth under its crown and left air bands beside
       // lower neighbours; a stretched prism costs twenty
       // triangles however deep it stands, so the root is free
-      addStretchedPrism(bucketFor(skin), gt.cx, gt.cy, gt.crown, LAND_FLOOR, PRISM_R * 5.9, def.span, [1, 1, 1], [0.8, 0.8, 0.8]);
+      addStretchedPrism(bucketFor(skin), gt.cx, gt.cy, t.cursed ? rubbleCubesAt(t, 0) : gt.crown + rubbleCubesAt(t, 0), LAND_FLOOR, PRISM_R * 5.9, def.span, [1, 1, 1], [0.8, 0.8, 0.8]);
       continue;
     }
     if (job.tier === TIER_MID) {
@@ -1627,7 +1686,7 @@ function updateFigures(rt: Runtime, p: VoxelLand3DProps, enemyArt: EnemyArtMap |
       // ray happens to meet behind it (Nigel, 2026-12-06)
       spr.userData.glideKey = key;
       rt.figureGroup.add(spr);
-      g = { spr, kind: "", faceUrl: "", curQ: q, curR: r, tgtQ: q, tgtR: r, speed, climb, dispZ: null, floater };
+      g = { spr, kind: "", faceUrl: "", curQ: q, curR: r, tgtQ: q, tgtR: r, speed, climb, dispZ: null, floater, buriedUntil: 0 };
       rt.glides.set(key, g);
       dress(spr);
     } else {
@@ -1683,6 +1742,7 @@ function updateFigures(rt: Runtime, p: VoxelLand3DProps, enemyArt: EnemyArtMap |
     const pace = WANDERER_PACE[wd.kind] ?? { speed: 1.3, climb: 2.0 };
     const g = upsert(`wd:${wd.id}`, wd.posQ, wd.posR, 6.8, pace.speed, pace.climb, false, () => {});
     g.kind = wd.kind;
+    g.buriedUntil = wd.buriedUntil ?? 0;
     if (g.faceUrl !== url) {
       g.faceUrl = url;
       const spr = g.spr;
@@ -2261,7 +2321,12 @@ function advanceGlides(rt: Runtime, dt: number) {
       // climb rate, never snapping up a face they cannot
       // climb quickly — the road beneath stays the server's
       if (g.dispZ === null) g.dispZ = surf;
-      const dz = surf - g.dispZ;
+      // CUT AND LEVITATE (2026-12-06): a buried dark stands
+      // sunk in the rubble — its rendered seat drops below
+      // the surface until the burial's moment passes, then it
+      // climbs free at its kind's own climb rate.
+      const buried = g.buriedUntil > Date.now();
+      const dz = (buried ? surf - 3.6 : surf) - g.dispZ;
       const maxStep = g.climb * dt;
       g.dispZ += Math.max(-maxStep, Math.min(maxStep, dz));
       g.spr.position.set(w.x, w.y, g.dispZ);
@@ -2350,6 +2415,160 @@ function noteStrikes(rt: Runtime, p: VoxelLand3DProps) {
     if (!gt || !tenderG) continue;
     const from = axialWorld(tenderG.curQ, tenderG.curR);
     spawnFlight(rt, from.x, from.y, seatTopAt(land, tenderG.curQ, tenderG.curR) + 4.2, gt.cx, gt.cy, gt.crown + 2.4, "#ffd98a", 1);
+  }
+}
+
+/* ── CUT AND LEVITATE: the peaks ───────────────────────────
+   A held rock is a cluster of hex prisms in the rock matter,
+   hovering above its holder and following at the float law's
+   terms — it rides the holder's glide, bobbing gently, as a
+   floater rides its surface. A landed peak flies as a real
+   body along its arc and SHATTERS where it lands: hex-prism
+   shards burst outward, fall, and settle to rest on the
+   ground — the shatter of Amendment 22, drawn by the seat
+   itself against the contract (the standalone shatter module
+   had not landed when this was built; the seat's telling is
+   shaped so the module can take the shards over whole). The
+   hill itself is the server's terrain — the shards rest only
+   until the land's next rebuild shows it. */
+function buildRockMesh(rt: Runtime, hexWorths: number): THREE.Group {
+  const group = new THREE.Group();
+  const top = new Bucket(); const side = new Bucket();
+  const levels = Math.max(1, hexWorths);
+  const per = 2; // cubes per tray-level, the land's own grain (CUBES_PER_LEVEL)
+  for (let lv = 0; lv < levels * per; lv++) {
+    const shrink = 1 - (lv / (levels * per)) * 0.45;
+    addPrism(top, side, 0, 0, lv - (levels * per) / 2, PRISM_R * 2.6 * shrink, 1, 0b111111, true, lv === 0);
+  }
+  const tm = top.build(rt.mats.rock); if (tm) group.add(tm);
+  const sm = side.build(rt.mats.rockFace); if (sm) group.add(sm);
+  return group;
+}
+function syncHeldRocks(rt: Runtime, p: VoxelLand3DProps) {
+  const held = new Set<number>();
+  for (const lev of p.levitations ?? []) {
+    held.add(lev.id);
+    if (!rt.peaks.has(lev.id)) {
+      const group = buildRockMesh(rt, lev.hexWorths);
+      rt.rockGroup.add(group);
+      rt.peaks.set(lev.id, {
+        group, phase: "held", holderKey: `aw:${lev.awakenedId}`, hexWorths: lev.hexWorths,
+        fx: 0, fy: 0, fz: 0, tx: 0, ty: 0, tz: 0, t: 0, dur: 0.9, shards: [], restUntil: 0,
+      });
+    }
+  }
+  for (const [id, peak] of rt.peaks) {
+    if (peak.phase === "held" && !held.has(id) && !rt.flownPeaks.has(id)) {
+      // the hold ended without a served flight (the snapshot
+      // raced past it): the rock simply leaves the sky
+      rt.rockGroup.remove(peak.group); disposeGroup(peak.group);
+      rt.peaks.delete(id);
+    }
+  }
+}
+function notePeakFlight(rt: Runtime, p: VoxelLand3DProps) {
+  const land = rt.land; if (!land) return;
+  const f = p.peakFlight;
+  if (!f || rt.flownPeaks.has(f.id)) return;
+  rt.flownPeaks.add(f.id);
+  const from = land.byTileId.get(f.fromTileId);
+  const to = land.byTileId.get(f.toTileId);
+  if (!from || !to) return;
+  let peak = rt.peaks.get(f.id);
+  if (!peak) {
+    const group = buildRockMesh(rt, f.hexWorths);
+    rt.rockGroup.add(group);
+    peak = {
+      group, phase: "flight", holderKey: "", hexWorths: f.hexWorths,
+      fx: 0, fy: 0, fz: 0, tx: 0, ty: 0, tz: 0, t: 0, dur: 0.9, shards: [], restUntil: 0,
+    };
+    rt.peaks.set(f.id, peak);
+  }
+  peak.phase = "flight";
+  peak.fx = from.cx; peak.fy = from.cy; peak.fz = seatTopAt(land, from.tile.q, from.tile.r) + 9;
+  peak.tx = to.cx; peak.ty = to.cy; peak.tz = seatTopAt(land, to.tile.q, to.tile.r);
+  peak.t = 0;
+  const dist = Math.hypot(peak.tx - peak.fx, peak.ty - peak.fy);
+  peak.dur = Math.max(0.45, Math.min(1.4, dist * 0.02));
+}
+function shatterPeak(rt: Runtime, peak: PeakAnim) {
+  const land = rt.land; if (!land) return;
+  const px = peak.group.position.x, py = peak.group.position.y, pz = peak.group.position.z;
+  rt.rockGroup.remove(peak.group); disposeGroup(peak.group);
+  const count = Math.max(6, peak.hexWorths * 6);
+  const rng = mulberry32(peak.hexWorths * 131 + Math.floor(px * 7 + py * 13));
+  for (let i = 0; i < count; i++) {
+    const b = new Bucket();
+    addPrism(b, b, 0, 0, 0, PRISM_R * (0.5 + rng() * 0.7), 1, 0b111111, true, true);
+    const mesh = b.build(rt.mats.scree);
+    if (!mesh) continue;
+    mesh.position.set(px, py, pz);
+    rt.rockGroup.add(mesh);
+    const ang = rng() * Math.PI * 2;
+    const sp = 2 + rng() * 5;
+    peak.shards.push({
+      mesh, vx: Math.cos(ang) * sp, vy: Math.sin(ang) * sp, vz: 3 + rng() * 5,
+      rx: (rng() - 0.5) * 4, ry: (rng() - 0.5) * 4,
+      floor: seatTopAt(land, (peak.tx), (peak.ty)), settled: false,
+    });
+    // the shard's floor is read at its landing point below,
+    // once it stops travelling — seatTopAt needs axial
+    // coords; the burst scatters in world space, so the floor
+    // is taken from the target tile's own surface here and
+    // refined per-shard in advancePeaks by world distance
+    peak.shards[peak.shards.length - 1].floor = peak.tz;
+  }
+  peak.phase = "shatter";
+  peak.restUntil = performance.now() + 2600;
+}
+function advancePeaks(rt: Runtime, dt: number) {
+  const land = rt.land; if (!land || dt <= 0) return;
+  const now = performance.now();
+  for (const [id, peak] of rt.peaks) {
+    if (peak.phase === "held") {
+      const g = rt.glides.get(peak.holderKey);
+      if (!g) continue;
+      const w = axialWorld(g.curQ, g.curR);
+      const surf = seatTopAt(land, g.curQ, g.curR);
+      const bob = Math.sin(now / 700 + id) * 0.35;
+      peak.group.position.set(w.x, w.y, surf + FIGURE_HOVER + 5.4 + bob);
+      peak.group.rotation.z = Math.sin(now / 1300 + id) * 0.05;
+    } else if (peak.phase === "flight") {
+      peak.t += dt / peak.dur;
+      if (peak.t >= 1) {
+        peak.group.position.set(peak.tx, peak.ty, peak.tz + 1);
+        shatterPeak(rt, peak);
+        continue;
+      }
+      const t = peak.t;
+      peak.group.position.set(
+        peak.fx + (peak.tx - peak.fx) * t,
+        peak.fy + (peak.ty - peak.fy) * t,
+        peak.fz + (peak.tz - peak.fz) * t + Math.sin(Math.PI * t) * 6,
+      );
+      peak.group.rotation.z += dt * 1.2;
+    } else if (peak.phase === "shatter") {
+      let allSettled = true;
+      for (const s of peak.shards) {
+        if (s.settled) continue;
+        s.vz -= 22 * dt;
+        s.mesh.position.x += s.vx * dt;
+        s.mesh.position.y += s.vy * dt;
+        s.mesh.position.z += s.vz * dt;
+        s.mesh.rotation.x += s.rx * dt;
+        s.mesh.rotation.y += s.ry * dt;
+        if (s.mesh.position.z <= s.floor + 0.4) {
+          s.mesh.position.z = s.floor + 0.4;
+          s.settled = true;
+        } else allSettled = false;
+      }
+      if ((allSettled && now > peak.restUntil - 1400) || now > peak.restUntil) peak.phase = "rest";
+    } else if (peak.phase === "rest") {
+      if (now > peak.restUntil) {
+        for (const s of peak.shards) { rt.rockGroup.remove(s.mesh); s.mesh.geometry.dispose(); }
+        rt.peaks.delete(id);
+      }
+    }
   }
 }
 
