@@ -361,6 +361,17 @@ export interface VoxelLand3DProps {
   wanderers: { id: number; tileId: number; kind: string; posQ: number; posR: number }[];
   tenderStand: { tileId: number; classKey: string } | null;
   seeds: { tileId: number; stage: string; state: string; level?: number; fedEnergy?: number }[];
+  /** THE BEACON'S SWITCH STATE (Nigel, 2026-12-06 — the
+   *  beacon's light missing from the 3D world): whether the
+   *  lighthouse — the first seed's light — stands lit by the
+   *  Tender's hand, from the same battle view the seat's
+   *  beacon switch reads. The land draws the beacon's light
+   *  from this and from the first seed tile's own served
+   *  light level (the server's reckoning, which also holds
+   *  the light lit while the Tender is away): lit, the
+   *  beacon throws a real light over its land; doused and
+   *  present, the faint glow the server serves, and no more. */
+  lighthouseLit: boolean;
   /** The day's weather, as the server reigns it. */
   mood: { mood: string; description: string; endsAt: string } | null;
   /** The fresh served strikes — the projectile feed. */
@@ -416,6 +427,11 @@ interface Runtime {
   glides: Map<string, Glide>;
   flights: Flight[];
   glowLights: THREE.PointLight[];
+  /** The beacon's own light: one dedicated PointLight in
+   *  the light box, standing over the first seed's seat —
+   *  never counted in the glow registry's cap, so no crowd
+   *  of bastions can starve the lighthouse of its light. */
+  beaconLight: THREE.PointLight;
   glowMat: THREE.MeshStandardMaterial;
   glowBarkMat: THREE.MeshStandardMaterial;
   shardTex: THREE.Texture;
@@ -478,6 +494,12 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     props.shrubs.map((s) => `${s.tileId}:${Math.round(s.growth * 20)}`).join("|"),
     props.runes.map((s) => `${s.tileId}:${Math.round(s.progress * 20)}:${s.complete}`).join("|"),
     props.tiles.filter((t) => t.building).map((t) => `${t.id}:${t.building}`).join("|"),
+    // the served light levels ride the stills' record: the
+    // beacon's light is set in updateStills, so a snapshot
+    // whose only change is the light (a lighting, a dousing,
+    // the burn settling) still rebuilds the stills and the
+    // light moves with the record, never with a reload
+    props.tiles.map((t) => `${t.id}:${t.light ?? ""}`).join("|"),
   ].join("#"), [props.buildings, props.seeds, props.moonShrooms, props.shrubs, props.runes, props.tiles]);
 
   /* ── scene stand-up (once) ── */
@@ -509,6 +531,14 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     fill.position.set(-70, -50, 30); scene.add(fill);
     const camFill = new THREE.DirectionalLight(0xdfe8f5, 0.75);
     camFill.position.set(40, 80, 60); scene.add(camFill);
+    // The beacon's light (the lighthouse's own): a real
+    // PointLight in the box, dark until updateStills stands
+    // it over the first seed and sets its strength from the
+    // served reckoning — its light falls on the land and
+    // the figures around the beacon, not only on the
+    // beacon's own glowing form.
+    const beaconLight = new THREE.PointLight(0xcfffd4, 0, 36, 1.9);
+    scene.add(beaconLight);
 
     // backdrop: the studies' dusk gradient + stars
     {
@@ -581,7 +611,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     });
     const rt: Runtime = {
       renderer, scene, camera, worldGroup, figureGroup, stillGroup, flightGroup,
-      glides: new Map(), flights: [], glowLights: [], glowMat, glowBarkMat,
+      glides: new Map(), flights: [], glowLights: [], beaconLight, glowMat, glowBarkMat,
       shardTex: shardTexture(), hemi, keyLight: key, rain: null,
       tileKeys: null, strikesInit: false, lastStrikeId: 0, lastWeaponAt: 0,
       hitMesh: null,
@@ -782,6 +812,19 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     updateStills(rt, props, new THREE.TextureLoader());
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [stillSig]);
+
+  /* ── the beacon's switch, answered in the world at once:
+        a lighting or dousing lands through the seat's act
+        before the next snapshot's light levels arrive, so
+        the beacon's light answers the switch itself — the
+        stills rebuild and the dedicated light is re-set
+        from the switch state and the served levels both ── */
+  useEffect(() => {
+    const rt = rtRef.current;
+    if (!rt || !rt.land) return;
+    updateStills(rt, props, new THREE.TextureLoader());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [props.lighthouseLit]);
 
   /* ── projectiles: the fresh served strikes, flown ── */
   useEffect(() => {
@@ -1395,6 +1438,45 @@ function updateStills(rt: Runtime, p: VoxelLand3DProps, loader: THREE.TextureLoa
     rt.scene.add(l); rt.glowLights.push(l);
   };
   const seedByTile = new Map(p.seeds.map((s) => [s.tileId, s]));
+  // THE BEACON'S LIGHT (the lighthouse, Nigel 2026-12-06):
+  // the first seed IS the lighthouse, and its light is the
+  // beacon switch's — the server reckons it on the first
+  // seed's own tile (fighting while lit by the Tender's
+  // hand or held lit while he is away, a faint glow when
+  // doused and present, dark when no first seed stands).
+  // The dedicated light stands over that tile's crown and
+  // takes the reckoning's strength: the switch's own state
+  // answers at once, and the tile's served level carries
+  // the held and faint states the switch alone cannot say.
+  // Its light is a real PointLight in the scene's box, so
+  // it falls on the ground and the growth around the
+  // beacon — the bastion form's own emissive glow was never
+  // this light, and a grown beacon stood lit from inside
+  // while its land stayed dark.
+  {
+    const firstSeed = p.seeds.find((s) => s.state === "first");
+    const gtFirst = firstSeed ? land.byTileId.get(firstSeed.tileId) : undefined;
+    if (gtFirst) {
+      // the served level is read from the FRESH props, not
+      // from rt.land's tile: the land's geometry is rebuilt
+      // on the terrain signature, which carries no light —
+      // a light-only change (a dousing) leaves the geometry's
+      // tile holding the old level, and the beacon would
+      // burn at fighting strength forever after one lighting
+      const served = p.tiles.find((t) => t.id === firstSeed?.tileId)?.light ?? gtFirst.tile.light ?? 0;
+      const fighting = p.lighthouseLit || served >= 2;
+      const faint = !fighting && served >= 1;
+      if (fighting || faint) {
+        rt.beaconLight.position.set(gtFirst.cx, gtFirst.cy, gtFirst.crown + 6);
+        rt.beaconLight.intensity = fighting ? 300 : 70;
+        rt.beaconLight.distance = fighting ? 36 : 20;
+      } else {
+        rt.beaconLight.intensity = 0;
+      }
+    } else {
+      rt.beaconLight.intensity = 0;
+    }
+  }
   // buildings stand as their current art on their pads —
   // except the bastion, whose voxel form stands below
   for (const gt of land.tiles) {
@@ -1773,6 +1855,15 @@ function readStats(rt: Runtime) {
   return {
     tiles: rt.land?.tiles.length ?? 0,
     columns: rt.land?.columns.size ?? 0,
+    // the beacon's light, as the drive reads it: its
+    // strength and seat in the world, or null while dark
+    beaconLight: rt.beaconLight.intensity > 0 ? {
+      intensity: Math.round(rt.beaconLight.intensity),
+      distance: rt.beaconLight.distance,
+      x: Math.round(rt.beaconLight.position.x * 10) / 10,
+      y: Math.round(rt.beaconLight.position.y * 10) / 10,
+      z: Math.round(rt.beaconLight.position.z * 10) / 10,
+    } : null,
     figures,
     triangles: info.triangles,
     drawCalls: info.calls,
