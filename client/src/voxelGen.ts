@@ -138,22 +138,32 @@ export const PATCH_OFFSETS: { di: number; dj: number; dist: number }[] = (() => 
   return out;
 })();
 
-/** The owned offsets: the patch, completed (the border patch
- *  completion, Nigel 2026-12-06 — "the hexes from tile to
- *  tile aren't lining up well"). The 91-point patch cannot
- *  tile the plane: tile centres stand 11 steps apart, so each
- *  centre's true share of the lattice is 121 points, and the
- *  30 points between the patches belonged to no tile and
- *  were never drawn — a staggered crack along every border,
- *  its exposed column sides standing as trench walls. Here
- *  every lattice point is assigned to its NEAREST tile
- *  centre, in exact integer arithmetic: a point is owned by
- *  the centre it is strictly nearest, and the points that
- *  stand exactly between two centres (tied at distance 6,
- *  and the vertex points tied at 7) are given to one fixed
- *  side — the side the offset's determinant with the
- *  neighbour's direction favours — the same rule from every
- *  tile, so a tied point is claimed by exactly one of the two. A partition by construction: no
+/** The owned offsets: the patch, completed — the tile's true
+ *  cell (the border patch completion, Nigel 2026-12-06 —
+ *  "the hexes from tile to tile aren't lining up well"; the
+ *  tile rotation, Nigel 2026-12-06, over the top-down close
+ *  pictures: "the triangular hex shaped gap at the edge of
+ *  each tile — a tile should instead line up with the edge
+ *  of the columns of the next hex"). The 91-point patch
+ *  cannot tile the plane, and worse, it stands rotated
+ *  against the lattice it lives on: its six corner points
+ *  stand at bearings 0°+60k° from the centre — the very
+ *  bearings the neighbouring tile centres stand at — so each
+ *  tile points its corners at its neighbours and its flat
+ *  sides face the junctions, leaving the wedge between the
+ *  patches owned by no tile and drawn by none: along each
+ *  border the two patches touch at exactly one column pair,
+ *  and the rest of the border is a trench of orphan points
+ *  (24 on the probe island, 280 on Nigel's land, counted by
+ *  scripts/census-voxel-tiles.mjs). Here every lattice point
+ *  is assigned to its NEAREST tile centre, in exact integer
+ *  arithmetic: a point is owned by the centre it is strictly
+ *  nearest, and the points that stand exactly between two
+ *  centres (tied at distance 6, and the vertex points tied
+ *  at 7) are given to one fixed side — the side the offset's
+ *  determinant with the neighbour's direction favours — the
+ *  same rule from every tile, so a tied point is claimed by
+ *  exactly one of the two. A partition by construction: no
  *  point is drawn twice and none is orphaned. A tile's owned
  *  set is the 91 patch points plus the wedge its nearest-
  *  centre share adds: 24 points at distance 6, and the 6
@@ -162,14 +172,19 @@ export const PATCH_OFFSETS: { di: number; dj: number; dist: number }[] = (() => 
  *  corners reach one step past the patch's rim); the six
  *  corner points at distance 6 belong to the neighbour they
  *  lean toward, and each distance-7 vertex is tied between
- *  two centres and falls to the determinant's side.
+ *  two centres and falls to the determinant's side. The
+ *  owned set's flat sides face the neighbour bearings and
+ *  its corners stand toward the junctions — the same
+ *  orientation the columns themselves obey (prism corners at
+ *  30°+60k°, radius S/√3) — and the boundary two tiles share
+ *  is a full run of shared column edges, not one pair.
  *  The rule reads only the offset, so every tile owns the
  *  same 121-point shape, and a column is drawn exactly when
  *  its owner tile is drawn — a clean tile bordering ground
  *  that is not drawn keeps its full completed patch, apron
  *  and all, and points owned by an undrawn tile stay undrawn.
- *  Ownership changes no existing column: the height and skin
- *  salts already read global lattice indices, so the 91
+ *  Ownership changes no existing column: tops are the tile's
+ *  crown and skins read global lattice indices, so the 91
  *  columns a tile always had generate identically, and the
  *  30 wedge columns are pure additions. */
 export const OWNED_OFFSETS: { di: number; dj: number; dist: number }[] = (() => {
@@ -290,8 +305,11 @@ export function generateLand(tiles: TerritoryTile[]): GenLand {
     // columns a tile happens to deal — so the frame the seat
     // opens on is the whole land's frame whether or not a
     // tile deals matter, exactly as it was when every tile
-    // dealt its 91 (the patch's extreme columns stand at
-    // ±PATCH_RADIUS steps from the centre, on both axes).
+    // dealt its 91 (the patch's extreme columns stood at
+    // ±PATCH_RADIUS steps from the centre, on both axes; the
+    // owned wedge reaches a step or two past that, and the
+    // frame's measure is unchanged, as the border patch
+    // completion left it).
     if (cw.x < minX) minX = cw.x; if (cw.x > maxX) maxX = cw.x;
     if (cw.y < minY) minY = cw.y; if (cw.y > maxY) maxY = cw.y;
     const cursed = !!t.cursed;
