@@ -12,9 +12,12 @@
 //
 // The grain is the studies' finer division (Amendment 5): 11
 // prisms across a hex — a patch of 91 columns in a hex of
-// radius 5 lattice steps. One tile height level = 2 cubes of
-// rise (design §1). Cursed ground never rises: one cube of
-// crust at ground level over a stub underside (§5).
+// radius 5 lattice steps, completed by the owned wedge ring
+// (the border patch completion, Nigel 2026-12-06): every
+// lattice point belongs to exactly one tile, its nearest
+// centre, so a tile draws 121 columns and no crack runs
+// along a border. One tile height level = 2 cubes of rise
+// (design §1).
 //
 // THE CURSED LEAVE THE 3D VIEW (Nigel, 2026-12-06): in this
 // version the seat draws no cursed tile at all — no columns,
@@ -124,6 +127,66 @@ export const PATCH_OFFSETS: { di: number; dj: number; dist: number }[] = (() => 
   return out;
 })();
 
+/** The owned offsets: the patch, completed (the border patch
+ *  completion, Nigel 2026-12-06 — "the hexes from tile to
+ *  tile aren't lining up well"). The 91-point patch cannot
+ *  tile the plane: tile centres stand 11 steps apart, so each
+ *  centre's true share of the lattice is 121 points, and the
+ *  30 points between the patches belonged to no tile and
+ *  were never drawn — a staggered crack along every border,
+ *  its exposed column sides standing as trench walls. Here
+ *  every lattice point is assigned to its NEAREST tile
+ *  centre, in exact integer arithmetic: a point is owned by
+ *  the centre it is strictly nearest, and the points that
+ *  stand exactly between two centres (tied at distance 6,
+ *  and the vertex points tied at 7) are given to one fixed
+ *  side — the side the offset's determinant with the
+ *  neighbour's direction favours — the same rule from every
+ *  tile, so a tied point is claimed by exactly one of the two. A partition by construction: no
+ *  point is drawn twice and none is orphaned. A tile's owned
+ *  set is the 91 patch points plus the wedge its nearest-
+ *  centre share adds: 24 points at distance 6, and the 6
+ *  vertex points at distance 7 where three tiles' shares
+ *  meet (the centre lattice's cell is a hexagon whose
+ *  corners reach one step past the patch's rim); the six
+ *  corner points at distance 6 belong to the neighbour they
+ *  lean toward, and each distance-7 vertex is tied between
+ *  two centres and falls to the determinant's side.
+ *  The rule reads only the offset, so every tile owns the
+ *  same 121-point shape, and a column is drawn exactly when
+ *  its owner tile is drawn — a clean tile bordering ground
+ *  that is not drawn keeps its full completed patch, apron
+ *  and all, and points owned by an undrawn tile stay undrawn.
+ *  Ownership changes no existing column: the height and skin
+ *  salts already read global lattice indices, so the 91
+ *  columns a tile always had generate identically, and the
+ *  30 wedge columns are pure additions. */
+export const OWNED_OFFSETS: { di: number; dj: number; dist: number }[] = (() => {
+  const step = 2 * PATCH_RADIUS + 1; // centre spacing, in lattice steps
+  const owns = (di: number, dj: number): boolean => {
+    const d0 = hexDist(di, dj);
+    for (const [dq, dr] of AXIAL_DIRS) {
+      const dn = hexDist(di - step * dq, dj - step * dr);
+      if (dn < d0) return false; // a neighbour centre is nearer
+      // exactly between the two centres: the determinant of
+      // the neighbour's direction with the offset picks one
+      // fixed side — from the neighbour's frame the same
+      // point scores the opposite sign, so exactly one of
+      // the two tiles claims it
+      if (dn === d0 && dq * dj - dr * di <= 0) return false;
+    }
+    return true;
+  };
+  const out: { di: number; dj: number; dist: number }[] = [];
+  for (let di = -(PATCH_RADIUS + 2); di <= PATCH_RADIUS + 2; di++) {
+    for (let dj = -(PATCH_RADIUS + 2); dj <= PATCH_RADIUS + 2; dj++) {
+      const d = hexDist(di, dj);
+      if (d <= PATCH_RADIUS + 2 && owns(di, dj)) out.push({ di, dj, dist: d });
+    }
+  }
+  return out;
+})();
+
 /* ── the generated land ─────────────────────────────────── */
 export interface GenColumn {
   /** Lattice axial address (global — neighbours share edges). */
@@ -133,7 +196,8 @@ export interface GenColumn {
   top: number; bottom: number;
   skin: Skin;
   tileId: number;
-  /** Distance from the patch centre, in steps (0 centre, 5 rim). */
+  /** Distance from the tile centre, in steps (0 centre, 5 the
+   *  patch rim, 6–7 the owned wedge beyond it). */
   dist: number;
 }
 export interface GenTile {
@@ -235,10 +299,10 @@ export function generateLand(tiles: TerritoryTile[]): GenLand {
       return n ? crownOf(n) : null;
     });
     const cols: GenColumn[] = [];
-    for (const off of PATCH_OFFSETS) {
+    for (const off of OWNED_OFFSETS) {
       const i = centre.i + off.di, j = centre.j + off.dj;
       const w = latticeToWorld(i, j);
-      const dEdge = PATCH_RADIUS - off.dist; // 5 at the centre, 0 at the rim
+      const dEdge = PATCH_RADIUS - off.dist; // 5 at the centre, 0 at the rim, −1/−2 on the owned wedge
       let top: number;
       if (cursed) {
         top = 0; // §5: flat, dead, one cube thick, never rises
@@ -272,7 +336,7 @@ export function generateLand(tiles: TerritoryTile[]): GenLand {
           const nc = best >= 0 ? nCrowns[best] : null;
           const wgt = dEdge === 0 ? 0.5 : 0.22;
           if (nc !== null) top = Math.round(top * (1 - wgt) + nc * wgt);
-          else if (dEdge === 0 && top > 0) top -= 1; // the land's own edge falls away
+          else if (dEdge <= 0 && top > 0) top -= 1; // the land's own edge falls away (the rim, and the owned wedge beyond it)
         }
         top = Math.max(0, top);
       }
