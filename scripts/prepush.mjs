@@ -7,8 +7,15 @@
  *   3. schema-audit     every column the code expects is created by the DDL
  *   4. pillar-audit     the pillar radii + drawn seats agree between the
  *                       server registry and the client mirror
- *   5. build            the server builds clean
- *   6. boot smoke       the server boots against a FRESH scratch database
+ *   5. hex-census       the v0.8 3D seat's NEAR tier tiles edge-to-edge —
+ *                       corners at 30°+60k°, radius exactly S/√3, every
+ *                       neighbour pair sharing a full edge and every
+ *                       triple-junction corner covered — measured on the
+ *                       EMITTED geometry, never the construction constants
+ *                       (Nigel's hex law, 2026-12-06). MID and FAR are
+ *                       reported there, not asserted; their rulings pend.
+ *   6. build            the server builds clean
+ *   7. boot smoke       the server boots against a FRESH scratch database
  *                       (every migration runs), answers health + a few
  *                       anonymous reads — then boots AGAIN against the same
  *                       database, because migrations must survive re-runs
@@ -95,6 +102,7 @@ run("Typecheck (client + server)", "npm", ["run", "typecheck"]);
 run("Facade check", "node", ["scripts/facade-check.mjs"]);
 run("Schema audit (DDL guarantees every column)", "node", ["scripts/schema-audit.mjs"]);
 run("Pillar audit (pillar radii + drawn seats agree on both grounds)", "node", ["scripts/pillar-audit.mjs"]);
+run("Hex census (near tier tiles edge-to-edge, measured on emitted geometry)", "node", ["scripts/hex-census.mjs"]);
 run("Build server", "npm", ["run", "build:server"]);
 
 step++;
@@ -113,4 +121,4 @@ try {
   rmSync(scratch, { recursive: true, force: true });
 }
 
-console.log("\nPREPUSH PASSED — typecheck, facades, schema, and migrations all verified.");
+console.log("\nPREPUSH PASSED — typecheck, facades, schema, pillars, hexes, and migrations all verified.");
