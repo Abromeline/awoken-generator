@@ -2426,13 +2426,17 @@ async function growStack(ownerKey: string, t: any, pts: number) {
  *  whose ASPECT both stand high enough severs the stack's
  *  top CLEAN ACROSS and lifts the whole peak — a levitated
  *  rock — held aloft by ENERGY: an upkeep per hex-worth of
- *  weight, discounted by the holder's POWER and — THE PILOT
- *  LAW (Nigel, 2026-12-06 ~16:01: fire Awokin are the pilots
- *  of the world; fire attunement makes tiles float easier) —
- *  by the holder's FIRE ASPECT when it wears one, the two
- *  discounts multiplied (the Keeper's reading of how they
- *  combine, flagged at LEVITATE_FIRE_PILOT_PER_LEVEL),
- *  charged on the
+ *  weight, discounted by the holder's POWER (Amendment 19)
+ *  and by the FIRE IMBUIED INTO THE SOURCE GROUND
+ *  (Amendment 26, as corrected by Nigel 2026-12-06 ~17:41:
+ *  fire does not lift — not itself, not anything; fire
+ *  Awokin imbue the land with energy so it floats easier,
+ *  and the discount rides on the ground the thing was
+ *  lifted from, never on the lifter; the first reading of
+ *  this law, a discount for the holder's own fire aspect,
+ *  was struck by Nigel the same day and never shipped), the
+ *  two discounts multiplied (flagged at
+ *  LEVITATE_IMBUED_FIRE_PER_POINT), charged on the
  *  game's real clock in the lazy-settle manner (this section
  *  runs from getTerritory and from the acts themselves, never
  *  from a timer). When the holder's energy cannot pay, the
@@ -2457,7 +2461,7 @@ const CUT_MIN_ASPECT = 3; // Keeper-set, awaiting Nigel's ruling: the aspect lay
 const CUT_MIN_STACK = 3; // Keeper-set, awaiting Nigel's ruling: the shortest stack worth severing, in tray-levels (a born-clean stack stands 1).
 const CUT_REACH_TILES = 1; // Keeper-set, awaiting Nigel's ruling: the cut is worked on the stack the Awokin stands on or beside — no hex-lock, a plain range.
 const LEVITATE_UPKEEP_PER_HEXWORTH_MIN = 1; // Keeper-set, awaiting Nigel's ruling: energy per hex-worth per minute BEFORE the discounts.
-const LEVITATE_FIRE_PILOT_PER_LEVEL = 0.25; // Keeper-set, awaiting Nigel's ruling: THE PILOT LAW (Nigel, 2026-12-06 ~16:01) — FIRE AWOKIN ARE THE PILOTS OF THE WORLD: fire attunement makes floating things cheaper to keep aloft. A holder whose aspect element is FIRE discounts the upkeep by 1 / (1 + this × its fire aspect level) — Fire I ×0.8, Fire IV ×0.5. THE COMBINATION IS THE KEEPER'S READING, FLAGGED FOR HIS WORD: the pilot discount multiplies the standing Amendment 19 power discount (10 / (10 + power)); neither replaces the other. The bastion-flight half of the law (a bastion rising on its fire Awokin) is NOT in this build — it is carried as a named follow-on; this discount is the law's shape where this build's levitation lives, on cut rock.
+const LEVITATE_IMBUED_FIRE_PER_POINT = 0.05; // Keeper-set, awaiting Nigel's ruling: FIRE IMBUIES THE LAND (Nigel, 2026-12-06, Amendment 26 as corrected ~17:41) — fire does not lift: not itself, not anything. What fire Awokin do is SUPPORT: they imbue the land with energy so it floats easier (and, by the same correction, provide warmth that helps plants grow and bake rock so its defence rises higher — those two are wired in Root's and the walls' own builds, NOT here). So the flotation discount reads the floating thing's own ground: a held rock's upkeep is multiplied by 1 / (1 + this × the imbued fire of the rock's SOURCE tile) — twenty points of fire worked into the ground halve the hold, the same family as the struck holder-aspect factor (1/(1 + 0.25 × level), Fire IV ×0.5) it replaces; this per-point figure is the Keeper's scaling of that family onto a count of points, flagged for his word. THE COMBINATION IS ALSO THE KEEPER'S READING, FLAGGED: the imbuement discount multiplies the standing Amendment 19 power discount (10 / (10 + power)); neither replaces the other — Power is the lifter's strength, imbuement is the ground's readiness, and fire itself lifts nothing. A bastion standing on a tile shares its tile's imbuement (the Keeper's reading, named for his word — bastion flight itself is the named follow-on, NOT built here).
 const PEAK_THROW_RANGE_TILES = 6; // Keeper-set, awaiting Nigel's ruling: RANGE is the throw's only casting gate (the no-hex-lock law) — six hexes from the holder's standing tile.
 const PEAK_DAMAGE_PER_HEXWORTH = 2; // Keeper-set, awaiting Nigel's ruling: harm to everything in the landing area, per hex-worth of the piece.
 const PEAK_BURY_MS = 30000; // Keeper-set, awaiting Nigel's ruling: "buried a short period" — thirty seconds.
@@ -2487,16 +2491,6 @@ function aspectLevelOf(aw: any): number {
   if (!aspect) return 0;
   return Math.max(1, Math.min(4, Number(aspect.aspectLevel) || 1));
 }
-/** The element of the aspect an Awoken wears ("" when it wears
- *  none) — the pilot law reads the holder's aspect through this:
- *  a fire-aspect holder is a fire Awokin, the world's pilot. */
-function aspectElementOf(aw: any): string {
-  let layers: any[] = [];
-  try { layers = JSON.parse(aw?.compositionJson ?? "[]"); } catch { layers = []; }
-  const aspect = Array.isArray(layers) ? layers.find((l: any) => l && String(l.category ?? "") === "aspect") : null;
-  return aspect ? String(aspect.aspectElement ?? "").toLowerCase() : "";
-}
-
 /** Resolve a peak's landing on targetTile — the one road both
  *  a throw and an unpaid fall walk. Damage and burial fall on
  *  every figure standing in the area (the target hex and its
@@ -2628,16 +2622,20 @@ async function settleLevitations(ownerKey: string): Promise<void> {
     const holderTileId = placement ? Number(placement.tileId) : rock.holderTileId;
     const payload = await awakenedPayloadById(rock.holderAwakenedId);
     const power = payload ? payload.power : 0;
-    // THE PILOT LAW (Nigel, 2026-12-06 ~16:01): the holder's
-    // fire attunement lightens the hold — read live each settle
-    // from the holder's own aspect, so a fire pilot's growing
-    // aspect cheapens the hold as it grows. The combination
-    // (multiplied against the power discount) is the Keeper's
-    // reading, flagged at LEVITATE_FIRE_PILOT_PER_LEVEL.
-    const [holderRow] = await db.select().from(schema.awakened).where(eq(schema.awakened.id, rock.holderAwakenedId)) as any[];
-    const firePilotLevel = holderRow && aspectElementOf(holderRow) === "fire" ? aspectLevelOf(holderRow) : 0;
-    const pilotFactor = 1 / (1 + LEVITATE_FIRE_PILOT_PER_LEVEL * firePilotLevel);
-    const ratePerMin = rock.hexWorths * LEVITATE_UPKEEP_PER_HEXWORTH_MIN * (10 / (10 + power)) * pilotFactor;
+    // FIRE IMBUIED IN THE GROUND (Nigel, 2026-12-06,
+    // Amendment 26 as corrected): the hold is lightened by
+    // the fire worked into the rock's SOURCE tile — read live
+    // each settle from the tile itself, so ground imbued
+    // after the cut cheapens the hold from then on. The
+    // lifter's own aspect buys nothing here: fire does not
+    // lift, and a fire holder over unimbued ground pays the
+    // plain Power-discounted rate. The combination
+    // (multiplied against the power discount) is flagged at
+    // LEVITATE_IMBUED_FIRE_PER_POINT.
+    const sourceTile = tileById.get(rock.sourceTileId);
+    const imbuedFire = sourceTile ? Math.max(0, Number(sourceTile.imbuedFire) || 0) : 0;
+    const imbueFactor = 1 / (1 + LEVITATE_IMBUED_FIRE_PER_POINT * imbuedFire);
+    const ratePerMin = rock.hexWorths * LEVITATE_UPKEEP_PER_HEXWORTH_MIN * (10 / (10 + power)) * imbueFactor;
     const elapsedMin = Math.max(0, (now - rock.settledAt) / 60000);
     let bank = rock.upkeepBank + elapsedMin * ratePerMin;
     const whole = Math.floor(bank);
@@ -15247,8 +15245,10 @@ export const handlers = {
    *  element, the point also feeds the growing tray, as a
    *  matching press point does on the same beat (the tray's
    *  own seal and cap: 30 points seal a tray, six trays
-   *  stand at most). Fire is refused at this door — it
-   *  stands out of the terrain ledger (see below).
+   *  stand at most). Fire stands out of the terrain
+   *  ledger at this door too — but it is no longer refused:
+   *  a fire spend pours into the tile's imbued-fire count
+   *  instead (see below).
    *  ATTUNE IS AN ABILITY NOW (Nigel, 2026-10-21 16:37):
    *  the door is the action wheel — Ability → Attune →
    *  element → tap a tile — on every ground; the homeland's
@@ -15280,9 +15280,17 @@ export const handlers = {
    *  is NOT refused: no homeland law seals it, and a
    *  company standing there presses it like any ground —
    *  the Table's seed refusal is the Table's own law, not
-   *  the land's. Fire is refused whole: it stands out of
-   *  the terrain ledger (Nigel, 2026-10-25), though the
-   *  Table act still takes all five into its own store. */
+   *  the land's. Fire stands out of the terrain ledger
+   *  (Nigel, 2026-10-25) — no line, no turning, no tray —
+   *  though the Table act still takes all five into its own
+   *  store. But Fire's place on the land is ruled at last
+   *  (Nigel, 2026-12-06, Amendment 26 as corrected): fire
+   *  IMBUIES the land with energy so it floats easier. So
+   *  this door takes a fire spend whole and pours it into
+   *  the tile's imbued-fire count — the one fire store the
+   *  land keeps — under the same refusals as any attune
+   *  (cursed, building, baked ground take no fire either:
+   *  imbuement rests only where attunement rests). */
   async attuneTile(args: unknown, ctx?: ActionContext) {
     if (!ctx?.tender) throw Object.assign(new Error("Claim your secret code first."), { status: 403 });
     const ownerKey = landKeyFor(ctx);
@@ -15318,12 +15326,14 @@ export const handlers = {
     if (buildUnderway(tile)) badRequest("A work is rising on that ground — its pours are the builder's, ten at a time. Attune it when it stands finished, or stand elsewhere.");
     if ((tile as any).baked) badRequest("That ground is baked sealed — the kiln shut its ledger, and no attunement pours into it.");
     // Fire stands OUT of the terrain ledger (Nigel, 2026-10-25:
-    // no Fire texture exists in his sheet, and Fire's place on
-    // terrain is an open pencil). A Fire point has no line to
-    // land on — spending it would either vanish it or invent
-    // Fire's seat — so the door refuses it in plain words
-    // rather than take the point.
-    if (element === "fire") badRequest("Fire does not rest on the land — the terrain holds sky, stone, tide and root, and Fire's place on it is not yet ruled.");
+    // no Fire texture exists in his sheet, and the ledger
+    // holds no line for it) — but Fire's place on the land is
+    // ruled now (Nigel, 2026-12-06, Amendment 26 as
+    // corrected): fire IMBUIES the land with energy. A fire
+    // spend at this door is taken whole, like any element's,
+    // and turns aside after the spend into the tile's
+    // imbued-fire count (below) — no ledger line, no
+    // turning, no tray, exactly as the correction names it.
     // THE BINDER'S GIFT (Nigel, 2026-10-22; Recovery R9):
     // one point still leaves her pool — the spend is the
     // same spend every hand makes — but what the spend LAYS
@@ -15409,9 +15419,36 @@ export const handlers = {
     // does, only now. There is no bank and no turning, and a
     // label change resets nothing: the ground keeps every
     // element it is given. (Fire never reaches this line —
-    // the door refuses it above.) The answer's attune fields
+    // it turns aside into the tile's imbuement just above.)
+    // The answer's attune fields
     // now read the ledger: the element laid, and the ground's
     // hold of it after the lay.
+    if (element === "fire") {
+      // FIRE IMBUIES THE LAND (Nigel, 2026-12-06, Amendment
+      // 26 as corrected): the spent point — reckoned by the
+      // same lay as every element's (pourLaidFor's, the
+      // Binder's triple and the attunement rate alike) — is
+      // worked into the tile's ground as imbued fire, where
+      // it stays and makes anything lifted from that ground
+      // cheaper to keep aloft (the levitate settle reads it;
+      // LEVITATE_IMBUED_FIRE_PER_POINT). The tile's element
+      // does not turn, its ledger gains no line, its tray
+      // does not grow: fire's work on land is support, and
+      // support only. The answer names the ground's imbued
+      // hold after the lay, as the ledger road names its own.
+      const imbuedAfter = Math.max(0, Number((tile as any).imbuedFire) || 0) + laidPoints;
+      (tile as any).imbuedFire = imbuedAfter;
+      await db.update(schema.territoryTiles).set({ imbuedFire: imbuedAfter } as any)
+        .where(eq(schema.territoryTiles.id, tile.id));
+      return {
+        ok: true as const, tileId: tile.id, element: tile.element as string,
+        attuneElement: "fire" as string, attunePoints: Math.round(imbuedAfter * 100) / 100,
+        imbuedFire: Math.round(imbuedAfter * 100) / 100,
+        growPoints: tile.growPoints ?? 0, sealedTrays: tile.sealedTrays ?? 0, turned: false,
+        working: workingName, laid,
+        pool: await aspectPoolFor(actorKeyFor(ctx), "fire"),
+      };
+    }
     const elementBefore = tile.element as string;
     const { turned } = await pressMixIntoTile(ownerKey, tile, { [element]: laidPoints } as Partial<Record<TerrainMixElement, number>>);
     let traysMoved = false;

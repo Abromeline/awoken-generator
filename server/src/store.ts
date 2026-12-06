@@ -499,6 +499,14 @@ if (!tileCols.some((col) => col.name === "sprigs")) {
 if (!tileCols.some((col) => col.name === "rubble_height")) {
   sqlite.exec(`ALTER TABLE territory_tiles ADD COLUMN rubble_height INTEGER NOT NULL DEFAULT 0`);
 }
+// FIRE IMBUIED INTO THE LAND (Nigel, 2026-12-06, Amendment
+// 26 as corrected): the fire attunement worked into a tile's
+// ground, which makes anything lifted from that ground
+// cheaper to keep aloft. Every standing tile starts with no
+// fire worked into it.
+if (!tileCols.some((col) => col.name === "imbued_fire")) {
+  sqlite.exec(`ALTER TABLE territory_tiles ADD COLUMN imbued_fire REAL NOT NULL DEFAULT 0`);
+}
 
 // Curse HP for territory tiles.
 if (!tileCols.some((col) => col.name === "curse_hp")) {

@@ -273,18 +273,23 @@ console.log("§3 the upkeep — ten minutes at the Power-discounted rate");
   ok("the accrual is the Power-discounted rate over the unsettled span (10 min + the read's own seconds, < 11 min)", minutes >= 10 && minutes < 11, `accrued=${accrued} minutes=${minutes}`);
 }
 
-/* ══ §3b THE PILOT LAW — FIRE AT THE HELM ══════════════ */
-console.log("§3b the pilot law — the same hold, a fire pilot at the helm");
+/* ══ §3b FIRE AT THE HELM LIFTS NOTHING ════════════════ */
+console.log("§3b fire at the helm lifts nothing — the same hold, a fire holder, unimbued ground");
 {
-  // THE PILOT LAW (Nigel, 2026-12-06 ~16:01): fire Awokin are
-  // the pilots of the world — a fire-aspect holder's fire
-  // attunement lightens the hold. The cutter's aspect is
-  // turned to FIRE III in its own record (the settle reads
-  // the holder's aspect live, as the law intends), and the
-  // same ten backdated minutes must now accrue at the
-  // pilot-discounted rate: 3 × 10/22 × 1/(1 + 0.25×3)
-  // ≈ 0.7792/min. The aspect stays fire for the drive's
-  // remainder — nothing downstream reads its element.
+  // FIRE'S SUPPORT, AS CORRECTED (Nigel, 2026-12-06 ~17:41,
+  // Amendment 26): fire does not lift — not itself, not
+  // anything. The day's first pilot reading (a discount for
+  // the holder's own fire aspect) was struck the same day
+  // and never shipped; the discount rides on the fire
+  // IMBUIED INTO the source ground (proven in
+  // drive-pilot-law.mjs). Here the negative leg: the
+  // cutter's aspect is turned to FIRE III in its own record,
+  // its rock's source tile (1,0) holds no imbued fire, and
+  // the same ten backdated minutes must accrue at the PLAIN
+  // Power-discounted rate of §3 — 3 × 10/22 ≈ 1.3636/min —
+  // and plainly NOT at the struck pilot rate. The aspect
+  // stays fire for the drive's remainder — nothing
+  // downstream reads its element.
   const row = db.prepare("SELECT composition_json FROM awakened WHERE id = ?").get(cutter);
   const layers = JSON.parse(row.composition_json);
   for (const l of layers) if (l && l.category === "aspect") l.aspectElement = "fire";
@@ -297,11 +302,10 @@ console.log("§3b the pilot law — the same hold, a fire pilot at the helm");
   const charged = before - after;
   const bankAfter = rockRows().find((r) => r.id === rockId)?.upkeep_bank ?? 0;
   const accrued = charged + (bankAfter - (bankRowBefore?.upkeep_bank ?? 0));
-  const pilotRate = 3 * (10 / 22) * (1 / (1 + 0.25 * 3));
-  const minutes = accrued / pilotRate;
-  console.log(`   energy ${before} -> ${after}; pilot rate ${pilotRate.toFixed(4)}/min; accrued ${accrued.toFixed(3)} over ${minutes.toFixed(2)} min`);
-  ok("the pilot discount cheapens the hold (accrued = pilot rate × the unsettled span)", minutes >= 10 && minutes < 11, `accrued=${accrued} minutes=${minutes}`);
-  ok("the pilot rate is truly below the unpiloted rate (the hold got cheaper, not just different)", accrued < 10 * (30 / 22) - 3, `accrued=${accrued} vs unpiloted 13.64`);
+  const minutes = accrued / (30 / 22);
+  console.log(`   energy ${before} -> ${after}; plain rate ${(30 / 22).toFixed(4)}/min; accrued ${accrued.toFixed(3)} over ${minutes.toFixed(2)} min`);
+  ok("the fire holder's hold accrues at the PLAIN rate (its own fire buys nothing)", minutes >= 10 && minutes < 11, `accrued=${accrued} minutes=${minutes}`);
+  ok("and plainly not at the struck pilot rate (the hold did NOT get cheaper)", accrued > 10 * (3 * (10 / 22) * (1 / (1 + 0.25 * 3))) + 2, `accrued=${accrued} vs struck-pilot 7.79`);
 }
 
 /* ══ §4 THE THROW'S RECKONING ══════════════════════════ */

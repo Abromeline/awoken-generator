@@ -682,6 +682,18 @@ export const territoryTiles = sqliteTable("territory_tiles", {
   // never zeroes it, because thrown rock rests where it fell,
   // on cursed ground as on clean. Only a landing writes it.
   rubbleHeight: integer("rubble_height").notNull().default(0),
+  // FIRE IMBUIED INTO THE LAND (Nigel, 2026-12-06, Amendment
+  // 26 as corrected): the fire attunement worked into this
+  // tile's ground — points of fire a fire attune laid into
+  // the land itself, where it stays. It is NOT a terrain
+  // ledger line: fire holds no line in mix_points, turns no
+  // label, grows no tray. Its work is support — ground
+  // imbued with fire floats easier, so a peak cut from it
+  // (and, when bastion flight comes, a bastion standing on
+  // it) is cheaper to keep aloft. No decay is ruled and none
+  // is taken; the count only grows, by fire attunes at the
+  // attuneTile door.
+  imbuedFire: real("imbued_fire").notNull().default(0),
 });
 
 // Terrain stage art (Nigel, 2026-10-15): the creator's uploaded faces for
