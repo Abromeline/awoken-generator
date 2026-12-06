@@ -7,8 +7,11 @@
 // the same land shows the same face on every machine and every
 // visit; five layers (skeleton, earth, skin, life, water) drawn
 // from separate seeds so one layer's change never reshuffles
-// the others; borders negotiated with the neighbours' DATA
-// (never their draws) so no hex grid shows on the surface.
+// the others. Heights are NOT one of the dealt layers: a world
+// is born level (Amendment 23, Nigel, 2026-12-06) — every
+// column of a tile stands at the tile's served crown, and
+// every step in the world sits at a tile boundary, tracing
+// to the attunement that raised the tile (Amendment 20).
 //
 // The grain is the studies' finer division (Amendment 5): 11
 // prisms across a hex — a patch of 91 columns in a hex of
@@ -235,9 +238,10 @@ export function generateLand(tiles: TerritoryTile[]): GenLand {
       continue;
     }
     const pad = !!t.building;
-    // Neighbour crowns, by direction — the border negotiation
-    // reads their DATA only (design §3), so the answer never
-    // depends on the order hexes are visited.
+    // Neighbour crowns, by direction — the water layer's
+    // read: a basin is a TILE-LEVEL low (its crown no higher
+    // than every neighbour's), the only lows a level-born
+    // world has (Amendment 23).
     const nCrowns = AXIAL_DIRS.map(([dq, dr]) => {
       const n = byAxial.get(`${t.q + dq},${t.r + dr}`);
       return n ? crownOf(n) : null;
@@ -246,44 +250,17 @@ export function generateLand(tiles: TerritoryTile[]): GenLand {
     for (const off of PATCH_OFFSETS) {
       const i = centre.i + off.di, j = centre.j + off.dj;
       const w = latticeToWorld(i, j);
-      const dEdge = PATCH_RADIUS - off.dist; // 5 at the centre, 0 at the rim
-      let top: number;
-      if (cursed) {
-        top = 0; // §5: flat, dead, one cube thick, never rises
-      } else if (pad) {
-        top = crown; // a building's footprint flattens to one level
-      } else {
-        const amp = 0.35 + 0.65 * (dEdge / PATCH_RADIUS);
-        const jit = (tileDraw(t, 1, i * 31 + j * 7) - 0.5) * 2 * amp;
-        top = Math.round(crown + jit);
-        // Amendment 1: high ground steps inward to a POINT —
-        // mountains are never flat-topped mesas.
-        if (crown >= 8) {
-          const peak = crown - Math.max(0, off.dist - 1.5) * 1.1 + (tileDraw(t, 1, i * 13 + j * 3) - 0.5) * 0.8;
-          top = Math.round(Math.min(top, peak));
-          if (off.dist === 0) top = crown + 1;
-        }
-        // Border negotiation: rim columns lean toward the
-        // neighbour in their direction, so no step or cliff
-        // runs exactly along a hex line unless the land's
-        // real height difference demands it.
-        if (dEdge <= 1 && (off.di !== 0 || off.dj !== 0)) {
-          // the neighbour whose centre the offset leans toward
-          let best = -1, bestDot = -Infinity;
-          const ow = latticeToWorld(off.di, off.dj);
-          const olen = Math.hypot(ow.x, ow.y) || 1;
-          for (let d = 0; d < 6; d++) {
-            const dw = latticeToWorld(AXIAL_DIRS[d][0], AXIAL_DIRS[d][1]);
-            const dot = (ow.x * dw.x + ow.y * dw.y) / (olen * (Math.hypot(dw.x, dw.y) || 1));
-            if (dot > bestDot) { bestDot = dot; best = d; }
-          }
-          const nc = best >= 0 ? nCrowns[best] : null;
-          const wgt = dEdge === 0 ? 0.5 : 0.22;
-          if (nc !== null) top = Math.round(top * (1 - wgt) + nc * wgt);
-          else if (dEdge === 0 && top > 0) top -= 1; // the land's own edge falls away
-        }
-        top = Math.max(0, top);
-      }
+      // NO BIRTH-RELIEF (Amendment 23, Nigel, 2026-12-06):
+      // a world is born level. Every column of a tile stands
+      // at the tile's one served height — generation deals no
+      // relief of its own: no per-column crown variation or
+      // hash jitter, no Amendment 1 peak dealing, no border
+      // negotiation lean, no land-edge fall-away. Every step
+      // in the world therefore sits exactly at a tile
+      // boundary and traces to attunement, which is what
+      // served tile heights ARE (Amendment 20: steps are
+      // attunement's record).
+      const top = crown;
       // The underside: every column roots to the one floor
       // (LAND_FLOOR) — no dealt shallow depths, no hanging
       // undersides (Nigel, 2026-12-06). The chunk builder's
