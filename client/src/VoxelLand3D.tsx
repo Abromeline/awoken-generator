@@ -150,8 +150,9 @@ class Bucket {
 
 /** One unit prism: top face into topBucket, sides+bottom into
  *  sideBucket (the studies' split, so a grass prism wears dirt
- *  sides). Per-column seat/radius jitter — the studies' own —
- *  keeps neighbouring faces from ever lying exactly coplanar. */
+ *  sides). Columns draw at the exact tiling radius on their exact
+ *  lattice seats (Nigel, 2026-12-06 — the studies' per-column
+ *  seat/radius jitter was ruled out). */
 // the lattice direction across each side of the prism
 // (side k spans corners k→k+1; its outward normal stands at
 // 60+60k degrees, and the lattice dirs land on the same six
@@ -1185,10 +1186,7 @@ function buildChunk(rt: Runtime, job: { key: string; tiles: GenTile[]; tier: num
     for (const col of gt.columns) {
       const drawCol: GenColumn = isDark ? { ...col, skin: col.skin === "crust" ? "crust" : "darkgrowth" } : col;
       const slope = colSlope(col);
-      const sj = 0.95 + hash3(col.x * 7, col.y * 7, 1) * 0.09;
-      const jx = (hash3(col.x * 3, col.y * 5, 2) - 0.5) * 0.06;
-      const jy = (hash3(col.x * 5, col.y * 3, 3) - 0.5) * 0.06;
-      const cx = col.x + jx, cy = col.y + jy, rad = PRISM_R * sj;
+      const cx = col.x, cy = col.y, rad = PRISM_R;
       for (let z = col.bottom; z <= col.top; z++) {
         // the shell rule, per face: the top only where the
         // prism crowns the column, the bottom only where it
