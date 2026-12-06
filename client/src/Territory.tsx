@@ -550,6 +550,14 @@ let terrainCurtainServed = false;
  *  crossing, whichever finishes last. */
 const TERRAIN_CURTAIN_MIN_MS = 900;
 
+/** The watchdog's bound: how long the curtain's progress
+ *  signals are given, past the world data's landing, before
+ *  the covered view's own standing is allowed to judge the
+ *  load (see the watchdog in Territory). Twenty seconds —
+ *  an honest load's signals land in a small fraction of it;
+ *  the stall this guards against lasted minutes. */
+const CURTAIN_WATCHDOG_MS = 20000;
+
 export default function Territory({ face3d, tenderItems, assets, onUpdate, initialPatrolIds, onOpenZodiac, onToggleDeck, deckOpen, roomSeats, roomSelfStand, roomPack }: Props) {
   const queryClient = useQueryClient();
   // The attunement panel works from this query's cache; the moment an
@@ -9225,11 +9233,16 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
   // theatre:
   //   · the world's data has landed — the first snapshot
   //     applied whole through the one door (territoryLoaded);
-  //   · the land's faces stand ready — the mix layer textures
-  //     arrived (primed by the curtain itself, so the wait is
-  //     the textures' own) and the stage-art read has settled
-  //     (the map renders whole on bundled art either way; the
-  //     read settling is the honest end of that road);
+  //   · the land's faces stand ready — on the flat face, the
+  //     mix layer textures arrived (primed by the curtain
+  //     itself, so the wait is the textures' own) and the
+  //     stage-art read has settled (the map renders whole on
+  //     bundled art either way; the read settling is the
+  //     honest end of that road); in the 3D seat, the voxel
+  //     land itself reports standing (its build queue drained
+  //     and a frame rendered) — the seat's own readiness, per
+  //     the stall of 2026-12-06, and a watchdog on the covered
+  //     view's standing guards both faces (below);
   //   · the first full frame of the map has painted — two
   //     animation frames after both steps above, so what the
   //     curtain lifts onto is the finished map, not its bones.
@@ -9260,7 +9273,64 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
     if (mixLayersReady()) { setLayersReady(true); return; }
     return onMixLayersReady(() => setLayersReady(true));
   }, [curtainOn]);
-  const facesReady = layersReady && !terrainArtPending;
+  // THE SEAT'S OWN READINESS (the stall of 2026-12-06): in
+  // the 3D seat the curtain was paced by the flat face's
+  // faces — the mix-layer priming and the stage-art read —
+  // which the voxel land neither needs nor waits for. Worse,
+  // the priming's load callbacks queue on the same main
+  // thread the voxel build saturates, so the curtain waited
+  // minutes on a step whose completion was hostage to the
+  // very load it covered (Nigel, on a desktop PC: the bar
+  // stood at halfway long past any honest load, then landed
+  // all at once). The seat's curtain is therefore paced by
+  // the seat's own load: the voxel land standing, reported
+  // by the land itself (onLandStanding). No signal from the
+  // flat face's art pipeline gates the seat's curtain.
+  const [seatLandReady, setSeatLandReady] = useState(false);
+  // THE WATCHDOG (both faces): the curtain must never hang
+  // forever on a missing progress signal. The signals keep
+  // their honest chance first — the faces step is given a
+  // generous bound past the world data's landing (twenty
+  // seconds, far beyond any honest arrival of bundled art
+  // or a settled read, far below the minutes the stall of
+  // 2026-12-06 lasted). Past that bound, if the frame step
+  // still has not landed, the watchdog judges by the covered
+  // view itself: if the view is STANDING (the seat: its
+  // canvas up, its census reporting the whole land with the
+  // build queue drained; the flat face: its own world-frame
+  // census carrying the land's tiles), the land is up
+  // whatever the signals say,
+  // and the faces step is counted landed so the ordinary
+  // lift path runs. It can never lift onto an unbuilt land:
+  // the standing is the requirement, the bound only decides
+  // when the signals have had their chance.
+  const [viewStands, setViewStands] = useState(false);
+  const territoryLoadedAtRef = useRef(0);
+  useEffect(() => {
+    if (territoryLoaded && !territoryLoadedAtRef.current) territoryLoadedAtRef.current = Date.now();
+  }, [territoryLoaded]);
+  useEffect(() => {
+    if (!curtainOn || !territoryLoaded || viewStands) return;
+    const check = () => {
+      if (Date.now() - territoryLoadedAtRef.current < CURTAIN_WATCHDOG_MS) return;
+      if (face3d) {
+        const w = window as unknown as { __v08Stats?: { tiles?: number; queued?: number } };
+        const s = w.__v08Stats;
+        if (document.querySelector(".voxel-land-3d canvas") && s && (s.tiles ?? 0) > 0 && s.queued === 0) setViewStands(true);
+      } else {
+        // The flat face's own census: the world frame the
+        // view itself writes on every snapshot it applies —
+        // the counts the map is painting from. Tiles in the
+        // census = the land is up and painting.
+        const w = window as unknown as { __awokenWorldFrame?: { tiles?: number } };
+        if (document.querySelector(".territory-view") && (w.__awokenWorldFrame?.tiles ?? 0) > 0) setViewStands(true);
+      }
+    };
+    check();
+    const iv = setInterval(check, 1000);
+    return () => clearInterval(iv);
+  }, [curtainOn, territoryLoaded, viewStands, face3d]);
+  const facesReady = viewStands || (face3d ? seatLandReady : layersReady && !terrainArtPending);
   const [firstFramePainted, setFirstFramePainted] = useState(false);
   useEffect(() => {
     if (!curtainOn || firstFramePainted || !territoryLoaded || !facesReady) return;
@@ -9974,6 +10044,7 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
               mood={mood}
               strikes={servedStrikes}
               weaponStrikes={servedWeaponStrikes}
+              onLandStanding={() => setSeatLandReady(true)}
               onFigureTap={(t, cx, cy) => {
                 // A tap on a fielded Awokin's ground is a tap
                 // on the Awokin. An armed order takes the tap

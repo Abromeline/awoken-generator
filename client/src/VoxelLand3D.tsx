@@ -369,6 +369,17 @@ export interface VoxelLand3DProps {
   /** A tap on a fielded Awokin's tile, with the tap's client
    *  point — Territory opens the Awokin's own orders wheel
    *  there, exactly as a click on its figure does at home. */
+  /** The land is STANDING: the whole-land build queue has
+   *  drained and a frame of the standing land has rendered.
+   *  Fired once per whole-land build (the first standing, and
+   *  again if the land is ever rebuilt whole). The loading
+   *  curtain in the seat is paced by THIS — the seat's own
+   *  readiness — never by the flat face's art pipeline (the
+   *  stall of 2026-12-06: the curtain waited on the flat
+   *  face's mix-layer priming while the voxel build held the
+   *  main thread, and the priming's callbacks queued behind
+   *  the very load the curtain covered). */
+  onLandStanding?: () => void;
   onFigureTap: (tile: TerritoryTile, clientX: number, clientY: number) => void;
   /** A tap on the Tender's own tile — his wheel blooms at
    *  the point, as it does at home. */
@@ -428,6 +439,9 @@ interface Runtime {
   goal: { az: number; el: number; radius: number; tx: number; ty: number; tz: number };
   chunks: Map<string, { group: THREE.Group; tier: number }>;
   buildQueue: { key: string; tiles: GenTile[]; tier: number; cx: number; cy: number }[];
+  /** Whether onLandStanding has fired for the current
+   *  whole-land build (reset when a whole-land build queues). */
+  standingFired: boolean;
   land: GenLand | null;
   raf: number;
   settleTimer: number;
@@ -574,7 +588,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
       mats, barkMat, leafMat, tuftMat, tuftGeo: tuftGeometry(), stemMat, capMat, waterMat,
       cam: { az: Math.PI / 4, el: 0.62, radius: 190, tx: 0, ty: 0, tz: 0 },
       goal: { az: Math.PI / 4, el: 0.62, radius: 190, tx: 0, ty: 0, tz: 0 },
-      chunks: new Map(), buildQueue: [], land: null, raf: 0, settleTimer: 0, disposed: false,
+      chunks: new Map(), buildQueue: [], land: null, raf: 0, settleTimer: 0, disposed: false, standingFired: false,
     };
     rtRef.current = rt;
 
@@ -617,6 +631,14 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
       );
       camera.lookAt(c.tx, c.ty, c.tz);
       renderer.render(scene, camera);
+      // the land is standing: a whole-land build was queued,
+      // the queue has drained, and this frame rendered with
+      // the land up — the seat's own readiness, reported to
+      // the curtain that covers this load
+      if (!rt.standingFired && rt.land && rt.buildQueue.length === 0) {
+        rt.standingFired = true;
+        propsRef.current.onLandStanding?.();
+      }
       publishStats(rt);
     };
     rt.raf = requestAnimationFrame(loop);
@@ -696,6 +718,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     };
     if (!rt.chunks.size || changed.size > land.tiles.length * 0.6) {
       // the whole land, first standing or mostly changed
+      rt.standingFired = false; // a new whole-land build: the standing must be earned again
       for (const [, ch] of rt.chunks) { rt.worldGroup.remove(ch.group); disposeGroup(ch.group); }
       rt.chunks.clear();
       rt.buildQueue = [];
