@@ -608,8 +608,8 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     // the photograph loads) and the fog's colour both sit in
     // the nebula's own deep register, so the land's far edge
     // fades toward the sky it stands in, not toward black
-    scene.background = new THREE.Color(0x131527);
-    scene.fog = new THREE.Fog(0x131527, 300, 700);
+    scene.background = new THREE.Color(0x0c1f13);
+    scene.fog = new THREE.Fog(0x0c1f13, 300, 700);
     const camera = new THREE.PerspectiveCamera(42, 1, 0.5, 1200);
     camera.up.set(0, 0, 1);
 
@@ -648,7 +648,15 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
        brightness lift (a colour multiplier over the
        photograph): Nigel's floor — the field must never be
        so dark that the dark invader figures vanish against
-       it. Fog never touches the sky or the figures. ──── */
+       it. Fog never touches the sky or the figures.
+       The photograph itself is graded at the asset (Nigel's
+       steering, later the same day — "more green, not
+       purple; the green will match Awokin more"): its
+       magenta/pink family is hue-shifted into the greens,
+       blues into teal-greens, star points left near-white,
+       and value untouched, so the field is green-dominant
+       and the brightness floor stands exactly as lifted.
+       The lift multipliers lean green to match. ──── */
     const skyGroup = new THREE.Group();
     scene.add(skyGroup);
     const skySpin: { obj: THREE.Object3D; rate: number }[] = [];
@@ -660,7 +668,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
         new THREE.SphereGeometry(880, 40, 24),
         new THREE.MeshBasicMaterial({ map: skyTex, side: THREE.BackSide, fog: false, depthWrite: false }),
       );
-      (backdrop.material as THREE.MeshBasicMaterial).color.setRGB(1.22, 1.22, 1.3);
+      (backdrop.material as THREE.MeshBasicMaterial).color.setRGB(1.2, 1.3, 1.14);
       backdrop.renderOrder = -10;
       skyGroup.add(backdrop);
       skySpin.push({ obj: backdrop, rate: 0.006 });
@@ -675,7 +683,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
         new THREE.SphereGeometry(845, 40, 24),
         new THREE.MeshBasicMaterial({ map: washTex, side: THREE.BackSide, fog: false, depthWrite: false, transparent: true, opacity: 0.38 }),
       );
-      (wash.material as THREE.MeshBasicMaterial).color.setRGB(1.1, 1.12, 1.25);
+      (wash.material as THREE.MeshBasicMaterial).color.setRGB(1.08, 1.18, 1.06);
       wash.rotation.z = 2.1;
       wash.renderOrder = -9;
       skyGroup.add(wash);
