@@ -1,0 +1,1761 @@
+// AWOKIN v0.8 3D — THE VOXEL LAND YOU CAN LOOK AT, AND TAP
+// (Piece 1, Nigel 2026-12-05). A sibling renderer beside the
+// flat homeland: it reads the same served record Territory
+// holds (the tiles, the field, the growth rows) and draws it
+// as the voxel land of the design of record — fine hex-prism
+// matter wearing the pack textures, the growth layer standing
+// on it as real things (grass blades, trees with limbs,
+// dreamshrooms), the Awokin front-facing flat drawings, the
+// Godot way. It stores nothing and reckons nothing: every tap
+// walks back through Territory's own door (handleHexTap, by
+// way of the onTileTap prop), so a tap here lands on exactly
+// the outcome a tap on the flat face lands on.
+//
+// Performance is part of the piece's proof (the scope's
+// warning: the study island's ~220k triangles scale naively
+// to ~12M on a real land). The land is built in CHUNKS, each
+// chunk drawn at the grain its distance from the camera's
+// eye earns — full 91-column grain near, seven broad prisms
+// mid-field, one prism per hex far — and the chunks build a
+// few at a time across frames so the first frame never waits
+// for the whole island. The window handle (window.__v08)
+// reports the scene's true counts and a measured orbit pass
+// for the drive.
+
+import { useEffect, useMemo, useRef } from "react";
+import * as THREE from "three";
+import type { Awakened, DarkGrowth, FieldPlacement, HomelandStrike, MoonShroom, RuneStanding, Shrub, TerritoryTile } from "./api";
+import {
+  generateLand, seatTopAt, tileDeal, hash3, mulberry32,
+  LATTICE_S, PATCH_RADIUS, type GenColumn, type GenLand, type GenTile, type Skin,
+} from "./voxelGen";
+import { loadImage } from "./wakeShared";
+import { TENDER_CLASSES, tenderPose, type TenderClassId } from "./tenderArt";
+import { enemyImgFor, useEnemyArt } from "./enemyArt";
+import { buildingImage } from "./BuildingMenu";
+import seedBeaconArt from "./assets/starseed/beacon.png";
+import rockColor from "./assets/voxel/rock-color.jpg";
+import rockNormal from "./assets/voxel/rock-normalgl.jpg";
+import grassColor from "./assets/voxel/grass-color.jpg";
+import grassNormal from "./assets/voxel/grass-normalgl.jpg";
+import dirtColor from "./assets/voxel/dirt-color.jpg";
+import dirtNormal from "./assets/voxel/dirt-normalgl.jpg";
+import barkColor from "./assets/voxel/bark-color.jpg";
+import barkNormal from "./assets/voxel/bark-normalgl.jpg";
+import gravelColor from "./assets/voxel/gravel-color.jpg";
+import gravelNormal from "./assets/voxel/gravel-normalgl.jpg";
+
+/* ── textures & matter (the texture study's packs, ambientCG
+      CC0, at 512² for the wire; tints are the studies' own
+      multipliers, lifting the pack photos back to the
+      studies' screen values under the same lights) ─────── */
+const PACKS: Record<string, { c: string; n: string }> = {
+  rock: { c: rockColor, n: rockNormal },
+  grass: { c: grassColor, n: grassNormal },
+  dirt: { c: dirtColor, n: dirtNormal },
+  bark: { c: barkColor, n: barkNormal },
+  gravel: { c: gravelColor, n: gravelNormal },
+};
+const MATTER: Record<Skin, { pack: string; span: number; tint: [number, number, number] }> = {
+  rock: { pack: "rock", span: 3.4, tint: [2.88, 2.69, 2.44] },
+  rockFace: { pack: "rock", span: 3.4, tint: [2.69, 2.5, 2.25] },
+  rockDark: { pack: "rock", span: 3.4, tint: [2.13, 2.0, 1.81] },
+  wetrock: { pack: "rock", span: 3.2, tint: [2.25, 2.19, 2.06] },
+  skyrock: { pack: "rock", span: 3.4, tint: [3.0, 3.05, 3.2] },
+  crust: { pack: "rock", span: 3.0, tint: [0.52, 0.44, 0.66] },
+  darkgrowth: { pack: "rock", span: 2.6, tint: [0.34, 0.33, 0.4] },
+  scree: { pack: "gravel", span: 2.1, tint: [2.13, 2.0, 1.75] },
+  pad: { pack: "gravel", span: 2.4, tint: [1.9, 1.86, 1.8] },
+  dirt: { pack: "dirt", span: 3.0, tint: [2.5, 2.31, 1.94] },
+  clay: { pack: "dirt", span: 3.0, tint: [2.6, 1.62, 1.24] },
+  grass: { pack: "grass", span: 2.8, tint: [2.38, 2.38, 2.13] },
+};
+function hashStr(s: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
+  return h >>> 0;
+}
+const PRISM_R = LATTICE_S / Math.sqrt(3);
+const CORNERS: [number, number][] = [];
+for (let k = 0; k < 6; k++) {
+  const th = (Math.PI / 180) * (30 + 60 * k);
+  CORNERS.push([Math.cos(th), Math.sin(th)]);
+}
+
+/* ── merged-geometry buckets (ported from the studies) ──── */
+class Bucket {
+  pos: number[] = []; nor: number[] = []; uv: number[] = []; col: number[] = []; idx: number[] = []; v = 0;
+  vert(x: number, y: number, z: number, nx: number, ny: number, nz: number, u: number, v: number, r: number, g: number, b: number) {
+    this.pos.push(x, y, z); this.nor.push(nx, ny, nz); this.uv.push(u, v); this.col.push(r, g, b);
+    return this.v++;
+  }
+  tri(a: number, b: number, c: number) { this.idx.push(a, b, c); }
+  quad(a: number, b: number, c: number, d: number) { this.idx.push(a, b, c, a, c, d); }
+  build(mat: THREE.Material): THREE.Mesh | null {
+    if (!this.v) return null;
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.Float32BufferAttribute(this.pos, 3));
+    g.setAttribute("normal", new THREE.Float32BufferAttribute(this.nor, 3));
+    g.setAttribute("uv", new THREE.Float32BufferAttribute(this.uv, 2));
+    g.setAttribute("color", new THREE.Float32BufferAttribute(this.col, 3));
+    g.setIndex(this.idx);
+    g.computeBoundingSphere();
+    const m = new THREE.Mesh(g, mat);
+    return m;
+  }
+}
+
+/** One unit prism: top face into topBucket, sides+bottom into
+ *  sideBucket (the studies' split, so a grass prism wears dirt
+ *  sides). Per-column seat/radius jitter — the studies' own —
+ *  keeps neighbouring faces from ever lying exactly coplanar. */
+// the lattice direction across each side of the prism
+// (side k spans corners k→k+1; its outward normal stands at
+// 60+60k degrees, and the lattice dirs land on the same six
+// bearings) — the culling table
+const SIDE_DIRS = [[0, 1], [-1, 1], [-1, 0], [0, -1], [1, -1], [1, 0]] as const;
+function addPrism(topB: Bucket, sideB: Bucket, cx: number, cy: number, z: number, rad: number, span: number, sideMask = 0b111111, top = true, bottom = true) {
+  const uOff = hash3(cx * 3.1, cy * 2.3, z) * 3.0, vOff = hash3(cx * 1.7, cy * 4.1, z) * 3.0;
+  if (top) {
+    const cen = topB.vert(cx, cy, z, 0, 0, 1, cx / span + uOff, cy / span + vOff, 1, 1, 1);
+    const ring: number[] = [];
+    for (let k = 0; k < 6; k++) {
+      const px = cx + CORNERS[k][0] * rad, py = cy + CORNERS[k][1] * rad;
+      ring.push(topB.vert(px, py, z, 0, 0, 1, px / span + uOff, py / span + vOff, 1, 1, 1));
+    }
+    for (let k = 0; k < 6; k++) topB.tri(cen, ring[k], ring[(k + 1) % 6]);
+  }
+  const shadeF = [0.94, 0.86, 0.99, 0.94, 0.86, 0.99];
+  for (let k = 0; k < 6; k++) {
+    if (!(sideMask & (1 << k))) continue;
+    const k2 = (k + 1) % 6;
+    const ax = cx + CORNERS[k][0] * rad, ay = cy + CORNERS[k][1] * rad;
+    const bx = cx + CORNERS[k2][0] * rad, by = cy + CORNERS[k2][1] * rad;
+    const mx = (ax + bx) / 2 - cx, my = (ay + by) / 2 - cy, ml = Math.hypot(mx, my) || 1;
+    const nx = mx / ml, ny = my / ml, f = shadeF[k];
+    const u1 = (ax + ay) / span + uOff, u2 = (bx + by) / span + uOff, vT = z / span, vB = (z - 1) / span;
+    const a1 = sideB.vert(ax, ay, z, nx, ny, 0, u1, vT, f, f, f);
+    const b1 = sideB.vert(bx, by, z, nx, ny, 0, u2, vT, f, f, f);
+    const b0 = sideB.vert(bx, by, z - 1, nx, ny, 0, u2, vB, f * 0.82, f * 0.82, f * 0.82);
+    const a0 = sideB.vert(ax, ay, z - 1, nx, ny, 0, u1, vB, f * 0.82, f * 0.82, f * 0.82);
+    sideB.quad(a1, b1, b0, a0);
+  }
+  if (bottom) {
+    const cenB = sideB.vert(cx, cy, z - 1, 0, 0, -1, cx / span + uOff, cy / span + vOff, 0.7, 0.7, 0.7);
+    const ringB: number[] = [];
+    for (let k = 0; k < 6; k++) {
+      const px = cx + CORNERS[k][0] * rad, py = cy + CORNERS[k][1] * rad;
+      ringB.push(sideB.vert(px, py, z - 1, 0, 0, -1, px / span + uOff, py / span + vOff, 0.7, 0.7, 0.7));
+    }
+    for (let k = 0; k < 6; k++) sideB.tri(cenB, ringB[(k + 1) % 6], ringB[k]);
+  }
+}
+
+/** A prism stretched over a whole height in one step — the
+ *  mid and far grains: top face, long sides, bottom face,
+ *  twenty triangles however tall the ground stands. */
+function addStretchedPrism(b: Bucket, cx: number, cy: number, zTop: number, zBot: number, rad: number, span: number, topTint: [number, number, number], sideTint: [number, number, number]) {
+  const uOff = hash3(cx * 3.1, cy * 2.3, zTop) * 3.0, vOff = hash3(cx * 1.7, cy * 4.1, zTop) * 3.0;
+  const [tr, tg, tb] = topTint, [sr, sg, sb] = sideTint;
+  const cen = b.vert(cx, cy, zTop, 0, 0, 1, cx / span + uOff, cy / span + vOff, tr, tg, tb);
+  const ring: number[] = [];
+  for (let k = 0; k < 6; k++) {
+    const px = cx + CORNERS[k][0] * rad, py = cy + CORNERS[k][1] * rad;
+    ring.push(b.vert(px, py, zTop, 0, 0, 1, px / span + uOff, py / span + vOff, tr, tg, tb));
+  }
+  for (let k = 0; k < 6; k++) b.tri(cen, ring[k], ring[(k + 1) % 6]);
+  const shadeF = [0.94, 0.86, 0.99, 0.94, 0.86, 0.99];
+  for (let k = 0; k < 6; k++) {
+    const k2 = (k + 1) % 6;
+    const ax = cx + CORNERS[k][0] * rad, ay = cy + CORNERS[k][1] * rad;
+    const bx = cx + CORNERS[k2][0] * rad, by = cy + CORNERS[k2][1] * rad;
+    const mx = (ax + bx) / 2 - cx, my = (ay + by) / 2 - cy, ml = Math.hypot(mx, my) || 1;
+    const f = shadeF[k];
+    const a1 = b.vert(ax, ay, zTop, mx / ml, my / ml, 0, (ax + ay) / span + uOff, zTop / span, sr * f, sg * f, sb * f);
+    const b1 = b.vert(bx, by, zTop, mx / ml, my / ml, 0, (bx + by) / span + uOff, zTop / span, sr * f, sg * f, sb * f);
+    const b0 = b.vert(bx, by, zBot, mx / ml, my / ml, 0, (bx + by) / span + uOff, zBot / span, sr * f * 0.7, sg * f * 0.7, sb * f * 0.7);
+    const a0 = b.vert(ax, ay, zBot, mx / ml, my / ml, 0, (ax + ay) / span + uOff, zBot / span, sr * f * 0.7, sg * f * 0.7, sb * f * 0.7);
+    b.quad(a1, b1, b0, a0);
+  }
+  const cenB = b.vert(cx, cy, zBot, 0, 0, -1, cx / span + uOff, cy / span + vOff, sr * 0.55, sg * 0.55, sb * 0.55);
+  const ringB: number[] = [];
+  for (let k = 0; k < 6; k++) {
+    const px = cx + CORNERS[k][0] * rad, py = cy + CORNERS[k][1] * rad;
+    ringB.push(b.vert(px, py, zBot, 0, 0, -1, px / span + uOff, py / span + vOff, sr * 0.55, sg * 0.55, sb * 0.55));
+  }
+  for (let k = 0; k < 6; k++) b.tri(cenB, ringB[(k + 1) % 6], ringB[k]);
+}
+
+/* ── geometry merge (the studies' helper) ───────────────── */
+function mergeGeoms(list: THREE.BufferGeometry[]): THREE.BufferGeometry {
+  let vT = 0, iT = 0;
+  for (const g of list) { vT += g.attributes.position.count; iT += g.index ? g.index.count : 0; }
+  const pos = new Float32Array(vT * 3), nor = new Float32Array(vT * 3), uv = new Float32Array(vT * 2), col = new Float32Array(vT * 3);
+  const idx = new Uint32Array(iT);
+  let vo = 0, io = 0;
+  for (const g of list) {
+    pos.set(g.attributes.position.array as ArrayLike<number>, vo * 3);
+    nor.set(g.attributes.normal.array as ArrayLike<number>, vo * 3);
+    if (g.attributes.uv) uv.set(g.attributes.uv.array as ArrayLike<number>, vo * 2);
+    if (g.attributes.color) col.set(g.attributes.color.array as ArrayLike<number>, vo * 3);
+    else col.fill(1, vo * 3, (vo + g.attributes.position.count) * 3);
+    const gi = g.index ? (g.index.array as ArrayLike<number>) : null;
+    if (gi) { for (let i = 0; i < gi.length; i++) idx[io + i] = gi[i] + vo; io += gi.length; }
+    vo += g.attributes.position.count;
+  }
+  const out = new THREE.BufferGeometry();
+  out.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+  out.setAttribute("normal", new THREE.BufferAttribute(nor, 3));
+  out.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
+  out.setAttribute("color", new THREE.BufferAttribute(col, 3));
+  out.setIndex(new THREE.BufferAttribute(idx, 1));
+  out.computeBoundingSphere();
+  return out;
+}
+function whiteColors(g: THREE.BufferGeometry): THREE.BufferGeometry {
+  const n = g.attributes.position.count;
+  const c = new Float32Array(n * 3); c.fill(1);
+  g.setAttribute("color", new THREE.BufferAttribute(c, 3));
+  return g;
+}
+
+/* ── grass is grass: modelled blade tufts (the studies') ── */
+function bladeGeometry(): THREE.BufferGeometry {
+  const g = new THREE.PlaneGeometry(0.075, 0.62, 1, 2);
+  const p = g.attributes.position, colors = new Float32Array(p.count * 3);
+  const cBase = new THREE.Color("#223d1a"), cMid = new THREE.Color("#3f6a2b"), cTip = new THREE.Color("#79a855"), tmp = new THREE.Color();
+  for (let i = 0; i < p.count; i++) {
+    const y = p.getY(i), y01 = (y + 0.31) / 0.62;
+    p.setX(i, p.getX(i) * (1 - y01 * 0.92));
+    p.setZ(i, Math.pow(y01, 2) * 0.16);
+    p.setY(i, y + 0.31);
+    tmp.copy(y01 < 0.5 ? cBase : cMid).lerp(y01 < 0.5 ? cMid : cTip, y01 < 0.5 ? y01 * 2 : (y01 - 0.5) * 2);
+    colors[i * 3] = tmp.r; colors[i * 3 + 1] = tmp.g; colors[i * 3 + 2] = tmp.b;
+  }
+  g.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+  return g;
+}
+function tuftGeometry(): THREE.BufferGeometry {
+  const blades: THREE.BufferGeometry[] = [];
+  const brng = mulberry32(hashStr("v08-tuft-shape"));
+  for (let k = 0; k < 8; k++) {
+    const b = bladeGeometry();
+    const m = new THREE.Matrix4()
+      .makeRotationY(k * (Math.PI / 4) + (brng() - 0.5) * 0.7)
+      .multiply(new THREE.Matrix4().makeRotationX(0.14 + brng() * 0.22))
+      .multiply(new THREE.Matrix4().makeTranslation((brng() - 0.5) * 0.05, (brng() - 0.5) * 0.05, 0));
+    b.applyMatrix4(m);
+    blades.push(b);
+  }
+  const tuft = mergeGeoms(blades);
+  tuft.rotateX(Math.PI / 2); // local +Y up -> world +Z up
+  return tuft;
+}
+
+/* ── a tree is a tree: procedural limbs + leaf-card canopy
+      (the living study's grower, carried whole) ────────── */
+function leafTexture(): THREE.CanvasTexture {
+  const cv = document.createElement("canvas"); cv.width = cv.height = 256;
+  const g = cv.getContext("2d")!;
+  const r = mulberry32(hashStr("v08-leaf-cards"));
+  for (let i = 0; i < 130; i++) {
+    const cx = 20 + r() * 216, cy = 20 + r() * 216, len = 15 + r() * 17, ang = r() * Math.PI * 2, w = len * 0.42;
+    const hue = 100 + r() * 28, li = 15 + r() * 15;
+    g.save(); g.translate(cx, cy); g.rotate(ang);
+    g.fillStyle = `hsl(${hue},42%,${li}%)`;
+    g.beginPath();
+    g.moveTo(-len / 2, 0);
+    g.quadraticCurveTo(-len * 0.15, -w, len / 2, 0);
+    g.quadraticCurveTo(-len * 0.15, w, -len / 2, 0);
+    g.fill();
+    g.strokeStyle = `hsla(${hue},45%,${li - 9}%,0.8)`; g.lineWidth = 1.2;
+    g.beginPath(); g.moveTo(-len / 2, 0); g.lineTo(len / 2, 0); g.stroke();
+    g.restore();
+  }
+  const t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
+  return t;
+}
+interface TreeOut { bark: THREE.BufferGeometry[]; leaf: THREE.BufferGeometry[] }
+function growTree(x: number, y: number, z: number, seed: string, trunkLen: number, trunkRad: number, maxDepth: number, leafScale: number, out: TreeOut, bare = false) {
+  const rng = mulberry32(hashStr(seed));
+  const tips: THREE.Vector3[] = [];
+  function grow(pos: THREE.Vector3, dir: THREE.Vector3, len: number, rad: number, depth: number) {
+    const end = pos.clone().addScaledVector(dir, len);
+    const geo = new THREE.CylinderGeometry(rad * 0.64, rad, len, 6, 1, true);
+    geo.translate(0, len / 2, 0);
+    const uvA = geo.attributes.uv;
+    for (let i = 0; i < uvA.count; i++) uvA.setXY(i, uvA.getX(i) * rad * 3.3, uvA.getY(i) * len / 1.9);
+    const quat = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.clone().normalize());
+    geo.applyQuaternion(quat); geo.translate(pos.x, pos.y, pos.z);
+    out.bark.push(whiteColors(geo));
+    if (depth >= maxDepth || rad < 0.05) { tips.push(end); return; }
+    if (depth >= 2 && rng() < 0.4) tips.push(end.clone());
+    const n = depth === 0 ? 3 : rng() < 0.75 ? 2 : 3;
+    for (let k = 0; k < n; k++) {
+      const rv = new THREE.Vector3(rng() - 0.5, rng() - 0.5, rng() - 0.5);
+      const axis = new THREE.Vector3().crossVectors(dir, rv);
+      if (axis.lengthSq() < 0.1) axis.set(1, 0, 0); else axis.normalize();
+      const nd = dir.clone().applyAxisAngle(axis, 0.35 + rng() * 0.3);
+      nd.z += depth < 2 ? 0.06 : -0.02; nd.normalize();
+      grow(end, nd, len * (0.68 + rng() * 0.1), rad * 0.62, depth + 1);
+    }
+  }
+  grow(new THREE.Vector3(x, y, z), new THREE.Vector3(0.05, 0.03, 1).normalize(), trunkLen, trunkRad, 0);
+  if (bare) return; // the bastion's second stage: trunk and limbs only, no leaves (Nigel, 2026-12-05)
+  const cards: THREE.BufferGeometry[] = [];
+  function card(cx: number, cy: number, cz: number, s: number) {
+    for (const yaw of [0, Math.PI / 2]) {
+      const p = new THREE.PlaneGeometry(1.3 * s, 1.3 * s);
+      p.rotateX(Math.PI / 2);
+      const m = new THREE.Matrix4().makeTranslation(cx, cy, cz)
+        .multiply(new THREE.Matrix4().makeRotationZ(yaw + rng() * 0.8))
+        .multiply(new THREE.Matrix4().makeRotationX((rng() - 0.5) * 0.6));
+      p.applyMatrix4(m); cards.push(whiteColors(p));
+    }
+  }
+  let cx = 0, cy = 0, cz = 0;
+  for (const t of tips) { cx += t.x; cy += t.y; cz += t.z; }
+  if (tips.length) { cx /= tips.length; cy /= tips.length; cz /= tips.length; }
+  for (const t of tips) {
+    const nC = 1 + (rng() < 0.6 ? 1 : 0);
+    for (let k = 0; k < nC; k++) card(t.x + (rng() - 0.5) * 0.9, t.y + (rng() - 0.5) * 0.9, t.z + (rng() - 0.5) * 0.7, leafScale * (0.85 + rng() * 0.4));
+  }
+  const shellN = Math.round(20 * leafScale);
+  for (let k = 0; k < shellN; k++) {
+    const a = rng() * Math.PI * 2, b = Math.acos(2 * rng() - 1), rr = 0.75 + rng() * 0.45;
+    card(cx + Math.sin(b) * Math.cos(a) * 2.1 * leafScale * rr, cy + Math.sin(b) * Math.sin(a) * 2.1 * leafScale * rr, cz + Math.cos(b) * 1.35 * leafScale * rr, leafScale * (0.9 + rng() * 0.35));
+  }
+  out.leaf.push(...cards);
+}
+
+/* ── dreamshrooms: modelled stem + cap; Nigel's later
+      ruling stands in their proportions — stems skinny and
+      long, caps in the white-blue glow of his own
+      dream-shroom art (the bastion study's sampling) ───── */
+function growShroom(x: number, y: number, z: number, s: number, yaw: number, stems: THREE.BufferGeometry[], caps: THREE.BufferGeometry[]) {
+  const stem = new THREE.CylinderGeometry(0.055, 0.09, 1.7, 7);
+  stem.translate(0, 0.85, 0); stem.rotateX(Math.PI / 2);
+  const cap = new THREE.SphereGeometry(0.52, 12, 7, 0, Math.PI * 2, 0, 1.85);
+  cap.scale(1, 0.62, 1); cap.translate(0, 1.66, 0); cap.rotateX(Math.PI / 2);
+  const m = new THREE.Matrix4().makeTranslation(x, y, z)
+    .multiply(new THREE.Matrix4().makeRotationZ(yaw))
+    .multiply(new THREE.Matrix4().makeScale(s, s, s));
+  stem.applyMatrix4(m); cap.applyMatrix4(m);
+  stems.push(whiteColors(stem)); caps.push(whiteColors(cap));
+}
+
+/* ══ THE COMPONENT ═══════════════════════════════════════ */
+export interface VoxelLand3DProps {
+  tiles: TerritoryTile[];
+  /** The land's building rows (the same getBuildings record
+   *  the flat face draws from — buildings live there, not on
+   *  the tile record). */
+  buildings: { tileId: number; buildingType: string }[];
+  placements: FieldPlacement[];
+  tenderItems: Awakened[];
+  assets: { sourceId: string; name: string; imageUrl: string; category: string }[];
+  moonShrooms: MoonShroom[];
+  shrubs: Shrub[];
+  runes: RuneStanding[];
+  darkGrowth: DarkGrowth;
+  wanderers: { id: number; tileId: number; kind: string; posQ: number; posR: number }[];
+  tenderStand: { tileId: number; classKey: string } | null;
+  seeds: { tileId: number; stage: string; state: string; level?: number; fedEnergy?: number }[];
+  /** The day's weather, as the server reigns it. */
+  mood: { mood: string; description: string; endsAt: string } | null;
+  /** The fresh served strikes — the projectile feed. */
+  strikes: HomelandStrike[];
+  weaponStrikes: { tileId: number; at: number; felled: boolean }[];
+  /** A tap on a fielded Awokin's tile, with the tap's client
+   *  point — Territory opens the Awokin's own orders wheel
+   *  there, exactly as a click on its figure does at home. */
+  onFigureTap: (tile: TerritoryTile, clientX: number, clientY: number) => void;
+  /** A tap on the Tender's own tile — his wheel blooms at
+   *  the point, as it does at home. */
+  onTenderTap: (tile: TerritoryTile, clientX: number, clientY: number) => void;
+  onTileTap: (tile: TerritoryTile, pt: { q: number; r: number }) => void;
+  onEmptyTap: () => void;
+}
+
+interface Glide {
+  spr: THREE.Sprite;
+  curQ: number; curR: number; tgtQ: number; tgtR: number;
+  /** tiles per second, in the figure's own pace */
+  speed: number;
+  /** wanderers only: how fast their rendered height may climb
+   *  (world units per second) — each kind climbs as its type
+   *  allows; Awokin float and ride the surface outright */
+  climb: number;
+  dispZ: number | null;
+  floater: boolean;
+}
+interface Flight {
+  spr: THREE.Sprite;
+  fx: number; fy: number; fz: number; tx: number; ty: number; tz: number;
+  t: number; dur: number;
+}
+interface Runtime {
+  renderer: THREE.WebGLRenderer;
+  scene: THREE.Scene;
+  camera: THREE.PerspectiveCamera;
+  worldGroup: THREE.Group;
+  figureGroup: THREE.Group;
+  stillGroup: THREE.Group;
+  flightGroup: THREE.Group;
+  glides: Map<string, Glide>;
+  flights: Flight[];
+  glowLights: THREE.PointLight[];
+  glowMat: THREE.MeshStandardMaterial;
+  glowBarkMat: THREE.MeshStandardMaterial;
+  shardTex: THREE.Texture;
+  hemi: THREE.HemisphereLight;
+  keyLight: THREE.DirectionalLight;
+  rain: THREE.Points | null;
+  tileKeys: Map<number, string> | null;
+  strikesInit: boolean;
+  lastStrikeId: number;
+  lastWeaponAt: number;
+  hitMesh: THREE.Mesh | null;
+  mats: Record<Skin, THREE.MeshStandardMaterial>;
+  barkMat: THREE.MeshStandardMaterial;
+  leafMat: THREE.MeshStandardMaterial;
+  tuftMat: THREE.MeshStandardMaterial;
+  tuftGeo: THREE.BufferGeometry;
+  stemMat: THREE.MeshStandardMaterial;
+  capMat: THREE.MeshStandardMaterial;
+  waterMat: THREE.MeshStandardMaterial;
+  cam: { az: number; el: number; radius: number; tx: number; ty: number; tz: number };
+  goal: { az: number; el: number; radius: number; tx: number; ty: number; tz: number };
+  chunks: Map<string, { group: THREE.Group; tier: number }>;
+  buildQueue: { key: string; tiles: GenTile[]; tier: number; cx: number; cy: number }[];
+  land: GenLand | null;
+  raf: number;
+  settleTimer: number;
+  disposed: boolean;
+}
+
+const CHUNK_SPAN = 6;
+const TIER_NEAR = 0, TIER_MID = 1, TIER_FAR = 2;
+const NEAR_DIST = 55, MID_DIST = 160;
+
+export default function VoxelLand3D(props: VoxelLand3DProps) {
+  const hostRef = useRef<HTMLDivElement | null>(null);
+  const rtRef = useRef<Runtime | null>(null);
+  const propsRef = useRef(props);
+  propsRef.current = props;
+  _propsRef = propsRef;
+  const { data: enemyArtData } = useEnemyArt();
+  const enemyArtRef = useRef(enemyArtData);
+  enemyArtRef.current = enemyArtData;
+
+  const terrainSig = useMemo(() => props.tiles.map((t) =>
+    `${t.id}:${t.q},${t.r}:${t.cursed}:${t.height ?? ""}:${t.element}:${t.building ?? ""}:${t.mix ? `${Math.round(t.mix.sky)}/${Math.round(t.mix.stone)}/${Math.round(t.mix.tide)}/${Math.round(t.mix.root)}` : ""}:${t.attuneElement ?? ""}${t.attunePoints ?? ""}`,
+  ).join("|") + `#${props.darkGrowth.root?.tileId ?? ""}:${props.darkGrowth.tendrils.map((x) => x.tileId).join(",")}` + `#${props.buildings.map((b) => `${b.tileId}:${b.buildingType}`).join(",")}`, [props.tiles, props.darkGrowth, props.buildings]);
+  const figureSig = useMemo(() => [
+    props.placements.map((p) => `${p.awakenedId}@${p.posQ ?? ""},${p.posR ?? ""}:${p.tileId}`).join("|"),
+    props.wanderers.map((w) => `${w.id}@${w.posQ},${w.posR}`).join("|"),
+    props.tenderStand ? `${props.tenderStand.tileId}:${props.tenderStand.classKey}` : "",
+    props.seeds.map((s) => `${s.tileId}:${s.stage}`).join("|"),
+  ].join("#"), [props.placements, props.wanderers, props.tenderStand, props.seeds]);
+  const stillSig = useMemo(() => [
+    props.buildings.map((b) => `${b.tileId}:${b.buildingType}`).join("|"),
+    props.seeds.map((s) => `${s.tileId}:${s.stage}:${s.level ?? ""}:${Math.round((s.fedEnergy ?? 0) / 25)}`).join("|"),
+    props.moonShrooms.map((s) => `${s.tileId}:${Math.round(s.growth * 20)}`).join("|"),
+    props.shrubs.map((s) => `${s.tileId}:${Math.round(s.growth * 20)}`).join("|"),
+    props.runes.map((s) => `${s.tileId}:${Math.round(s.progress * 20)}:${s.complete}`).join("|"),
+    props.tiles.filter((t) => t.building).map((t) => `${t.id}:${t.building}`).join("|"),
+  ].join("#"), [props.buildings, props.seeds, props.moonShrooms, props.shrubs, props.runes, props.tiles]);
+
+  /* ── scene stand-up (once) ── */
+  useEffect(() => {
+    const host = hostRef.current;
+    if (!host) return;
+    const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.3;
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    host.appendChild(renderer.domElement);
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x0b0d14);
+    scene.fog = new THREE.Fog(0x0b0d14, 300, 700);
+    const camera = new THREE.PerspectiveCamera(42, 1, 0.5, 1200);
+    camera.up.set(0, 0, 1);
+
+    // The light box (the studies' rig): a dusk hemisphere, a
+    // warm key, a cool fill, and a gentle lift on the faces
+    // the viewer actually sees. The day's weather retunes the
+    // box (applyMood), and the bastion family's own lights
+    // stand in the glow registry beside it.
+    const hemi = new THREE.HemisphereLight(0xbccbe8, 0x2a2019, 1.6);
+    scene.add(hemi);
+    const key = new THREE.DirectionalLight(0xfff0da, 1.9);
+    key.position.set(60, 30, 90); scene.add(key);
+    const fill = new THREE.DirectionalLight(0x8fa5cc, 0.35);
+    fill.position.set(-70, -50, 30); scene.add(fill);
+    const camFill = new THREE.DirectionalLight(0xdfe8f5, 0.75);
+    camFill.position.set(40, 80, 60); scene.add(camFill);
+
+    // backdrop: the studies' dusk gradient + stars
+    {
+      const bc = document.createElement("canvas"); bc.width = 1024; bc.height = 800;
+      const g = bc.getContext("2d")!;
+      const grad = g.createRadialGradient(512, 336, 80, 512, 400, 760);
+      grad.addColorStop(0, "#141824"); grad.addColorStop(1, "#07080d");
+      g.fillStyle = grad; g.fillRect(0, 0, 1024, 800);
+      const srng = mulberry32(99); g.fillStyle = "rgba(210,220,255,0.5)";
+      for (let i = 0; i < 80; i++) { g.globalAlpha = 0.12 + srng() * 0.3; g.fillRect(srng() * 1024, srng() * 800, 1.6, 1.6); }
+      g.globalAlpha = 1;
+      const tex = new THREE.CanvasTexture(bc); tex.colorSpace = THREE.SRGBColorSpace;
+      const plane = new THREE.Mesh(new THREE.PlaneGeometry(1500, 1170), new THREE.MeshBasicMaterial({ map: tex, fog: false }));
+      plane.position.set(-320, -320, -160); plane.lookAt(60, 60, 60);
+      scene.add(plane);
+    }
+
+    const texLoader = new THREE.TextureLoader();
+    const loadTex = (file: string, srgb: boolean) => {
+      const t = texLoader.load(file);
+      t.wrapS = t.wrapT = THREE.RepeatWrapping;
+      if (srgb) t.colorSpace = THREE.SRGBColorSpace;
+      t.anisotropy = 4;
+      return t;
+    };
+    const mats = {} as Record<Skin, THREE.MeshStandardMaterial>;
+    for (const [name, def] of Object.entries(MATTER) as [Skin, (typeof MATTER)[Skin]][]) {
+      const p = PACKS[def.pack];
+      mats[name] = new THREE.MeshStandardMaterial({
+        map: loadTex(p.c, true), normalMap: loadTex(p.n, false), normalScale: new THREE.Vector2(0.5, 0.5),
+        color: new THREE.Color(def.tint[0], def.tint[1], def.tint[2]),
+        roughness: 0.95, metalness: 0, vertexColors: true, side: THREE.DoubleSide,
+      });
+    }
+    const barkMat = new THREE.MeshStandardMaterial({
+      map: loadTex(PACKS.bark.c, true), normalMap: loadTex(PACKS.bark.n, false), normalScale: new THREE.Vector2(0.8, 0.8),
+      color: new THREE.Color(1.95, 1.85, 1.65), roughness: 1, metalness: 0, vertexColors: true, side: THREE.DoubleSide,
+    });
+    const leafMat = new THREE.MeshStandardMaterial({
+      map: leafTexture(), alphaTest: 0.42, side: THREE.DoubleSide, roughness: 1, metalness: 0,
+      color: new THREE.Color(0.85, 0.9, 0.8), vertexColors: true,
+    });
+    const tuftMat = new THREE.MeshStandardMaterial({ vertexColors: true, side: THREE.DoubleSide, roughness: 1, metalness: 0 });
+    const stemMat = new THREE.MeshStandardMaterial({
+      map: loadTex(PACKS.dirt.c, true), color: new THREE.Color(1.7, 1.75, 1.9), roughness: 0.9, vertexColors: true, side: THREE.DoubleSide,
+    });
+    const capMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color(0.55, 1.5, 1.9), emissive: new THREE.Color(0x1a4a66), emissiveIntensity: 0.7,
+      roughness: 0.55, vertexColors: true, side: THREE.DoubleSide,
+    });
+    const waterMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color("#bcd9ee"), side: THREE.DoubleSide, transparent: true, opacity: 0.84,
+      roughness: 0.16, metalness: 0.05, emissive: new THREE.Color("#16283a"), emissiveIntensity: 0.55, depthWrite: false,
+    });
+
+    const worldGroup = new THREE.Group(); scene.add(worldGroup);
+    const figureGroup = new THREE.Group(); scene.add(figureGroup);
+    const stillGroup = new THREE.Group(); scene.add(stillGroup);
+    const flightGroup = new THREE.Group(); scene.add(flightGroup);
+    // the bastion family's glow: body lit from inside, the
+    // beacon art's own values (core white, body #E0F0E0, the
+    // neon edge) carried as emissive matter
+    const glowMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color(0.72, 0.85, 0.72), emissive: new THREE.Color(0x63d873), emissiveIntensity: 1.05,
+      roughness: 0.55, metalness: 0, vertexColors: true, side: THREE.DoubleSide,
+    });
+    const glowBarkMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color(0.8, 0.9, 0.8), emissive: new THREE.Color(0x59c96a), emissiveIntensity: 0.95,
+      roughness: 0.8, metalness: 0, vertexColors: true, side: THREE.DoubleSide,
+    });
+    const rt: Runtime = {
+      renderer, scene, camera, worldGroup, figureGroup, stillGroup, flightGroup,
+      glides: new Map(), flights: [], glowLights: [], glowMat, glowBarkMat,
+      shardTex: shardTexture(), hemi, keyLight: key, rain: null,
+      tileKeys: null, strikesInit: false, lastStrikeId: 0, lastWeaponAt: 0,
+      hitMesh: null,
+      mats, barkMat, leafMat, tuftMat, tuftGeo: tuftGeometry(), stemMat, capMat, waterMat,
+      cam: { az: Math.PI / 4, el: 0.62, radius: 190, tx: 0, ty: 0, tz: 0 },
+      goal: { az: Math.PI / 4, el: 0.62, radius: 190, tx: 0, ty: 0, tz: 0 },
+      chunks: new Map(), buildQueue: [], land: null, raf: 0, settleTimer: 0, disposed: false,
+    };
+    rtRef.current = rt;
+
+    const resize = () => {
+      const w = host.clientWidth || 1, h = host.clientHeight || 1;
+      renderer.setSize(w, h);
+      camera.aspect = w / h; camera.updateProjectionMatrix();
+    };
+    resize();
+    const ro = new ResizeObserver(resize);
+    ro.observe(host);
+
+    /* the render loop: damping, the chunk build queue (a few
+       chunks a frame, time-boxed), and the frame itself */
+    let lastT = performance.now();
+    const loop = () => {
+      if (rt.disposed) return;
+      rt.raf = requestAnimationFrame(loop);
+      const now = performance.now();
+      const dt = Math.min(0.1, (now - lastT) / 1000); lastT = now;
+      advanceGlides(rt, dt);
+      advanceFlights(rt, dt);
+      advanceRain(rt, dt);
+      // build queue: ~7ms a frame
+      const deadline = now + 7;
+      while (rt.buildQueue.length && performance.now() < deadline) {
+        const job = rt.buildQueue.shift()!;
+        buildChunk(rt, job);
+      }
+      // camera damping
+      const c = rt.cam, g = rt.goal, k = 0.14;
+      c.az += (g.az - c.az) * k; c.el += (g.el - c.el) * k;
+      c.radius += (g.radius - c.radius) * k;
+      c.tx += (g.tx - c.tx) * k; c.ty += (g.ty - c.ty) * k; c.tz += (g.tz - c.tz) * k;
+      const ce = Math.cos(c.el), se = Math.sin(c.el);
+      camera.position.set(
+        c.tx + c.radius * ce * Math.cos(c.az),
+        c.ty + c.radius * ce * Math.sin(c.az),
+        c.tz + c.radius * se,
+      );
+      camera.lookAt(c.tx, c.ty, c.tz);
+      renderer.render(scene, camera);
+      publishStats(rt);
+    };
+    rt.raf = requestAnimationFrame(loop);
+
+    /* the drive's handle (the studies' pattern): true counts,
+       a projection for taps, an orbit setter, and a measured
+       orbit pass — frame time on THIS machine, named as such */
+    const w = window as unknown as Record<string, unknown>;
+    w.__v08 = {
+      stats: () => readStats(rt),
+      project: (q: number, r: number) => projectAxial(rt, host, q, r),
+      orbit: (azDeg: number, elDeg: number, radius: number) => {
+        rt.goal.az = (azDeg * Math.PI) / 180; rt.goal.el = (elDeg * Math.PI) / 180; rt.goal.radius = radius;
+        scheduleTierCheck(rt);
+      },
+      measurePerf: (frames = 90) => measurePerf(rt, frames),
+      tapAt: (q: number, r: number) => {
+        const p = projectAxial(rt, host, q, r);
+        if (!p) return false;
+        return dispatchTap(rt, host, p.x, p.y);
+      },
+    };
+
+    return () => {
+      rt.disposed = true;
+      cancelAnimationFrame(rt.raf);
+      window.clearTimeout(rt.settleTimer);
+      ro.disconnect();
+      scene.traverse((o) => {
+        if (o instanceof THREE.Mesh || o instanceof THREE.Sprite || o instanceof THREE.InstancedMesh) {
+          o.geometry?.dispose?.();
+          const m = o.material as THREE.Material | THREE.Material[];
+          if (Array.isArray(m)) m.forEach((x) => x.dispose()); else m?.dispose?.();
+        }
+      });
+      renderer.dispose();
+      host.removeChild(renderer.domElement);
+      if (rtRef.current === rt) rtRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  /* ── terrain: regenerate + re-chunk on the record's change ── */
+  useEffect(() => {
+    const rt = rtRef.current;
+    if (!rt || !props.tiles.length) return;
+    const t0 = performance.now();
+    // buildings ride their own record; fold their type onto
+    // the tile the generator reads, the way the flat face
+    // matches its building rows to their tiles
+    const bmap = new Map(props.buildings.map((b) => [b.tileId, b.buildingType]));
+    const merged = props.tiles.map((t) => (t.building || !bmap.has(t.id) ? t : { ...t, building: bmap.get(t.id) ?? null }));
+    const darkSet = new Set(propsRefDarkTiles());
+    const structKey = (t: TerritoryTile) => `${t.cursed}:${t.height ?? ""}:${t.element}:${t.building ?? ""}:${t.attuneElement ?? ""}:${t.attunePoints ?? ""}:${t.mix ? `${Math.round(t.mix.sky)}/${Math.round(t.mix.stone)}/${Math.round(t.mix.tide)}/${Math.round(t.mix.root)}` : ""}:${darkSet.has(t.id) ? "dark" : ""}`;
+    const newKeys = new Map(merged.map((t) => [t.id, structKey(t)]));
+    const changed = new Set<number>();
+    if (rt.tileKeys) for (const [id, k] of newKeys) if (rt.tileKeys.get(id) !== k) changed.add(id);
+    const land = generateLand(merged);
+    rt.land = land;
+    rt.tileKeys = newKeys;
+    // frame the land on first sight
+    if (!rt.chunks.size) {
+      rt.cam.tx = rt.goal.tx = land.centre.x;
+      rt.cam.ty = rt.goal.ty = land.centre.y;
+      rt.cam.tz = rt.goal.tz = 0;
+      rt.cam.radius = rt.goal.radius = Math.max(48, land.radius * 1.55);
+    }
+    if (rt.hitMesh) { rt.worldGroup.remove(rt.hitMesh); rt.hitMesh.geometry.dispose(); rt.hitMesh = null; }
+    rt.hitMesh = buildHitMesh(rt, land);
+    rt.worldGroup.add(rt.hitMesh);
+    const chunkKeyOf = (q: number, r: number) => `${Math.floor(q / CHUNK_SPAN)},${Math.floor(r / CHUNK_SPAN)}`;
+    const queueChunk = (key: string, tiles: GenTile[]) => {
+      const cx = tiles.reduce((s, t) => s + t.cx, 0) / tiles.length;
+      const cy = tiles.reduce((s, t) => s + t.cy, 0) / tiles.length;
+      rt.buildQueue = rt.buildQueue.filter((j) => j.key !== key);
+      rt.buildQueue.push({ key, tiles, tier: tierFor(rt, cx, cy), cx, cy });
+    };
+    if (!rt.chunks.size || changed.size > land.tiles.length * 0.6) {
+      // the whole land, first standing or mostly changed
+      for (const [, ch] of rt.chunks) { rt.worldGroup.remove(ch.group); disposeGroup(ch.group); }
+      rt.chunks.clear();
+      rt.buildQueue = [];
+      const chunkMap = new Map<string, GenTile[]>();
+      for (const gt of land.tiles) {
+        const key = chunkKeyOf(gt.tile.q, gt.tile.r);
+        const arr = chunkMap.get(key) ?? [];
+        arr.push(gt); chunkMap.set(key, arr);
+      }
+      const jobs = [...chunkMap.entries()].map(([key, tiles]) => {
+        const cx = tiles.reduce((s, t) => s + t.cx, 0) / tiles.length;
+        const cy = tiles.reduce((s, t) => s + t.cy, 0) / tiles.length;
+        return { key, tiles, tier: tierFor(rt, cx, cy), cx, cy };
+      });
+      jobs.sort((a, b) => Math.hypot(a.cx - rt.goal.tx, a.cy - rt.goal.ty) - Math.hypot(b.cx - rt.goal.tx, b.cy - rt.goal.ty));
+      rt.buildQueue = jobs;
+    } else if (changed.size) {
+      // a few tiles changed: rebuild their chunks and their
+      // neighbours' — a tile's rim columns negotiate with the
+      // ground beside it, so the beside-chunks re-deal too
+      const byQR = new Map(land.tiles.map((gt) => [`${gt.tile.q},${gt.tile.r}`, gt]));
+      const affected = new Set<GenTile>();
+      for (const gt of land.tiles) {
+        if (!changed.has(gt.tile.id)) continue;
+        affected.add(gt);
+        for (const [dq, dr] of [[1, 0], [1, -1], [0, -1], [-1, 0], [-1, 1], [0, 1]] as const) {
+          const n = byQR.get(`${gt.tile.q + dq},${gt.tile.r + dr}`);
+          if (n) affected.add(n);
+        }
+      }
+      const byChunk = new Map<string, GenTile[]>();
+      for (const gt of affected) {
+        const key = chunkKeyOf(gt.tile.q, gt.tile.r);
+        const arr = byChunk.get(key) ?? [];
+        arr.push(gt); byChunk.set(key, arr);
+      }
+      // a chunk rebuild needs the chunk's WHOLE tile set, not
+      // only the affected few — gather them from the land
+      for (const key of byChunk.keys()) {
+        queueChunk(key, land.tiles.filter((gt) => chunkKeyOf(gt.tile.q, gt.tile.r) === key));
+      }
+    }
+    (window as unknown as Record<string, unknown>).__v08BuildMs = Math.round(performance.now() - t0);
+    updateFigures(rt, propsRef.current, enemyArtRef.current);
+    updateStills(rt, propsRef.current, new THREE.TextureLoader());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [terrainSig]);
+
+  /* ── figures: the company re-aims on its record's change ── */
+  useEffect(() => {
+    const rt = rtRef.current;
+    if (!rt || !rt.land) return;
+    updateFigures(rt, props, enemyArtData);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [figureSig, enemyArtData]);
+
+  /* ── the standing stills rebuild on their own record ── */
+  useEffect(() => {
+    const rt = rtRef.current;
+    if (!rt || !rt.land) return;
+    updateStills(rt, props, new THREE.TextureLoader());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stillSig]);
+
+  /* ── projectiles: the fresh served strikes, flown ── */
+  useEffect(() => {
+    const rt = rtRef.current;
+    if (!rt || !rt.land) return;
+    noteStrikes(rt, props);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [props.strikes, props.weaponStrikes]);
+
+  /* ── the day's weather on the light box ── */
+  useEffect(() => {
+    const rt = rtRef.current;
+    if (!rt) return;
+    applyMood(rt, props.mood?.mood ?? null);
+  }, [props.mood]);
+
+  /* ── gestures: orbit / pan / pinch / tap ── */
+  const pointers = useRef(new Map<number, { x: number; y: number }>());
+  const gesture = useRef<{ downX: number; downY: number; downT: number; moved: boolean; panning: boolean; pinchD: number } | null>(null);
+
+  const onPointerDown = (e: React.PointerEvent) => {
+    e.stopPropagation();
+    (e.target as HTMLElement).setPointerCapture?.(e.pointerId);
+    pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pointers.current.size === 1) {
+      gesture.current = { downX: e.clientX, downY: e.clientY, downT: performance.now(), moved: false, panning: e.button === 2 || e.shiftKey, pinchD: 0 };
+    } else if (pointers.current.size === 2) {
+      const [a, b] = [...pointers.current.values()];
+      gesture.current = { downX: e.clientX, downY: e.clientY, downT: performance.now(), moved: true, panning: false, pinchD: Math.hypot(a.x - b.x, a.y - b.y) };
+    }
+  };
+  const onPointerMove = (e: React.PointerEvent) => {
+    e.stopPropagation();
+    const rt = rtRef.current; if (!rt) return;
+    const prev = pointers.current.get(e.pointerId);
+    pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    const gst = gesture.current; if (!gst || !prev) return;
+    const dx = e.clientX - prev.x, dy = e.clientY - prev.y;
+    if (Math.hypot(e.clientX - gst.downX, e.clientY - gst.downY) > 7) gst.moved = true;
+    if (pointers.current.size === 2) {
+      const [a, b] = [...pointers.current.values()];
+      const d = Math.hypot(a.x - b.x, a.y - b.y);
+      if (gst.pinchD > 0 && d > 0) rt.goal.radius = clamp(rt.goal.radius * (gst.pinchD / d), 14, 420);
+      gst.pinchD = d;
+      panBy(rt, dx / 2, dy / 2);
+      return;
+    }
+    if (!gst.moved) return;
+    if (gst.panning) { panBy(rt, dx, dy); return; }
+    rt.goal.az -= dx * 0.0052;
+    rt.goal.el = clamp(rt.goal.el + dy * 0.0042, 0.14, 1.38);
+  };
+  const endPointer = (e: React.PointerEvent) => {
+    e.stopPropagation();
+    const rt = rtRef.current;
+    const wasTap = gesture.current && !gesture.current.moved && performance.now() - gesture.current.downT < 600 && pointers.current.size === 1;
+    pointers.current.delete(e.pointerId);
+    if (pointers.current.size === 0) {
+      if (wasTap && rt && hostRef.current) {
+        const rect = hostRef.current.getBoundingClientRect();
+        dispatchTap(rt, hostRef.current, e.clientX - rect.left, e.clientY - rect.top);
+      }
+      gesture.current = null;
+      if (rt) scheduleTierCheck(rt);
+    }
+  };
+  useEffect(() => {
+    const host = hostRef.current; if (!host) return;
+    const wheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const rt = rtRef.current; if (!rt) return;
+      rt.goal.radius = clamp(rt.goal.radius * (e.deltaY > 0 ? 1.12 : 0.89), 14, 420);
+      scheduleTierCheck(rt);
+    };
+    host.addEventListener("wheel", wheel, { passive: false });
+    return () => host.removeEventListener("wheel", wheel);
+  }, []);
+
+  return (
+    <div
+      ref={hostRef}
+      className="voxel-land-3d"
+      style={{ position: "absolute", inset: 0, overflow: "hidden", touchAction: "none", cursor: "grab" }}
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={endPointer}
+      onPointerCancel={endPointer}
+      onClick={(e) => e.stopPropagation()}
+      onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); }}
+    />
+  );
+}
+
+function clamp(x: number, lo: number, hi: number) { return Math.max(lo, Math.min(hi, x)); }
+
+function panBy(rt: Runtime, dx: number, dy: number) {
+  const scale = rt.goal.radius / 900;
+  const cos = Math.cos(rt.goal.az), sin = Math.sin(rt.goal.az);
+  // screen-right and screen-up, in world ground directions
+  rt.goal.tx += (-sin * dx + cos * dy * Math.sin(rt.goal.el)) * scale * -1;
+  rt.goal.ty += (cos * dx + sin * dy * Math.sin(rt.goal.el)) * scale * -1;
+  rt.goal.tx = clamp(rt.goal.tx, -400, 400); rt.goal.ty = clamp(rt.goal.ty, -400, 400);
+}
+
+function tierFor(rt: Runtime, cx: number, cy: number): number {
+  const d = Math.hypot(cx - rt.goal.tx, cy - rt.goal.ty);
+  if (rt.goal.radius > 85) return d < MID_DIST ? TIER_MID : TIER_FAR;
+  return d < NEAR_DIST ? TIER_NEAR : d < MID_DIST ? TIER_MID : TIER_FAR;
+}
+function scheduleTierCheck(rt: Runtime) {
+  window.clearTimeout(rt.settleTimer);
+  rt.settleTimer = window.setTimeout(() => {
+    if (rt.disposed || !rt.land) return;
+    for (const [key, ch] of rt.chunks) {
+      // re-tier by the chunk's stored centre (kept on the group)
+      const cx = ch.group.userData.cx as number, cy = ch.group.userData.cy as number;
+      const want = tierFor(rt, cx, cy);
+      if (want !== ch.tier && !rt.buildQueue.some((j) => j.key === key)) {
+        const tiles = rt.land.tiles.filter((t) => `${Math.floor(t.tile.q / CHUNK_SPAN)},${Math.floor(t.tile.r / CHUNK_SPAN)}` === key);
+        if (tiles.length) rt.buildQueue.push({ key, tiles, tier: want, cx, cy });
+      }
+    }
+  }, 300);
+}
+
+function disposeGroup(g: THREE.Group) {
+  g.traverse((o) => {
+    if (o instanceof THREE.Mesh || o instanceof THREE.InstancedMesh) o.geometry.dispose();
+  });
+}
+
+/* ── chunk building ─────────────────────────────────────── */
+function prismMatter(col: GenColumn, z: number, slope: number): Skin {
+  if (col.skin === "crust" || col.skin === "darkgrowth") return col.skin;
+  if (z === col.top) return col.skin;
+  if (z >= col.top - 1 && col.skin === "grass") return "dirt";
+  if (z <= col.bottom + 1) return "rockDark";
+  if (slope >= 2 && z >= col.top - 2) return "rockFace";
+  return "rock";
+}
+const LATTICE_DIRS = [[1, 0], [1, -1], [0, -1], [-1, 0], [-1, 1], [0, 1]] as const;
+
+function buildChunk(rt: Runtime, job: { key: string; tiles: GenTile[]; tier: number; cx: number; cy: number }) {
+  const land = rt.land; if (!land) return;
+  const old = rt.chunks.get(job.key);
+  if (old) { rt.worldGroup.remove(old.group); disposeGroup(old.group); }
+  const group = new THREE.Group();
+  group.userData.cx = job.cx; group.userData.cy = job.cy;
+  const darkTiles = new Set(propsRefDarkTiles());
+  const buckets = new Map<Skin, Bucket>();
+  const bucketFor = (s: Skin) => { let b = buckets.get(s); if (!b) { b = new Bucket(); buckets.set(s, b); } return b; };
+  const waterBucket = new Bucket();
+  const tuftXforms: { x: number; y: number; z: number; s: number; rot: number; hue: number }[] = [];
+  const treeOut: TreeOut = { bark: [], leaf: [] };
+  const stems: THREE.BufferGeometry[] = [], caps: THREE.BufferGeometry[] = [];
+
+  const colSlope = (c: GenColumn): number => {
+    let s = 0;
+    for (const [di, dj] of LATTICE_DIRS) {
+      const n = land.columns.get(`${c.i + di},${c.j + dj}`);
+      if (n) s = Math.max(s, Math.abs(n.top - c.top));
+      else s = Math.max(s, 2); // the land's edge is a cliff by default
+    }
+    return s;
+  };
+
+  for (const gt of job.tiles) {
+    const t = gt.tile;
+    const isDark = darkTiles.has(t.id);
+    if (job.tier === TIER_FAR) {
+      const skin: Skin = isDark ? "darkgrowth" : t.cursed ? "crust" : t.building ? "pad"
+        : t.element === "root" ? "grass" : t.element === "stone" ? "rock" : t.element === "sky" ? "skyrock" : t.element === "tide" ? "wetrock" : t.element === "fire" ? "clay" : "dirt";
+      const def = MATTER[skin];
+      addStretchedPrism(bucketFor(skin), gt.cx, gt.cy, gt.crown, gt.crown - (4 + Math.round(gt.crown / 3)), PRISM_R * 5.9, def.span, [1, 1, 1], [0.8, 0.8, 0.8]);
+      continue;
+    }
+    if (job.tier === TIER_MID) {
+      buildMidTile(land, gt, isDark, bucketFor, waterBucket);
+      continue;
+    }
+    // ── NEAR: the full grain, the shell rule ──
+    for (const col of gt.columns) {
+      const drawCol: GenColumn = isDark ? { ...col, skin: col.skin === "crust" ? "crust" : "darkgrowth" } : col;
+      const slope = colSlope(col);
+      const sj = 0.95 + hash3(col.x * 7, col.y * 7, 1) * 0.09;
+      const jx = (hash3(col.x * 3, col.y * 5, 2) - 0.5) * 0.06;
+      const jy = (hash3(col.x * 5, col.y * 3, 3) - 0.5) * 0.06;
+      const cx = col.x + jx, cy = col.y + jy, rad = PRISM_R * sj;
+      for (let z = col.bottom; z <= col.top; z++) {
+        // the shell rule, per face: the top only where the
+        // prism crowns the column, the bottom only where it
+        // roots it, and each side only where the neighbour
+        // across it leaves this level exposed.
+        const isTop = z === col.top, isBottom = z === col.bottom;
+        let sideMask = 0;
+        for (let k = 0; k < 6; k++) {
+          const [di, dj] = SIDE_DIRS[k];
+          const n = land.columns.get(`${col.i + di},${col.j + dj}`);
+          if (!n || n.top < z || n.bottom > z) sideMask |= 1 << k;
+        }
+        if (!isTop && !isBottom && sideMask === 0) continue;
+        const m = prismMatter(drawCol, z, slope);
+        const def = MATTER[m];
+        const topB = bucketFor(m);
+        // a grass prism wears dirt sides, as the studies drew it
+        const sideB = drawCol.skin === "grass" ? bucketFor("dirt") : topB;
+        addPrism(topB, sideB, cx, cy, z, rad, def.span, sideMask, isTop, isBottom);
+      }
+      // water over the low columns of a basin tile
+      if (gt.waterTop !== null && col.top < gt.waterTop) {
+        addWaterPrism(waterBucket, col.x, col.y, gt.waterTop, col.top);
+      }
+      // grass tufts on the living skin (near grain only)
+      if (!t.cursed && !t.building && (drawCol.skin === "grass" || drawCol.skin === "dirt")) {
+        const density = t.element === "root" ? 0.5 : t.element === "neutral" ? 0.3 : 0.12;
+        if (hash3(col.x * 11, col.y * 13, 77) < density && tuftXforms.length < 3000) {
+          tuftXforms.push({
+            x: col.x + (hash3(col.x, col.y, 61) - 0.5) * 0.4, y: col.y + (hash3(col.y, col.x, 62) - 0.5) * 0.4,
+            z: col.top, s: 0.8 + hash3(col.x, col.y, 63) * 0.55, rot: hash3(col.x, col.y, 64) * Math.PI * 2,
+            hue: hash3(col.x, col.y, 65),
+          });
+        }
+      }
+    }
+    // trees dealt by generation (design §3 layer 4): a clean
+    // root or neutral hex with a rich deal grows a real tree;
+    // the land's own shrubs and shrooms stand from their rows
+    // in the figure pass (they ride their own signature).
+    if (!t.cursed && !t.building && (t.element === "root" || t.element === "neutral") && tileDeal(t, 77) < 0.09) {
+      const cc = gt.columns.reduce((best, c) => (Math.abs(c.dist) < Math.abs(best.dist) ? c : best), gt.columns[0]);
+      if (cc) growTree(cc.x, cc.y, cc.top, `v08-tree-${t.id}`, 2.6, 0.3, 4, 1.05, treeOut);
+    }
+  }
+
+  for (const [skin, b] of buckets) {
+    const mesh = b.build(rt.mats[skin]);
+    if (mesh) group.add(mesh);
+  }
+  const waterMesh = waterBucket.build(rt.waterMat);
+  if (waterMesh) { waterMesh.renderOrder = 2; group.add(waterMesh); }
+  if (tuftXforms.length) {
+    const im = new THREE.InstancedMesh(rt.tuftGeo, rt.tuftMat, tuftXforms.length);
+    const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler(), col = new THREE.Color();
+    tuftXforms.forEach((tf, idx) => {
+      e.set(0, 0, tf.rot); q.setFromEuler(e);
+      m4.compose(new THREE.Vector3(tf.x, tf.y, tf.z), q, new THREE.Vector3(tf.s, tf.s, tf.s));
+      im.setMatrixAt(idx, m4);
+      col.setHSL(0.29 + (tf.hue - 0.5) * 0.04, 0.4, 0.42 + (tf.hue - 0.5) * 0.1);
+      im.setColorAt(idx, col);
+    });
+    im.count = tuftXforms.length;
+    group.add(im);
+  }
+  if (treeOut.bark.length) {
+    const barkMesh = new THREE.Mesh(mergeGeoms(treeOut.bark), rt.barkMat); group.add(barkMesh);
+    const leafMesh = new THREE.Mesh(mergeGeoms(treeOut.leaf), rt.leafMat); group.add(leafMesh);
+  }
+  if (stems.length) {
+    group.add(new THREE.Mesh(mergeGeoms(stems), rt.stemMat));
+    group.add(new THREE.Mesh(mergeGeoms(caps), rt.capMat));
+  }
+  rt.worldGroup.add(group);
+  rt.chunks.set(job.key, { group, tier: job.tier });
+}
+
+/** The mid grain: seven broad prisms per hex, each stretched
+ *  over the columns it covers, topped at their average. */
+function buildMidTile(land: GenLand, gt: GenTile, isDark: boolean, bucketFor: (s: Skin) => Bucket, waterBucket: Bucket) {
+  const offs = [[0, 0], [3, 0], [3, -3], [0, -3], [-3, 0], [-3, 3], [0, 3]] as const;
+  // the tile's centre column, to anchor lattice offsets
+  const centre = gt.columns.reduce((best, c) => (c.dist < best.dist ? c : best), gt.columns[0]);
+  for (const [oi, oj] of offs) {
+    const anchor = land.columns.get(`${centre.i + oi},${centre.j + oj}`) ?? centre;
+    const covered = gt.columns.filter((c) => Math.max(Math.abs(c.i - anchor.i), Math.abs(c.j - anchor.j), Math.abs((c.i - anchor.i) + (c.j - anchor.j))) <= 2);
+    const list = covered.length ? covered : [anchor];
+    const top = Math.round(list.reduce((s, c) => s + c.top, 0) / list.length);
+    const bottom = Math.round(list.reduce((s, c) => s + c.bottom, 0) / list.length);
+    const skinCount = new Map<Skin, number>();
+    for (const c of list) skinCount.set(c.skin, (skinCount.get(c.skin) ?? 0) + 1);
+    let skin: Skin = "rock", bestN = -1;
+    for (const [s, n] of skinCount) if (n > bestN) { bestN = n; skin = s; }
+    if (isDark) skin = "darkgrowth";
+    const def = MATTER[skin];
+    addStretchedPrism(bucketFor(skin), anchor.x, anchor.y, top, bottom, PRISM_R * 3.05, def.span, [1, 1, 1], [0.82, 0.82, 0.82]);
+  }
+  if (gt.waterTop !== null) {
+    // one broad sheet over the basin, at the mid grain
+    addWaterPrism(waterBucket, gt.cx, gt.cy, gt.waterTop, gt.crown - 1, PRISM_R * 5.9);
+  }
+}
+
+function addWaterPrism(bucket: Bucket, cx: number, cy: number, zTop: number, zBot: number, rad = PRISM_R * 0.99) {
+  const uvScale = 3.0;
+  const cen = bucket.vert(cx, cy, zTop, 0, 0, 1, cx / uvScale, cy / uvScale, 1, 1, 1);
+  const ring: number[] = [];
+  for (let k = 0; k < 6; k++) {
+    const px = cx + CORNERS[k][0] * rad, py = cy + CORNERS[k][1] * rad;
+    ring.push(bucket.vert(px, py, zTop, 0, 0, 1, px / uvScale, py / uvScale, 1, 1, 1));
+  }
+  for (let k = 0; k < 6; k++) bucket.tri(cen, ring[k], ring[(k + 1) % 6]);
+  for (let k = 0; k < 6; k++) {
+    const k2 = (k + 1) % 6;
+    const ax = cx + CORNERS[k][0] * rad, ay = cy + CORNERS[k][1] * rad;
+    const bx = cx + CORNERS[k2][0] * rad, by = cy + CORNERS[k2][1] * rad;
+    const mx = (ax + bx) / 2 - cx, my = (ay + by) / 2 - cy, ml = Math.hypot(mx, my) || 1;
+    const a1 = bucket.vert(ax, ay, zTop, mx / ml, my / ml, 0, ax / uvScale, zTop * 0.55, 0.75, 0.85, 0.95);
+    const b1 = bucket.vert(bx, by, zTop, mx / ml, my / ml, 0, bx / uvScale, zTop * 0.55, 0.75, 0.85, 0.95);
+    const b0 = bucket.vert(bx, by, zBot, mx / ml, my / ml, 0, bx / uvScale, zBot * 0.55, 0.4, 0.55, 0.7);
+    const a0 = bucket.vert(ax, ay, zBot, mx / ml, my / ml, 0, ax / uvScale, zBot * 0.55, 0.4, 0.55, 0.7);
+    bucket.quad(a1, b1, b0, a0);
+  }
+}
+
+/* props access for the chunk builder (kept in a ref so the
+   builder never re-renders the component) */
+let _propsRef: { current: VoxelLand3DProps } | null = null;
+function propsRefDarkTiles(): number[] {
+  if (!_propsRef) return [];
+  const dg = _propsRef.current.darkGrowth;
+  const out: number[] = [];
+  if (dg.root) out.push(dg.root.tileId);
+  for (const t of dg.tendrils) out.push(t.tileId);
+  return out;
+}
+
+/* ── the tap hit-mesh: one stretched prism per tile, tagged
+      with the tile's id in a vertex attribute ──────────── */
+function buildHitMesh(rt: Runtime, land: GenLand): THREE.Mesh {
+  void rt;
+  const positions: number[] = [], tileAttr: number[] = [], idx: number[] = [];
+  let v = 0;
+  for (const gt of land.tiles) {
+    const zTop = gt.crown + 0.6, zBot = gt.crown - 5, rad = PRISM_R * 5.9;
+    const ring: number[] = [];
+    for (let k = 0; k < 6; k++) {
+      positions.push(gt.cx + CORNERS[k][0] * rad, gt.cy + CORNERS[k][1] * rad, zTop);
+      tileAttr.push(gt.tile.id); ring.push(v++);
+    }
+    for (let k = 0; k < 6; k++) {
+      const k2 = (k + 1) % 6;
+      const a = ring[k], b = ring[k2];
+      positions.push(gt.cx + CORNERS[k][0] * rad, gt.cy + CORNERS[k][1] * rad, zBot); tileAttr.push(gt.tile.id);
+      const a0 = v++;
+      positions.push(gt.cx + CORNERS[k2][0] * rad, gt.cy + CORNERS[k2][1] * rad, zBot); tileAttr.push(gt.tile.id);
+      const b0 = v++;
+      idx.push(a, b, b0, a, b0, a0);
+    }
+    // top fan around a centre vertex
+    positions.push(gt.cx, gt.cy, zTop); tileAttr.push(gt.tile.id);
+    const cen = v++;
+    for (let k = 0; k < 6; k++) idx.push(cen, ring[k], ring[(k + 1) % 6]);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+  g.setAttribute("aTile", new THREE.Float32BufferAttribute(tileAttr, 1));
+  g.setIndex(idx);
+  g.computeBoundingSphere();
+  const mat = new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false, depthTest: false });
+  const mesh = new THREE.Mesh(g, mat);
+  mesh.renderOrder = -1;
+  return mesh;
+}
+
+/** The tap itself: raycast the hit-mesh, name the tile, and
+ *  walk through the same door the flat face uses. Returns
+ *  whether a tile was named. */
+function dispatchTap(rt: Runtime, host: HTMLElement, px: number, py: number): boolean {
+  if (!rt.hitMesh || !rt.land) return false;
+  const rect = host.getBoundingClientRect();
+  const ndc = new THREE.Vector2((px / rect.width) * 2 - 1, -((py / rect.height) * 2 - 1));
+  const ray = new THREE.Raycaster();
+  ray.setFromCamera(ndc, rt.camera);
+  const hits = ray.intersectObject(rt.hitMesh, false);
+  const p = _propsRef?.current;
+  if (!p) return false;
+  if (!hits.length) { p.onEmptyTap(); return false; }
+  const hit = hits[0];
+  const attr = rt.hitMesh.geometry.getAttribute("aTile");
+  const tileId = hit.face ? attr.getX(hit.face.a) : null;
+  const gt = tileId !== null ? rt.land.byTileId.get(tileId) : undefined;
+  if (!gt) { p.onEmptyTap(); return false; }
+  const w = window as unknown as Record<string, unknown>;
+  // fractional axial from the hit point, in tile units
+  const inv = worldToAxialLocal(hit.point.x, hit.point.y);
+  const frac = { q: inv.q, r: inv.r };
+  w.__v08LastTap = { tileId: gt.tile.id, q: frac.q, r: frac.r, at: Date.now() };
+  // a tap on a fielded Awokin's ground is a tap on the
+  // Awokin (its wheel opens, as a click on its figure opens
+  // it at home); a tap on the Tender's ground is a tap on
+  // the Tender. Territory's own routing decides what an
+  // armed order does with either — the view only names
+  // whose ground was touched, and where on the screen.
+  const clientX = rect.left + px, clientY = rect.top + py;
+  if (p.placements.some((pl) => pl.tileId === gt.tile.id)) { p.onFigureTap(gt.tile, clientX, clientY); return true; }
+  if (p.tenderStand && p.tenderStand.tileId === gt.tile.id) { p.onTenderTap(gt.tile, clientX, clientY); return true; }
+  p.onTileTap(gt.tile, frac);
+  return true;
+}
+function worldToAxialLocal(x: number, y: number): { q: number; r: number } {
+  const step = 2 * PATCH_RADIUS + 1;
+  const j = y / (LATTICE_S * (Math.sqrt(3) / 2));
+  const i = x / LATTICE_S - j / 2;
+  return { q: i / step, r: j / step };
+}
+function projectAxial(rt: Runtime, host: HTMLElement, q: number, r: number): { x: number; y: number } | null {
+  if (!rt.land) return null;
+  const step = 2 * PATCH_RADIUS + 1;
+  const i = step * q, j = step * r;
+  const wx = LATTICE_S * (i + j / 2), wy = LATTICE_S * (Math.sqrt(3) / 2) * j;
+  const gt = rt.land.tiles.find((t) => t.tile.q === Math.round(q) && t.tile.r === Math.round(r));
+  const wz = (gt ? gt.crown : 0) + 0.6;
+  const v = new THREE.Vector3(wx, wy, wz).project(rt.camera);
+  if (v.z > 1) return null;
+  const rect = host.getBoundingClientRect();
+  return { x: ((v.x + 1) / 2) * rect.width, y: ((1 - v.y) / 2) * rect.height };
+}
+
+/* ── figures ────────────────────────────────────────────── */
+const figureTexCache = new Map<number, Promise<THREE.Texture>>();
+function composeFigureTexture(awoken: Awakened, assets: VoxelLand3DProps["assets"]): Promise<THREE.Texture> {
+  const cached = figureTexCache.get(awoken.id);
+  if (cached) return cached;
+  const promise = (async () => {
+    const assetMap = new Map<string, string>();
+    for (const a of assets) {
+      assetMap.set(a.sourceId, a.imageUrl);
+      const bare = /^db:(\d+)$/.exec(a.sourceId);
+      if (bare?.[1] && !assetMap.has(bare[1])) assetMap.set(bare[1], a.imageUrl);
+    }
+    // the field's own law (FieldAwoken): aspect → body →
+    // arms → head; background and aura never stand on a field
+    const order = ["aspect", "body", "arms", "head"];
+    const layers = (awoken.layers ?? [])
+      .filter((l) => {
+        const cat = (l.category || "").toLowerCase().trim();
+        return cat !== "background" && cat !== "aura" && !cat.includes("background") && !cat.includes("aura");
+      })
+      .sort((a, b) => order.indexOf(a.category) - order.indexOf(b.category));
+    const cv = document.createElement("canvas");
+    cv.width = 750; cv.height = 971;
+    const ctx = cv.getContext("2d")!;
+    for (const l of layers) {
+      const url = assetMap.get(l.source_id);
+      if (!url) continue;
+      const img = await loadImage(url).catch(() => null);
+      if (img) ctx.drawImage(img, 0, 0, 750, 971);
+    }
+    const tex = new THREE.CanvasTexture(cv);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = 4;
+    return tex;
+  })();
+  figureTexCache.set(awoken.id, promise);
+  return promise;
+}
+
+function makeSprite(height: number, widthRatio: number): THREE.Sprite {
+  const mat = new THREE.SpriteMaterial({ transparent: true, depthWrite: false });
+  const s = new THREE.Sprite(mat);
+  s.scale.set(height * widthRatio, height, 1);
+  s.center.set(0.5, 0);
+  return s;
+}
+function dressSprite(s: THREE.Sprite, tex: THREE.Texture, height: number) {
+  const mat = s.material as THREE.SpriteMaterial;
+  mat.map = tex; mat.needsUpdate = true;
+  const img = tex.image as { width?: number; height?: number } | undefined;
+  if (img?.width && img?.height) s.scale.set(height * (img.width / img.height), height, 1);
+}
+
+/* ── figures: the gliding company and the standing stills ──
+   The company GLIDES (Nigel's float law, 2026-12-05: Awokin
+   float — their speeds are their own, no incline gates them,
+   air fastest, and the sky itself is open to them). A served
+   position is a TARGET; the figure travels to it across the
+   frames, riding the surface's height as it goes, so a march
+   up a hill is a float up the hill. Wanderers glide too —
+   their road is the server's, as ever — but their rendered
+   height climbs only as their kind allows (the climb table),
+   the deliberate contrast with the Awokin's free float. */
+const WANDERER_PACE: Record<string, { speed: number; climb: number }> = {
+  fray: { speed: 1.5, climb: 3.0 },
+  hollow: { speed: 2.4, climb: 5.5 },
+  unraveler: { speed: 1.2, climb: 2.0 },
+  tangle: { speed: 0.9, climb: 1.2 },
+};
+function aspectElementOf(aw: Awakened | undefined): string | null {
+  const l = aw?.layers?.find((x) => (x.category || "").toLowerCase() === "aspect") as { element?: string } | undefined;
+  return l?.element ?? null;
+}
+function updateFigures(rt: Runtime, p: VoxelLand3DProps, enemyArt: unknown) {
+  const land = rt.land; if (!land) return;
+  const byId = new Map(p.tenderItems.map((a) => [a.id, a]));
+  const loader = new THREE.TextureLoader();
+  const seen = new Set<string>();
+  const upsert = (key: string, q: number, r: number, height: number, speed: number, climb: number, floater: boolean, dress: (spr: THREE.Sprite) => void) => {
+    seen.add(key);
+    let g = rt.glides.get(key);
+    if (!g) {
+      const spr = makeSprite(height, 0.77);
+      rt.figureGroup.add(spr);
+      g = { spr, curQ: q, curR: r, tgtQ: q, tgtR: r, speed, climb, dispZ: null, floater };
+      rt.glides.set(key, g);
+      dress(spr);
+    } else {
+      g.tgtQ = q; g.tgtR = r; g.speed = speed; g.climb = climb;
+      // a served jump (a spawn, a recall) is not a journey —
+      // the figure simply stands there, as the flat face's do
+      if (Math.hypot(q - g.curQ, r - g.curR) > 7) { g.curQ = q; g.curR = r; g.dispZ = null; }
+    }
+    const w = axialWorld(g.curQ, g.curR);
+    const surf = seatTopAt(land, g.curQ, g.curR);
+    if (g.dispZ === null) g.dispZ = surf;
+    g.spr.position.set(w.x, w.y, (floater ? surf + FIGURE_HOVER : g.dispZ));
+  };
+  // the fielded Awokin, front-facing, floating on their ground
+  for (const pl of p.placements) {
+    const aw = byId.get(pl.awakenedId);
+    const gt = land.byTileId.get(pl.tileId);
+    const q = pl.posQ ?? gt?.tile.q ?? 0;
+    const r = pl.posR ?? gt?.tile.r ?? 0;
+    const el = aspectElementOf(aw);
+    // air floats fastest (the float law); every Awokin's pace
+    // is its own, and no slope anywhere in this travel gates it
+    const speed = el === "sky" ? 3.2 : 1.7;
+    upsert(`aw:${pl.awakenedId}`, q, r, 8.4, speed, 0, true, (spr) => {
+      if (aw) void composeFigureTexture(aw, p.assets).then((tex) => dressSprite(spr, tex, 8.4));
+    });
+  }
+  // the Tender's own figure
+  if (p.tenderStand) {
+    const gt = land.byTileId.get(p.tenderStand.tileId);
+    if (gt) {
+      const art = TENDER_CLASSES[(p.tenderStand.classKey as TenderClassId) in TENDER_CLASSES ? (p.tenderStand.classKey as TenderClassId) : "warden"];
+      const pose = tenderPose(art, "S", false, 0);
+      upsert("tender", gt.tile.q, gt.tile.r, 7.6, 1.9, 0, true, (spr) => {
+        loader.load(pose.src, (tex) => { tex.colorSpace = THREE.SRGBColorSpace; dressSprite(spr, tex, 7.6); });
+      });
+    }
+  }
+  // the wanderers of the war — the server's road, glided;
+  // their height climbs only as their kind allows
+  for (const wd of p.wanderers) {
+    const url = enemyImgFor(wd.kind, enemyArt as never);
+    if (!url) continue;
+    const pace = WANDERER_PACE[wd.kind] ?? { speed: 1.3, climb: 2.0 };
+    upsert(`wd:${wd.id}`, wd.posQ, wd.posR, 6.8, pace.speed, pace.climb, false, (spr) => {
+      loader.load(url, (tex) => { tex.colorSpace = THREE.SRGBColorSpace; dressSprite(spr, tex, 6.8); });
+    });
+  }
+  for (const [key, g] of rt.glides) {
+    if (!seen.has(key)) { rt.figureGroup.remove(g.spr); (g.spr.material as THREE.Material).dispose(); rt.glides.delete(key); }
+  }
+}
+
+/* The standing stills: buildings, seeds, the growth rows —
+   and the bastion family in its voxel forms. Rebuilt whole
+   on their record's change; the gliding company above never
+   waits on them. */
+function updateStills(rt: Runtime, p: VoxelLand3DProps, loader: THREE.TextureLoader) {
+  const land = rt.land; if (!land) return;
+  while (rt.stillGroup.children.length) {
+    const ch = rt.stillGroup.children.pop()!;
+    rt.stillGroup.remove(ch);
+    ch.traverse((o) => { if (o instanceof THREE.Mesh) o.geometry.dispose(); });
+  }
+  for (const l of rt.glowLights) rt.scene.remove(l);
+  rt.glowLights = [];
+  const addGlowLight = (x: number, y: number, z: number, intensity: number, distance: number) => {
+    if (rt.glowLights.length >= 4) return;
+    const l = new THREE.PointLight(0xcfffd4, intensity, distance, 1.9);
+    l.position.set(x, y, z);
+    rt.scene.add(l); rt.glowLights.push(l);
+  };
+  const seedByTile = new Map(p.seeds.map((s) => [s.tileId, s]));
+  // buildings stand as their current art on their pads —
+  // except the bastion, whose voxel form stands below
+  for (const gt of land.tiles) {
+    const t = gt.tile;
+    if (!t.building) continue;
+    if (t.building === "bastion") {
+      const sd = seedByTile.get(t.id);
+      const form = buildBastionForm(gt.cx, gt.cy, gt.crown - 0.1, `bastion-${t.id}`, sd ? bastionGathered(sd) : 20, rt.glowMat);
+      rt.stillGroup.add(form.mesh); addGlowLight(form.heart.x, form.heart.y, form.heart.z, 240, 30);
+      continue;
+    }
+    const url = buildingImage(t.building);
+    if (!url) continue;
+    const h = t.building === "watchtower" ? 11 : t.building === "hall-of-champions" ? 9.5 : 7.6;
+    const spr = makeSprite(h, 0.9);
+    spr.position.set(gt.cx, gt.cy, gt.crown - 0.1);
+    rt.stillGroup.add(spr);
+    loader.load(url, (tex) => { tex.colorSpace = THREE.SRGBColorSpace; dressSprite(spr, tex, h); });
+  }
+  // the seeds: a fallen seed keeps its art; the sapling is
+  // the glowing bare tree (the bastion's second stage, its
+  // real tree skinned in the glow, no leaves); the beacon
+  // and the bastion stand as the hex-built form, its crown
+  // grown by the seed's own gathered measure
+  for (const sd of p.seeds) {
+    const gt = land.byTileId.get(sd.tileId);
+    if (!gt) continue;
+    if (sd.stage === "sapling") {
+      const out: TreeOut = { bark: [], leaf: [] };
+      growTree(gt.cx, gt.cy, gt.crown - 0.1, `v08-glowtree-${sd.tileId}`, 3.4, 0.34, 3, 1, out, true);
+      if (out.bark.length) rt.stillGroup.add(new THREE.Mesh(mergeGeoms(out.bark), rt.glowBarkMat));
+      addGlowLight(gt.cx, gt.cy, gt.crown + 5.5, 170, 24);
+      continue;
+    }
+    if (sd.stage === "beacon" || sd.stage === "bastion") {
+      if (gt.tile.building === "bastion") continue; // the building's own form stands above
+      const form = buildBastionForm(gt.cx, gt.cy, gt.crown - 0.1, `bastion-${sd.tileId}`, bastionGathered(sd), rt.glowMat);
+      rt.stillGroup.add(form.mesh); addGlowLight(form.heart.x, form.heart.y, form.heart.z, 240, 30);
+      continue;
+    }
+    const spr = makeSprite(7, 0.8);
+    spr.position.set(gt.cx, gt.cy, gt.crown - 0.1);
+    rt.stillGroup.add(spr);
+    loader.load(seedBeaconArt, (tex) => { tex.colorSpace = THREE.SRGBColorSpace; dressSprite(spr, tex, 7); });
+  }
+  // the growth rows: shrubs as young trees, moon shrooms as
+  // dreamshrooms, runes as rising stones
+  const treeOut: TreeOut = { bark: [], leaf: [] };
+  const stems: THREE.BufferGeometry[] = [], caps: THREE.BufferGeometry[] = [];
+  for (const sh of p.shrubs) {
+    const gt = land.byTileId.get(sh.tileId);
+    if (!gt) continue;
+    const cc = gt.columns.reduce((best, c) => (c.dist < best.dist ? c : best), gt.columns[0]);
+    const s = 0.4 + sh.growth * 0.75;
+    growTree(cc.x, cc.y, cc.top, `v08-shrub-${sh.id}`, 1.5 * s, 0.13 * s, 2, 0.62 * s, treeOut);
+  }
+  for (const ms of p.moonShrooms) {
+    const gt = land.byTileId.get(ms.tileId);
+    if (!gt) continue;
+    const cc = gt.columns.reduce((best, c) => (c.dist < best.dist ? c : best), gt.columns[0]);
+    const s = 0.5 + ms.growth * 1.1;
+    growShroom(cc.x, cc.y, cc.top, s, hash3(cc.x, cc.y, 5) * Math.PI * 2, stems, caps);
+    if (ms.growth > 0.4) growShroom(cc.x + 0.8, cc.y + 0.4, cc.top, s * 0.62, hash3(cc.y, cc.x, 6) * Math.PI * 2, stems, caps);
+  }
+  if (treeOut.bark.length) {
+    rt.stillGroup.add(new THREE.Mesh(mergeGeoms(treeOut.bark), rt.barkMat));
+    rt.stillGroup.add(new THREE.Mesh(mergeGeoms(treeOut.leaf), rt.leafMat));
+  }
+  if (stems.length) {
+    rt.stillGroup.add(new THREE.Mesh(mergeGeoms(stems), rt.stemMat));
+    rt.stillGroup.add(new THREE.Mesh(mergeGeoms(caps), rt.capMat));
+  }
+  for (const rn of p.runes) {
+    const gt = land.byTileId.get(rn.tileId);
+    if (!gt) continue;
+    const h = 2 + rn.progress * 6;
+    const geo = new THREE.CylinderGeometry(0.42, 0.55, h, 6);
+    geo.rotateX(Math.PI / 2); geo.translate(gt.cx, gt.cy, gt.crown + h / 2);
+    const mat = new THREE.MeshStandardMaterial({ color: new THREE.Color(0.9, 0.95, 1.05), emissive: new THREE.Color(0x2a5a72), emissiveIntensity: rn.complete ? 0.9 : 0.35, roughness: 0.6 });
+    rt.stillGroup.add(new THREE.Mesh(geo, mat));
+  }
+}
+
+/* The bastion's growth measure (Amendment 12 + 13): born a
+   pillar with a spire; the fractal crown grows with the
+   Tender's gathering. THE METER'S SEAM, named plainly:
+   the ruled meter is the Tender's LIFETIME GATHERED energy
+   (the little circle's kind, counted gathered so spending
+   never prunes), and no door serves that count yet — the
+   purse serves its balance, and tender_progress keeps exp
+   and wakes, not gathered energy. Until the server serves
+   it, the crown reads the seed's own gathered record — the
+   energy fed into it, with its level standing for the
+   gathering that raised it — through the ruled event
+   model, so the crown's SHAPE is the ruled shape and only
+   the meter's source waits on the server. */
+function bastionGathered(sd: { level?: number; fedEnergy?: number }): number {
+  return (sd.fedEnergy ?? 0) + ((sd.level ?? 1) - 1) * 30;
+}
+
+interface CrownBud { at: number; az: number; tilt: number; segs: number }
+interface CrownLimb { az: number; tilt: number; segs: number; buds: CrownBud[] }
+function crownByEvents(seedKey: string, gathered: number): { limbs: CrownLimb[]; creep: number; events: number } {
+  const events = Math.max(0, Math.min(48, Math.floor(gathered / 10)));
+  const creep = Math.max(0, Math.min(1, (gathered - Math.floor(gathered / 10) * 10) / 10));
+  const rng = mulberry32(hashStr(seedKey + ":crown"));
+  const limbs: CrownLimb[] = [];
+  for (let e = 0; e < events; e++) {
+    if (!limbs.length || rng() < 0.5) {
+      // a limb starts — a bud of two small hexes at a fresh
+      // bearing; the golden angle keeps the starts from
+      // bunching on one side of the crown
+      const az = limbs.length * 2.39996 + (rng() - 0.5) * 0.8;
+      limbs.push({ az, tilt: 0.95 + rng() * 0.35, segs: 2, buds: [] });
+      continue;
+    }
+    // a standing limb grows: longer — or a bud off it. The
+    // bud is never off the limb that just started, and its
+    // bearing is its own hash, so no split is ever a mirror
+    // of another and no two buds are the same size twice.
+    const pool = limbs.length > 1 ? limbs.slice(0, -1) : limbs;
+    const limb = pool[Math.floor(rng() * pool.length)];
+    if (rng() < 0.55) limb.segs += 2;
+    else limb.buds.push({
+      at: 1 + Math.floor(rng() * Math.max(1, limb.segs - 1)),
+      az: limb.az + (rng() - 0.5) * 1.5,
+      tilt: Math.max(0.5, limb.tilt - 0.25 + rng() * 0.3),
+      segs: 2,
+    });
+  }
+  return { limbs, creep, events };
+}
+
+/* The full-grown bastion, built OUT OF HEXES (Nigel,
+   2026-12-05): the world's own small hex prisms — a slim
+   body stepping up, a spire spearing from its own top, and
+   the fractal crown sprawling from the crown shoulder like
+   a southern live oak, its limbs chains of the same small
+   hexes, thinning as they young. Seeded per bastion, so
+   every bastion's crown is its own. */
+function buildBastionForm(cx: number, cy: number, baseZ: number, seedKey: string, gathered: number, mat: THREE.Material): { mesh: THREE.Mesh; heart: { x: number; y: number; z: number } } {
+  const bucket = new Bucket();
+  const rng = mulberry32(hashStr(seedKey));
+  const rad = PRISM_R;
+  const colAt = (i: number, j: number) => ({ x: cx + LATTICE_S * (i + j / 2), y: cy + LATTICE_S * (Math.sqrt(3) / 2) * j });
+  const stack = (i: number, j: number, h: number, rScale = 1) => {
+    const c = colAt(i, j);
+    for (let z = 0; z < h; z++) addPrism(bucket, bucket, c.x, c.y, baseZ + z, rad * rScale, 3);
+  };
+  // the body: nineteen columns, five across, stepping inward
+  const RING: [number, number][] = [[0, 0], [1, 0], [1, -1], [0, -1], [-1, 0], [-1, 1], [0, 1], [2, 0], [2, -1], [2, -2], [1, -2], [0, -2], [-1, -1], [-2, 0], [-2, 1], [-2, 2], [-1, 2], [0, 2], [1, 1]];
+  for (const [i, j] of RING) {
+    const d = (Math.abs(i) + Math.abs(j) + Math.abs(i + j)) / 2;
+    const h = d === 0 ? 10 : d === 1 ? 8 + Math.floor(rng() * 2) : 6 + Math.floor(rng() * 2);
+    stack(i, j, h);
+  }
+  // the spire: the centre column's own continuation, stepping
+  // to a point, up through where the crown will sprawl
+  const cc = colAt(0, 0);
+  let sz = baseZ + 10;
+  for (const rs of [1, 0.78, 0.55, 0.34]) { addPrism(bucket, bucket, cc.x, cc.y, sz, rad * rs, 3); sz += 1; }
+  addPrism(bucket, bucket, cc.x, cc.y, sz, rad * 0.16, 3);
+  const topZ = sz + 1;
+  // the crown: grown by the event model off the gathered
+  // meter — limbs that STARTED as buds off the crown
+  // shoulder, lengthened and bud-split by later events,
+  // sprawling like the southern oak; the creep between
+  // events lengthens every limb a touch, so the crown is
+  // never still between starts and never pops in whole
+  const shoulderZ = baseZ + 9.2;
+  const { limbs, creep, events } = crownByEvents(seedKey, gathered);
+  const maturity = Math.min(1, 0.25 + events / 24);
+  const segStep = LATTICE_S * 0.92;
+  const drawChain = (from: THREE.Vector3, dir: THREE.Vector3, segs: number, r0: number) => {
+    const n = Math.max(1, Math.round(segs * (1 + creep * 0.2)));
+    let pos = from.clone();
+    const stepV = dir.clone().multiplyScalar(segStep);
+    for (let s = 0; s < n; s++) {
+      const r = r0 * (1 - (s / n) * 0.45);
+      addPrism(bucket, bucket, pos.x, pos.y, pos.z, Math.max(0.09, r), 3);
+      pos = pos.clone().add(stepV);
+    }
+  };
+  const dirOf = (az: number, tilt: number) => new THREE.Vector3(Math.sin(tilt) * Math.cos(az), Math.sin(tilt) * Math.sin(az), Math.cos(tilt)).normalize();
+  const shoulder = new THREE.Vector3(cx, cy, shoulderZ);
+  for (const limb of limbs) {
+    const dir = dirOf(limb.az, limb.tilt);
+    const r0 = rad * (0.3 + 0.45 * maturity);
+    drawChain(shoulder, dir, limb.segs, r0);
+    for (const bud of limb.buds) {
+      const bfrom = shoulder.clone().add(dir.clone().multiplyScalar(segStep * bud.at));
+      drawChain(bfrom, dirOf(bud.az, bud.tilt), bud.segs, r0 * 0.6);
+    }
+  }
+  const mesh = bucket.build(mat) ?? new THREE.Mesh(new THREE.BufferGeometry(), mat);
+  return { mesh, heart: { x: cx, y: cy, z: baseZ + 6 } };
+  void topZ;
+}
+
+function advanceGlides(rt: Runtime, dt: number) {
+  const land = rt.land; if (!land || dt <= 0) return;
+  for (const [, g] of rt.glides) {
+    const dx = g.tgtQ - g.curQ, dy = g.tgtR - g.curR;
+    const dist = Math.hypot(dx, dy);
+    if (dist > 0.0001) {
+      const step = Math.min(dist, g.speed * dt);
+      g.curQ += (dx / dist) * step; g.curR += (dy / dist) * step;
+    }
+    const w = axialWorld(g.curQ, g.curR);
+    const surf = seatTopAt(land, g.curQ, g.curR);
+    if (g.floater) {
+      g.spr.position.set(w.x, w.y, surf + FIGURE_HOVER);
+      g.dispZ = surf;
+    } else {
+      // the dark's kinds climb as their types allow: their
+      // rendered height walks toward the surface at their
+      // climb rate, never snapping up a face they cannot
+      // climb quickly — the road beneath stays the server's
+      if (g.dispZ === null) g.dispZ = surf;
+      const dz = surf - g.dispZ;
+      const maxStep = g.climb * dt;
+      g.dispZ += Math.max(-maxStep, Math.min(maxStep, dz));
+      g.spr.position.set(w.x, w.y, g.dispZ);
+    }
+  }
+}
+
+/* ── projectiles: the served strikes, flown ───────────────
+   A new served strike becomes a Matter shard's flight from
+   the striker's ground to the struck ground — the same law
+   the flat face flies (drawn from the engine's strikes,
+   never from a second simulated fight), interpolated on the
+   frame clock, so the flight is smooth by construction. */
+const SHARD_TINTS: Record<string, string> = {
+  root: "#8fae5f", tide: "#5fa8bf", sky: "#aebcf0", stone: "#c2a06a", fire: "#e07a45", neutral: "#d8d2c2",
+};
+function shardTexture(): THREE.Texture {
+  const cv = document.createElement("canvas"); cv.width = 64; cv.height = 64;
+  const g = cv.getContext("2d")!;
+  const grad = g.createRadialGradient(32, 32, 2, 32, 32, 30);
+  grad.addColorStop(0, "rgba(255,255,255,0.95)");
+  grad.addColorStop(0.35, "rgba(255,255,255,0.55)");
+  grad.addColorStop(1, "rgba(255,255,255,0)");
+  g.fillStyle = grad; g.fillRect(0, 0, 64, 64);
+  g.translate(32, 32); g.rotate(Math.PI / 4);
+  g.fillStyle = "rgba(255,255,255,0.98)";
+  g.fillRect(-7, -7, 14, 14);
+  const t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+function spawnFlight(rt: Runtime, fx: number, fy: number, fz: number, tx: number, ty: number, tz: number, tint: string, durScale = 1) {
+  const mat = new THREE.SpriteMaterial({ map: rt.shardTex, color: new THREE.Color(tint), transparent: true, depthWrite: false });
+  const spr = new THREE.Sprite(mat);
+  const dist = Math.hypot(tx - fx, ty - fy);
+  const dur = Math.max(0.18, Math.min(0.95, dist * 0.028)) * durScale;
+  spr.scale.set(1.7, 1.7, 1);
+  spr.position.set(fx, fy, fz);
+  rt.flightGroup.add(spr);
+  rt.flights.push({ spr, fx, fy, fz, tx, ty, tz, t: 0, dur });
+}
+function advanceFlights(rt: Runtime, dt: number) {
+  for (let i = rt.flights.length - 1; i >= 0; i--) {
+    const f = rt.flights[i];
+    f.t += dt / f.dur;
+    if (f.t >= 1) {
+      rt.flightGroup.remove(f.spr);
+      (f.spr.material as THREE.Material).dispose();
+      rt.flights.splice(i, 1);
+      continue;
+    }
+    const t = f.t;
+    f.spr.position.set(
+      f.fx + (f.tx - f.fx) * t,
+      f.fy + (f.ty - f.fy) * t,
+      f.fz + (f.tz - f.fz) * t + Math.sin(Math.PI * t) * 2.4,
+    );
+    (f.spr.material as THREE.SpriteMaterial).opacity = t > 0.85 ? 1 - (t - 0.85) / 0.15 : 1;
+  }
+}
+function noteStrikes(rt: Runtime, p: VoxelLand3DProps) {
+  const land = rt.land; if (!land) return;
+  // the first sight only sets the watermark — the witness
+  // log reaches back, and the face does not replay a battle
+  // it did not watch (the flat face's own law)
+  if (!rt.strikesInit) {
+    rt.strikesInit = true;
+    for (const s of p.strikes) rt.lastStrikeId = Math.max(rt.lastStrikeId, s.id);
+    for (const s of p.weaponStrikes) rt.lastWeaponAt = Math.max(rt.lastWeaponAt, s.at);
+    return;
+  }
+  for (const s of p.strikes) {
+    if (s.id <= rt.lastStrikeId) continue;
+    rt.lastStrikeId = Math.max(rt.lastStrikeId, s.id);
+    const from = axialWorld(s.fromQ, s.fromR);
+    const to = axialWorld(s.toQ, s.toR);
+    const tint = s.kind === "dark" ? "#e0483e" : (SHARD_TINTS[s.element ?? "neutral"] ?? SHARD_TINTS.neutral);
+    // the dark's blow keeps its ruled slower pace (the flat
+    // face's third speed, carried as a longer flight)
+    spawnFlight(rt, from.x, from.y, seatTopAt(land, s.fromQ, s.fromR) + 3.4, to.x, to.y, seatTopAt(land, s.toQ, s.toR) + 2.2, tint, s.kind === "dark" ? 2.6 : 1);
+  }
+  for (const s of p.weaponStrikes) {
+    if (s.at <= rt.lastWeaponAt) continue;
+    rt.lastWeaponAt = Math.max(rt.lastWeaponAt, s.at);
+    const gt = land.byTileId.get(s.tileId);
+    const tenderG = rt.glides.get("tender");
+    if (!gt || !tenderG) continue;
+    const from = axialWorld(tenderG.curQ, tenderG.curR);
+    spawnFlight(rt, from.x, from.y, seatTopAt(land, tenderG.curQ, tenderG.curR) + 4.2, gt.cx, gt.cy, gt.crown + 2.4, "#ffd98a", 1);
+  }
+}
+
+/* ── the day's weather on the light box ─────────────────── */
+function applyMood(rt: Runtime, mood: string | null) {
+  const m = mood ?? "quiet";
+  if (m === "storm") {
+    rt.hemi.color.set(0x8fa0c8); rt.hemi.intensity = 1.05;
+    rt.keyLight.color.set(0xdfe8ff); rt.keyLight.intensity = 1.25;
+    if (!rt.rain) rt.rain = buildRain(rt);
+  } else {
+    if (rt.rain) { rt.scene.remove(rt.rain); rt.rain.geometry.dispose(); (rt.rain.material as THREE.Material).dispose(); rt.rain = null; }
+    if (m === "thickening") { rt.hemi.color.set(0x9aa3c8); rt.hemi.intensity = 1.25; rt.keyLight.color.set(0xe8ddc8); rt.keyLight.intensity = 1.5; }
+    else if (m === "thinning") { rt.hemi.color.set(0xcfe0f8); rt.hemi.intensity = 1.85; rt.keyLight.color.set(0xfff4e0); rt.keyLight.intensity = 2.1; }
+    else { rt.hemi.color.set(0xbccbe8); rt.hemi.intensity = 1.6; rt.keyLight.color.set(0xfff0da); rt.keyLight.intensity = 1.9; }
+  }
+}
+function buildRain(rt: Runtime): THREE.Points {
+  const N = 420;
+  const pos = new Float32Array(N * 3);
+  const rng = mulberry32(4242);
+  for (let i = 0; i < N; i++) {
+    pos[i * 3] = (rng() - 0.5) * 150;
+    pos[i * 3 + 1] = (rng() - 0.5) * 150;
+    pos[i * 3 + 2] = rng() * 42;
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+  const m = new THREE.PointsMaterial({ color: 0xaec6e8, size: 0.85, transparent: true, opacity: 0.55, sizeAttenuation: true, depthWrite: false });
+  const pts = new THREE.Points(g, m);
+  pts.position.set(rt.goal.tx, rt.goal.ty, 2);
+  rt.scene.add(pts);
+  return pts;
+}
+function advanceRain(rt: Runtime, dt: number) {
+  if (!rt.rain) return;
+  rt.rain.position.x = rt.cam.tx; rt.rain.position.y = rt.cam.ty;
+  const pos = rt.rain.geometry.getAttribute("position") as THREE.BufferAttribute;
+  for (let i = 0; i < pos.count; i++) {
+    let z = pos.getZ(i) - dt * 26;
+    if (z < 0) z += 42;
+    pos.setZ(i, z);
+  }
+  pos.needsUpdate = true;
+}
+
+/* THE FLOAT (Nigel, 2026-12-05): on the voxel map Awokin
+   float — their speeds are their own, no incline gates them,
+   air floats fastest, and they can hover in the sky. This
+   hover is the one seat every floating figure rides.
+   Buildings and seeds are structures — they plant. */
+const FIGURE_HOVER = 0.35;
+
+function axialWorld(q: number, r: number): { x: number; y: number } {
+  const step = 2 * PATCH_RADIUS + 1;
+  const i = step * q, j = step * r;
+  return { x: LATTICE_S * (i + j / 2), y: LATTICE_S * (Math.sqrt(3) / 2) * j };
+}
+
+/* ── stats & the measured orbit pass ────────────────────── */
+function readStats(rt: Runtime) {
+  const info = rt.renderer.info.render;
+  let tufts = 0;
+  rt.worldGroup.traverse((o) => { if (o instanceof THREE.InstancedMesh) tufts += o.count; });
+  let figures = 0;
+  rt.figureGroup.traverse((o) => { if (o instanceof THREE.Sprite) figures++; });
+  rt.stillGroup.traverse((o) => { if (o instanceof THREE.Sprite) figures++; });
+  return {
+    tiles: rt.land?.tiles.length ?? 0,
+    columns: rt.land?.columns.size ?? 0,
+    figures,
+    triangles: info.triangles,
+    drawCalls: info.calls,
+    projectiles: rt.flights.length,
+    glides: rt.glides.size,
+    tufts,
+    chunks: rt.chunks.size,
+    queued: rt.buildQueue.length,
+    buildMs: (window as unknown as Record<string, unknown>).__v08BuildMs ?? null,
+    glRenderer: (() => {
+      try {
+        const gl = rt.renderer.getContext();
+        const ext = gl.getExtension("WEBGL_debug_renderer_info");
+        return ext ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)) : "unknown";
+      } catch { return "unknown"; }
+    })(),
+  };
+}
+let statsTick = 0;
+function publishStats(rt: Runtime) {
+  if (++statsTick % 30 !== 0) return;
+  (window as unknown as Record<string, unknown>).__v08Stats = readStats(rt);
+}
+function measurePerf(rt: Runtime, frames: number): Promise<{ frames: number; avgFrameMs: number; avgRenderMs: number; fps: number }> {
+  return new Promise((resolve) => {
+    const az0 = rt.goal.az;
+    let n = 0, deltaSum = 0, renderSum = 0, last = performance.now(), start = last;
+    const step = () => {
+      if (rt.disposed || n >= frames) {
+        rt.goal.az = az0;
+        resolve({ frames: n, avgFrameMs: n ? Math.round((deltaSum / n) * 10) / 10 : 0, avgRenderMs: n ? Math.round((renderSum / n) * 10) / 10 : 0, fps: n ? Math.round(1000 / (deltaSum / n) * 10) / 10 : 0 });
+        return;
+      }
+      const now = performance.now();
+      deltaSum += now - last; last = now;
+      const t = (now - start) / 1000;
+      rt.cam.az = az0 + 0.9 * Math.sin(t * 1.3);
+      rt.goal.az = rt.cam.az;
+      const r0 = performance.now();
+      rt.renderer.render(rt.scene, rt.camera);
+      renderSum += performance.now() - r0;
+      n++;
+      requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  });
+}

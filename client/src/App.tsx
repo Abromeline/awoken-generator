@@ -10,6 +10,7 @@ import birthFrame from "./assets/birth-frame.png";
 import { useCardBorder } from "./cardBorder";
 import { DecksView } from "./Decks";
 import Territory from "./Territory";
+import VoxelSeat from "./VoxelSeat";
 import { AspectAttunement } from "./AspectAttunement";
 import { BetaDoor } from "./BetaDoor";
 import Zodiac from "./Zodiac";
@@ -2386,6 +2387,13 @@ export function App() {
     // the welcome ritual refused them (brand-new soft visitor). Grandfathered
     // soft visitors (welcome still resolves) keep their ritual.
     const showGateUI = !tenderTokenState && (showGate || welcomeForbidden);
+    // AWOKIN v0.8 3D (Piece 1, Nigel 2026-12-05): the 3D build
+    // stands as its own version beside the living 2D game —
+    // its seat is /3d, gated to the workshop key, and the 2D
+    // homeland below is exactly as it stood.
+    if (window.location.pathname === "/3d") {
+      return <VoxelSeat tenderItems={tenderItems} assets={assets} tenderName={tender?.tenderName ?? null} hasTender={!!tender} onUpdate={() => refreshTender()} />;
+    }
     if (showGateUI) {
       return <><CosmicBackground /><a className="art-shop-button" href={SHOP_URL} target="_blank" rel="noreferrer">Visit the art shop</a><FrontWhisper whisper={whisper} /><LessonTrigger when lessonKey="claim" onTouch={whisper.touch} /><div className="app-shell tender-face"><SafeAreaTopScrim backgroundColor="var(--bg)" /><main><FrontTitle /><TenderGate onDone={handleTenderDone} note={gateNote} /><LoreSection /><LegalLinks /></main></div></>;
     }
