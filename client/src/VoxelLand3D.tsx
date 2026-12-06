@@ -67,7 +67,7 @@ import * as THREE from "three";
 import type { Awakened, DarkGrowth, EnemyArtMap, FieldPlacement, HomelandStrike, MoonShroom, RuneStanding, Shrub, TerritoryTile } from "./api";
 import {
   generateLand, seatTopAt, tileDeal, hash3, mulberry32,
-  LATTICE_S, PATCH_RADIUS, type GenColumn, type GenLand, type GenTile, type Skin,
+  LATTICE_S, PATCH_RADIUS, LAND_FLOOR, type GenColumn, type GenLand, type GenTile, type Skin,
 } from "./voxelGen";
 import { loadImage } from "./wakeShared";
 import { TENDER_CLASSES, tenderPose, type TenderClassId } from "./tenderArt";
@@ -1241,7 +1241,12 @@ function buildChunk(rt: Runtime, job: { key: string; tiles: GenTile[]; tier: num
       const skin: Skin = isDark ? "darkgrowth" : t.building ? "pad"
         : t.element === "root" ? "grass" : t.element === "stone" ? "rock" : t.element === "sky" ? "skyrock" : t.element === "tide" ? "wetrock" : t.element === "fire" ? "clay" : "dirt";
       const def = MATTER[skin];
-      addStretchedPrism(bucketFor(skin), gt.cx, gt.cy, gt.crown, gt.crown - (4 + Math.round(gt.crown / 3)), PRISM_R * 5.9, def.span, [1, 1, 1], [0.8, 0.8, 0.8]);
+      // rooted to the one floor, like every column (Nigel,
+      // 2026-12-06): the far prism once hung at a dealt
+      // depth under its crown and left air bands beside
+      // lower neighbours; a stretched prism costs twenty
+      // triangles however deep it stands, so the root is free
+      addStretchedPrism(bucketFor(skin), gt.cx, gt.cy, gt.crown, LAND_FLOOR, PRISM_R * 5.9, def.span, [1, 1, 1], [0.8, 0.8, 0.8]);
       continue;
     }
     if (job.tier === TIER_MID) {
@@ -1337,6 +1342,9 @@ function buildMidTile(land: GenLand, gt: GenTile, isDark: boolean, bucketFor: (s
     const covered = gt.columns.filter((c) => Math.max(Math.abs(c.i - anchor.i), Math.abs(c.j - anchor.j), Math.abs((c.i - anchor.i) + (c.j - anchor.j))) <= 2);
     const list = covered.length ? covered : [anchor];
     const top = Math.round(list.reduce((s, c) => s + c.top, 0) / list.length);
+    // every column's bottom is the one floor (LAND_FLOOR), so
+    // this average is the floor itself: mid prisms root as
+    // deep as the near grain does (Nigel, 2026-12-06)
     const bottom = Math.round(list.reduce((s, c) => s + c.bottom, 0) / list.length);
     const skinCount = new Map<Skin, number>();
     for (const c of list) skinCount.set(c.skin, (skinCount.get(c.skin) ?? 0) + 1);

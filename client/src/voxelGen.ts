@@ -45,6 +45,14 @@ const SQRT3_2 = Math.sqrt(3) / 2;
 export const PATCH_RADIUS = 5;
 /** One tile height level, in cubes. */
 export const CUBES_PER_LEVEL = 2;
+/** The one floor every column roots to (Nigel, 2026-12-06,
+ *  over the see-through undersides): a single deep base, one
+ *  cube below the deepest root the old shallow dealing could
+ *  grow (−5), so no drawn column hangs in air — any step,
+ *  however tall, is a closed cliff face down to the floor,
+ *  and the island's underside is one surface, not a ragged
+ *  set of plates ending at dealt depths. */
+export const LAND_FLOOR = -6;
 
 export type Skin =
   | "rock" | "rockFace" | "rockDark" | "wetrock" | "scree"
@@ -340,12 +348,14 @@ export function generateLand(tiles: TerritoryTile[]): GenLand {
         }
         top = Math.max(0, top);
       }
-      // The underside: a root of rock into the void, deepest
-      // under the crown, thinning to the edges; a cursed hex
-      // gets a stub — even from below, cursed ground does not
-      // reach (design §3).
-      const depth = cursed ? 1 : 3 + Math.round(2.2 * (dEdge / PATCH_RADIUS)) + Math.round(crown / 3);
-      const bottom = top - depth;
+      // The underside: every column roots to the one floor
+      // (LAND_FLOOR) — no dealt shallow depths, no hanging
+      // undersides (Nigel, 2026-12-06). The chunk builder's
+      // shell rule skips the buried stretch wherever a
+      // neighbour covers it, so the deep root costs faces
+      // only where a face is actually exposed: at steps, at
+      // the land's rim, and across the sky over cursed tiles.
+      const bottom = LAND_FLOOR;
       const col: GenColumn = {
         i, j, x: w.x, y: w.y, top, bottom,
         skin: columnSkin(t, i * 131 + j * 17),
