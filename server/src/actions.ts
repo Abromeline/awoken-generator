@@ -2467,6 +2467,10 @@ const PEAK_DAMAGE_PER_HEXWORTH = 2; // Keeper-set, awaiting Nigel's ruling: harm
 const PEAK_BURY_MS = 30000; // Keeper-set, awaiting Nigel's ruling: "buried a short period" — thirty seconds.
 const PEAK_PARTICLES_PER_HEXWORTH = 6; // Keeper-set, awaiting Nigel's ruling: shatter particles per hex-worth; each carries an equal share of the piece's attunement value (hex-worths × TRAY_SEAL points).
 const PEAK_FLIGHT_SERVE_MS = 20000; // how long a landed flight is served for the seat to fly it (client pacing, not a law).
+export const BAKING_IMBUED_FIRE_PER_POINT = 0.05; // Keeper-set, awaiting Nigel's ruling: BAKING — FIRE'S THIRD GIFT (Nigel, 2026-12-06, Amendment 26; fate chosen ~18:13 — baking wired as its own build). Fire BAKES rock, raising its defence even higher. Like warmth, the baking is the LAND's: it reads the imbued fire of the ground a rock stands on (imbued_fire, laid by fire attunes at the attuneTile door — the CUT reshape's store), never a fire Awokin's presence, and reading it never spends it. The rock this game actually harms is the walls: a dark hacking a rock wall or a Black Gate (the WALL_HACK_DMG road in settleHomelandBattle) deals WALL_HACK_DMG / (1 + this × the ground's imbued fire) — twenty points of fire worked into the ground under a wall halve the hack's bite, the same 0.05-per-point family as LEVITATE_IMBUED_FIRE_PER_POINT and WARMTH_IMBUED_FIRE_PER_POINT, so one figure prices fire's imbuement across all three gifts; the figure itself is the Keeper's scaling, flagged for his word. Cursed ground bakes nothing: the curse holds no ledger, so a wall standing on cursed ground takes the plain hack whatever imbuement its row still carries (the count itself is not wiped by a fall — the CUT law left it — it is simply read for nothing while the curse stands, exactly as warmth reads nothing there). NOT wired, named plainly: Bulwark's shields (a ward working's shields are struck "the way a rock is hacked" but they are ward-light, not rock — no baking read is taken for them), bramble and shrubs (Root's growth, not rock), the retired stack-erosion road (presence no longer wears the stack since the mixing law of 2026-10-25 — damageTopTray stands uncalled), the chew (harm gathers as progress on the dark against a curse threshold; no rock is worn by it), damageTileHp (the tile's own generic HP pool, every element alike — not rock's defence), and the peak landing (it harms figures; rock takes no harm there). The Building System's older `baked` flag (a created work's fire finish, 2026-10-19) is a different thing and stands untouched.
+export function bakedHarmFactor(imbued: number): number {
+  return 1 / (1 + BAKING_IMBUED_FIRE_PER_POINT * Math.max(0, Number(imbued) || 0));
+}
 
 type LevitatedRockRow = {
   id: number; ownerKey: string; holderAwakenedId: number; holderTileId: number; sourceTileId: number;
@@ -10004,6 +10008,24 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
     const dt = Math.min(STEP_MS, elapsed - s * STEP_MS) / 1000;
     if (dt <= 0) break;
     // ── THE WALK ────────────────────────────────────────
+    // BAKING (Nigel, 2026-12-06, Amendment 26): rock standing
+    // on ground a fire Awokin imbued is baked, and baked rock
+    // takes less harm. The measure is read from the GROUND
+    // UNDER THE NODE — the tile its point rounds to — live at
+    // every hack: no fire Awokin need stand anywhere near when
+    // the blow lands, and the reading spends nothing. Cursed
+    // ground bakes nothing (the curse holds no ledger — see
+    // BAKING_IMBUED_FIRE_PER_POINT). Only the rock roads read
+    // it: the Black Gate and the rock wall below. Bulwark's
+    // shields, the bramble and the shrubs are hacked at the
+    // plain measure, as they were — ward-light and root are
+    // not rock.
+    const bakedHackFor = (node: WorkNode): number => {
+      const cell = axialRound(node.q, node.r);
+      const ground = byKey.get(`${cell.q},${cell.r}`);
+      const imbued = ground && !ground.cursed ? Math.max(0, Number(ground.imbuedFire) || 0) : 0;
+      return WALL_HACK_DMG * bakedHarmFactor(imbued);
+    };
     for (const d of darks) {
       if (d.dead || lit) continue;
       if (d.pinnedBeats > 0 || tNow < d.heldUntil) continue; // a Lattice's hold, or the Hold Rune's: it neither wanders nor chews
@@ -10256,15 +10278,17 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
       for (const w of works) {
         if (w.gone || w.kind !== "blackgate") continue;
         const node = w.nodes.find(n => n.hp > 0 && axialDist(d, n) <= 0.75);
-        if (node) { node.hp -= WALL_HACK_DMG; w.dirty = true; gateHacked = true; break; }
+        if (node) { node.hp -= bakedHackFor(node); w.dirty = true; gateHacked = true; break; }
       }
       if (gateHacked) continue;
-      // A rock in its face is hacked (WALL_HACK_DMG, the PG's pencil).
+      // A rock in its face is hacked (WALL_HACK_DMG, the PG's pencil) —
+      // at the BAKED measure where its ground carries imbued fire
+      // (bakedHackFor, above): baked rock takes less harm.
       let hacked = false;
       for (const w of works) {
         if (w.gone || w.kind !== "rockwall") continue;
         const node = w.nodes.find(n => n.hp > 0 && axialDist(d, n) <= 0.75);
-        if (node) { node.hp -= WALL_HACK_DMG; w.dirty = true; hacked = true; break; }
+        if (node) { node.hp -= bakedHackFor(node); w.dirty = true; hacked = true; break; }
       }
       if (hacked) continue;
       // A SHRUB in its face is hacked the same way (Nigel,
