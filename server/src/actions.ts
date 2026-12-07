@@ -1159,6 +1159,63 @@ function fellBuildPiece(ownerKey: string, targetId: number): { removed: number[]
   return { removed, settling };
 }
 
+/* ── WARMTH — FIRE'S SECOND GIFT (Nigel, 2026-12-06,
+ * Amendment 26 as corrected ~17:41; fate chosen ~18:13 —
+ * "wire warmth and baking in as their own builds next";
+ * this is the warmth build, baking follows as its own) ────
+ * Fire does not lift and fire does not grow: fire SUPPORTS.
+ * Fire Awokin imbue the land with energy (the imbuement
+ * store the CUT+LEVITATE reshape built — imbued_fire on
+ * territory_tiles, laid by fire attune acts), and plants
+ * growing on imbued ground draw WARMTH from it and grow
+ * easier for it. The warmth is the LAND's, never a person's:
+ * it is read from the tile's own imbued count at every
+ * settle, the growing is still done by Root's own hands
+ * (the channelers, the standing grass-tenders), and NO fire
+ * Awokin need stand anywhere near — the fire was worked
+ * into the ground beforehand and stays there. (The other
+ * shape — warmth radiating from a fire Awokin standing on
+ * the tile at grow time — is NOT built; it is named here as
+ * the alternative reading, for Nigel's word.)
+ *
+ * THE WIRE, one factor in three growth reckonings — every
+ * place a plant's progress is bought with time on a tile:
+ *   · the Moon Shroom channel (settleMoonShrooms),
+ *   · the Shrub channel (settleShrubs),
+ *   · the grass passive (settleGrassForTile — sprigs grown
+ *     by standing).
+ * In each, the growth a paid second (or a stood hour) buys
+ * is multiplied by the tile's warmth factor. THE PRICE IS
+ * UNTOUCHED — the purse still pays the standing 3 energy a
+ * channel-second, the standing still costs its hours; the
+ * land simply gives more growth for it. That is the reading
+ * of "grow easier": faster at the same price, not a
+ * discount at the same speed (the brief allowed either;
+ * this one is taken and flagged).
+ *
+ * CURSED GROUND: the factor is 1 — warmth changes nothing
+ * there, by the land's standing law (cursed ground grows
+ * nothing of its own; the grass settle never runs on it at
+ * all, and a shrub standing in the curse wilts at its ruled
+ * rate, warmed not at all).
+ *
+ * THE RUNE IS NOT A PLANT: it is stone, and warmth does not
+ * raise it. Fire's gift to rock is BAKING — defence, not
+ * growth — and it is the next build, not this one. The
+ * tray growth of the press is likewise not a plant's
+ * growing and is untouched. */
+export const WARMTH_IMBUED_FIRE_PER_POINT = 0.05; // Keeper-set, awaiting Nigel's ruling: the same per-point figure as the levitate imbuement constant (LEVITATE_IMBUED_FIRE_PER_POINT) — twenty points of fire worked into a tile's ground doubles the growth bought there (factor 1 + 0.05 × imbued). One figure for fire's imbuement across both gifts, so the land's warmth and its lightness are the same fire read two ways; the figure itself is the Keeper's scaling, flagged for his word.
+
+/** A tile's warmth factor: how much growth one paid second
+ *  (or one stood hour) buys on its ground. Plain ground and
+ *  cursed ground read exactly 1 — warmth is imbued fire,
+ *  counted on the tile itself, and nothing else. */
+export function warmthGrowthFactor(tile: { cursed?: unknown; imbuedFire?: unknown } | null | undefined): number {
+  if (!tile || tile.cursed) return 1;
+  const imbued = Math.max(0, Number(tile.imbuedFire) || 0);
+  return 1 + WARMTH_IMBUED_FIRE_PER_POINT * imbued;
+}
+
 /* ── THE MOON SHROOM (Nigel, 2026-11-10) ─────────────────────
  * The third of the six commissioned works: a CHANNELED
  * ability (the Abilities registry's "moon-shroom" — an
@@ -1290,6 +1347,12 @@ async function settleMoonShrooms(ownerKey: string, nowMs: number = Date.now()): 
   const placements = await db.select().from(schema.fieldPlacements)
     .where(eq(schema.fieldPlacements.ownerKey, ownerKey));
   const fielded = new Set(placements.map(p => p.awakenedId));
+  // WARMTH (Amendment 26): each shroom's growth is bought on
+  // its own tile's ground — the tiles are read once here so
+  // every channel below can draw its tile's warmth factor.
+  const growthTiles = await db.select().from(schema.territoryTiles)
+    .where(eq(schema.territoryTiles.ownerKey, ownerKey));
+  const growthTileById = new Map<number, any>(growthTiles.map((t: any) => [Number(t.id), t]));
   const delCh = sqlite.prepare("DELETE FROM moon_shroom_channels WHERE id = ?");
   const updCh = sqlite.prepare("UPDATE moon_shroom_channels SET settled_at = ?, bank = ? WHERE id = ?");
   const updSh = sqlite.prepare("UPDATE moon_shrooms SET growth = ?, invested = ?, updated_at = ? WHERE owner_key = ? AND id = ?");
@@ -1312,13 +1375,18 @@ async function settleMoonShrooms(ownerKey: string, nowMs: number = Date.now()): 
     const wantSeconds = Math.floor(ch.bank / MOON_SHROOM_COST_PER_SECOND + 1e-9);
     if (wantSeconds > 0 && sh.growth < 1) {
       const purse = await getEnergyFor(ch.purseKey);
+      // WARMTH (Amendment 26): the shroom grows on its tile's
+      // ground, and imbued ground gives more growth for every
+      // paid second — the price per second is unchanged.
+      const warmth = warmthGrowthFactor(growthTileById.get(sh.tileId));
       // Never buy more seconds than the shroom can still
-      // take — the rise's own law, chunked to its top.
-      const roomSeconds = Math.max(1, Math.ceil((1 - sh.growth) * MOON_SHROOM_FULL_CHANNEL_SECONDS));
+      // take — the rise's own law, chunked to its top, the
+      // room reckoned in the same warmed seconds.
+      const roomSeconds = Math.max(1, Math.ceil((1 - sh.growth) * MOON_SHROOM_FULL_CHANNEL_SECONDS / warmth));
       const paySeconds = Math.min(wantSeconds, Math.floor(purse / MOON_SHROOM_COST_PER_SECOND), roomSeconds);
       if (paySeconds > 0 && await spendEnergy(ch.purseKey, paySeconds * MOON_SHROOM_COST_PER_SECOND)) {
         ch.bank -= paySeconds * MOON_SHROOM_COST_PER_SECOND;
-        sh.growth = Math.min(1, sh.growth + paySeconds / MOON_SHROOM_FULL_CHANNEL_SECONDS);
+        sh.growth = Math.min(1, sh.growth + paySeconds * warmth / MOON_SHROOM_FULL_CHANNEL_SECONDS);
         sh.invested += paySeconds * MOON_SHROOM_COST_PER_SECOND;
         touched.add(sh.id);
       }
@@ -1803,13 +1871,20 @@ async function settleShrubs(ownerKey: string, nowMs: number = Date.now()): Promi
     const wantSeconds = Math.floor(ch.bank / SHRUB_COST_PER_SECOND + 1e-9);
     if (wantSeconds > 0 && sh.growth < 1) {
       const purse = await getEnergyFor(ch.purseKey);
+      // WARMTH (Amendment 26): the shrub grows on its own
+      // tile's ground (shrubTile, read for the reach above) —
+      // imbued ground gives more growth for every paid
+      // second, the price per second unchanged; cursed
+      // ground reads factor 1, warmed not at all.
+      const warmth = warmthGrowthFactor(shrubTile);
       // Never buy more seconds than the shrub can still
-      // take — the rise's own law, chunked to its top.
-      const roomSeconds = Math.max(1, Math.ceil((1 - sh.growth) * SHRUB_FULL_CHANNEL_SECONDS));
+      // take — the rise's own law, chunked to its top, the
+      // room reckoned in the same warmed seconds.
+      const roomSeconds = Math.max(1, Math.ceil((1 - sh.growth) * SHRUB_FULL_CHANNEL_SECONDS / warmth));
       const paySeconds = Math.min(wantSeconds, Math.floor(purse / SHRUB_COST_PER_SECOND), roomSeconds);
       if (paySeconds > 0 && await spendEnergy(ch.purseKey, paySeconds * SHRUB_COST_PER_SECOND)) {
         ch.bank -= paySeconds * SHRUB_COST_PER_SECOND;
-        sh.growth = Math.min(1, sh.growth + paySeconds / SHRUB_FULL_CHANNEL_SECONDS);
+        sh.growth = Math.min(1, sh.growth + paySeconds * warmth / SHRUB_FULL_CHANNEL_SECONDS);
         touched.add(sh.id);
       }
       if (paySeconds < wantSeconds) {
@@ -2881,6 +2956,14 @@ export async function settleGrassForTile(ownerKey: string, tile: any, nowMs: num
       .where(eq(schema.fieldPlacements.id, r.id));
   }
   if (grown <= 0) return;
+  // WARMTH (Amendment 26): the grass grows on this tile's
+  // ground, and imbued ground gives more growth for the
+  // same stood hours — the standing still costs its hours;
+  // the land gives more grass for them. (This settle is
+  // never called for cursed ground — its head returns
+  // first — so the factor here is the tile's own imbued
+  // fire, and nothing else's.)
+  grown *= warmthGrowthFactor(tile);
   const before = (tile as any).sprigs ?? 0;
   // THE SPRIGS FILL: growth stops at the full stand — a
   // tile at the cap banks no more, however long it is stood
