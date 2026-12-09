@@ -30,14 +30,21 @@
 // stands them, hovering over the deep where their ground is
 // cursed, and the invaders' whole road in from the rim is
 // drawn — no fog, no fade, no pop at the land's edge.
-// (2) The background is a living, swirling NASA starfield
-// built the EVE way: a full-sky nebula backdrop (a real
-// Hubble photograph, layered over itself at a second scale
-// and drift, the way EVE layers its nebula cube maps so the
-// sky is never empty black), with star shells at two depths
-// turning at their own rates — and the field is kept bright
-// enough that the dark invader figures stay readable
-// against it everywhere. (3) The camera does NOT move for
+// (2) The background is a living, swirling starfield built
+// the EVE way: a full-sky nebula backdrop (layered over
+// itself at a second scale and drift, the way EVE layers
+// its nebula cube maps so the sky is never empty black),
+// with star shells at two depths turning at their own
+// rates — and the field is kept bright enough that the
+// dark invader figures stay readable against it
+// everywhere. THE MADE SKY (Nigel, 2026-12-09): the
+// backdrop began as a real Hubble photograph, but its
+// edges drew seams no darkening could hide ("the seams
+// are still visible"), so the photograph RETIRES and the
+// nebula is now MADE — generated from the view direction
+// itself, seamless by construction, wearing the
+// photograph's own greens. See the sky stand-up below.
+// (3) The camera does NOT move for
 // any of this: the seat's first-sight framing and distance
 // are Push 115's own, untouched — only the cursed geometry
 // vanishes and the void becomes the sky. (4) The detail
@@ -76,7 +83,6 @@ import { buildingImage, wheatStageImage, dreamWeedStageImage } from "./BuildingM
 import { detailDistance, getDetailLevel, onDetailChange, setDetailLevel } from "./voxelDetail";
 import shrubArt from "./assets/shrubs/shrub.png";
 import seedBeaconArt from "./assets/starseed/beacon.png";
-import nebulaSky from "./assets/voxel-sky/nebula-tarantula.jpg";
 import rockColor from "./assets/voxel/rock-color.jpg";
 import rockNormal from "./assets/voxel/rock-normalgl.jpg";
 import grassColor from "./assets/voxel/grass-color.jpg";
@@ -599,6 +605,10 @@ interface Runtime {
    *  the field swirl rather than slide. */
   skyGroup: THREE.Group;
   skySpin: { obj: THREE.Object3D; rate: number }[];
+  /** The made sky's shader materials, whose shared clock
+   *  the frame loop advances — the nebula's slow inner
+   *  drift rides on it, beside the layers' turning. */
+  skyMats: THREE.ShaderMaterial[];
   /** The detail distance the tiers are currently dealt by
    *  (the Tender's graphics setting, voxelDetail.ts). */
   detailDist: number;
@@ -678,9 +688,9 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     host.appendChild(renderer.domElement);
     const scene = new THREE.Scene();
-    // the fallback colour behind the sky (seen only until
-    // the photograph loads) and the fog's colour both sit in
-    // the nebula's own deep register, so the land's far edge
+    // the fallback colour behind the sky (seen only in the
+    // first instant) and the fog's colour both sit in the
+    // nebula's own deep register, so the land's far edge
     // fades toward the sky it stands in, not toward black
     scene.background = new THREE.Color(0x0c1f13);
     scene.fog = new THREE.Fog(0x0c1f13, 300, 700);
@@ -711,64 +721,189 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
 
     const texLoader = new THREE.TextureLoader();
 
-    /* ── THE SKY (Nigel, 2026-12-06): a living, swirling
-       NASA starfield, built the EVE way. EVE's space scenes
-       hang on a full-sky nebula backdrop — layered nebula
-       imagery so the sky is never empty black in any
-       direction — with stars standing at their own depths
-       in front of it. Here the layers are one real
-       photograph, NASA's Hubble view of the Tarantula
-       Nebula (PIA14415, public domain), dealt three ways:
-       the backdrop sphere itself; the same photograph
-       re-dealt at a second scale and drift, translucent,
-       turning against the first, so the clouds have depth
-       and the whole field slowly swirls; and two shells of
-       stars at different radii turning at their own rates.
-       The group rides on the camera, so the sky is a true
-       backdrop — it never moves the world, and the world
-       never reaches its edge. The materials carry a
-       brightness lift (a colour multiplier over the
-       photograph): Nigel's floor — the field must never be
-       so dark that the dark invader figures vanish against
-       it. Fog never touches the sky or the figures.
-       The photograph itself is graded at the asset (Nigel's
-       steering, later the same day — "more green, not
-       purple; the green will match Awokin more"): its
-       magenta/pink family is hue-shifted into the greens,
-       blues into teal-greens, star points left near-white,
-       and value untouched, so the field is green-dominant
-       and the brightness floor stands exactly as lifted.
-       The lift multipliers lean green to match. ──── */
+    /* ── THE SKY: first a living, swirling NASA starfield
+       built the EVE way (Nigel, 2026-12-06) — a full-sky
+       nebula backdrop layered over itself at a second scale
+       and drift, with stars standing at their own depths in
+       front of it, so the sky is never empty black in any
+       direction. THE MADE SKY (Nigel, 2026-12-09): the
+       backdrop was then one real photograph, NASA's Hubble
+       view of the Tarantula Nebula, hue-shifted into the
+       Awokin greens — but a photograph dealt on a sphere
+       carries its edges with it, and where the edges met
+       they drew seams. Darkening the seam sections was
+       tried and failed his eye ("the seams are still
+       visible"): multiplied streaks are still streaks, and
+       each dark band ended in a tonal edge. So the
+       photograph RETIRES, and the nebula is now MADE: each
+       layer's colour is generated in the fragment shader
+       from the view direction itself — fractal value noise
+       sampled in direction space. There is no texture, no
+       wrap edge, no pole to pinch: seamlessness is
+       mathematical, not blended. The palette is the
+       photograph's own, sampled off the graded asset
+       before it retired (its luminance percentiles, deep
+       green-black to pale core), so the made sky wears the
+       same family's greens at the same general level —
+       Nigel's floor stands: never so dark that the dark
+       invader figures vanish against it. Two layers, as
+       before: the backdrop, and a finer translucent wash
+       turning against it, so the clouds keep their depth
+       and the field slowly swirls; the layers' turning is
+       joined by a whisper of drift inside the noise
+       domain. The group rides on the camera, so the sky is
+       a true backdrop — it never moves the world, and the
+       world never reaches its edge. Fog never touches the
+       sky or the figures. The noise is bounded (five
+       octaves at most in the backdrop, three in the wash)
+       for the iPads this fullscreen sky must run on. ──── */
     const skyGroup = new THREE.Group();
     scene.add(skyGroup);
     const skySpin: { obj: THREE.Object3D; rate: number }[] = [];
+    const skyMats: THREE.ShaderMaterial[] = [];
     {
-      const skyTex = texLoader.load(nebulaSky);
-      skyTex.colorSpace = THREE.SRGBColorSpace;
-      skyTex.wrapS = THREE.MirroredRepeatWrapping; // the wrap seam mirrors itself shut
-      const backdrop = new THREE.Mesh(
-        new THREE.SphereGeometry(880, 40, 24),
-        new THREE.MeshBasicMaterial({ map: skyTex, side: THREE.BackSide, fog: false, depthWrite: false }),
-      );
-      (backdrop.material as THREE.MeshBasicMaterial).color.setRGB(1.2, 1.3, 1.14);
+      // the photograph's own greens, sampled off the graded
+      // Tarantula asset at its luminance percentiles before
+      // it retired (sRGB, carried into the shader as linear
+      // uniforms): deep green-black depths, an emerald body
+      // with a teal shoulder, luminous green, pale cores
+      const skyRGB = (r: number, g: number, b: number) =>
+        new THREE.Color().setRGB(r / 255, g / 255, b / 255, THREE.SRGBColorSpace);
+      const SKY_VERT = /* glsl */ `
+        varying vec3 vDir;
+        void main() {
+          vDir = position;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `;
+      const SKY_FRAG = /* glsl */ `
+        varying vec3 vDir;
+        uniform float uTime;
+        uniform float uScale;
+        uniform vec3 uOffset;
+        uniform vec3 uLift;
+        uniform float uOpacity;
+        uniform float uDensityAlpha;
+        uniform int uOctaves;
+        uniform int uDetailOctaves;
+        uniform vec3 uDeep;
+        uniform vec3 uDark;
+        uniform vec3 uBody;
+        uniform vec3 uTeal;
+        uniform vec3 uGlow;
+        uniform vec3 uPale;
+        float hash13(vec3 p) {
+          p = fract(p * 0.1031);
+          p += dot(p, p.zyx + 31.32);
+          return fract((p.x + p.y) * p.z);
+        }
+        float hash12(vec2 p) {
+          vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+          p3 += dot(p3, p3.yzx + 33.33);
+          return fract((p3.x + p3.y) * p3.z);
+        }
+        float vnoise(vec3 p) {
+          vec3 i = floor(p);
+          vec3 f = fract(p);
+          f = f * f * (3.0 - 2.0 * f);
+          return mix(
+            mix(mix(hash13(i), hash13(i + vec3(1.0, 0.0, 0.0)), f.x),
+                mix(hash13(i + vec3(0.0, 1.0, 0.0)), hash13(i + vec3(1.0, 1.0, 0.0)), f.x), f.y),
+            mix(mix(hash13(i + vec3(0.0, 0.0, 1.0)), hash13(i + vec3(1.0, 0.0, 1.0)), f.x),
+                mix(hash13(i + vec3(0.0, 1.0, 1.0)), hash13(i + vec3(1.0, 1.0, 1.0)), f.x), f.y),
+            f.z);
+        }
+        float fbm(vec3 p, int octaves) {
+          // a fixed rotation between octaves, so the noise
+          // never lines up with its own axes
+          const mat3 ROT = mat3(
+            0.00, 0.80, 0.60,
+            -0.80, 0.36, -0.48,
+            -0.60, -0.48, 0.64);
+          float v = 0.0;
+          float a = 0.5;
+          for (int i = 0; i < 5; i++) {
+            if (i >= octaves) break;
+            v += a * vnoise(p);
+            p = ROT * p * 2.03 + vec3(11.3, 7.1, 5.7);
+            a *= 0.5;
+          }
+          return v;
+        }
+        void main() {
+          vec3 dir = normalize(vDir);
+          // the slow inner drift: the sample domain turns a
+          // whisper about the sky's axis and slides a little
+          // along itself, so the field evolves as it turns
+          float ang = uTime * 0.0035;
+          float ca = cos(ang), sa = sin(ang);
+          vec3 dom = dir;
+          dom = vec3(ca * dom.x - sa * dom.y, sa * dom.x + ca * dom.y, dom.z);
+          vec3 q = dom * uScale + uOffset + uTime * vec3(0.00035, -0.00022, 0.00028);
+          float body = fbm(q, uOctaves);
+          float detail = fbm(q * 2.63 + vec3(4.7, 9.1, 2.3), uDetailOctaves);
+          // the detail field ridged gives the clouds their
+          // lacy filaments; the raw sum is then stretched,
+          // because fbm huddles around its mean and the
+          // palette's full range — depths to cores — wants
+          // the whole of the field, not its middle
+          float ridge = 1.0 - abs(2.0 * detail - 1.0);
+          float raw = body * 0.66 + detail * 0.34 + ridge * ridge * 0.22 - 0.05;
+          float d = clamp((raw - 0.28) * 1.85, 0.0, 1.15);
+          float core = smoothstep(0.72, 1.0, d);
+          vec3 col = uDeep;
+          col = mix(col, uDark, smoothstep(0.05, 0.35, d));
+          col = mix(col, uBody, smoothstep(0.28, 0.58, d));
+          col = mix(col, uTeal, smoothstep(0.48, 0.78, d) * 0.7);
+          col = mix(col, uGlow, core * 0.85);
+          col += uPale * pow(core, 3.0) * 0.6;
+          col *= uLift;
+          // a grain of dither, so the dark gradients never
+          // band into steps
+          col += (hash12(gl_FragCoord.xy) - 0.5) * 0.004;
+          float alpha = mix(uOpacity, smoothstep(0.30, 0.90, d) * uOpacity, uDensityAlpha);
+          gl_FragColor = vec4(col, alpha);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+        }
+      `;
+      const skyUniforms = (lift: [number, number, number], scale: number, offset: [number, number, number], opacity: number, densityAlpha: number, octaves: number, detailOctaves: number) => ({
+        uTime: { value: 0 },
+        uScale: { value: scale },
+        uOffset: { value: new THREE.Vector3(...offset) },
+        uLift: { value: new THREE.Vector3(...lift) },
+        uOpacity: { value: opacity },
+        uDensityAlpha: { value: densityAlpha },
+        uOctaves: { value: octaves },
+        uDetailOctaves: { value: detailOctaves },
+        uDeep: { value: skyRGB(19, 36, 22) },
+        uDark: { value: skyRGB(24, 62, 28) },
+        uBody: { value: skyRGB(32, 88, 52) },
+        uTeal: { value: skyRGB(40, 94, 80) },
+        uGlow: { value: skyRGB(95, 136, 104) },
+        uPale: { value: skyRGB(150, 196, 150) },
+      });
+      const backdropMat = new THREE.ShaderMaterial({
+        vertexShader: SKY_VERT, fragmentShader: SKY_FRAG,
+        uniforms: skyUniforms([1.55, 1.65, 1.45], 2.35, [0.0, 0.0, 0.0], 1.0, 0.0, 5, 3),
+        side: THREE.BackSide, depthWrite: false, fog: false,
+      });
+      const backdrop = new THREE.Mesh(new THREE.SphereGeometry(880, 40, 24), backdropMat);
       backdrop.renderOrder = -10;
       skyGroup.add(backdrop);
+      skyMats.push(backdropMat);
       skySpin.push({ obj: backdrop, rate: 0.006 });
 
-      const washTex = skyTex.clone();
-      washTex.wrapS = THREE.MirroredRepeatWrapping;
-      washTex.wrapT = THREE.MirroredRepeatWrapping;
-      washTex.repeat.set(1.7, 1.7);
-      washTex.offset.set(0.37, 0.11);
-      washTex.needsUpdate = true;
-      const wash = new THREE.Mesh(
-        new THREE.SphereGeometry(845, 40, 24),
-        new THREE.MeshBasicMaterial({ map: washTex, side: THREE.BackSide, fog: false, depthWrite: false, transparent: true, opacity: 0.38 }),
-      );
-      (wash.material as THREE.MeshBasicMaterial).color.setRGB(1.08, 1.18, 1.06);
+      const washMat = new THREE.ShaderMaterial({
+        vertexShader: SKY_VERT, fragmentShader: SKY_FRAG,
+        uniforms: skyUniforms([1.10, 1.22, 1.08], 4.6, [3.1, 7.7, 1.9], 0.45, 1.0, 3, 3),
+        side: THREE.BackSide, depthWrite: false, fog: false, transparent: true,
+      });
+      const wash = new THREE.Mesh(new THREE.SphereGeometry(845, 40, 24), washMat);
       wash.rotation.z = 2.1;
       wash.renderOrder = -9;
       skyGroup.add(wash);
+      skyMats.push(washMat);
       skySpin.push({ obj: wash, rate: -0.004 });
 
       const starShell = (n: number, radius: number, size: number, opacity: number, seed: number) => {
@@ -862,7 +997,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
       tileKeys: null, strikesInit: false, lastStrikeId: 0, lastWeaponAt: 0,
       hitMesh: null,
       mats, barkMat, leafMat, tuftMat, tuftGeo: tuftGeometry(), waterMat,
-      skyGroup, skySpin, detailDist: detailDistance(),
+      skyGroup, skySpin, skyMats, detailDist: detailDistance(),
       cam: { az: Math.PI / 4, el: 0.62, radius: 190, tx: 0, ty: 0, tz: 0 },
       goal: { az: Math.PI / 4, el: 0.62, radius: 190, tx: 0, ty: 0, tz: 0 },
       chunks: new Map(), buildQueue: [], land: null, raf: 0, settleTimer: 0, disposed: false, standingFired: false,
@@ -899,8 +1034,10 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
       advancePeaks(rt, dt);
       advanceRain(rt, dt);
       // the sky lives: each layer turns at its own rate, so
-      // the field swirls slowly against itself
+      // the field swirls slowly against itself, and the
+      // made sky's own clock advances its inner drift
       for (const s of rt.skySpin) s.obj.rotation.z += s.rate * dt;
+      for (const m of rt.skyMats) (m.uniforms.uTime as THREE.IUniform).value = now / 1000;
       // build queue: ~7ms a frame
       const deadline = now + 7;
       while (rt.buildQueue.length && performance.now() < deadline) {
