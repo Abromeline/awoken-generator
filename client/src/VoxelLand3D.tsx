@@ -756,7 +756,27 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
        world never reaches its edge. Fog never touches the
        sky or the figures. The noise is bounded (five
        octaves at most in the backdrop, three in the wash)
-       for the iPads this fullscreen sky must run on. ──── */
+       for the iPads this fullscreen sky must run on.
+       THE ENRICHMENT (Nigel, 2026-12-09, over the first
+       made sky's proof frames): the made sky as first built
+       read too empty and too silky, so it is enriched —
+       "ADD A WHOLE LOT MORE STARS, STAR MATTER AND
+       GALAXIES TO THIS," and "ALSO ADD IN AREAS OF CADMIUM
+       YELLOW AND PRUSSIAN BLUE MIXED THROUGHOUT. IN NEBULA
+       FORM." All of it generated, all of it in direction
+       space, so the seamlessness stands: three depths of
+       cell-hashed stars gathered into clusters; bright
+       star-forming knots and sparkle embedded in the
+       clouds; fourteen hash-placed galaxies in the deepest
+       layer, veiled where the cloud runs thick; and whole
+       cloud countries of cadmium yellow and Prussian blue
+       dealt by a broad region field, each family ramped
+       through the same density as the greens so the gold
+       and the deep blue carry the nebula's own filaments —
+       mixing toward gold-green and deep teal at their
+       borders, the green staying dominant. The additions
+       are hashes and one fixed galaxy loop, no new octave
+       stacks, so the iPad bound holds. ──── */
     const skyGroup = new THREE.Group();
     scene.add(skyGroup);
     const skySpin: { obj: THREE.Object3D; rate: number }[] = [];
@@ -786,12 +806,26 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
         uniform float uDensityAlpha;
         uniform int uOctaves;
         uniform int uDetailOctaves;
+        uniform float uStarAmt;
+        uniform float uGalaxyAmt;
         uniform vec3 uDeep;
         uniform vec3 uDark;
         uniform vec3 uBody;
         uniform vec3 uTeal;
         uniform vec3 uGlow;
         uniform vec3 uPale;
+        uniform vec3 uCadDeep;
+        uniform vec3 uCadDark;
+        uniform vec3 uCadBody;
+        uniform vec3 uCadTeal;
+        uniform vec3 uCadGlow;
+        uniform vec3 uCadPale;
+        uniform vec3 uPruDeep;
+        uniform vec3 uPruDark;
+        uniform vec3 uPruBody;
+        uniform vec3 uPruTeal;
+        uniform vec3 uPruGlow;
+        uniform vec3 uPruPale;
         float hash13(vec3 p) {
           p = fract(p * 0.1031);
           p += dot(p, p.zyx + 31.32);
@@ -830,6 +864,78 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
           }
           return v;
         }
+        // one family's nebula ramp: the shared density d
+        // walked from its depths to its pale cores, so every
+        // colour country carries the same filament structure
+        vec3 ramp(float d, float core, vec3 deep, vec3 dark, vec3 body, vec3 teal, vec3 glow, vec3 pale) {
+          vec3 col = deep;
+          col = mix(col, dark, smoothstep(0.05, 0.35, d));
+          col = mix(col, body, smoothstep(0.28, 0.58, d));
+          col = mix(col, teal, smoothstep(0.48, 0.78, d) * 0.7);
+          col = mix(col, glow, core * 0.85);
+          col += pale * pow(core, 3.0) * 0.6;
+          return col;
+        }
+        // one depth of stars: a 3D cell hash laid over the
+        // direction — each cell holds at most one star at a
+        // hashed offset, a pure function of direction, so
+        // the field is seamless by construction. keep is
+        // the share of cells left empty; the cluster field
+        // gathers the stars into drifts and swarms
+        vec3 starLayer(vec3 d, float scale, float keep, float size, float bright, float cluster) {
+          vec3 p = d * scale;
+          vec3 cell = floor(p);
+          float h = hash13(cell);
+          if (h < keep) return vec3(0.0);
+          vec3 c = 0.16 + 0.68 * vec3(hash13(cell + 19.19), hash13(cell + 7.77), hash13(cell + 3.31));
+          float dist = length(fract(p) - c);
+          float m = pow(clamp(1.0 - dist / size, 0.0, 1.0), 3.0);
+          float mag = (h - keep) / max(1.0 - keep, 0.001);
+          vec3 tint = mix(vec3(0.82, 0.89, 1.0), vec3(1.0, 0.87, 0.62), hash13(cell + 5.55));
+          return tint * (m * bright * (0.30 + 0.70 * mag) * cluster);
+        }
+        // distant galaxies, hash-placed on the sphere: soft
+        // tilted discs, half of them spirals with two arms
+        // winding out, each behind the nebula's clouds.
+        // Fourteen fixed seats, no two alike, never a pattern
+        vec3 galaxyField(vec3 d) {
+          vec3 g = vec3(0.0);
+          for (int i = 0; i < 14; i++) {
+            float fi = float(i) + 1.0;
+            float h1 = hash13(vec3(fi * 1.37, 4.2, 9.1));
+            float h2 = hash13(vec3(2.9, fi * 2.11, 5.5));
+            float h3 = hash13(vec3(7.7, 1.3, fi * 3.71));
+            float h4 = hash13(vec3(fi * 0.91, 8.8, 2.2));
+            float h5 = hash13(vec3(3.3, fi * 1.73, 6.6));
+            float z = h1 * 2.0 - 1.0;
+            float th = h2 * 6.2831853;
+            float rr = sqrt(max(0.0, 1.0 - z * z));
+            vec3 gd = vec3(rr * cos(th), rr * sin(th), z);
+            float sig = mix(0.010, 0.038, pow(h3, 2.2));
+            float ca = dot(d, gd);
+            if (ca < cos(sig * 5.0)) continue;
+            vec3 t1 = normalize(cross(gd, abs(gd.z) > 0.9 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 0.0, 1.0)));
+            vec3 t2 = cross(gd, t1);
+            vec3 rel = d - gd * ca;
+            float lx = dot(rel, t1);
+            float ly = dot(rel, t2);
+            float rot = h4 * 3.14159265;
+            float cr = cos(rot), sr = sin(rot);
+            float rx = cr * lx - sr * ly;
+            float ry = (sr * lx + cr * ly) / (0.30 + 0.45 * h5);
+            float rad = length(vec2(rx, ry));
+            float disc = exp(-(rad * rad) / (2.0 * sig * sig));
+            float coreG = exp(-(rad * rad) / (2.0 * sig * sig * 0.09));
+            float arms = 1.0;
+            if (h5 > 0.45) {
+              float wind = atan(ry, rx) * 2.0 - rad / sig * 2.6;
+              arms = 0.72 + 0.50 * pow(0.5 + 0.5 * cos(wind), 2.0) * smoothstep(0.15, 0.9, rad / sig);
+            }
+            vec3 tint = mix(vec3(0.80, 0.87, 1.0), vec3(1.0, 0.90, 0.70), fract(h3 * 5.77));
+            g += tint * (disc * arms * 0.55 + coreG * 0.80) * mix(0.10, 0.30, h4);
+          }
+          return g;
+        }
         void main() {
           vec3 dir = normalize(vDir);
           // the slow inner drift: the sample domain turns a
@@ -851,13 +957,48 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
           float raw = body * 0.66 + detail * 0.34 + ridge * ridge * 0.22 - 0.05;
           float d = clamp((raw - 0.28) * 1.85, 0.0, 1.15);
           float core = smoothstep(0.72, 1.0, d);
-          vec3 col = uDeep;
-          col = mix(col, uDark, smoothstep(0.05, 0.35, d));
-          col = mix(col, uBody, smoothstep(0.28, 0.58, d));
-          col = mix(col, uTeal, smoothstep(0.48, 0.78, d) * 0.7);
-          col = mix(col, uGlow, core * 0.85);
-          col += uPale * pow(core, 3.0) * 0.6;
+          // THE COLOUR COUNTRIES (Nigel, 2026-12-09): a low
+          // broad field over the direction deals whole cloud
+          // regions to three families — the Awokin greens,
+          // cadmium yellow, Prussian blue — each ramped
+          // through the same density, so the gold and the
+          // deep blue are nebula, not tint: gassy regions
+          // with the same filaments, mixing toward gold-green
+          // where the cadmium meets the green and toward
+          // deep teal where the Prussian does; the green
+          // stays the sky's dominant family
+          float reg = fbm(dom * 1.05 + uOffset * 0.41 + vec3(8.4, 3.2, 6.9), 3);
+          float wCad = smoothstep(0.575, 0.755, reg);
+          float wPru = 1.0 - smoothstep(0.245, 0.425, reg);
+          vec3 col = ramp(d, core, uDeep, uDark, uBody, uTeal, uGlow, uPale);
+          col = mix(col, ramp(d, core, uCadDeep, uCadDark, uCadBody, uCadTeal, uCadGlow, uCadPale), wCad * 0.92);
+          col = mix(col, ramp(d, core, uPruDeep, uPruDark, uPruBody, uPruTeal, uPruGlow, uPruPale), wPru * 0.90);
+          // STAR MATTER (Nigel, 2026-12-09): bright knots of
+          // star-forming gas riding the filament ridges, and
+          // a fine sparkle of young stars embedded in the
+          // clouds where they run thick enough to hold them
+          float knots = smoothstep(0.76, 0.97, ridge) * smoothstep(0.42, 0.85, d);
+          col += mix(uPale, vec3(1.0, 0.83, 0.50), 0.45) * knots * 0.5;
+          float spark = vnoise(q * 6.5 + vec3(1.7, 8.4, 3.9));
+          col += vec3(0.92, 0.96, 0.86) * pow(spark, 6.0) * smoothstep(0.30, 0.80, d) * 0.85;
+          // GALAXIES (Nigel, 2026-12-09): the deepest layer —
+          // they shine through where the cloud runs thin and
+          // are veiled where it runs thick
+          float cover = smoothstep(0.10, 0.72, d);
+          col += galaxyField(dom) * (1.0 - 0.68 * cover) * uGalaxyAmt;
           col *= uLift;
+          // STARS, A WHOLE LOT MORE (Nigel, 2026-12-09):
+          // three depths of procedural stars in front of the
+          // clouds — a dense faint field, a middling drift,
+          // and a sparse bright watch — gathered by a cluster
+          // field into swarms, and dimmed a little where the
+          // brightest cores burn behind them
+          float cluster = 0.55 + 0.90 * fbm(dom * 2.3 + uOffset * 0.7 + vec3(2.2, 5.5, 9.9), 2);
+          vec3 stars = vec3(0.0);
+          stars += starLayer(dom, 128.0, 0.60, 0.21, 0.42, cluster);
+          stars += starLayer(dom, 62.0, 0.76, 0.27, 0.85, cluster);
+          stars += starLayer(dom, 29.0, 0.90, 0.36, 1.50, cluster);
+          col += stars * uStarAmt * (1.0 - 0.45 * core);
           // a grain of dither, so the dark gradients never
           // band into steps
           col += (hash12(gl_FragCoord.xy) - 0.5) * 0.004;
@@ -867,7 +1008,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
           #include <colorspace_fragment>
         }
       `;
-      const skyUniforms = (lift: [number, number, number], scale: number, offset: [number, number, number], opacity: number, densityAlpha: number, octaves: number, detailOctaves: number) => ({
+      const skyUniforms = (lift: [number, number, number], scale: number, offset: [number, number, number], opacity: number, densityAlpha: number, octaves: number, detailOctaves: number, starAmt: number, galaxyAmt: number) => ({
         uTime: { value: 0 },
         uScale: { value: scale },
         uOffset: { value: new THREE.Vector3(...offset) },
@@ -876,16 +1017,36 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
         uDensityAlpha: { value: densityAlpha },
         uOctaves: { value: octaves },
         uDetailOctaves: { value: detailOctaves },
+        uStarAmt: { value: starAmt },
+        uGalaxyAmt: { value: galaxyAmt },
         uDeep: { value: skyRGB(19, 36, 22) },
         uDark: { value: skyRGB(24, 62, 28) },
         uBody: { value: skyRGB(32, 88, 52) },
         uTeal: { value: skyRGB(40, 94, 80) },
         uGlow: { value: skyRGB(95, 136, 104) },
         uPale: { value: skyRGB(150, 196, 150) },
+        // cadmium yellow, the pigment's own register: a
+        // burnt-gold depth rising to the rich warm yellow
+        // and pale straw cores
+        uCadDeep: { value: skyRGB(38, 26, 6) },
+        uCadDark: { value: skyRGB(88, 58, 10) },
+        uCadBody: { value: skyRGB(168, 118, 16) },
+        uCadTeal: { value: skyRGB(206, 156, 30) },
+        uCadGlow: { value: skyRGB(240, 190, 58) },
+        uCadPale: { value: skyRGB(250, 226, 150) },
+        // Prussian blue, the deep blue-green pigment: an
+        // ink depth rising through the dark blue to a
+        // teal shoulder and pale ice cores
+        uPruDeep: { value: skyRGB(5, 15, 23) },
+        uPruDark: { value: skyRGB(7, 33, 51) },
+        uPruBody: { value: skyRGB(11, 57, 85) },
+        uPruTeal: { value: skyRGB(17, 86, 100) },
+        uPruGlow: { value: skyRGB(50, 124, 146) },
+        uPruPale: { value: skyRGB(148, 196, 204) },
       });
       const backdropMat = new THREE.ShaderMaterial({
         vertexShader: SKY_VERT, fragmentShader: SKY_FRAG,
-        uniforms: skyUniforms([1.55, 1.65, 1.45], 2.35, [0.0, 0.0, 0.0], 1.0, 0.0, 5, 3),
+        uniforms: skyUniforms([1.55, 1.65, 1.45], 2.35, [0.0, 0.0, 0.0], 1.0, 0.0, 5, 3, 1.0, 1.0),
         side: THREE.BackSide, depthWrite: false, fog: false,
       });
       const backdrop = new THREE.Mesh(new THREE.SphereGeometry(880, 40, 24), backdropMat);
@@ -896,7 +1057,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
 
       const washMat = new THREE.ShaderMaterial({
         vertexShader: SKY_VERT, fragmentShader: SKY_FRAG,
-        uniforms: skyUniforms([1.10, 1.22, 1.08], 4.6, [3.1, 7.7, 1.9], 0.45, 1.0, 3, 3),
+        uniforms: skyUniforms([1.10, 1.22, 1.08], 4.6, [3.1, 7.7, 1.9], 0.45, 1.0, 3, 3, 0.30, 0.0),
         side: THREE.BackSide, depthWrite: false, fog: false, transparent: true,
       });
       const wash = new THREE.Mesh(new THREE.SphereGeometry(845, 40, 24), washMat);
