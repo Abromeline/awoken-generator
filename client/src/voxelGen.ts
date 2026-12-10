@@ -54,7 +54,29 @@ export const CUBES_PER_LEVEL = 2;
  *  grow (−5), so no drawn column hangs in air — any step,
  *  however tall, is a closed cliff face down to the floor,
  *  and the island's underside is one surface, not a ragged
- *  set of plates ending at dealt depths. */
+ *  set of plates ending at dealt depths.
+ *
+ *  THE TAPER RIDES UNDER IT (Amendment 27, in the form Nigel
+ *  approved on pictures, 2026-12-09 — "THE TAPER AT THE
+ *  BOTTOM IS GOOD"): the floor is now the SHALLOWEST root —
+ *  the plane a tile's outermost owned ring ends at. Below
+ *  that plane the hexes themselves step down in number:
+ *  each ring inward from a tile's rim roots one cube deeper,
+ *  so each deeper level holds fewer hexes and the tile's
+ *  bottom is a stepped point formed by its own columns,
+ *  the centre column deepest. No new shapes are dealt —
+ *  every column is still one full hex prism with a flat
+ *  bottom face; only its length below the plane varies.
+ *  And each tile's whole underside sits deeper toward its
+ *  island's heart and under taller tiles (the rootDepth
+ *  dealing in generateLand), so a level island reads as
+ *  one tapered underside and tall tiles hang lower, as
+ *  stalactites. Push 124's law survives the taper: at any
+ *  level, neighbouring columns still share full edges over
+ *  the whole stretch both occupy, and no air band opens
+ *  under a higher column above a lower neighbour's top —
+ *  a deeper root only ever closes bands, never opens one
+ *  (the taper census asserts it on emitted geometry). */
 export const LAND_FLOOR = -6;
 
 export type Skin =
@@ -213,6 +235,23 @@ export const OWNED_OFFSETS: { di: number; dj: number; dist: number }[] = (() => 
   return out;
 })();
 
+/** The taper's ring measure: the owned patch's outermost
+ *  ring stands this many steps from a tile's centre (the
+ *  patch rim at 5, the wedge at 6, the vertex points at 7).
+ *  A column's extension below its tile's underside plane is
+ *  TAPER_RINGS − its own dist: the outermost ring ends at
+ *  the plane, each ring inward reaches one cube deeper,
+ *  and the centre column reaches the full TAPER_RINGS —
+ *  the proof's own dealing (extension = 7 − ring) that
+ *  Nigel approved on the hex-stepping pictures. */
+export const TAPER_RINGS = OWNED_OFFSETS.reduce((m, o) => Math.max(m, o.dist), 0);
+/** How deep an island's heart may sit below the floor, in
+ *  cubes: one per tile-step inward from the island's rim. */
+export const TAPER_ISLAND_CAP = 5;
+/** How much taller than its island's lowest tile a tile
+ *  may hang, in cubes: one per two cubes of top height. */
+export const TAPER_TALLNESS_CAP = 6;
+
 /* ── the generated land ─────────────────────────────────── */
 export interface GenColumn {
   /** Lattice axial address (global — neighbours share edges). */
@@ -238,6 +277,16 @@ export interface GenTile {
   crown: number;
   /** Settled water surface for a basin tile, else null. */
   waterTop: number | null;
+  /** THE TAPER (Amendment 27): how far below LAND_FLOOR
+   *  this tile's underside plane sits — its island depth
+   *  plus its tallness over the island's lowest top, dealt
+   *  by generateLand from the generated land alone. The
+   *  tile's outermost owned ring roots at
+   *  LAND_FLOOR − rootDepth; each ring inward roots one
+   *  cube deeper still. Zero for tiles that deal no land
+   *  of their own (cursed ground, and the rubble heaps
+   *  that rest on it). */
+  rootDepth: number;
   columns: GenColumn[];
 }
 export interface GenLand {
@@ -312,6 +361,84 @@ function columnSkin(t: TerritoryTile, salt: number): Skin {
 export function generateLand(tiles: TerritoryTile[]): GenLand {
   const byAxial = new Map<string, TerritoryTile>();
   for (const t of tiles) byAxial.set(`${t.q},${t.r}`, t);
+
+  /* ── THE TAPER'S DEALING (Amendment 27, approved form) ──
+   *  Each clean tile's underside plane: how far below the
+   *  one floor (LAND_FLOOR) the tile's outermost ring
+   *  roots. Two measures, both read off the generated land
+   *  alone — no server state, the same tiles in, the same
+   *  depths out, on any machine:
+   *    · ISLAND DEPTH — tile-steps inward from the nearest
+   *      undrawn ground (a cursed tile, or the void past
+   *      the served land): a rim tile touches undrawn
+   *      ground and earns none; each ring inward earns one
+   *      cube, capped — so the underside gathers down
+   *      toward the island's heart.
+   *    · TALLNESS — one cube per two cubes the tile's top
+   *      stands over its island's lowest top, capped — so
+   *      taller tiles hang lower, as stalactites.
+   *  An island is a run of clean tiles touching by the six
+   *  axial directions; cursed ground breaks islands as it
+   *  breaks the land. Cursed tiles earn no depth: they
+   *  deal no underside of their own. */
+  const rootDepthOf = new Map<number, number>();
+  {
+    const cleanAt = new Map<string, TerritoryTile>();
+    for (const t of tiles) if (!t.cursed) cleanAt.set(`${t.q},${t.r}`, t);
+    // steps to undrawn ground: 1 for a tile that touches
+    // it, growing by one per ring inward (breadth-first
+    // from the rim every clean tile eventually reaches)
+    const exitSteps = new Map<string, number>();
+    const rimQueue: TerritoryTile[] = [];
+    for (const t of cleanAt.values()) {
+      if (AXIAL_DIRS.some(([dq, dr]) => !cleanAt.has(`${t.q + dq},${t.r + dr}`))) {
+        exitSteps.set(`${t.q},${t.r}`, 1);
+        rimQueue.push(t);
+      }
+    }
+    for (let head = 0; head < rimQueue.length; head++) {
+      const t = rimQueue[head];
+      const d = exitSteps.get(`${t.q},${t.r}`)!;
+      for (const [dq, dr] of AXIAL_DIRS) {
+        const n = cleanAt.get(`${t.q + dq},${t.r + dr}`);
+        if (n && !exitSteps.has(`${n.q},${n.r}`)) {
+          exitSteps.set(`${n.q},${n.r}`, d + 1);
+          rimQueue.push(n);
+        }
+      }
+    }
+    // islands and their lowest tops (a tile's top counts
+    // its settled rubble, as the seat's tops do)
+    const topOf = (t: TerritoryTile) => crownOf(t) + rubbleCubesAt(t, 0);
+    const islandLowTop = new Map<string, number>();
+    const seenAt = new Set<string>();
+    for (const t of cleanAt.values()) {
+      const startKey = `${t.q},${t.r}`;
+      if (seenAt.has(startKey)) continue;
+      const members: TerritoryTile[] = [];
+      const stack = [t];
+      seenAt.add(startKey);
+      while (stack.length) {
+        const m = stack.pop()!;
+        members.push(m);
+        for (const [dq, dr] of AXIAL_DIRS) {
+          const n = cleanAt.get(`${m.q + dq},${m.r + dr}`);
+          if (n && !seenAt.has(`${n.q},${n.r}`)) { seenAt.add(`${n.q},${n.r}`); stack.push(n); }
+        }
+      }
+      const low = Math.min(...members.map(topOf));
+      for (const m of members) islandLowTop.set(`${m.q},${m.r}`, low);
+    }
+    for (const t of cleanAt.values()) {
+      const key = `${t.q},${t.r}`;
+      const steps = exitSteps.get(key) ?? 1;
+      const depth =
+        Math.min(TAPER_ISLAND_CAP, steps - 1) +
+        Math.min(TAPER_TALLNESS_CAP, Math.floor(Math.max(0, topOf(t) - (islandLowTop.get(key) ?? topOf(t))) / 2));
+      rootDepthOf.set(t.id, depth);
+    }
+  }
+
   const genTiles: GenTile[] = [];
   const columns = new Map<string, GenColumn>();
   let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
@@ -336,7 +463,7 @@ export function generateLand(tiles: TerritoryTile[]): GenLand {
     if (cursed && (t.rubbleHeight ?? 0) <= 0) {
       // No columns, no crust, no disc (Nigel, 2026-12-06):
       // the tile is a place in the record, not a thing drawn.
-      genTiles.push({ tile: t, cx: cw.x, cy: cw.y, crown, waterTop: null, columns: [] });
+      genTiles.push({ tile: t, cx: cw.x, cy: cw.y, crown, waterTop: null, rootDepth: 0, columns: [] });
       continue;
     }
     if (cursed) {
@@ -345,23 +472,31 @@ export function generateLand(tiles: TerritoryTile[]): GenLand {
       // else — a scree mound standing on the one floor, drawn
       // because the rock is real terrain now (Amendment 19),
       // though the curse beneath it still draws nothing.
+      // The heap's own columns step down by the taper's one
+      // law, at the floor's plane (cursed ground earns no
+      // island depth): the mound's rim ends at the floor and
+      // its centre reaches deepest, like any tile's.
       const cols: GenColumn[] = [];
       for (const off of PATCH_OFFSETS) {
         const i = centre.i + off.di, j = centre.j + off.dj;
         const w = latticeToWorld(i, j);
         const rubble = rubbleCubesAt(t, off.dist);
         const col: GenColumn = {
-          i, j, x: w.x, y: w.y, top: rubble, bottom: LAND_FLOOR,
+          i, j, x: w.x, y: w.y, top: rubble, bottom: LAND_FLOOR - (TAPER_RINGS - off.dist),
           skin: "scree",
           tileId: t.id, dist: off.dist, rubble,
         };
         cols.push(col);
         columns.set(`${i},${j}`, col);
       }
-      genTiles.push({ tile: t, cx: cw.x, cy: cw.y, crown, waterTop: null, columns: cols });
+      genTiles.push({ tile: t, cx: cw.x, cy: cw.y, crown, waterTop: null, rootDepth: 0, columns: cols });
       continue;
     }
     const pad = !!t.building;
+    /** This tile's underside plane depth (the taper's
+     *  dealing, above): LAND_FLOOR − rootDepth is where
+     *  the tile's outermost owned ring roots. */
+    const rootDepth = rootDepthOf.get(t.id) ?? 0;
     // Neighbour crowns, by direction — the water layer's
     // read: a basin is a TILE-LEVEL low (its crown no higher
     // than every neighbour's), the only lows a level-born
@@ -391,14 +526,22 @@ export function generateLand(tiles: TerritoryTile[]): GenLand {
       // figure reads.
       const rubble = rubbleCubesAt(t, off.dist);
       const top = crown + rubble;
-      // The underside: every column roots to the one floor
-      // (LAND_FLOOR) — no dealt shallow depths, no hanging
-      // undersides (Nigel, 2026-12-06). The chunk builder's
-      // shell rule skips the buried stretch wherever a
-      // neighbour covers it, so the deep root costs faces
-      // only where a face is actually exposed: at steps, at
-      // the land's rim, and across the sky over cursed tiles.
-      const bottom = LAND_FLOOR;
+      // The underside: THE TAPER (Amendment 27, approved
+      // form). The tile's plane sits at LAND_FLOOR −
+      // rootDepth; a column roots at the plane less its
+      // ring extension (TAPER_RINGS − dist), so the
+      // outermost owned ring ends at the plane and each
+      // ring inward ends one cube deeper — the bottom is
+      // a stepped point the tile's own hexes form
+      // together, and no column is ever narrowed or
+      // shaped: a full hex prism, flat-bottomed, only
+      // longer or shorter than its neighbour. The chunk
+      // builder's shell rule skips the buried stretch
+      // wherever a neighbour covers it, so the deeper
+      // roots cost faces only where a face is actually
+      // exposed: at the underside's steps, at the land's
+      // rim, and across the sky over cursed tiles.
+      const bottom = LAND_FLOOR - rootDepth - (TAPER_RINGS - off.dist);
       const col: GenColumn = {
         i, j, x: w.x, y: w.y, top, bottom,
         skin: columnSkin(t, i * 131 + j * 17),
@@ -415,7 +558,7 @@ export function generateLand(tiles: TerritoryTile[]): GenLand {
       const present = nCrowns.filter((c): c is number => c !== null);
       if (present.length > 0 && crown <= Math.min(...present)) waterTop = crown + 0.4;
     }
-    genTiles.push({ tile: t, cx: cw.x, cy: cw.y, crown, waterTop, columns: cols });
+    genTiles.push({ tile: t, cx: cw.x, cy: cw.y, crown, waterTop, rootDepth, columns: cols });
   }
 
   const extentX = PATCH_RADIUS * LATTICE_S;
