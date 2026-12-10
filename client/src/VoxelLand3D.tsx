@@ -1392,7 +1392,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
       camera: () => ({ goal: { ...rt.goal }, cam: { ...rt.cam } }),
       projectFigure: (id: number) => {
         const g = rt.glides.get(`aw:${id}`); if (!g) return null;
-        return { feet: projectWorld(rt, host, g.spr.position), mid: projectWorld(rt, host, g.spr.position.clone().add(new THREE.Vector3(0, 0, 4.2))) };
+        return { feet: projectWorld(rt, host, g.spr.position), mid: projectWorld(rt, host, g.spr.position.clone().add(new THREE.Vector3(0, 0, g.spr.scale.y / 2))), height: g.spr.scale.y };
       },
       tapAt: (q: number, r: number) => {
         const p = projectAxial(rt, host, q, r);
@@ -1945,7 +1945,21 @@ function pickFigureKey(rt: Runtime, host: HTMLElement, px: number, py: number): 
     const key = (h.object as THREE.Sprite).userData.glideKey as string | undefined;
     if (key) return key;
   }
-  return null;
+  // Half-size figures (Nigel, 2026-12-10) keep a usable tap:
+  // the nearest figure body within a finger's reach on
+  // screen still names itself.
+  let best: string | null = null, bestD = 30;
+  for (const child of rt.figureGroup.children) {
+    const spr = child as THREE.Sprite;
+    const key = spr.userData.glideKey as string | undefined;
+    if (!key) continue;
+    const mid = spr.position.clone(); mid.z += spr.scale.y / 2;
+    const pt = projectWorld(rt, host, mid);
+    if (!pt) continue;
+    const d = Math.hypot(pt.x - px, pt.y - py);
+    if (d < bestD) { bestD = d; best = key; }
+  }
+  return best;
 }
 
 /** The choosing, drawn: a gold ring at each chosen Awokin's
@@ -1962,7 +1976,7 @@ function syncSelectionRings(rt: Runtime) {
     let mesh = rt.rings.get(id);
     if (!mesh) {
       mesh = new THREE.Mesh(
-        new THREE.RingGeometry(1.7, 2.05, 40),
+        new THREE.RingGeometry(0.95, 1.25, 40),
         new THREE.MeshBasicMaterial({ color: 0xffd700, transparent: true, opacity: 0.95, side: THREE.DoubleSide, depthTest: false }),
       );
       mesh.renderOrder = 6;
@@ -2525,6 +2539,16 @@ function faceTexture(url: string, onReady: (tex: THREE.Texture) => void) {
   });
 }
 
+/* Figure heights in world units. Awokin halved to match
+   the block reduction (Nigel, 2026-12-10): 8.4 -> 4.2.
+   The Tender halves with them so the company keeps its
+   proportions; invaders keep their own height for now —
+   Nigel named the Awokin, and the dark looming larger is
+   his to rule on. */
+const AWOKIN_FIGURE_H = 4.2;
+const TENDER_FIGURE_H = 3.8;
+const INVADER_FIGURE_H = 6.8;
+
 function updateFigures(rt: Runtime, p: VoxelLand3DProps, enemyArt: EnemyArtMap | null | undefined) {
   const land = rt.land; if (!land) return;
   const byId = new Map(p.tenderItems.map((a) => [a.id, a]));
@@ -2565,8 +2589,8 @@ function updateFigures(rt: Runtime, p: VoxelLand3DProps, enemyArt: EnemyArtMap |
     // air floats fastest (the float law); every Awokin's pace
     // is its own, and no slope anywhere in this travel gates it
     const speed = el === "sky" ? 3.2 : 1.7;
-    upsert(`aw:${pl.awakenedId}`, q, r, 8.4, speed, 0, true, (spr) => {
-      if (aw) void composeFigureTexture(aw, p.assets).then((tex) => dressSprite(spr, tex, 8.4));
+    upsert(`aw:${pl.awakenedId}`, q, r, AWOKIN_FIGURE_H, speed, 0, true, (spr) => {
+      if (aw) void composeFigureTexture(aw, p.assets).then((tex) => dressSprite(spr, tex, AWOKIN_FIGURE_H));
     });
   }
   // the Tender's own figure
@@ -2575,8 +2599,8 @@ function updateFigures(rt: Runtime, p: VoxelLand3DProps, enemyArt: EnemyArtMap |
     if (gt) {
       const art = TENDER_CLASSES[(p.tenderStand.classKey as TenderClassId) in TENDER_CLASSES ? (p.tenderStand.classKey as TenderClassId) : "warden"];
       const pose = tenderPose(art, "S", false, 0);
-      upsert("tender", gt.tile.q, gt.tile.r, 7.6, 1.9, 0, true, (spr) => {
-        loader.load(pose.src, (tex) => { tex.colorSpace = THREE.SRGBColorSpace; dressSprite(spr, tex, 7.6); });
+      upsert("tender", gt.tile.q, gt.tile.r, TENDER_FIGURE_H, 1.9, 0, true, (spr) => {
+        loader.load(pose.src, (tex) => { tex.colorSpace = THREE.SRGBColorSpace; dressSprite(spr, tex, TENDER_FIGURE_H); });
       });
     }
   }
@@ -2594,13 +2618,13 @@ function updateFigures(rt: Runtime, p: VoxelLand3DProps, enemyArt: EnemyArtMap |
       : enemyImgFor(wd.kind, enemyArt);
     if (!url) continue;
     const pace = WANDERER_PACE[wd.kind] ?? { speed: 1.3, climb: 2.0 };
-    const g = upsert(`wd:${wd.id}`, wd.posQ, wd.posR, 6.8, pace.speed, pace.climb, false, () => {});
+    const g = upsert(`wd:${wd.id}`, wd.posQ, wd.posR, INVADER_FIGURE_H, pace.speed, pace.climb, false, () => {});
     g.kind = wd.kind;
     g.buriedUntil = wd.buriedUntil ?? 0;
     if (g.faceUrl !== url) {
       g.faceUrl = url;
       const spr = g.spr;
-      faceTexture(url, (tex) => { if (spr.parent) dressSprite(spr, tex, 6.8); });
+      faceTexture(url, (tex) => { if (spr.parent) dressSprite(spr, tex, INVADER_FIGURE_H); });
     }
   }
   for (const [key, g] of rt.glides) {
@@ -3155,7 +3179,7 @@ function advanceGlides(rt: Runtime, dt: number) {
       if (url !== g.faceUrl) {
         g.faceUrl = url;
         const spr = g.spr;
-        faceTexture(url, (tex) => { if (spr.parent) dressSprite(spr, tex, 6.8); });
+        faceTexture(url, (tex) => { if (spr.parent) dressSprite(spr, tex, INVADER_FIGURE_H); });
       }
     }
     const dx = g.tgtQ - g.curQ, dy = g.tgtR - g.curR;
@@ -3259,7 +3283,7 @@ function noteStrikes(rt: Runtime, p: VoxelLand3DProps) {
     const tint = s.kind === "dark" ? "#e0483e" : (SHARD_TINTS[s.element ?? "neutral"] ?? SHARD_TINTS.neutral);
     // the dark's blow keeps its ruled slower pace (the flat
     // face's third speed, carried as a longer flight)
-    spawnFlight(rt, from.x, from.y, seatTopAt(land, s.fromQ, s.fromR) + 3.4, to.x, to.y, seatTopAt(land, s.toQ, s.toR) + 2.2, tint, s.kind === "dark" ? 2.6 : 1);
+    spawnFlight(rt, from.x, from.y, seatTopAt(land, s.fromQ, s.fromR) + 1.8, to.x, to.y, seatTopAt(land, s.toQ, s.toR) + 1.2, tint, s.kind === "dark" ? 2.6 : 1);
   }
   for (const s of p.weaponStrikes) {
     if (s.at <= rt.lastWeaponAt) continue;
@@ -3385,7 +3409,7 @@ function advancePeaks(rt: Runtime, dt: number) {
       const w = axialWorld(g.curQ, g.curR);
       const surf = seatTopAt(land, g.curQ, g.curR);
       const bob = Math.sin(now / 700 + id) * 0.35;
-      peak.group.position.set(w.x, w.y, surf + FIGURE_HOVER + 5.4 + bob);
+      peak.group.position.set(w.x, w.y, surf + FIGURE_HOVER + 2.7 + bob);
       peak.group.rotation.z = Math.sin(now / 1300 + id) * 0.05;
     } else if (peak.phase === "flight") {
       peak.t += dt / peak.dur;
@@ -3474,7 +3498,7 @@ function advanceRain(rt: Runtime, dt: number) {
    air floats fastest, and they can hover in the sky. This
    hover is the one seat every floating figure rides.
    Buildings and seeds are structures — they plant. */
-const FIGURE_HOVER = 0.35;
+const FIGURE_HOVER = 0.18;
 
 function axialWorld(q: number, r: number): { x: number; y: number } {
   const step = 2 * PATCH_RADIUS + 1;
