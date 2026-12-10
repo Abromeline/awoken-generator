@@ -619,18 +619,10 @@ export const territoryTiles = sqliteTable("territory_tiles", {
   // OUT of the terrain ledger: no Fire texture exists in his sheet,
   // and Fire's place on terrain is an open pencil.
   mixPoints: text("mix_points"),
-  // THE RISE BANK (Amendments 21 + 24, Nigel, 2026-12-06):
-  // the tile's own attunement bank toward its whole-tile
-  // rise — JSON points per element, ALL FIVE elements
-  // ({"root":n,"tide":n,"sky":n,"stone":n,"fire":n}), unlike
-  // the terrain ledger above: the rise counts each ELEMENT,
-  // fire included, so fire rests here even though it stands
-  // out of the terrain ledger. Banked by attunement acts
-  // landing on the tile (in the 3D seat, through its tiny
-  // columns — attuneColumn in actions.ts); when every line
-  // stands at the rise threshold the tile rises one level,
-  // the bank empties to zero, and the tile's element does
-  // not change. NULL = never banked (reads as all zeros).
+  // THE RISE BANK (Amendments 24 + 25; bank fate answered
+  // 2026-12-10): JSON Root/Tide/Air/Rock sets banked from
+  // ready columns toward the whole tile's 40. Fire never
+  // counts. Full means ready, not risen. NULL = zero.
   riseBank: text("rise_bank"),
   // The day-long quest clock (Nigel, 2026-10-16): when the standing
   // company's press was last settled on this tile. The press accrues
@@ -685,25 +677,36 @@ export const territoryTiles = sqliteTable("territory_tiles", {
   // fraction persists on the tile across pauses and across
   // purifiers, so a half-worn curse is never forgotten.
   curseDrain: real("curse_drain").notNull().default(0),
+  // CUT AND LEVITATE (Nigel, 2026-12-06; design Amendments 2
+  // and 19): the settled rubble standing on this hex — whole
+  // tray-levels of real terrain a thrown peak left where it
+  // shattered and settled. It is a difference the voxel face
+  // adds over the tile's own stack (voxelGen reads it as the
+  // column's rubble stretch); it is NOT trays — no element
+  // claims it, no press grows it, and the stack self-heal
+  // never zeroes it, because thrown rock rests where it fell,
+  // on cursed ground as on clean. Only a landing writes it.
+  rubbleHeight: integer("rubble_height").notNull().default(0),
+  // FIRE IMBUIED INTO THE LAND (Nigel, 2026-12-06, Amendment
+  // 26 as corrected): the fire attunement worked into this
+  // tile's ground — points of fire a fire attune laid into
+  // the land itself, where it stays. It is NOT a terrain
+  // ledger line: fire holds no line in mix_points, turns no
+  // label, grows no tray. Its work is support — ground
+  // imbued with fire floats easier, so a peak cut from it
+  // (and, when bastion flight comes, a bastion standing on
+  // it) is cheaper to keep aloft. No decay is ruled and none
+  // is taken; the count only grows, by fire attunes at the
+  // attuneTile door.
+  imbuedFire: real("imbued_fire").notNull().default(0),
 });
 
-// COLUMN-GRAIN ATTUNEMENT (Amendment 24, Nigel, 2026-12-06):
-// the difference list for the voxel land's tiny columns.
-// A tile in the 3D version is a patch of tiny columns on the
-// column lattice (client voxelGen: centres 11 steps apart,
-// patch radius 5); generation deals every column at its
-// tile's crown — born level (Amendment 23) — and a column
-// stands higher only where attunement has raised it, which
-// is what these rows record: one row per shaped column,
-// keyed by its tile and its lattice address (col_i, col_j).
-// offset_cubes is the column's rise above its tile's crown,
-// in cubes (one sealed shaping = one cube — see
-// attuneColumn in actions.ts); bank is the column's own
-// growing fill toward its next seal, the growing tray's
-// arithmetic at column grain. A tile with no rows stands
-// exactly as generated. Cursed tiles hold no rows: the
-// curse takes the shaping with everything else (enforced
-// on read in getTerritory, as the tray stacks are).
+// COLUMN-GRAIN ATTUNEMENT (Amendments 24, 25 and 28): one
+// row per shaped tiny column on the 17-across lattice.
+// offset_cubes is its stored rise above the tile crown; the
+// four bank lines hold Root, Tide, Air and Rock toward 10
+// each. Fire has no line. No rows = born level. Only complete
+// hexes may be affected; cursed rows are struck on read.
 export const territoryColumnState = sqliteTable("territory_column_state", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   ownerKey: text("owner_key").notNull(),
@@ -711,7 +714,10 @@ export const territoryColumnState = sqliteTable("territory_column_state", {
   colI: integer("col_i").notNull(),
   colJ: integer("col_j").notNull(),
   offsetCubes: integer("offset_cubes").notNull().default(0),
-  bank: real("bank").notNull().default(0),
+  bankRoot: real("bank_root").notNull().default(0),
+  bankTide: real("bank_tide").notNull().default(0),
+  bankSky: real("bank_sky").notNull().default(0),
+  bankStone: real("bank_stone").notNull().default(0),
 });
 
 // Terrain stage art (Nigel, 2026-10-15): the creator's uploaded faces for

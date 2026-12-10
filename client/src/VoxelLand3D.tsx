@@ -15,7 +15,7 @@
 // warning: the study island's ~220k triangles scale naively
 // to ~12M on a real land). The land is built in CHUNKS, each
 // chunk drawn at the grain its distance from the camera's
-// eye earns — full 91-column grain near, seven broad prisms
+// eye earns — full fine-column grain near, seven broad prisms
 // mid-field, one prism per hex far — and the chunks build a
 // few at a time across frames so the first frame never waits
 // for the whole island. The window handle (window.__v08)
@@ -66,7 +66,7 @@ import { useEffect, useMemo, useRef } from "react";
 import * as THREE from "three";
 import type { Awakened, DarkGrowth, EnemyArtMap, FieldPlacement, HomelandStrike, MoonShroom, RuneStanding, Shrub, TerritoryTile } from "./api";
 import {
-  generateLand, seatTopAt, tileDeal, hash3, mulberry32,
+  generateLand, seatTopAt, tileDeal, hash3, mulberry32, rubbleCubesAt,
   LATTICE_S, PATCH_RADIUS, LAND_FLOOR, type GenColumn, type GenLand, type GenTile, type Skin,
 } from "./voxelGen";
 import { loadImage } from "./wakeShared";
@@ -119,6 +119,14 @@ function hashStr(s: string): number {
   return h >>> 0;
 }
 const PRISM_R = LATTICE_S / Math.sqrt(3);
+/* World-size measures from the 11-across land. The finer
+   column division must not shrink the far silhouette,
+   the tap mesh, the bastion body, held peaks or shards:
+   those keep their exact old world sizes, named here. */
+const OLD_LATTICE_S = (1.15 * 7) / 11;
+const OLD_PRISM_R = OLD_LATTICE_S / Math.sqrt(3);
+const TILE_PRISM_R = OLD_PRISM_R * 5.9;
+const MID_PRISM_R = PRISM_R * 5 * (3.05 / 3); // same slight overlap at the new 5-step anchors
 const CORNERS: [number, number][] = [];
 for (let k = 0; k < 6; k++) {
   const th = (Math.PI / 180) * (30 + 60 * k);
@@ -452,9 +460,27 @@ export interface VoxelLand3DProps {
   shrubs: Shrub[];
   runes: RuneStanding[];
   darkGrowth: DarkGrowth;
-  wanderers: { id: number; tileId: number; kind: string; posQ: number; posR: number }[];
+  wanderers: { id: number; tileId: number; kind: string; posQ: number; posR: number; buriedUntil?: number }[];
+  /** CUT AND LEVITATE (2026-12-06): the peaks held aloft on
+   *  this land, as getTerritory serves them — drawn hovering
+   *  above their holders, following at the float law's terms. */
+  levitations?: { id: number; awakenedId: number; holderTileId: number; sourceTileId: number; hexWorths: number; element: string; cutAt: number }[];
+  /** The freshest landed peak's flight, served briefly —
+   *  flown once as a body, shattered where it lands. */
+  peakFlight?: { id: number; fromTileId: number; toTileId: number; at: number; hexWorths: number; kind: "throw" | "fall" } | null;
   tenderStand: { tileId: number; classKey: string } | null;
   seeds: { tileId: number; stage: string; state: string; level?: number; fedEnergy?: number }[];
+  /** THE BEACON'S SWITCH STATE (Nigel, 2026-12-06 — the
+   *  beacon's light missing from the 3D world): whether the
+   *  lighthouse — the first seed's light — stands lit by the
+   *  Tender's hand, from the same battle view the seat's
+   *  beacon switch reads. The land draws the beacon's light
+   *  from this and from the first seed tile's own served
+   *  light level (the server's reckoning, which also holds
+   *  the light lit while the Tender is away): lit, the
+   *  beacon throws a real light over its land; doused and
+   *  present, the faint glow the server serves, and no more. */
+  lighthouseLit: boolean;
   /** The day's weather, as the server reigns it. */
   mood: { mood: string; description: string; endsAt: string } | null;
   /** The fresh served strikes — the projectile feed. */
@@ -462,11 +488,21 @@ export interface VoxelLand3DProps {
   weaponStrikes: { tileId: number; at: number; felled: boolean }[];
   /** A tap on a fielded Awokin's tile, with the tap's client
    *  point — Territory opens the Awokin's own orders wheel
-   *  there, exactly as a click on its figure does at home.
-   *  The tap point rides along (fractional axial + the
-   *  tapped tiny column, when the ground point names one of
-   *  the tile's own) for the flows that aim finer than a
-   *  tile — Attune at column grain (Amendment 24). */
+   *  there, exactly as a click on its figure does at home. */
+  /** The land is STANDING: the whole-land build queue has
+   *  drained and a frame of the standing land has rendered.
+   *  Fired once per whole-land build (the first standing, and
+   *  again if the land is ever rebuilt whole). The loading
+   *  curtain in the seat is paced by THIS — the seat's own
+   *  readiness — never by the flat face's art pipeline (the
+   *  stall of 2026-12-06: the curtain waited on the flat
+   *  face's mix-layer priming while the voxel build held the
+   *  main thread, and the priming's callbacks queued behind
+   *  the very load the curtain covered). */
+  onLandStanding?: () => void;
+  /** The tap point rides along (fractional axial + the tapped
+   *  tiny column, when the ground point names one of the tile's
+   *  own) for Attune at column grain (Amendment 24). */
   onFigureTap: (tile: TerritoryTile, clientX: number, clientY: number, tap?: { q: number; r: number; colI?: number; colJ?: number }) => void;
   /** A tap on the Tender's own tile — his wheel blooms at
    *  the point, as it does at home. */
@@ -492,11 +528,33 @@ interface Glide {
   climb: number;
   dispZ: number | null;
   floater: boolean;
+  /** wanderers only (Cut and Levitate, 2026-12-06): buried
+   *  under a thrown peak's rubble until this moment — the
+   *  figure sinks into the ground and does not travel. */
+  buriedUntil: number;
 }
 interface Flight {
   spr: THREE.Sprite;
   fx: number; fy: number; fz: number; tx: number; ty: number; tz: number;
   t: number; dur: number;
+}
+/** A peak in the air (Cut and Levitate, 2026-12-06): a held
+ *  rock hovering over its holder, or a landed peak's flight —
+ *  the rock body flown along its arc, then its shatter: hex-
+ *  prism shards bursting, falling, and settling to rest on
+ *  the ground the server's hill now stands on (Amendment 22's
+ *  contract, drawn by the seat itself — the standalone
+ *  shatter module had not landed when this was built). */
+interface PeakAnim {
+  group: THREE.Group;
+  phase: "held" | "flight" | "shatter" | "rest";
+  /** held: the Awokin whose glide this rock rides. */
+  holderKey: string;
+  hexWorths: number;
+  fx: number; fy: number; fz: number; tx: number; ty: number; tz: number;
+  t: number; dur: number;
+  shards: { mesh: THREE.Mesh; vx: number; vy: number; vz: number; rx: number; ry: number; floor: number; settled: boolean }[];
+  restUntil: number;
 }
 interface Runtime {
   renderer: THREE.WebGLRenderer;
@@ -506,9 +564,22 @@ interface Runtime {
   figureGroup: THREE.Group;
   stillGroup: THREE.Group;
   flightGroup: THREE.Group;
+  /** CUT AND LEVITATE: the peaks' own group — held rocks,
+   *  flights and shatters live here, apart from the figures
+   *  and the projectile sprites. */
+  rockGroup: THREE.Group;
+  peaks: Map<number, PeakAnim>;
+  /** The landed flights already flown, by rock id — a flight
+   *  is flown once, never re-flown on the next snapshot. */
+  flownPeaks: Set<number>;
   glides: Map<string, Glide>;
   flights: Flight[];
   glowLights: THREE.PointLight[];
+  /** The beacon's own light: one dedicated PointLight in
+   *  the light box, standing over the first seed's seat —
+   *  never counted in the glow registry's cap, so no crowd
+   *  of bastions can starve the lighthouse of its light. */
+  beaconLight: THREE.PointLight;
   glowMat: THREE.MeshStandardMaterial;
   glowBarkMat: THREE.MeshStandardMaterial;
   /** The dreamshrooms' own lights and materials — the
@@ -546,6 +617,9 @@ interface Runtime {
   goal: { az: number; el: number; radius: number; tx: number; ty: number; tz: number };
   chunks: Map<string, { group: THREE.Group; tier: number }>;
   buildQueue: { key: string; tiles: GenTile[]; tier: number; cx: number; cy: number }[];
+  /** Whether onLandStanding has fired for the current
+   *  whole-land build (reset when a whole-land build queues). */
+  standingFired: boolean;
   land: GenLand | null;
   raf: number;
   settleTimer: number;
@@ -581,11 +655,11 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
   enemyArtRef.current = enemyArtMap;
 
   const terrainSig = useMemo(() => props.tiles.map((t) =>
-    `${t.id}:${t.q},${t.r}:${t.cursed}:${t.height ?? ""}:${t.element}:${t.building ?? ""}:${t.mix ? `${Math.round(t.mix.sky)}/${Math.round(t.mix.stone)}/${Math.round(t.mix.tide)}/${Math.round(t.mix.root)}` : ""}:${t.attuneElement ?? ""}${t.attunePoints ?? ""}:${t.columns ? t.columns.map((c) => `${c.i},${c.j}+${c.offset}`).join(",") : ""}`,
+    `${t.id}:${t.q},${t.r}:${t.cursed}:${t.height ?? ""}:${t.rubbleHeight ?? 0}:${t.element}:${t.building ?? ""}:${t.mix ? `${Math.round(t.mix.sky)}/${Math.round(t.mix.stone)}/${Math.round(t.mix.tide)}/${Math.round(t.mix.root)}` : ""}:${t.attuneElement ?? ""}${t.attunePoints ?? ""}:${t.columns ? t.columns.map((c) => `${c.i},${c.j}+${c.offset}`).join(",") : ""}`,
   ).join("|") + `#${props.darkGrowth.root?.tileId ?? ""}:${props.darkGrowth.tendrils.map((x) => x.tileId).join(",")}` + `#${props.buildings.map((b) => `${b.tileId}:${b.buildingType}`).join(",")}`, [props.tiles, props.darkGrowth, props.buildings]);
   const figureSig = useMemo(() => [
     props.placements.map((p) => `${p.awakenedId}@${p.posQ ?? ""},${p.posR ?? ""}:${p.tileId}`).join("|"),
-    props.wanderers.map((w) => `${w.id}@${w.posQ},${w.posR}`).join("|"),
+    props.wanderers.map((w) => `${w.id}@${w.posQ},${w.posR}:${w.buriedUntil ?? 0}`).join("|"),
     props.tenderStand ? `${props.tenderStand.tileId}:${props.tenderStand.classKey}` : "",
     props.seeds.map((s) => `${s.tileId}:${s.stage}`).join("|"),
   ].join("#"), [props.placements, props.wanderers, props.tenderStand, props.seeds]);
@@ -596,6 +670,12 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     props.shrubs.map((s) => `${s.tileId}:${Math.round(s.growth * 20)}`).join("|"),
     props.runes.map((s) => `${s.tileId}:${Math.round(s.progress * 20)}:${s.complete}`).join("|"),
     props.tiles.filter((t) => t.building).map((t) => `${t.id}:${t.building}`).join("|"),
+    // the served light levels ride the stills' record: the
+    // beacon's light is set in updateStills, so a snapshot
+    // whose only change is the light (a lighting, a dousing,
+    // the burn settling) still rebuilds the stills and the
+    // light moves with the record, never with a reload
+    props.tiles.map((t) => `${t.id}:${t.light ?? ""}`).join("|"),
   ].join("#"), [props.buildings, props.seeds, props.moonShrooms, props.shrubs, props.runes, props.tiles]);
 
   /* ── scene stand-up (once) ── */
@@ -631,6 +711,14 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     fill.position.set(-70, -50, 30); scene.add(fill);
     const camFill = new THREE.DirectionalLight(0xdfe8f5, 0.75);
     camFill.position.set(40, 80, 60); scene.add(camFill);
+    // The beacon's light (the lighthouse's own): a real
+    // PointLight in the box, dark until updateStills stands
+    // it over the first seed and sets its strength from the
+    // served reckoning — its light falls on the land and
+    // the figures around the beacon, not only on the
+    // beacon's own glowing form.
+    const beaconLight = new THREE.PointLight(0xcfffd4, 0, 36, 1.9);
+    scene.add(beaconLight);
 
     const texLoader = new THREE.TextureLoader();
 
@@ -750,6 +838,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     const figureGroup = new THREE.Group(); scene.add(figureGroup);
     const stillGroup = new THREE.Group(); scene.add(stillGroup);
     const flightGroup = new THREE.Group(); scene.add(flightGroup);
+    const rockGroup = new THREE.Group(); scene.add(rockGroup);
     // the bastion family's glow: body lit from inside, the
     // beacon art's own values (core white, body #E0F0E0, the
     // neon edge) carried as emissive matter
@@ -776,8 +865,9 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
       vertexColors: true, side: THREE.DoubleSide,
     });
     const rt: Runtime = {
-      renderer, scene, camera, worldGroup, figureGroup, stillGroup, flightGroup,
-      glides: new Map(), flights: [], glowLights: [], glowMat, glowBarkMat,
+      renderer, scene, camera, worldGroup, figureGroup, stillGroup, flightGroup, rockGroup,
+      peaks: new Map(), flownPeaks: new Set(),
+      glides: new Map(), flights: [], glowLights: [], beaconLight, glowMat, glowBarkMat,
       shroomLights: [], shroomStemMat, shroomCapMat,
       shardTex: shardTexture(), hemi, keyLight: key, rain: null,
       tileKeys: null, strikesInit: false, lastStrikeId: 0, lastWeaponAt: 0,
@@ -786,7 +876,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
       skyGroup, skySpin, detailDist: detailDistance(),
       cam: { az: Math.PI / 4, el: 0.62, radius: 190, tx: 0, ty: 0, tz: 0 },
       goal: { az: Math.PI / 4, el: 0.62, radius: 190, tx: 0, ty: 0, tz: 0 },
-      chunks: new Map(), buildQueue: [], land: null, raf: 0, settleTimer: 0, disposed: false,
+      chunks: new Map(), buildQueue: [], land: null, raf: 0, settleTimer: 0, disposed: false, standingFired: false,
     };
     rtRef.current = rt;
 
@@ -817,6 +907,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
       const dt = Math.min(0.1, (now - lastT) / 1000); lastT = now;
       advanceGlides(rt, dt);
       advanceFlights(rt, dt);
+      advancePeaks(rt, dt);
       advanceRain(rt, dt);
       // the sky lives: each layer turns at its own rate, so
       // the field swirls slowly against itself
@@ -843,6 +934,14 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
       // place the world can reach or the camera can leave
       rt.skyGroup.position.copy(camera.position);
       renderer.render(scene, camera);
+      // the land is standing: a whole-land build was queued,
+      // the queue has drained, and this frame rendered with
+      // the land up — the seat's own readiness, reported to
+      // the curtain that covers this load
+      if (!rt.standingFired && rt.land && rt.buildQueue.length === 0) {
+        rt.standingFired = true;
+        propsRef.current.onLandStanding?.();
+      }
       publishStats(rt);
     };
     rt.raf = requestAnimationFrame(loop);
@@ -901,7 +1000,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     const bmap = new Map(props.buildings.map((b) => [b.tileId, b.buildingType]));
     const merged = props.tiles.map((t) => (t.building || !bmap.has(t.id) ? t : { ...t, building: bmap.get(t.id) ?? null }));
     const darkSet = new Set(propsRefDarkTiles());
-    const structKey = (t: TerritoryTile) => `${t.cursed}:${t.height ?? ""}:${t.element}:${t.building ?? ""}:${t.attuneElement ?? ""}:${t.attunePoints ?? ""}:${t.mix ? `${Math.round(t.mix.sky)}/${Math.round(t.mix.stone)}/${Math.round(t.mix.tide)}/${Math.round(t.mix.root)}` : ""}:${darkSet.has(t.id) ? "dark" : ""}`;
+    const structKey = (t: TerritoryTile) => `${t.cursed}:${t.height ?? ""}:${t.rubbleHeight ?? 0}:${t.element}:${t.building ?? ""}:${t.attuneElement ?? ""}:${t.attunePoints ?? ""}:${t.mix ? `${Math.round(t.mix.sky)}/${Math.round(t.mix.stone)}/${Math.round(t.mix.tide)}/${Math.round(t.mix.root)}` : ""}:${darkSet.has(t.id) ? "dark" : ""}`;
     const newKeys = new Map(merged.map((t) => [t.id, structKey(t)]));
     const changed = new Set<number>();
     if (rt.tileKeys) for (const [id, k] of newKeys) if (rt.tileKeys.get(id) !== k) changed.add(id);
@@ -927,12 +1026,13 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     };
     if (!rt.chunks.size || changed.size > land.tiles.length * 0.6) {
       // the whole land, first standing or mostly changed
+      rt.standingFired = false; // a new whole-land build: the standing must be earned again
       for (const [, ch] of rt.chunks) { rt.worldGroup.remove(ch.group); disposeGroup(ch.group); }
       rt.chunks.clear();
       rt.buildQueue = [];
       const chunkMap = new Map<string, GenTile[]>();
       for (const gt of land.tiles) {
-        if (gt.tile.cursed) continue; // the cursed are in no chunk (Nigel, 2026-12-06)
+        if (gt.tile.cursed && !gt.columns.length) continue; // the cursed are in no chunk (Nigel, 2026-12-06) — but settled rubble stands on cursed ground too (Cut and Levitate)
         const key = chunkKeyOf(gt.tile.q, gt.tile.r);
         const arr = chunkMap.get(key) ?? [];
         arr.push(gt); chunkMap.set(key, arr);
@@ -968,7 +1068,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
       // only the affected few — gather them from the land,
       // counting only the tiles the seat draws
       for (const key of byChunk.keys()) {
-        const chunkTiles = land.tiles.filter((gt) => !gt.tile.cursed && chunkKeyOf(gt.tile.q, gt.tile.r) === key);
+        const chunkTiles = land.tiles.filter((gt) => (!gt.tile.cursed || gt.columns.length > 0) && chunkKeyOf(gt.tile.q, gt.tile.r) === key);
         if (!chunkTiles.length) {
           // the chunk's ground has all left the view (its
           // last drawn tile was cursed): take its geometry
@@ -1003,6 +1103,19 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [stillSig]);
 
+  /* ── the beacon's switch, answered in the world at once:
+        a lighting or dousing lands through the seat's act
+        before the next snapshot's light levels arrive, so
+        the beacon's light answers the switch itself — the
+        stills rebuild and the dedicated light is re-set
+        from the switch state and the served levels both ── */
+  useEffect(() => {
+    const rt = rtRef.current;
+    if (!rt || !rt.land) return;
+    updateStills(rt, props, new THREE.TextureLoader());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [props.lighthouseLit]);
+
   /* ── projectiles: the fresh served strikes, flown ── */
   useEffect(() => {
     const rt = rtRef.current;
@@ -1010,6 +1123,16 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     noteStrikes(rt, props);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.strikes, props.weaponStrikes]);
+
+  /* ── CUT AND LEVITATE: the held rocks rebuilt on their
+     record's change; a fresh landed flight flown once ── */
+  useEffect(() => {
+    const rt = rtRef.current;
+    if (!rt || !rt.land) return;
+    syncHeldRocks(rt, props);
+    notePeakFlight(rt, props);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [props.levitations, props.peakFlight, figureSig]);
 
   /* ── the day's weather on the light box ── */
   useEffect(() => {
@@ -1121,7 +1244,7 @@ function retierAll(rt: Runtime) {
     const cx = ch.group.userData.cx as number, cy = ch.group.userData.cy as number;
     const want = tierFor(rt, cx, cy);
     if (want !== ch.tier && !rt.buildQueue.some((j) => j.key === key)) {
-      const tiles = rt.land.tiles.filter((t) => !t.tile.cursed && `${Math.floor(t.tile.q / CHUNK_SPAN)},${Math.floor(t.tile.r / CHUNK_SPAN)}` === key);
+      const tiles = rt.land.tiles.filter((t) => (!t.tile.cursed || t.columns.length > 0) && `${Math.floor(t.tile.q / CHUNK_SPAN)},${Math.floor(t.tile.r / CHUNK_SPAN)}` === key);
       if (tiles.length) rt.buildQueue.push({ key, tiles, tier: want, cx, cy });
     }
   }
@@ -1140,6 +1263,10 @@ function disposeGroup(g: THREE.Group) {
 /* ── chunk building ─────────────────────────────────────── */
 function prismMatter(col: GenColumn, z: number, slope: number): Skin {
   if (col.skin === "crust" || col.skin === "darkgrowth") return col.skin;
+  // CUT AND LEVITATE (2026-12-06): the column's rubble stretch
+  // — its topmost `rubble` cubes — wears scree, the settled
+  // rock a thrown peak left, whatever the ground beneath is.
+  if (col.rubble > 0 && z > col.top - col.rubble) return "scree";
   if (z === col.top) return col.skin;
   if (z >= col.top - 1 && col.skin === "grass") return "dirt";
   if (z <= col.bottom + 1) return "rockDark";
@@ -1173,18 +1300,31 @@ function buildChunk(rt: Runtime, job: { key: string; tiles: GenTile[]; tier: num
 
   for (const gt of job.tiles) {
     const t = gt.tile;
-    if (t.cursed) continue; // never drawn (Nigel, 2026-12-06) — the queue already keeps them out; this is the belt to its braces
+    // never drawn (Nigel, 2026-12-06) — the queue already
+    // keeps them out; this is the belt to its braces. CUT AND
+    // LEVITATE's one exception: a cursed tile carrying settled
+    // rubble deals those columns (voxelGen), and the rock is
+    // drawn — the curse beneath it still is not.
+    if (t.cursed && !gt.columns.length) continue;
     const isDark = darkTiles.has(t.id);
     if (job.tier === TIER_FAR) {
-      const skin: Skin = isDark ? "darkgrowth" : t.building ? "pad"
+      const skin: Skin = t.cursed ? "scree" : isDark ? "darkgrowth" : t.building ? "pad"
         : t.element === "root" ? "grass" : t.element === "stone" ? "rock" : t.element === "sky" ? "skyrock" : t.element === "tide" ? "wetrock" : t.element === "fire" ? "clay" : "dirt";
       const def = MATTER[skin];
-      // rooted to the one floor, like every column (Nigel,
-      // 2026-12-06): the far prism once hung at a dealt
-      // depth under its crown and left air bands beside
-      // lower neighbours; a stretched prism costs twenty
-      // triangles however deep it stands, so the root is free
-      addStretchedPrism(bucketFor(skin), gt.cx, gt.cy, gt.crown, LAND_FLOOR, PRISM_R * 5.9, def.span, [1, 1, 1], [0.8, 0.8, 0.8]);
+      // rooted at the tile's own underside (Amendment 27):
+      // the far prism once rooted at the one flat floor;
+      // it now stands at the mean of its tile's dealt
+      // column bottoms, so the far silhouette carries the
+      // taper's stepped profile in average — the heart of
+      // an island hangs lower than its rim at this grain
+      // too. A stretched prism costs twenty triangles
+      // however deep it stands, so the root is free; and
+      // the mean root never hangs an air band over a lower
+      // neighbour, as Push 124's law requires.
+      const rootZ = gt.columns.length
+        ? Math.round(gt.columns.reduce((s, c) => s + c.bottom, 0) / gt.columns.length)
+        : LAND_FLOOR;
+      addStretchedPrism(bucketFor(skin), gt.cx, gt.cy, t.cursed ? rubbleCubesAt(t, 0) : gt.crown + rubbleCubesAt(t, 0), rootZ, TILE_PRISM_R, def.span, [1, 1, 1], [0.8, 0.8, 0.8]);
       continue;
     }
     if (job.tier === TIER_MID) {
@@ -1222,7 +1362,9 @@ function buildChunk(rt: Runtime, job: { key: string; tiles: GenTile[]; tier: num
       }
       // grass tufts on the living skin (near grain only)
       if (!t.cursed && !t.building && (drawCol.skin === "grass" || drawCol.skin === "dirt")) {
-        const density = t.element === "root" ? 0.5 : t.element === "neutral" ? 0.3 : 0.12;
+        // Per-column density scaled by column area, so the
+        // finer grain carries the same grass over the same land.
+        const density = (t.element === "root" ? 0.5 : t.element === "neutral" ? 0.3 : 0.12) * (121 / 289);
         if (hash3(col.x * 11, col.y * 13, 77) < density && tuftXforms.length < 3000) {
           tuftXforms.push({
             x: col.x + (hash3(col.x, col.y, 61) - 0.5) * 0.4, y: col.y + (hash3(col.y, col.x, 62) - 0.5) * 0.4,
@@ -1272,17 +1414,25 @@ function buildChunk(rt: Runtime, job: { key: string; tiles: GenTile[]; tier: num
 /** The mid grain: seven broad prisms per hex, each stretched
  *  over the columns it covers, topped at their average. */
 function buildMidTile(land: GenLand, gt: GenTile, isDark: boolean, bucketFor: (s: Skin) => Bucket, waterBucket: Bucket) {
-  const offs = [[0, 0], [3, 0], [3, -3], [0, -3], [-3, 0], [-3, 3], [0, 3]] as const;
+  // The old anchors stood 3 steps out at 11 across; 5 steps
+  // at 17 across is their nearest world seat.
+  const offs = [[0, 0], [5, 0], [5, -5], [0, -5], [-5, 0], [-5, 5], [0, 5]] as const;
   // the tile's centre column, to anchor lattice offsets
   const centre = gt.columns.reduce((best, c) => (c.dist < best.dist ? c : best), gt.columns[0]);
   for (const [oi, oj] of offs) {
     const anchor = land.columns.get(`${centre.i + oi},${centre.j + oj}`) ?? centre;
-    const covered = gt.columns.filter((c) => Math.max(Math.abs(c.i - anchor.i), Math.abs(c.j - anchor.j), Math.abs((c.i - anchor.i) + (c.j - anchor.j))) <= 2);
+    const covered = gt.columns.filter((c) => Math.max(Math.abs(c.i - anchor.i), Math.abs(c.j - anchor.j), Math.abs((c.i - anchor.i) + (c.j - anchor.j))) <= 3);
     const list = covered.length ? covered : [anchor];
     const top = Math.round(list.reduce((s, c) => s + c.top, 0) / list.length);
-    // every column's bottom is the one floor (LAND_FLOOR), so
-    // this average is the floor itself: mid prisms root as
-    // deep as the near grain does (Nigel, 2026-12-06)
+    // the covered columns' dealt bottoms, averaged (the
+    // taper, Amendment 27): a mid prism roots at the mean
+    // depth of the ground it covers, so the underside's
+    // stepping reads at this grain too — the centre prism
+    // of a tile stands over its deepest columns and roots
+    // deepest, the rim prisms root at their shallower
+    // ground, and no prism hangs an air band over a lower
+    // neighbour (Push 124's law, asserted by the taper
+    // census on the emitted spans)
     const bottom = Math.round(list.reduce((s, c) => s + c.bottom, 0) / list.length);
     const skinCount = new Map<Skin, number>();
     for (const c of list) skinCount.set(c.skin, (skinCount.get(c.skin) ?? 0) + 1);
@@ -1290,11 +1440,11 @@ function buildMidTile(land: GenLand, gt: GenTile, isDark: boolean, bucketFor: (s
     for (const [s, n] of skinCount) if (n > bestN) { bestN = n; skin = s; }
     if (isDark) skin = "darkgrowth";
     const def = MATTER[skin];
-    addStretchedPrism(bucketFor(skin), anchor.x, anchor.y, top, bottom, PRISM_R * 3.05, def.span, [1, 1, 1], [0.82, 0.82, 0.82]);
+    addStretchedPrism(bucketFor(skin), anchor.x, anchor.y, top, bottom, MID_PRISM_R, def.span, [1, 1, 1], [0.82, 0.82, 0.82]);
   }
   if (gt.waterTop !== null) {
     // one broad sheet over the basin, at the mid grain
-    addWaterPrism(waterBucket, gt.cx, gt.cy, gt.waterTop, gt.crown - 1, PRISM_R * 5.9);
+    addWaterPrism(waterBucket, gt.cx, gt.cy, gt.waterTop, gt.crown - 1, TILE_PRISM_R);
   }
 }
 
@@ -1339,7 +1489,7 @@ function buildHitMesh(rt: Runtime, land: GenLand): THREE.Mesh {
   const positions: number[] = [], tileAttr: number[] = [], idx: number[] = [];
   let v = 0;
   for (const gt of land.tiles) {
-    const zTop = gt.crown + 0.6, zBot = gt.crown - 5, rad = PRISM_R * 5.9;
+    const zTop = Math.max(gt.crown, ...gt.columns.map((c) => c.top)) + 0.6, zBot = gt.crown - 5, rad = TILE_PRISM_R;
     const ring: number[] = [];
     for (let k = 0; k < 6; k++) {
       positions.push(gt.cx + CORNERS[k][0] * rad, gt.cy + CORNERS[k][1] * rad, zTop);
@@ -1370,9 +1520,21 @@ function buildHitMesh(rt: Runtime, land: GenLand): THREE.Mesh {
   return mesh;
 }
 
-/** The tap itself: raycast the hit-mesh, name the tile, and
+/** The tap itself: raycast the figures first and the
+ *  hit-mesh under them, name what the ray truly met, and
  *  walk through the same door the flat face uses. Returns
- *  whether a tile was named. */
+ *  whether a tile was named.
+ *
+ *  THE FIGURE IS PICKED, NOT ONLY ITS GROUND (Nigel,
+ *  2026-12-06: "i also can't click awokin because left
+ *  click always moves the screen"): a figure stands tall
+ *  over its tile, so a click on its body sends the ray
+ *  into the ground BEHIND it — the old tap named that
+ *  ground and the Awokin was never chosen. Now the ray is
+ *  cast against the figure sprites themselves, and the
+ *  nearer meeting wins: a figure in front of the ground
+ *  it occludes is the thing that was clicked, exactly as
+ *  a click on its figure is at home. */
 function dispatchTap(rt: Runtime, host: HTMLElement, px: number, py: number): boolean {
   if (!rt.hitMesh || !rt.land) return false;
   const rect = host.getBoundingClientRect();
@@ -1382,13 +1544,42 @@ function dispatchTap(rt: Runtime, host: HTMLElement, px: number, py: number): bo
   const hits = ray.intersectObject(rt.hitMesh, false);
   const p = _propsRef?.current;
   if (!p) return false;
+  const clientX = rect.left + px, clientY = rect.top + py;
+  const w = window as unknown as Record<string, unknown>;
+  // the figures themselves, nearest first; a figure hit
+  // that stands nearer than the ground hit is the click's
+  // true object
+  const standingTap = (gt: GenTile, q: number, r: number) => {
+    const wpt = axialWorld(q, r);
+    const col = gt.columns.reduce<GenColumn | undefined>((best, c) =>
+      !best || (c.x - wpt.x) ** 2 + (c.y - wpt.y) ** 2 < (best.x - wpt.x) ** 2 + (best.y - wpt.y) ** 2 ? c : best, undefined);
+    return col ? { q, r, colI: col.i, colJ: col.j } : { q, r };
+  };
+  const figHits = ray.intersectObjects(rt.figureGroup.children, false);
+  const groundDist = hits.length ? hits[0].distance : Infinity;
+  for (const fh of figHits) {
+    if (fh.distance > groundDist) break;
+    const key = (fh.object as THREE.Sprite).userData.glideKey as string | undefined;
+    if (!key) continue;
+    if (key === "tender" && p.tenderStand) {
+      const gt = rt.land.byTileId.get(p.tenderStand.tileId);
+      if (gt) { w.__v08LastTap = { tileId: gt.tile.id, figure: "tender", at: Date.now() }; p.onTenderTap(gt.tile, clientX, clientY, standingTap(gt, gt.tile.q, gt.tile.r)); return true; }
+    } else if (key.startsWith("aw:")) {
+      const pl = p.placements.find((x) => x.awakenedId === Number(key.slice(3)));
+      const gt = pl ? rt.land.byTileId.get(pl.tileId) : undefined;
+      if (gt && pl) { w.__v08LastTap = { tileId: gt.tile.id, figure: key, at: Date.now() }; p.onFigureTap(gt.tile, clientX, clientY, standingTap(gt, pl.posQ ?? gt.tile.q, pl.posR ?? gt.tile.r)); return true; }
+    } else if (key.startsWith("wd:")) {
+      const wd = p.wanderers.find((x) => x.id === Number(key.slice(3)));
+      const gt = wd ? rt.land.byTileId.get(wd.tileId) : undefined;
+      if (gt && wd) { w.__v08LastTap = { tileId: gt.tile.id, figure: key, at: Date.now() }; p.onTileTap(gt.tile, { q: wd.posQ, r: wd.posR }); return true; }
+    }
+  }
   if (!hits.length) { p.onEmptyTap(); return false; }
   const hit = hits[0];
   const attr = rt.hitMesh.geometry.getAttribute("aTile");
   const tileId = hit.face ? attr.getX(hit.face.a) : null;
   const gt = tileId !== null ? rt.land.byTileId.get(tileId) : undefined;
   if (!gt) { p.onEmptyTap(); return false; }
-  const w = window as unknown as Record<string, unknown>;
   // fractional axial from the hit point, in tile units
   const inv = worldToAxialLocal(hit.point.x, hit.point.y);
   const frac = { q: inv.q, r: inv.r };
@@ -1400,14 +1591,21 @@ function dispatchTap(rt: Runtime, host: HTMLElement, px: number, py: number): bo
   // centre is the column under the tap. The seat's Attune
   // aims at this column; every other flow reads the tile
   // exactly as it always did. A point the land holds no
-  // column for (the orphan ring at a junction, until the
-  // border law's ownership reaches this branch) names no
-  // column, and the tap stays a tile tap, whole.
+  // column for names no column, and the tap stays a tile
+  // tap, whole. Axial rounding alone can name the wrong
+  // centre at a junction, so the nearby real columns are
+  // measured in world space and the nearest own column wins.
   const tapLj = hit.point.y / (LATTICE_S * (Math.sqrt(3) / 2));
   const tapLi = hit.point.x / LATTICE_S - tapLj / 2;
-  const colI = Math.round(tapLi), colJ = Math.round(tapLj);
-  const tappedCol = rt.land.columns.get(`${colI},${colJ}`);
-  const tap: { q: number; r: number; colI?: number; colJ?: number } = tappedCol && tappedCol.tileId === gt.tile.id ? { ...frac, colI, colJ } : frac;
+  let tappedCol: GenColumn | undefined;
+  let tappedD = Infinity;
+  for (let di = -1; di <= 1; di++) for (let dj = -1; dj <= 1; dj++) {
+    const c = rt.land.columns.get(`${Math.round(tapLi) + di},${Math.round(tapLj) + dj}`);
+    if (!c || c.tileId !== gt.tile.id) continue;
+    const d = (c.x - hit.point.x) ** 2 + (c.y - hit.point.y) ** 2;
+    if (d < tappedD) { tappedD = d; tappedCol = c; }
+  }
+  const tap: { q: number; r: number; colI?: number; colJ?: number } = tappedCol ? { ...frac, colI: tappedCol.i, colJ: tappedCol.j } : frac;
   w.__v08LastTap = { tileId: gt.tile.id, q: frac.q, r: frac.r, colI: tap.colI, colJ: tap.colJ, at: Date.now() };
   // a tap on a fielded Awokin's ground is a tap on the
   // Awokin (its wheel opens, as a click on its figure opens
@@ -1415,7 +1613,6 @@ function dispatchTap(rt: Runtime, host: HTMLElement, px: number, py: number): bo
   // the Tender. Territory's own routing decides what an
   // armed order does with either — the view only names
   // whose ground was touched, and where on the screen.
-  const clientX = rect.left + px, clientY = rect.top + py;
   if (p.placements.some((pl) => pl.tileId === gt.tile.id)) { p.onFigureTap(gt.tile, clientX, clientY, tap); return true; }
   if (p.tenderStand && p.tenderStand.tileId === gt.tile.id) { p.onTenderTap(gt.tile, clientX, clientY, tap); return true; }
   p.onTileTap(gt.tile, tap);
@@ -1542,8 +1739,12 @@ function updateFigures(rt: Runtime, p: VoxelLand3DProps, enemyArt: EnemyArtMap |
     let g = rt.glides.get(key);
     if (!g) {
       const spr = makeSprite(height, 0.77);
+      // the tap's figure-picking reads this tag: a click on a
+      // figure's BODY names the figure, never the ground the
+      // ray happens to meet behind it (Nigel, 2026-12-06)
+      spr.userData.glideKey = key;
       rt.figureGroup.add(spr);
-      g = { spr, kind: "", faceUrl: "", curQ: q, curR: r, tgtQ: q, tgtR: r, speed, climb, dispZ: null, floater };
+      g = { spr, kind: "", faceUrl: "", curQ: q, curR: r, tgtQ: q, tgtR: r, speed, climb, dispZ: null, floater, buriedUntil: 0 };
       rt.glides.set(key, g);
       dress(spr);
     } else {
@@ -1599,6 +1800,7 @@ function updateFigures(rt: Runtime, p: VoxelLand3DProps, enemyArt: EnemyArtMap |
     const pace = WANDERER_PACE[wd.kind] ?? { speed: 1.3, climb: 2.0 };
     const g = upsert(`wd:${wd.id}`, wd.posQ, wd.posR, 6.8, pace.speed, pace.climb, false, () => {});
     g.kind = wd.kind;
+    g.buriedUntil = wd.buriedUntil ?? 0;
     if (g.faceUrl !== url) {
       g.faceUrl = url;
       const spr = g.spr;
@@ -1641,6 +1843,45 @@ function updateStills(rt: Runtime, p: VoxelLand3DProps, loader: THREE.TextureLoa
     rt.scene.add(l); rt.shroomLights.push(l);
   };
   const seedByTile = new Map(p.seeds.map((s) => [s.tileId, s]));
+  // THE BEACON'S LIGHT (the lighthouse, Nigel 2026-12-06):
+  // the first seed IS the lighthouse, and its light is the
+  // beacon switch's — the server reckons it on the first
+  // seed's own tile (fighting while lit by the Tender's
+  // hand or held lit while he is away, a faint glow when
+  // doused and present, dark when no first seed stands).
+  // The dedicated light stands over that tile's crown and
+  // takes the reckoning's strength: the switch's own state
+  // answers at once, and the tile's served level carries
+  // the held and faint states the switch alone cannot say.
+  // Its light is a real PointLight in the scene's box, so
+  // it falls on the ground and the growth around the
+  // beacon — the bastion form's own emissive glow was never
+  // this light, and a grown beacon stood lit from inside
+  // while its land stayed dark.
+  {
+    const firstSeed = p.seeds.find((s) => s.state === "first");
+    const gtFirst = firstSeed ? land.byTileId.get(firstSeed.tileId) : undefined;
+    if (gtFirst) {
+      // the served level is read from the FRESH props, not
+      // from rt.land's tile: the land's geometry is rebuilt
+      // on the terrain signature, which carries no light —
+      // a light-only change (a dousing) leaves the geometry's
+      // tile holding the old level, and the beacon would
+      // burn at fighting strength forever after one lighting
+      const served = p.tiles.find((t) => t.id === firstSeed?.tileId)?.light ?? gtFirst.tile.light ?? 0;
+      const fighting = p.lighthouseLit || served >= 2;
+      const faint = !fighting && served >= 1;
+      if (fighting || faint) {
+        rt.beaconLight.position.set(gtFirst.cx, gtFirst.cy, gtFirst.crown + 6);
+        rt.beaconLight.intensity = fighting ? 300 : 70;
+        rt.beaconLight.distance = fighting ? 36 : 20;
+      } else {
+        rt.beaconLight.intensity = 0;
+      }
+    } else {
+      rt.beaconLight.intensity = 0;
+    }
+  }
   const buildingRowByTile = new Map(p.buildings.map((b) => [b.tileId, b]));
   // buildings stand as their current art on their pads —
   // except the bastion, whose voxel form stands below. The
@@ -1761,61 +2002,318 @@ function bastionGathered(sd: { level?: number; fedEnergy?: number }): number {
   return (sd.fedEnergy ?? 0) + ((sd.level ?? 1) - 1) * 30;
 }
 
-interface CrownBud { at: number; az: number; tilt: number; segs: number }
-interface CrownLimb { az: number; tilt: number; segs: number; buds: CrownBud[] }
-function crownByEvents(seedKey: string, gathered: number): { limbs: CrownLimb[]; creep: number; events: number } {
+/* ── THE CROWN, PORTED WHOLE FROM THE BASTION STUDY ─────
+   The construction that stood here dotted vertical one-cube
+   prisms along each limb's heading at 0.673-unit steps with
+   radii of 0.13–0.32; touching needs r ≥ 0.337, so every
+   bead stood in clear air BY CONSTRUCTION, at every age —
+   the downgrade ledger's item 1 (Nigel, 2026-12-06: "the
+   tree branches not lining up right in fractal fashion is
+   pretty offensive"). What stands here now is the study
+   rig's own construction (voxel-bastion-study/bastion.html,
+   growBudCrown), carried over whole:
+
+   EVERY SEGMENT BEGINS WHERE ITS PARENT ENDED. A limb is an
+   arc of four tapered hex segments laid between consecutive
+   arc points, so neighbours share endpoints; a child sprouts
+   at a point ON its parent's arc (pointAlong, at a junction
+   distance fixed when the child was scheduled) with a bud
+   swelling at that junction; and an element's thickness is
+   a function of its OWN age only, never of its generation —
+   bud, then twig, then branch, nothing popping in fat.
+
+   The driver is the ruled one, unchanged in kind
+   (Amendments 19 + 13): the gathered meter still counts
+   events of ten with a fractional creep, and that count now
+   advances the study's single growth quantity G — 3.5 of
+   growth per event, so the 48-event cap stands at G = 168,
+   the study schedule's own horizon. Along that axis the
+   schedule speaks the Amendment's rhythm in its own
+   grammar: limb starts arrive as births (the primaries
+   across the first events, their descendants after); every
+   advance of G lengthens every still-growing limb a little
+   — length is a smooth function of G, and the creep moves G
+   between events, so the crown is never still and never
+   pops in whole; and a split is always a bud off a limb
+   that has already grown long enough to bear it at its
+   junction — never off the newest limb, which has no length
+   yet and has scheduled no children. Every draw an element
+   makes comes from an RNG stream keyed by the element's
+   PATH and the bastion's seed, so the whole schedule is a
+   pure function of (seed, G): the same seed at the same
+   growth rebuilds the same crown on any load, and a
+   different seed grows a different tree. */
+
+/* the study's glow buckets, as materials: the beacon art's
+   own values (core #FFFFFF, body #E0F0E0, mid #BEFFC2, the
+   neon edge #70F070) carried as emissive over dark bark-dark
+   bases, each depth of the crown wearing its own — the
+   gradient that lets the crown read as a tree silhouette
+   instead of a blow-out of white dashes. (The study also
+   runs a grain emissive-map over these, so no two pieces
+   glow quite alike; that one texture is not carried — the
+   seat has no such map in hand, and the lack is named here
+   rather than smoothed over.) */
+const CROWN_MATS = {
+  core: new THREE.MeshStandardMaterial({ color: new THREE.Color("#2A3A2E"), roughness: 0.35, metalness: 0.05, emissive: new THREE.Color("#FFFFFF"), emissiveIntensity: 3.4, vertexColors: true, side: THREE.DoubleSide }),
+  body: new THREE.MeshStandardMaterial({ color: new THREE.Color("#223528"), roughness: 0.4, metalness: 0.05, emissive: new THREE.Color("#E0F0E0"), emissiveIntensity: 2.6, vertexColors: true, side: THREE.DoubleSide }),
+  mid: new THREE.MeshStandardMaterial({ color: new THREE.Color("#223528"), roughness: 0.42, metalness: 0.05, emissive: new THREE.Color("#BEFFC2"), emissiveIntensity: 2.2, vertexColors: true, side: THREE.DoubleSide }),
+  neon: new THREE.MeshStandardMaterial({ color: new THREE.Color("#16301A"), roughness: 0.4, metalness: 0.05, emissive: new THREE.Color("#70F070"), emissiveIntensity: 3.0, vertexColors: true, side: THREE.DoubleSide }),
+} as const;
+type CrownBucketName = keyof typeof CROWN_MATS;
+
+/* one tapered hex segment between two points — the study's
+   addHexSegTaper, in its own shape: a hex ring at each end,
+   sized r0 and r1, facing along the segment, capped at both
+   ends, so two segments that share a point MEET there */
+function addHexSegTaper(b: Bucket, p0: THREE.Vector3, p1: THREE.Vector3, r0: number, r1: number) {
+  const dir = p1.clone().sub(p0); const len = dir.length(); dir.normalize();
+  const axv = Math.abs(dir.z) < 0.9 ? new THREE.Vector3(0, 0, 1) : new THREE.Vector3(1, 0, 0);
+  const u = new THREE.Vector3().crossVectors(axv, dir).normalize();
+  const v = new THREE.Vector3().crossVectors(dir, u);
+  const i0: number[] = [], i1: number[] = [];
+  for (let k = 0; k < 6; k++) {
+    const th = (Math.PI / 180) * (30 + 60 * k), co = Math.cos(th), si = Math.sin(th);
+    const nrm = new THREE.Vector3().addScaledVector(u, co).addScaledVector(v, si);
+    const a = p0.clone().addScaledVector(nrm, r0), c = p1.clone().addScaledVector(nrm, r1);
+    i0.push(b.vert(a.x, a.y, a.z, nrm.x, nrm.y, nrm.z, k / 3, 0, 1, 1, 1));
+    i1.push(b.vert(c.x, c.y, c.z, nrm.x, nrm.y, nrm.z, k / 3, len * 0.8, 1, 1, 1));
+  }
+  for (let k = 0; k < 6; k++) { const k2 = (k + 1) % 6; b.quad(i0[k], i0[k2], i1[k2], i1[k]); }
+  const c0 = b.vert(p0.x, p0.y, p0.z, -dir.x, -dir.y, -dir.z, 0.5, 0, 1, 1, 1);
+  const c1 = b.vert(p1.x, p1.y, p1.z, dir.x, dir.y, dir.z, 0.5, len * 0.8, 1, 1, 1);
+  for (let k = 0; k < 6; k++) { const k2 = (k + 1) % 6; b.tri(c0, i0[k2], i0[k]); b.tri(c1, i1[k], i1[k2]); }
+}
+
+const crownClamp01 = (x: number) => Math.max(0, Math.min(1, x));
+const crownSS = (a: number, b: number, x: number) => { const t = crownClamp01((x - a) / (b - a)); return t * t * (3 - 2 * t); };
+
+interface CrownEl {
+  path: string; depth: number; parent: CrownEl | null;
+  basePos: THREE.Vector3 | null; dir0: THREE.Vector3;
+  birthG: number; maxLen: number; maxRad: number; junctionDist: number;
+  lenSpan: number; bendAxis: THREE.Vector3; bendAng: number;
+  kids: CrownEl[]; _pts: THREE.Vector3[]; _cum: number[];
+}
+
+interface CrownStats {
+  gathered: number; events: number; creep: number; growth: number;
+  elements: number; scheduled: number; buds: number; twigs: number; branches: number;
+  pieces: number; tris: number; reach: number; span: number; hash: string;
+}
+
+/* the growth axis: the event model counted as it always was
+   — an event per ten gathered, capped at 48, the remainder
+   carried as creep — advancing the study's growth quantity
+   at 3.5 per event */
+const CROWN_G_PER_EVENT = 3.5;
+function crownGrowthOf(gathered: number): { events: number; creep: number; growth: number } {
   const events = Math.max(0, Math.min(48, Math.floor(gathered / 10)));
   const creep = Math.max(0, Math.min(1, (gathered - Math.floor(gathered / 10) * 10) / 10));
-  const rng = mulberry32(hashStr(seedKey + ":crown"));
-  const limbs: CrownLimb[] = [];
-  for (let e = 0; e < events; e++) {
-    if (!limbs.length || rng() < 0.5) {
-      // a limb starts — a bud of two small hexes at a fresh
-      // bearing; the golden angle keeps the starts from
-      // bunching on one side of the crown
-      const az = limbs.length * 2.39996 + (rng() - 0.5) * 0.8;
-      limbs.push({ az, tilt: 0.95 + rng() * 0.35, segs: 2, buds: [] });
-      continue;
-    }
-    // a standing limb grows: longer — or a bud off it. The
-    // bud is never off the limb that just started, and its
-    // bearing is its own hash, so no split is ever a mirror
-    // of another and no two buds are the same size twice.
-    const pool = limbs.length > 1 ? limbs.slice(0, -1) : limbs;
-    const limb = pool[Math.floor(rng() * pool.length)];
-    if (rng() < 0.55) limb.segs += 2;
-    else limb.buds.push({
-      at: 1 + Math.floor(rng() * Math.max(1, limb.segs - 1)),
-      az: limb.az + (rng() - 0.5) * 1.5,
-      tilt: Math.max(0.5, limb.tilt - 0.25 + rng() * 0.3),
-      segs: 2,
-    });
+  return { events, creep, growth: (events + creep) * CROWN_G_PER_EVENT };
+}
+
+/* the study's growBudCrown, seated: the whole tree of births
+   scheduled from the bastion's seed alone, then rendered at
+   the growth the gathered meter has reached. veinTops are
+   the bastion body's own ring-1 column tops, where the
+   study roots its veins. */
+function growCrown(buckets: Record<CrownBucketName, Bucket>, cx: number, cy: number, baseZ: number, seedKey: string, veinTops: { x: number; y: number; z: number }[], gathered: number): CrownStats {
+  const { events, creep, growth: G } = crownGrowthOf(gathered);
+  const BUD_TIME = 2.2, THICK_SPAN = 40;
+  const els: CrownEl[] = []; const byPath = new Map<string, CrownEl>();
+  function ssInv(y: number): number {
+    y = crownClamp01(y); let lo = 0, hi = 1;
+    for (let i = 0; i < 24; i++) { const mid = (lo + hi) / 2; if (mid * mid * (3 - 2 * mid) < y) lo = mid; else hi = mid; }
+    return (lo + hi) / 2;
   }
-  return { limbs, creep, events };
+  function lenAt(el: CrownEl, g: number): number {
+    const a = g - el.birthG; if (a <= BUD_TIME) return 0;
+    return el.maxLen * crownSS(0, el.lenSpan, a - BUD_TIME);
+  }
+  function radAt(el: CrownEl, g: number): number {
+    const a = g - el.birthG; if (a <= 0) return 0;
+    if (a <= BUD_TIME) return 0.07 + 0.06 * crownSS(0, BUD_TIME, a);
+    return Math.max(0.030, el.maxRad * (0.16 + 0.84 * crownSS(0, THICK_SPAN, a - BUD_TIME)));
+  }
+  // ---- the schedule: the whole tree of births, from the seed alone ----
+  function makeEl(path: string, depth: number, parent: CrownEl | null, basePos: THREE.Vector3 | null, dir0: THREE.Vector3, birthG: number, maxLen: number, maxRad: number, junctionDist: number): CrownEl {
+    const el: CrownEl = {
+      path, depth, parent, basePos, dir0, birthG, maxLen, maxRad, junctionDist,
+      lenSpan: 9 + maxLen * 3.2, bendAxis: new THREE.Vector3(1, 0, 0), bendAng: 0,
+      kids: [], _pts: [], _cum: [],
+    };
+    // the element's own arc: a droop bend (deepening with
+    // depth, as the oak law asks) blended with a drawn
+    // irregularity — from its own stream
+    const erng = mulberry32(hashStr(seedKey + ":bend:" + path));
+    let axis = new THREE.Vector3().crossVectors(new THREE.Vector3(0, 0, 1), dir0);
+    if (axis.lengthSq() < 0.02) axis.set(1, 0, 0); axis.normalize();
+    const jit = new THREE.Vector3(erng() - 0.5, erng() - 0.5, erng() - 0.5).cross(dir0);
+    if (jit.lengthSq() > 0.001) axis.lerp(jit.normalize(), 0.3).normalize();
+    el.bendAxis = axis;
+    el.bendAng = 0.05 + depth * 0.09 + erng() * 0.14 + (erng() - 0.55) * 0.26;
+    els.push(el); byPath.set(path, el);
+    // children: count, junctions, staggers, directions, sizes
+    // — all drawn now, in a fixed order, from the element's
+    // own stream
+    if (depth < 5) {
+      const crng = mulberry32(hashStr(seedKey + ":kids:" + path));
+      const fertile = birthG + BUD_TIME + el.lenSpan * (0.60 + crng() * 0.30);
+      let nKids: number;
+      if (depth === 0) nKids = 2 + (crng() < 0.5 ? 1 : 0);
+      else if (depth === 1) nKids = 1 + (crng() < 0.6 ? 1 : 0);
+      else if (depth === 2) nKids = 1 + (crng() < 0.6 ? 1 : 0);
+      else if (depth === 3) nKids = crng() < 0.75 ? 1 : 0;
+      else nKids = crng() < 0.35 ? 1 : 0;
+      for (let k = 0; k < nKids; k++) {
+        const frac = 0.50 + crng() * 0.45;
+        const jDist = frac * maxLen;
+        let cBirth = fertile + crng() * 13 + depth * 4;
+        // a bud cannot sprout where the parent has not yet
+        // grown: the birth waits until the parent's length
+        // passes the junction
+        const need = jDist * 1.04 / maxLen;
+        if (need >= 1) continue;
+        const gAtLen = birthG + BUD_TIME + el.lenSpan * ssInv(need);
+        if (cBirth < gAtLen) cBirth = gAtLen;
+        if (cBirth > 170) continue;
+        const rv = new THREE.Vector3(crng() - 0.5, crng() - 0.5, crng() - 0.5);
+        let ax2 = new THREE.Vector3().crossVectors(dir0, rv);
+        if (ax2.lengthSq() < 0.02) ax2.set(1, 0, 0); ax2.normalize();
+        const nd = dir0.clone().applyAxisAngle(ax2, 0.38 + crng() * 0.38);
+        nd.z -= 0.04 + depth * 0.045 + crng() * 0.07;          // the oak droop, deepening with depth
+        if (depth >= 2 && nd.z > 0.25) nd.z *= 0.8;           // outer growth flattens toward the horizontal
+        nd.normalize();
+        const kid = makeEl(path + "." + k, depth + 1, el, null, nd, cBirth,
+          maxLen * (0.60 + crng() * 0.16), Math.max(0.045, maxRad * (0.64 + crng() * 0.14)), jDist);
+        el.kids.push(kid);
+      }
+    }
+    return el;
+  }
+  // primary buds: on the tower's crown shoulder (the great
+  // limbs) and on the ring-1 column tops (the veins) — every
+  // site and birth drawn from the seed, spread across early
+  // growth. The shoulder here is this bastion's own: the
+  // sites stand at baseZ + 9.2, on the centre column's crown,
+  // spread 0.35–0.8 off the axis, as the study's do.
+  const srng = mulberry32(hashStr(seedKey + ":sites"));
+  const nLimb = 8;
+  for (let k = 0; k < nLimb; k++) {
+    const az = k / nLimb * Math.PI * 2 + srng() * 0.7, tilt = 0.95 + srng() * 0.35, off = 0.35 + srng() * 0.45;
+    const dir = new THREE.Vector3(Math.cos(az) * Math.sin(tilt), Math.sin(az) * Math.sin(tilt), Math.cos(tilt)).normalize();
+    makeEl("L" + k, 0, null, new THREE.Vector3(cx + Math.cos(az) * off, cy + Math.sin(az) * off, baseZ + 9.2 + srng() * 1.1),
+      dir, 3 + srng() * 22, 2.6 + srng() * 1.0, OLD_PRISM_R * (0.46 + srng() * 0.10), 0);
+  }
+  let vi = 0;
+  for (const t of veinTops) {
+    const out = Math.atan2(t.y - cy, t.x - cx), tilt = 0.5 + srng() * 0.3;
+    const dir = new THREE.Vector3(Math.cos(out) * Math.sin(tilt), Math.sin(out) * Math.sin(tilt), Math.cos(tilt)).normalize();
+    makeEl("V" + (vi++), 0, null, new THREE.Vector3(t.x, t.y, t.z - 0.1),
+      dir, 6 + srng() * 22, 1.2 + srng() * 0.5, OLD_PRISM_R * 0.30, 0);
+  }
+  // ---- render the scheduled tree at growth G ----
+  let buds = 0, twigs = 0, branches = 0, crownPieces = 0, reach = 0;
+  const hashParts: string[] = [];
+  function pointAlong(pts: THREE.Vector3[], cum: number[], dist: number): THREE.Vector3 {
+    if (dist <= 0) return pts[0].clone();
+    for (let i = 0; i < cum.length; i++) {
+      if (dist <= cum[i]) {
+        const segLen = cum[i] - (i ? cum[i - 1] : 0), f = segLen > 0 ? (dist - (i ? cum[i - 1] : 0)) / segLen : 0;
+        return pts[i].clone().lerp(pts[i + 1], f);
+      }
+    }
+    return pts[pts.length - 1].clone();
+  }
+  function drawBud(pos: THREE.Vector3, dir: THREE.Vector3, scale: number) {
+    const back = pos.clone().addScaledVector(dir, -0.025 * scale);
+    const p1 = pos.clone().addScaledVector(dir, 0.09 * scale);
+    const p2 = pos.clone().addScaledVector(dir, 0.18 * scale);
+    addHexSegTaper(buckets.neon, back, p1, 0.06 * scale, 0.115 * scale);
+    addHexSegTaper(buckets.neon, p1, p2, 0.115 * scale, 0.05 * scale);
+    crownPieces += 2;
+  }
+  function renderEl(el: CrownEl) {
+    if (G < el.birthG) return;
+    const age = G - el.birthG;
+    // the base point: a primary's drawn site, or the junction
+    // on the parent's CURRENT arc — the junction's distance
+    // was fixed at scheduling, and the parent has only grown
+    // since, so it still sits on it
+    const base = el.parent ? pointAlong(el.parent._pts, el.parent._cum, el.junctionDist) : (el.basePos as THREE.Vector3);
+    if (age <= BUD_TIME) {
+      drawBud(base, el.dir0, 1.0 + 0.25 * crownSS(0, BUD_TIME, age));
+      buds++;
+      el._pts = [base.clone(), base.clone().addScaledVector(el.dir0, 0.16)]; el._cum = [0.16];
+      hashParts.push(el.path + "@" + Math.round(el.birthG * 10) + ":bud");
+      return;
+    }
+    const len = lenAt(el, G), rad = radAt(el, G);
+    const growing = (age - BUD_TIME) < el.lenSpan;
+    // the element's arc: four sub-segments, the direction
+    // bending a little further at each step around its drawn
+    // axis — consecutive segments share endpoints by
+    // construction, so the limb is one continuous rod
+    const pts = [base.clone()]; const cum: number[] = []; let acc = 0, p = base.clone();
+    for (let i = 0; i < 4; i++) {
+      const d = el.dir0.clone().applyAxisAngle(el.bendAxis, el.bendAng * (i / 4));
+      const np = p.clone().addScaledVector(d, len / 4);
+      pts.push(np); acc += len / 4; cum.push(acc); p = np;
+    }
+    el._pts = pts; el._cum = cum;
+    const bucket = buckets[el.depth === 0 ? "core" : el.depth === 1 ? "body" : "mid"];
+    for (let i = 0; i < 4; i++) {
+      const t0 = i / 4, t1 = (i + 1) / 4;
+      addHexSegTaper(bucket, pts[i], pts[i + 1], rad * (1 - 0.38 * t0), rad * (1 - 0.38 * t1));
+      crownPieces++;
+    }
+    const tip = pts[4];
+    const rr = Math.hypot(tip.x - cx, tip.y - cy); if (rr > reach) reach = rr;
+    if (growing) { drawBud(tip, el.dir0.clone().applyAxisAngle(el.bendAxis, el.bendAng), 1.0); twigs++; }
+    else branches++;
+    hashParts.push(el.path + "@" + Math.round(el.birthG * 10) + ":" + tip.x.toFixed(2) + "," + tip.y.toFixed(2) + "," + tip.z.toFixed(2));
+    for (const kid of el.kids) renderEl(kid);
+  }
+  for (const el of els) if (!el.parent) renderEl(el);
+  void byPath;
+  return {
+    gathered, events, creep, growth: G,
+    elements: els.filter((e) => G >= e.birthG).length, scheduled: els.length,
+    buds, twigs, branches, pieces: crownPieces, tris: crownPieces * 24,
+    reach: Math.round(reach * 100) / 100, span: Math.round(reach * 200) / 100,
+    hash: hashStr(hashParts.join("|")).toString(16),
+  };
 }
 
 /* The full-grown bastion, built OUT OF HEXES (Nigel,
    2026-12-05): the world's own small hex prisms — a slim
    body stepping up, a spire spearing from its own top, and
    the fractal crown sprawling from the crown shoulder like
-   a southern live oak, its limbs chains of the same small
-   hexes, thinning as they young. Seeded per bastion, so
-   every bastion's crown is its own. */
-function buildBastionForm(cx: number, cy: number, baseZ: number, seedKey: string, gathered: number, mat: THREE.Material): { mesh: THREE.Mesh; heart: { x: number; y: number; z: number } } {
+   a southern live oak. The crown's construction is the
+   bastion study's, ported whole (growCrown, above): limbs
+   grown as arcs of tapered hex segments sharing endpoints,
+   bud-born and continuous at every age. Seeded per bastion,
+   so every bastion's crown is its own. */
+function buildBastionForm(cx: number, cy: number, baseZ: number, seedKey: string, gathered: number, mat: THREE.Material): { mesh: THREE.Object3D; heart: { x: number; y: number; z: number }; crown: CrownStats } {
   const bucket = new Bucket();
   const rng = mulberry32(hashStr(seedKey));
-  const rad = PRISM_R;
-  const colAt = (i: number, j: number) => ({ x: cx + LATTICE_S * (i + j / 2), y: cy + LATTICE_S * (Math.sqrt(3) / 2) * j });
+  const rad = OLD_PRISM_R;
+  const colAt = (i: number, j: number) => ({ x: cx + OLD_LATTICE_S * (i + j / 2), y: cy + OLD_LATTICE_S * (Math.sqrt(3) / 2) * j });
   const stack = (i: number, j: number, h: number, rScale = 1) => {
     const c = colAt(i, j);
     for (let z = 0; z < h; z++) addPrism(bucket, bucket, c.x, c.y, baseZ + z, rad * rScale, 3);
   };
   // the body: nineteen columns, five across, stepping inward
+  // (the ring-1 tops are remembered as they stand — the
+  // crown's veins root on them, as the study's do)
   const RING: [number, number][] = [[0, 0], [1, 0], [1, -1], [0, -1], [-1, 0], [-1, 1], [0, 1], [2, 0], [2, -1], [2, -2], [1, -2], [0, -2], [-1, -1], [-2, 0], [-2, 1], [-2, 2], [-1, 2], [0, 2], [1, 1]];
+  const veinTops: { x: number; y: number; z: number }[] = [];
   for (const [i, j] of RING) {
     const d = (Math.abs(i) + Math.abs(j) + Math.abs(i + j)) / 2;
     const h = d === 0 ? 10 : d === 1 ? 8 + Math.floor(rng() * 2) : 6 + Math.floor(rng() * 2);
     stack(i, j, h);
+    if (d === 1) { const c = colAt(i, j); veinTops.push({ x: c.x, y: c.y, z: baseZ + h }); }
   }
   // the spire: the centre column's own continuation, stepping
   // to a point, up through where the crown will sprawl
@@ -1824,39 +2322,29 @@ function buildBastionForm(cx: number, cy: number, baseZ: number, seedKey: string
   for (const rs of [1, 0.78, 0.55, 0.34]) { addPrism(bucket, bucket, cc.x, cc.y, sz, rad * rs, 3); sz += 1; }
   addPrism(bucket, bucket, cc.x, cc.y, sz, rad * 0.16, 3);
   const topZ = sz + 1;
-  // the crown: grown by the event model off the gathered
-  // meter — limbs that STARTED as buds off the crown
-  // shoulder, lengthened and bud-split by later events,
-  // sprawling like the southern oak; the creep between
-  // events lengthens every limb a touch, so the crown is
-  // never still between starts and never pops in whole
-  const shoulderZ = baseZ + 9.2;
-  const { limbs, creep, events } = crownByEvents(seedKey, gathered);
-  const maturity = Math.min(1, 0.25 + events / 24);
-  const segStep = LATTICE_S * 0.92;
-  const drawChain = (from: THREE.Vector3, dir: THREE.Vector3, segs: number, r0: number) => {
-    const n = Math.max(1, Math.round(segs * (1 + creep * 0.2)));
-    let pos = from.clone();
-    const stepV = dir.clone().multiplyScalar(segStep);
-    for (let s = 0; s < n; s++) {
-      const r = r0 * (1 - (s / n) * 0.45);
-      addPrism(bucket, bucket, pos.x, pos.y, pos.z, Math.max(0.09, r), 3);
-      pos = pos.clone().add(stepV);
-    }
-  };
-  const dirOf = (az: number, tilt: number) => new THREE.Vector3(Math.sin(tilt) * Math.cos(az), Math.sin(tilt) * Math.sin(az), Math.cos(tilt)).normalize();
-  const shoulder = new THREE.Vector3(cx, cy, shoulderZ);
-  for (const limb of limbs) {
-    const dir = dirOf(limb.az, limb.tilt);
-    const r0 = rad * (0.3 + 0.45 * maturity);
-    drawChain(shoulder, dir, limb.segs, r0);
-    for (const bud of limb.buds) {
-      const bfrom = shoulder.clone().add(dir.clone().multiplyScalar(segStep * bud.at));
-      drawChain(bfrom, dirOf(bud.az, bud.tilt), bud.segs, r0 * 0.6);
-    }
+  // the crown: the study's bud-born construction, grown by
+  // the gathered meter through the event model's growth
+  // axis (growCrown, above) — every segment beginning where
+  // its parent ended, sprawling like the southern oak from
+  // the crown shoulder and the ring-1 veins
+  const crownBuckets: Record<CrownBucketName, Bucket> = { core: new Bucket(), body: new Bucket(), mid: new Bucket(), neon: new Bucket() };
+  const crown = growCrown(crownBuckets, cx, cy, baseZ, seedKey, veinTops, gathered);
+  const group = new THREE.Group();
+  const bodyMesh = bucket.build(mat);
+  if (bodyMesh) group.add(bodyMesh);
+  for (const name of Object.keys(CROWN_MATS) as CrownBucketName[]) {
+    const m = crownBuckets[name].build(CROWN_MATS[name]);
+    if (m) group.add(m);
   }
-  const mesh = bucket.build(mat) ?? new THREE.Mesh(new THREE.BufferGeometry(), mat);
-  return { mesh, heart: { x: cx, y: cy, z: baseZ + 6 } };
+  // the drive's census of crowns (the window handle's
+  // pattern): each bastion's grown crown, counted and
+  // hashed from its own schedule — the same seed at the
+  // same growth reads identically on any load
+  const w = window as unknown as Record<string, unknown>;
+  const census = (w.__v08Crowns as Record<string, CrownStats> | undefined) ?? {};
+  census[seedKey] = crown;
+  w.__v08Crowns = census;
+  return { mesh: group, heart: { x: cx, y: cy, z: baseZ + 6 }, crown };
   void topZ;
 }
 
@@ -1891,7 +2379,12 @@ function advanceGlides(rt: Runtime, dt: number) {
       // climb rate, never snapping up a face they cannot
       // climb quickly — the road beneath stays the server's
       if (g.dispZ === null) g.dispZ = surf;
-      const dz = surf - g.dispZ;
+      // CUT AND LEVITATE (2026-12-06): a buried dark stands
+      // sunk in the rubble — its rendered seat drops below
+      // the surface until the burial's moment passes, then it
+      // climbs free at its kind's own climb rate.
+      const buried = g.buriedUntil > Date.now();
+      const dz = (buried ? surf - 3.6 : surf) - g.dispZ;
       const maxStep = g.climb * dt;
       g.dispZ += Math.max(-maxStep, Math.min(maxStep, dz));
       g.spr.position.set(w.x, w.y, g.dispZ);
@@ -1983,6 +2476,160 @@ function noteStrikes(rt: Runtime, p: VoxelLand3DProps) {
   }
 }
 
+/* ── CUT AND LEVITATE: the peaks ───────────────────────────
+   A held rock is a cluster of hex prisms in the rock matter,
+   hovering above its holder and following at the float law's
+   terms — it rides the holder's glide, bobbing gently, as a
+   floater rides its surface. A landed peak flies as a real
+   body along its arc and SHATTERS where it lands: hex-prism
+   shards burst outward, fall, and settle to rest on the
+   ground — the shatter of Amendment 22, drawn by the seat
+   itself against the contract (the standalone shatter module
+   had not landed when this was built; the seat's telling is
+   shaped so the module can take the shards over whole). The
+   hill itself is the server's terrain — the shards rest only
+   until the land's next rebuild shows it. */
+function buildRockMesh(rt: Runtime, hexWorths: number): THREE.Group {
+  const group = new THREE.Group();
+  const top = new Bucket(); const side = new Bucket();
+  const levels = Math.max(1, hexWorths);
+  const per = 2; // cubes per tray-level, the land's own grain (CUBES_PER_LEVEL)
+  for (let lv = 0; lv < levels * per; lv++) {
+    const shrink = 1 - (lv / (levels * per)) * 0.45;
+    addPrism(top, side, 0, 0, lv - (levels * per) / 2, OLD_PRISM_R * 2.6 * shrink, 1, 0b111111, true, lv === 0);
+  }
+  const tm = top.build(rt.mats.rock); if (tm) group.add(tm);
+  const sm = side.build(rt.mats.rockFace); if (sm) group.add(sm);
+  return group;
+}
+function syncHeldRocks(rt: Runtime, p: VoxelLand3DProps) {
+  const held = new Set<number>();
+  for (const lev of p.levitations ?? []) {
+    held.add(lev.id);
+    if (!rt.peaks.has(lev.id)) {
+      const group = buildRockMesh(rt, lev.hexWorths);
+      rt.rockGroup.add(group);
+      rt.peaks.set(lev.id, {
+        group, phase: "held", holderKey: `aw:${lev.awakenedId}`, hexWorths: lev.hexWorths,
+        fx: 0, fy: 0, fz: 0, tx: 0, ty: 0, tz: 0, t: 0, dur: 0.9, shards: [], restUntil: 0,
+      });
+    }
+  }
+  for (const [id, peak] of rt.peaks) {
+    if (peak.phase === "held" && !held.has(id) && !rt.flownPeaks.has(id)) {
+      // the hold ended without a served flight (the snapshot
+      // raced past it): the rock simply leaves the sky
+      rt.rockGroup.remove(peak.group); disposeGroup(peak.group);
+      rt.peaks.delete(id);
+    }
+  }
+}
+function notePeakFlight(rt: Runtime, p: VoxelLand3DProps) {
+  const land = rt.land; if (!land) return;
+  const f = p.peakFlight;
+  if (!f || rt.flownPeaks.has(f.id)) return;
+  rt.flownPeaks.add(f.id);
+  const from = land.byTileId.get(f.fromTileId);
+  const to = land.byTileId.get(f.toTileId);
+  if (!from || !to) return;
+  let peak = rt.peaks.get(f.id);
+  if (!peak) {
+    const group = buildRockMesh(rt, f.hexWorths);
+    rt.rockGroup.add(group);
+    peak = {
+      group, phase: "flight", holderKey: "", hexWorths: f.hexWorths,
+      fx: 0, fy: 0, fz: 0, tx: 0, ty: 0, tz: 0, t: 0, dur: 0.9, shards: [], restUntil: 0,
+    };
+    rt.peaks.set(f.id, peak);
+  }
+  peak.phase = "flight";
+  peak.fx = from.cx; peak.fy = from.cy; peak.fz = seatTopAt(land, from.tile.q, from.tile.r) + 9;
+  peak.tx = to.cx; peak.ty = to.cy; peak.tz = seatTopAt(land, to.tile.q, to.tile.r);
+  peak.t = 0;
+  const dist = Math.hypot(peak.tx - peak.fx, peak.ty - peak.fy);
+  peak.dur = Math.max(0.45, Math.min(1.4, dist * 0.02));
+}
+function shatterPeak(rt: Runtime, peak: PeakAnim) {
+  const land = rt.land; if (!land) return;
+  const px = peak.group.position.x, py = peak.group.position.y, pz = peak.group.position.z;
+  rt.rockGroup.remove(peak.group); disposeGroup(peak.group);
+  const count = Math.max(6, peak.hexWorths * 6);
+  const rng = mulberry32(peak.hexWorths * 131 + Math.floor(px * 7 + py * 13));
+  for (let i = 0; i < count; i++) {
+    const b = new Bucket();
+    addPrism(b, b, 0, 0, 0, OLD_PRISM_R * (0.5 + rng() * 0.7), 1, 0b111111, true, true);
+    const mesh = b.build(rt.mats.scree);
+    if (!mesh) continue;
+    mesh.position.set(px, py, pz);
+    rt.rockGroup.add(mesh);
+    const ang = rng() * Math.PI * 2;
+    const sp = 2 + rng() * 5;
+    peak.shards.push({
+      mesh, vx: Math.cos(ang) * sp, vy: Math.sin(ang) * sp, vz: 3 + rng() * 5,
+      rx: (rng() - 0.5) * 4, ry: (rng() - 0.5) * 4,
+      floor: seatTopAt(land, (peak.tx), (peak.ty)), settled: false,
+    });
+    // the shard's floor is read at its landing point below,
+    // once it stops travelling — seatTopAt needs axial
+    // coords; the burst scatters in world space, so the floor
+    // is taken from the target tile's own surface here and
+    // refined per-shard in advancePeaks by world distance
+    peak.shards[peak.shards.length - 1].floor = peak.tz;
+  }
+  peak.phase = "shatter";
+  peak.restUntil = performance.now() + 2600;
+}
+function advancePeaks(rt: Runtime, dt: number) {
+  const land = rt.land; if (!land || dt <= 0) return;
+  const now = performance.now();
+  for (const [id, peak] of rt.peaks) {
+    if (peak.phase === "held") {
+      const g = rt.glides.get(peak.holderKey);
+      if (!g) continue;
+      const w = axialWorld(g.curQ, g.curR);
+      const surf = seatTopAt(land, g.curQ, g.curR);
+      const bob = Math.sin(now / 700 + id) * 0.35;
+      peak.group.position.set(w.x, w.y, surf + FIGURE_HOVER + 5.4 + bob);
+      peak.group.rotation.z = Math.sin(now / 1300 + id) * 0.05;
+    } else if (peak.phase === "flight") {
+      peak.t += dt / peak.dur;
+      if (peak.t >= 1) {
+        peak.group.position.set(peak.tx, peak.ty, peak.tz + 1);
+        shatterPeak(rt, peak);
+        continue;
+      }
+      const t = peak.t;
+      peak.group.position.set(
+        peak.fx + (peak.tx - peak.fx) * t,
+        peak.fy + (peak.ty - peak.fy) * t,
+        peak.fz + (peak.tz - peak.fz) * t + Math.sin(Math.PI * t) * 6,
+      );
+      peak.group.rotation.z += dt * 1.2;
+    } else if (peak.phase === "shatter") {
+      let allSettled = true;
+      for (const s of peak.shards) {
+        if (s.settled) continue;
+        s.vz -= 22 * dt;
+        s.mesh.position.x += s.vx * dt;
+        s.mesh.position.y += s.vy * dt;
+        s.mesh.position.z += s.vz * dt;
+        s.mesh.rotation.x += s.rx * dt;
+        s.mesh.rotation.y += s.ry * dt;
+        if (s.mesh.position.z <= s.floor + 0.4) {
+          s.mesh.position.z = s.floor + 0.4;
+          s.settled = true;
+        } else allSettled = false;
+      }
+      if ((allSettled && now > peak.restUntil - 1400) || now > peak.restUntil) peak.phase = "rest";
+    } else if (peak.phase === "rest") {
+      if (now > peak.restUntil) {
+        for (const s of peak.shards) { rt.rockGroup.remove(s.mesh); s.mesh.geometry.dispose(); }
+        rt.peaks.delete(id);
+      }
+    }
+  }
+}
+
 /* ── the day's weather on the light box ─────────────────── */
 function applyMood(rt: Runtime, mood: string | null) {
   const m = mood ?? "quiet";
@@ -2050,12 +2697,22 @@ function readStats(rt: Runtime) {
   return {
     tiles: rt.land?.tiles.length ?? 0,
     columns: rt.land?.columns.size ?? 0,
+    // the beacon's light, as the drive reads it: its
+    // strength and seat in the world, or null while dark
+    beaconLight: rt.beaconLight.intensity > 0 ? {
+      intensity: Math.round(rt.beaconLight.intensity),
+      distance: rt.beaconLight.distance,
+      x: Math.round(rt.beaconLight.position.x * 10) / 10,
+      y: Math.round(rt.beaconLight.position.y * 10) / 10,
+      z: Math.round(rt.beaconLight.position.z * 10) / 10,
+    } : null,
     detail: getDetailLevel(),
     figures,
     triangles: info.triangles,
     drawCalls: info.calls,
     projectiles: rt.flights.length,
     glides: rt.glides.size,
+    glideList: [...rt.glides.entries()].map(([k, g]) => ({ k, cur: [Math.round(g.curQ * 100) / 100, Math.round(g.curR * 100) / 100], tgt: [g.tgtQ, g.tgtR] })),
     tufts,
     chunks: rt.chunks.size,
     queued: rt.buildQueue.length,

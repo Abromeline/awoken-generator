@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, lazy, Suspense, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { api, type Awakened, type TerritoryTile, type FieldPlacement, type IslandMarchView, type BrickStandView } from "./api";
+import { api, type Awakened, type TerritoryTile, type FieldPlacement, type IslandMarchView, type BrickStandView, type LevitationView, type PeakFlightView } from "./api";
 import { useTerrainArt, terrainImgFor, stageForTile, TERRAIN_LAYER_ORDER, TERRAIN_LAYER_ART, mixLayerOpacity, mixStands, blendedMixFace, cliffSide, floatGroupBody, onMixLayersReady, primeMixLayers, mixLayersReady, type TileMix } from "./terrainArt";
 import { triangleFaceFor, squareFaceFor, affineFor, wallSeatFor, FLOOR_FRAME_W, FLOOR_FRAME_H } from "./buildingFaces";
 import { PiecesMenu, isWallKind, type PieceTool, type WallKind } from "./PiecesMenu";
@@ -52,7 +52,7 @@ import { trackPlayer, type TrackData } from "./trackPlayer";
 import Battleground from "./Battleground";
 import BuildingMenu, { buildingImage, wheatStageImage, dreamWeedStageImage } from "./BuildingMenu";
 import WarGrounds from "./WarGrounds";
-import type { MapWorking, GrimoireState, PackView, BuildPiece, MoonShroom, RuneStanding, Shrub, DarkGrowth, StarSeed, IncursionColumn, LootEntry, DropEventView, RoomPackMode } from "./api";
+import type { MapWorking, GrimoireState, PackView, BuildPiece, MoonShroom, RuneStanding, Shrub, DarkGrowth, StarSeed, IncursionColumn, LootEntry, DropEventView, RoomPackMode, BattleStateView } from "./api";
 import { BACKPACK_FACE, faceForDrop, filterForDrop, dropSize, type DropLike } from "./dropFaces";
 import {
   axialToPlate, plateToAxial, edgesOf, edgeKeyOf,
@@ -446,6 +446,19 @@ interface Props {
     isHost: boolean;
     seats: { tenderId: number; name: string }[];
   } | null;
+  /** THE BEACON SWITCH'S WIRE (AWOKIN v0.8 3D, Nigel
+   *  2026-12-06 — the switch and the beacon's light missing
+   *  from the 3D seat): on the flat face the switch stands in
+   *  App's header, reading the patrol read's battle view —
+   *  App's own stand, which the /3d seat never reaches (App
+   *  returns the seat before its header is ever built). The
+   *  battle view rides every territory snapshot this
+   *  component applies, so a host that carries the switch
+   *  itself (the seat) receives the slice here, the moment a
+   *  snapshot lands it: the same record, the same conditions,
+   *  handed up instead of read twice. Absent at home, where
+   *  App's header switch stands as it always has. */
+  onBeaconBattle?: (battle: BattleStateView | null) => void;
 }
 
 
@@ -550,7 +563,15 @@ let terrainCurtainServed = false;
  *  crossing, whichever finishes last. */
 const TERRAIN_CURTAIN_MIN_MS = 900;
 
-export default function Territory({ face3d, tenderItems, assets, onUpdate, initialPatrolIds, onOpenZodiac, onToggleDeck, deckOpen, roomSeats, roomSelfStand, roomPack }: Props) {
+/** The watchdog's bound: how long the curtain's progress
+ *  signals are given, past the world data's landing, before
+ *  the covered view's own standing is allowed to judge the
+ *  load (see the watchdog in Territory). Twenty seconds —
+ *  an honest load's signals land in a small fraction of it;
+ *  the stall this guards against lasted minutes. */
+const CURTAIN_WATCHDOG_MS = 20000;
+
+export default function Territory({ face3d, tenderItems, assets, onUpdate, initialPatrolIds, onOpenZodiac, onToggleDeck, deckOpen, roomSeats, roomSelfStand, roomPack, onBeaconBattle }: Props) {
   const queryClient = useQueryClient();
   // The attunement panel works from this query's cache; the moment an
   // aspect is spent (applied or combined away), the cache must die —
@@ -629,6 +650,15 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
   // 2026-10-18); null lets the popup rest on the first free wedge.
   const [pendingWedge, setPendingWedge] = useState<number | null>(null);
   const [tiles, setTiles] = useState<TerritoryTile[]>([]);
+  // THE BEACON'S SERVED STATE (the lighthouse switch's own
+  // record): every territory snapshot carries the battle
+  // view, and until the 3D seat asked for it this component
+  // set it down unread — the flat face reads its own copy in
+  // App's header, but the seat's switch and the voxel land's
+  // beacon light both read THIS one: kept here, handed up to
+  // the seat's switch (onBeaconBattle) and down to the voxel
+  // land (the lighthouseLit prop) from the one snapshot.
+  const [beaconBattle, setBeaconBattle] = useState<BattleStateView | null>(null);
   // The latest served world's mirror for the strike
   // flights' late endpoint sample (the launched-shot fix,
   // 2026-11-10): a flight's mark is re-read from these at
@@ -649,6 +679,18 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
   const [brickStands, setBrickStands] = useState<BrickStandView[]>([]);
   const brickStandsRef = useRef<BrickStandView[]>([]);
   brickStandsRef.current = brickStands;
+  // CUT AND LEVITATE (Nigel, 2026-12-06): the peaks held
+  // aloft on this land, served with every snapshot — the
+  // voxel seat draws them over their holders — and the
+  // freshest landed flight, flown once by the seat. The two
+  // armed orders of the working: the Awoken whose Cut order
+  // is armed (its tap names the stack to sever), and the
+  // Awoken whose Throw order is armed (its tap names the
+  // landing point).
+  const [levitations, setLevitations] = useState<LevitationView[]>([]);
+  const [peakFlight, setPeakFlight] = useState<PeakFlightView | null>(null);
+  const [cutFor, setCutFor] = useState<number | null>(null);
+  const [peakThrowFor, setPeakThrowFor] = useState<number | null>(null);
   // The First Seed (Nigel via Wake, 2026-10-17): a fresh Tender holds
   // no ground — the empty state is where the Last Bastion begins, not
   // a dead end. The world is sown on mount (ensureFirstSeed), and the
@@ -1184,6 +1226,11 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
   // a ref so the snapshot applier reads the seat's latest stand.
   const roomSelfStandRef = useRef<{ tileId: number; classKey: string; weaponKey?: string | null } | null>(null);
   roomSelfStandRef.current = roomSelfStand ?? null;
+  // The beacon switch's wire, kept in a ref the same way —
+  // the snapshot applier hands the battle view up the moment
+  // it lands, reading the host's latest callback.
+  const onBeaconBattleRef = useRef<((battle: BattleStateView | null) => void) | undefined>(undefined);
+  onBeaconBattleRef.current = onBeaconBattle;
   const tenderPosRef = useRef<{ x: number; y: number } | null>(null);
   const tenderAnchorRef = useRef<number | null>(null);
   const tenderKeysRef = useRef<Set<string>>(new Set());
@@ -1240,7 +1287,7 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
   // (the under-feet readout, the cursed tiles' ♥/🌵) and live
   // here now. The last tap names what stands; an empty-map tap
   // dismisses it with the choosing, as selections already close.
-  const [orbInfo, setOrbInfo] = useState<{ kind: "tile"; tileId: number } | { kind: "awoken"; awakenedId: number } | null>(null);
+  const [orbInfo, setOrbInfo] = useState<{ kind: "tile"; tileId: number; colI?: number; colJ?: number } | { kind: "awoken"; awakenedId: number } | null>(null);
   const [wgTileId, setWgTileId] = useState<number | null>(null); // War-Grounds fine-edit panel: the tile under the warden's hand
   // The marching layer (War-Ground, Nigel 2026-10-16): patrol roads
   // are data; positions are derived. Setting state + the march clock.
@@ -2493,8 +2540,18 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
     appliedTokenRef.current = snap.token;
     const refreshed = snap.t;
     setTiles(refreshed.tiles); setPlacements(refreshed.placements); setElsewhere(refreshed.elsewhere ?? []);
+    // The snapshot's battle view is the beacon switch's
+    // record: keep it, and hand it up to a host carrying the
+    // switch (the 3D seat) in the same batch — a light lit,
+    // doused, or burned out on the server's own settle is
+    // standing on the seat's switch and in the voxel land's
+    // beacon light with this very snapshot, no second read.
+    setBeaconBattle(refreshed.battle ?? null);
+    onBeaconBattleRef.current?.(refreshed.battle ?? null);
     setIslandMarches(refreshed.islandMarches ?? []);
     setBrickStands(refreshed.bricks ?? []);
+    setLevitations(refreshed.levitations ?? []);
+    setPeakFlight(refreshed.peakFlight ?? null);
     setBuildPieces(refreshed.buildPieces ?? []);
     setMoonShrooms(refreshed.moonShrooms ?? []);
     setPurifies(refreshed.purifies ?? []);
@@ -2768,17 +2825,17 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
     // names a tiny column inside the hex — the 3D seat's
     // taps do; the flat face's never do — the same armed
     // Attune lands on that column through the column door:
-    // its fill grows toward its own rise, and the tile's
-    // rise bank takes the points. Same button, same cost,
+    // the server finds the three columns directly under a
+    // standing Awokin. Same button, same cost,
     // same pool; only the grain is finer.
     if (pt && pt.colI != null && pt.colJ != null) {
       try {
         const res = await api.attuneColumn({ element, tileId: tile.id, colI: pt.colI, colJ: pt.colJ });
         await refreshTerritory();
         await fetchBuildPools();
-        if (res.rose) showHexNotice(`The hex rises — its bank of every element stands spent, the whole hex lifts a tray, and every column's shape is carried up whole, its element held.`);
-        else if (res.colSeals > 0) showHexNotice(`The tiny column rises ${res.colSeals > 1 ? `${res.colSeals} cubes` : "a cube"} — its attunement filled to the seal, and the column stands taller.`);
-        else showHexNotice(`Attunement rests on the tiny column — its fill stands at ${Math.floor(res.colBank)} of 30, and the hex's rise bank takes the ${element}.`);
+        if (element === "fire") showHexNotice("Fire is imbued into the land — it does not count toward a rise.");
+        else if (res.footprint.some((c) => c.ready)) showHexNotice("The columns under the Awokin are ready — select one to raise it or bank its attunement.");
+        else showHexNotice("Attunement rests on the three columns directly under the Awokin.");
       } catch (err) {
         const msg = err instanceof Error ? err.message : "The attuning was refused.";
         showHexNotice(msg);
@@ -3430,6 +3487,19 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
   const beginAbility = (key: string, leadId: number) => {
     const lead = placements.find(p => p.awakenedId === leadId);
     if (!lead) return;
+    if (key === "cut") {
+      // CUT (Nigel, 2026-12-05, Amendment 2; the shaping flow
+      // of Amendment 15): the order arms like the Shrub's —
+      // the next tap on the land names the raised stack to
+      // sever, and the cut HAPPENS at the tap: no confirmation
+      // anywhere. The server judges the power-and-aspect gate
+      // and the reach at its own door, in plain words.
+      setAbilityLeadId(null);
+      setCutFor(leadId);
+      setSelectedAwoken(leadId);
+      showHexNotice(`Cut — tap the raised stack ${lead.name} should sever: the stack it stands on, or the one beside it. Its peak lifts and is held aloft on your energy.`);
+      return;
+    }
     if (key === "the-shrub") {
       // THE SHRUB (Nigel, 2026-11-10): the order arms like
       // the island's — the next tap on the land is the
@@ -3538,8 +3608,22 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
     const t = tiles.find(x => x.id === p.tileId);
     return (p.level ?? 1) > 3 && !!t && tileFloats(t) && !t.cursed && (elementSumsOfPlacement(p).sky ?? 0) >= 1;
   };
+  /** CUT at the wheel (Nigel, 2026-12-06): the registry's Cut
+   *  asks no element sum — its gate is the Awokin's POWER and
+   *  its ASPECT's level, served on the placement. The door is
+   *  offered only to an Awokin standing at the gate, exactly
+   *  as Island March's door is; the figures here mirror the
+   *  server's CUT_MIN_POWER / CUT_MIN_ASPECT, and the server
+   *  judges again at its own door regardless, in plain words.
+   *  (Keeper-set figures, awaiting Nigel's ruling — the
+   *  server's constants are the ones that judge.) */
+  const CUT_MIN_POWER_AT_WHEEL = 10;
+  const CUT_MIN_ASPECT_AT_WHEEL = 3;
+  const cutGateOpen = (p: FieldPlacement): boolean =>
+    (p.power ?? 0) >= CUT_MIN_POWER_AT_WHEEL && (p.aspectLevel ?? 0) >= CUT_MIN_ASPECT_AT_WHEEL;
   const qualifiedForWheel = (p: FieldPlacement) =>
-    qualifiedAbilities(elementSumsOfPlacement(p)).filter(def => def.key !== "island-march" || islandGateOpen(p));
+    qualifiedAbilities(elementSumsOfPlacement(p)).filter(def =>
+      (def.key !== "island-march" || islandGateOpen(p)) && (def.key !== "cut" || cutGateOpen(p)));
 
   const buildOrdersEntries = (ids: number[]): WheelEntry[] => {
     if (ids.length > 1) {
@@ -3582,6 +3666,16 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
     // ending here, where the march's Halt stands.
     if (shrubs.some(s => s.channelers.includes(id))) {
       entries.push({ key: "ord-shrub-end", emoji: "🌿", label: "End channel", act: () => { void (async () => { try { await api.stopShrubChannel({ awakenedId: id }); await refreshTerritory(); showHexNotice(`${p.name} ends its channel. The Shrub keeps every inch it has grown.`); } catch (err) { showHexNotice(err instanceof Error ? err.message : "The ending was refused."); } })(); } } as WheelEntry);
+    }
+    // CUT AND LEVITATE (Nigel, 2026-12-06): an Awoken holding
+    // a peak aloft carries its throw here, where the march's
+    // Halt stands — the order arms like the others, and the
+    // next tap on the land names the landing point. The throw
+    // HAPPENS at the tap (Amendment 15 — no confirmation);
+    // range is its only gate, judged at the server's door.
+    const myPeak = levitations.find(l => l.awakenedId === id);
+    if (myPeak) {
+      entries.push({ key: "ord-throw-peak", emoji: "⛏️", label: "Throw the peak", lit: peakThrowFor === id, act: () => { setPeakThrowFor(id); setSelectedAwoken(id); showHexNotice(`Throw the peak — tap the ground ${p.name} should drop ${myPeak.hexWorths} hex-worths of severed peak on.`); } } as WheelEntry);
     }
     // PURIFY (Nigel, 2026-11-15): an ORDER, not a stance —
     // Purify replaced Attack whole, and there is no attack
@@ -4816,6 +4910,11 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
     return true;
   };
 
+  const readyColumnAt = (tile: any, tap?: { colI?: number; colJ?: number } | null) =>
+    tap?.colI != null && tap?.colJ != null
+      ? (tile.columns ?? []).find((c: any) => c.i === tap.colI && c.j === tap.colJ && c.ready)
+      : undefined;
+
   const handleHexTap = async (tile: { id: number; cursed: number | boolean }, pt?: { q: number; r: number; colI?: number; colJ?: number } | null) => {
     if (bandJustClosed()) return; // a drag just ended here — it was a choosing, not a tap
     // Every hex tap names its tile over the energy orb (Nigel,
@@ -4823,7 +4922,7 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
     // attunement — and, for cursed ground, its curse health and
     // thorns. The armed flows below keep their taps exactly as
     // they stood; the card is information added, never a step.
-    setOrbInfo({ kind: "tile", tileId: tile.id });
+    setOrbInfo({ kind: "tile", tileId: tile.id, colI: pt?.colI, colJ: pt?.colJ });
     // The 3D seat's tap point may name the tiny column under
     // the tap — the attune pour then lands at column grain
     // (Amendment 24); the flat face's taps name none.
@@ -4906,6 +5005,49 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
             : `${lead?.name ?? "The Awoken"} joins the Rune's channel — its rising quickens.`);
         } catch (err) {
           showHexNotice(err instanceof Error ? err.message : "The channel was refused.");
+        }
+      })();
+      return;
+    }
+    // CUT (Nigel, 2026-12-06): the armed Cut order takes this
+    // tap as the stack to sever — one call, and the peak is
+    // cut and held aloft (Amendment 15: the act happens at
+    // the tap, no confirmation). A refusal speaks in plain
+    // words and the order stays armed.
+    if (cutFor !== null) {
+      const awId = cutFor;
+      void (async () => {
+        try {
+          const r = await api.cutPeak({ awakenedId: awId, tileId: tile.id });
+          setCutFor(null);
+          await refreshTerritory();
+          showHexNotice(`The peak is severed — ${r.severed} hex-worths of rock hang above its holder, held on your energy. Throw it from the holder's orders.`);
+        } catch (err) {
+          showHexNotice(err instanceof Error ? err.message : "The cut was refused.");
+        }
+      })();
+      return;
+    }
+    // THROW THE PEAK (Nigel, 2026-12-06): the armed Throw
+    // order takes this tap as the landing point — one call,
+    // and the peak flies, shatters and settles where it lands
+    // (Amendment 19). A refusal speaks in plain words and the
+    // order stays armed.
+    if (peakThrowFor !== null) {
+      const awId = peakThrowFor;
+      void (async () => {
+        try {
+          const r = await api.throwPeak({ awakenedId: awId, tileId: tile.id });
+          setPeakThrowFor(null);
+          await refreshTerritory();
+          const words: string[] = [`The peak lands — ${r.harm} harm across the ground it struck.`];
+          if (r.felled.length) words.push(`${r.felled.length} of the dark ${r.felled.length === 1 ? "is" : "are"} crushed.`);
+          if (r.buried.length) words.push(`${r.buried.length} ${r.buried.length === 1 ? "survivor lies" : "survivors lie"} buried in the rubble.`);
+          if (r.ownHurt.some(o => o.felled)) words.push("One of your own was caught under it and dispersed.");
+          words.push("The rubble stands as a hill.");
+          showHexNotice(words.join(" "));
+        } catch (err) {
+          showHexNotice(err instanceof Error ? err.message : "The throw was refused.");
         }
       })();
       return;
@@ -5780,7 +5922,7 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
                       }
                       // An Awoken stands ON a hex: while a flow is armed,
                       // a tap here is a tap on that hex (round four).
-                      if (purifyTargeting || moveTargeting || patrolSettingFor !== null || pendingMarch || islandMarchFor !== null || moonShroomFor !== null || runeFor !== null || shrubFor !== null) { handleHexTap(t); return; }
+                      if (purifyTargeting || moveTargeting || patrolSettingFor !== null || pendingMarch || islandMarchFor !== null || moonShroomFor !== null || runeFor !== null || shrubFor !== null || cutFor !== null || peakThrowFor !== null) { handleHexTap(t); return; }
                       if (selectedBuilding) return; // Let tile handle it in build mode
                       if (applyingAspect) {
                         try {
@@ -9250,11 +9392,16 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
   // theatre:
   //   · the world's data has landed — the first snapshot
   //     applied whole through the one door (territoryLoaded);
-  //   · the land's faces stand ready — the mix layer textures
-  //     arrived (primed by the curtain itself, so the wait is
-  //     the textures' own) and the stage-art read has settled
-  //     (the map renders whole on bundled art either way; the
-  //     read settling is the honest end of that road);
+  //   · the land's faces stand ready — on the flat face, the
+  //     mix layer textures arrived (primed by the curtain
+  //     itself, so the wait is the textures' own) and the
+  //     stage-art read has settled (the map renders whole on
+  //     bundled art either way; the read settling is the
+  //     honest end of that road); in the 3D seat, the voxel
+  //     land itself reports standing (its build queue drained
+  //     and a frame rendered) — the seat's own readiness, per
+  //     the stall of 2026-12-06, and a watchdog on the covered
+  //     view's standing guards both faces (below);
   //   · the first full frame of the map has painted — two
   //     animation frames after both steps above, so what the
   //     curtain lifts onto is the finished map, not its bones.
@@ -9285,7 +9432,64 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
     if (mixLayersReady()) { setLayersReady(true); return; }
     return onMixLayersReady(() => setLayersReady(true));
   }, [curtainOn]);
-  const facesReady = layersReady && !terrainArtPending;
+  // THE SEAT'S OWN READINESS (the stall of 2026-12-06): in
+  // the 3D seat the curtain was paced by the flat face's
+  // faces — the mix-layer priming and the stage-art read —
+  // which the voxel land neither needs nor waits for. Worse,
+  // the priming's load callbacks queue on the same main
+  // thread the voxel build saturates, so the curtain waited
+  // minutes on a step whose completion was hostage to the
+  // very load it covered (Nigel, on a desktop PC: the bar
+  // stood at halfway long past any honest load, then landed
+  // all at once). The seat's curtain is therefore paced by
+  // the seat's own load: the voxel land standing, reported
+  // by the land itself (onLandStanding). No signal from the
+  // flat face's art pipeline gates the seat's curtain.
+  const [seatLandReady, setSeatLandReady] = useState(false);
+  // THE WATCHDOG (both faces): the curtain must never hang
+  // forever on a missing progress signal. The signals keep
+  // their honest chance first — the faces step is given a
+  // generous bound past the world data's landing (twenty
+  // seconds, far beyond any honest arrival of bundled art
+  // or a settled read, far below the minutes the stall of
+  // 2026-12-06 lasted). Past that bound, if the frame step
+  // still has not landed, the watchdog judges by the covered
+  // view itself: if the view is STANDING (the seat: its
+  // canvas up, its census reporting the whole land with the
+  // build queue drained; the flat face: its own world-frame
+  // census carrying the land's tiles), the land is up
+  // whatever the signals say,
+  // and the faces step is counted landed so the ordinary
+  // lift path runs. It can never lift onto an unbuilt land:
+  // the standing is the requirement, the bound only decides
+  // when the signals have had their chance.
+  const [viewStands, setViewStands] = useState(false);
+  const territoryLoadedAtRef = useRef(0);
+  useEffect(() => {
+    if (territoryLoaded && !territoryLoadedAtRef.current) territoryLoadedAtRef.current = Date.now();
+  }, [territoryLoaded]);
+  useEffect(() => {
+    if (!curtainOn || !territoryLoaded || viewStands) return;
+    const check = () => {
+      if (Date.now() - territoryLoadedAtRef.current < CURTAIN_WATCHDOG_MS) return;
+      if (face3d) {
+        const w = window as unknown as { __v08Stats?: { tiles?: number; queued?: number } };
+        const s = w.__v08Stats;
+        if (document.querySelector(".voxel-land-3d canvas") && s && (s.tiles ?? 0) > 0 && s.queued === 0) setViewStands(true);
+      } else {
+        // The flat face's own census: the world frame the
+        // view itself writes on every snapshot it applies —
+        // the counts the map is painting from. Tiles in the
+        // census = the land is up and painting.
+        const w = window as unknown as { __awokenWorldFrame?: { tiles?: number } };
+        if (document.querySelector(".territory-view") && (w.__awokenWorldFrame?.tiles ?? 0) > 0) setViewStands(true);
+      }
+    };
+    check();
+    const iv = setInterval(check, 1000);
+    return () => clearInterval(iv);
+  }, [curtainOn, territoryLoaded, viewStands, face3d]);
+  const facesReady = viewStands || (face3d ? seatLandReady : layersReady && !terrainArtPending);
   const [firstFramePainted, setFirstFramePainted] = useState(false);
   useEffect(() => {
     if (!curtainOn || firstFramePainted || !territoryLoaded || !facesReady) return;
@@ -9994,11 +10198,15 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
               runes={runes}
               darkGrowth={darkGrowth}
               wanderers={wanderers}
+              levitations={levitations}
+              peakFlight={peakFlight}
               tenderStand={tenderStand}
               seeds={seedsQ.data?.seeds ?? []}
+              lighthouseLit={beaconBattle?.lighthouseLit ?? false}
               mood={mood}
               strikes={servedStrikes}
               weaponStrikes={servedWeaponStrikes}
+              onLandStanding={() => setSeatLandReady(true)}
               onFigureTap={(t, cx, cy, tap) => {
                 // A tap on a fielded Awokin's ground is a tap
                 // on the Awokin. An armed order takes the tap
@@ -10012,7 +10220,8 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
                 // Attune armed rides the tap point through, so
                 // the pour can land on the tapped tiny column
                 // (Amendment 24), as every armed order here does.
-                if (attuneElement || purifyTargeting || moveTargeting || patrolSettingFor !== null || pendingMarch || islandMarchFor !== null || moonShroomFor !== null || runeFor !== null || shrubFor !== null) { void handleHexTap(t, tap); return; }
+                if (attuneElement || purifyTargeting || moveTargeting || patrolSettingFor !== null || pendingMarch || islandMarchFor !== null || moonShroomFor !== null || runeFor !== null || shrubFor !== null || cutFor !== null || peakThrowFor !== null) { void handleHexTap(t, tap); return; }
+                if (readyColumnAt(t, tap)) { void handleHexTap(t, tap); return; }
                 const pl = placements.find((p) => p.tileId === t.id);
                 if (!pl) { void handleHexTap(t); return; }
                 setSelectedAwoken(pl.awakenedId);
@@ -10028,7 +10237,8 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
                 // the land's door; otherwise his wheel — the
                 // zodiac wheel, with its branches — blooms
                 // where he was touched.
-                if (attuneElement || purifyTargeting || moveTargeting || patrolSettingFor !== null || pendingMarch || islandMarchFor !== null || moonShroomFor !== null || runeFor !== null || shrubFor !== null) { void handleHexTap(t, tap); return; }
+                if (attuneElement || purifyTargeting || moveTargeting || patrolSettingFor !== null || pendingMarch || islandMarchFor !== null || moonShroomFor !== null || runeFor !== null || shrubFor !== null || cutFor !== null || peakThrowFor !== null) { void handleHexTap(t, tap); return; }
+                if (readyColumnAt(t, tap)) { void handleHexTap(t, tap); return; }
                 setTenderRadial({ x: cx, y: cy });
               }}
               onTileTap={(t, pt) => { void handleHexTap(t, pt); }}
@@ -10711,6 +10921,38 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
                   <div className="orb-info-row"><span>Thorns</span><span>{curse.thorns}</span></div>
                 </div>
               )}
+              {(() => {
+                const complete = !t.cursed && !t.baked && !((t.buildStage ?? 0) >= 1 && (t.buildStage ?? 0) <= 4);
+                if (!complete) return null;
+                const col = orbInfo.colI != null && orbInfo.colJ != null
+                  ? (t.columns ?? []).find((c) => c.i === orbInfo.colI && c.j === orbInfo.colJ && c.ready)
+                  : undefined;
+                const bank = t.riseBank;
+                const tileReady = !!bank && [bank.root, bank.tide, bank.sky, bank.stone].every((n) => n >= 10);
+                if (!col && !tileReady) return null;
+                return (
+                  <div className="orb-info-more">
+                    {col && (<>
+                      <div className="orb-info-row"><span>Column</span><span>ready</span></div>
+                      <button type="button" className="abtn gold" onClick={() => { void (async () => {
+                        try { await api.raiseColumn({ tileId: t.id, colI: col.i, colJ: col.j }); await refreshTerritory(); showHexNotice("The column rises one hex cube."); }
+                        catch (err) { showHexNotice(err instanceof Error ? err.message : "The rise was refused."); }
+                      })(); }}>Raise column</button>
+                      <button type="button" className="abtn gold" onClick={() => { void (async () => {
+                        try { const r = await api.bankColumnAttunement({ tileId: t.id, colI: col.i, colJ: col.j }); await refreshTerritory(); showHexNotice(r.tileReady ? "The attunement is banked — the whole hex is ready." : "The attunement is banked into the whole hex."); }
+                        catch (err) { showHexNotice(err instanceof Error ? err.message : "The banking was refused."); }
+                      })(); }}>Bank attunement</button>
+                    </>)}
+                    {tileReady && (<>
+                      <div className="orb-info-row"><span>Hex</span><span>ready</span></div>
+                      <button type="button" className="abtn gold" onClick={() => { void (async () => {
+                        try { await api.raiseHexFromBank({ tileId: t.id }); await refreshTerritory(); showHexNotice("The whole hex rises, carrying every column with it."); }
+                        catch (err) { showHexNotice(err instanceof Error ? err.message : "The rise was refused."); }
+                      })(); }}>Raise hex</button>
+                    </>)}
+                  </div>
+                );
+              })()}
               {/* PURIFY (Nigel, 2026-11-15): while a purify
                   runs on this tile, the card names it and the
                   Awoken holding it — a living readout, the

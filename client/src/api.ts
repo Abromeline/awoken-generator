@@ -186,6 +186,12 @@ export interface TerritoryTile {
   building: string | null;
   lastPassiveAt?: string | null;
   height?: number;
+  /** CUT AND LEVITATE (2026-12-06): the settled rubble
+   *  standing on this hex, in whole tray-levels — the hill a
+   *  thrown peak left where it shattered. The voxel face adds
+   *  it over the tile's own stack; it stands on cursed ground
+   *  too, where nothing else is drawn. */
+  rubbleHeight?: number;
   curseHp?: number | null;
   curseMaxHp?: number | null;
   /** The Seed-Calm (Nigel, 2026-10-17): present when a held
@@ -210,20 +216,11 @@ export interface TerritoryTile {
    *  all zeros; an untouched ledger stands all zeros too, and the
    *  hex then draws its tray face as it always did. */
   mix?: { sky: number; stone: number; tide: number; root: number } | null;
-  /** COLUMN-GRAIN ATTUNEMENT (Amendment 24, Nigel,
-   *  2026-12-06): the tile's shaped columns, as getTerritory
-   *  serves them — the difference list of tiny columns
-   *  attunement has raised inside this hex: the column's
-   *  lattice address (i, j), its rise above the tile's
-   *  crown in cubes (offset), and its growing fill toward
-   *  the next seal (bank). Absent/null = no column of this
-   *  tile has been shaped; the tile stands as generated. */
-  columns?: { i: number; j: number; offset: number; bank: number }[] | null;
-  /** THE RISE BANK (Amendments 21 + 24): points of each
-   *  ELEMENT banked on this tile toward its whole-tile
-   *  rise — all five elements, fire among them. Absent on
-   *  tiles served before the bank stood. */
-  riseBank?: { root: number; tide: number; sky: number; stone: number; fire: number } | null;
+  /** Stored tiny columns: offset, four-element bank and
+   *  server-reckoned readiness. Absent/null = born level. */
+  columns?: { i: number; j: number; offset: number; bank: { root: number; tide: number; sky: number; stone: number }; ready: boolean }[] | null;
+  /** Whole-tile rise bank, Root/Tide/Air/Rock only. */
+  riseBank?: { root: number; tide: number; sky: number; stone: number } | null;
   /** Terraforming trays (Nigel, 2026-10-15): the hex's stack as the
    *  server settles it — sealed trays, the growing tray's points,
    *  the TOP tray's stage (what the tile renders) and HP, and the
@@ -320,6 +317,13 @@ export interface FieldPlacement {
    *  island-march gate — level above 3 — reads it at the
    *  wheel; the server judges it again at its own door). */
   level?: number;
+  /** CUT's GATE, served beside the sums (2026-12-06): the
+   *  Awoken's POWER and its ASPECT's level (0 = no aspect
+   *  worn). The wheel offers the Cut door only when both
+   *  stand at the gate; the server judges again at its own
+   *  door regardless, in plain words. */
+  power?: number;
+  aspectLevel?: number;
   tileId: number;
   placedAt: string;
   lastMovedAt: string;
@@ -390,6 +394,36 @@ export interface BrickStandView {
   capacity: number;
   raising: boolean;
   nextAt: number | null;
+}
+
+/** One peak held aloft, served with the land (Cut and
+ *  Levitate, Nigel 2026-12-06): the Awoken holding it, the
+ *  tile it stands on, the stack it was severed from, and its
+ *  weight in hex-worths. The seat draws it hovering above its
+ *  holder; the upkeep that holds it is the server's clock,
+ *  never the client's. */
+export interface LevitationView {
+  id: number;
+  awakenedId: number;
+  holderTileId: number;
+  sourceTileId: number;
+  hexWorths: number;
+  element: string;
+  cutAt: number;
+}
+
+/** A landed peak's flight, served briefly after the landing
+ *  (Cut and Levitate, 2026-12-06): from the holder's tile to
+ *  the landing tile, at the moment the server judged it, and
+ *  whether it was thrown or fell unpaid. The seat flies it
+ *  once, as a body, and shatters it where it lands. */
+export interface PeakFlightView {
+  id: number;
+  fromTileId: number;
+  toTileId: number;
+  at: number;
+  hexWorths: number;
+  kind: "throw" | "fall";
 }
 
 export interface CreditInfo {
@@ -975,6 +1009,19 @@ export interface SeedsView {
   seeds: StarSeed[];
   missions: { id: number; seedId: number; phase: string; arriveAt: number; returnAt: number }[];
 }
+/** The living battle's standing view, as getTerritory serves
+ *  it beside the land and setLighthouse answers with it: the
+ *  Shadow Matter hoard, the lighthouse's banked protection
+ *  (raw ms of light), whether the beacon — the lighthouse,
+ *  the first seed's light — stands lit by the Tender's hand,
+ *  and the wave intensity the light holds at its weakest.
+ *  The beacon switch on every face reads this one record. */
+export interface BattleStateView {
+  shadowMatter: number;
+  protectionBankMs: number;
+  lighthouseLit: boolean;
+  waveIntensity: number;
+}
 /** The First Seed's hold (Nigel via Wake, 2026-10-17): the
  *  Starfall Bastion intro's ledger, as the server reckons it. */
 export interface FirstSeedEvent {
@@ -1063,7 +1110,7 @@ export const api = {
   removeCardFromDeck: (args: { deckId: number; awakenedId: number }) => post<{ ok: true }>("removeCardFromDeck", args),
   setDeckFace: (args: { deckId: number; awakenedId: number }) => post<{ ok: true }>("setDeckFace", args),
   getDeckCards: (args: { deckId: number }) => post<{ deck: { id: number; name: string; faceCardId: number | null }; cardIds: number[] }>("getDeckCards", args),
-  getTerritory: () => post<{ tiles: TerritoryTile[]; placements: FieldPlacement[]; buildings: { id: number; type: string }[]; mood: { mood: string; description: string; endsAt: string }; workings: MapWorking[]; tender: { tileId: number; classKey: string; weaponKey: string | null; hp?: number; maxHp?: number; down?: boolean; downUntil?: number | null; fellCount?: number } | null; wanderers: { id: number; tileId: number; kind: string; posQ: number; posR: number; hp: number; maxHp: number }[]; weaponStrike: { tileId: number; wandererId: number; weaponKey: string; at: number; hit: boolean; dmg: number; felled: boolean } | null; weaponStrikes?: { tileId: number; wandererId: number; weaponKey: string; at: number; hit: boolean; dmg: number; felled: boolean }[]; strikes?: HomelandStrike[]; rainFalls?: HomelandRainFall[]; battle?: { shadowMatter: number; protectionBankMs: number; lighthouseLit: boolean; waveIntensity: number }; defenceWorks?: { id: number; placementId: number; kind: string; nodes: { q: number; r: number; hp: number; maxHp: number; mote?: number; pq?: number; pr?: number; born?: number; bank?: number }[] }[]; islandMarches?: IslandMarchView[]; bricks?: BrickStandView[]; terrainBank?: number; elsewhere: { name: string; element: string; where: "fielded" | "staged" }[]; summoning: { company: { awakenedId: number; name: string; imageUrl: string | null; power: number; toughness: number; level: number | null; cost: number }[]; reinforcements: { awakenedId: number; name: string; imageUrl: string | null; power: number; toughness: number; level: number | null; cost: number }[]; summonersPower: number; standCursed: boolean }; pack?: PackView; dropNotices?: string[]; loot?: LootEntry[]; dropEvents?: DropEventView[]; buildPieces?: BuildPiece[]; moonShrooms?: MoonShroom[]; runes?: RuneStanding[]; shrubs?: Shrub[]; darkGrowth?: DarkGrowth; purifies?: { tileId: number; purifiers: number[] }[] }>("getTerritory", {}),
+  getTerritory: () => post<{ tiles: TerritoryTile[]; placements: FieldPlacement[]; buildings: { id: number; type: string }[]; mood: { mood: string; description: string; endsAt: string }; workings: MapWorking[]; tender: { tileId: number; classKey: string; weaponKey: string | null; hp?: number; maxHp?: number; down?: boolean; downUntil?: number | null; fellCount?: number } | null; wanderers: { id: number; tileId: number; kind: string; posQ: number; posR: number; hp: number; maxHp: number; buriedUntil?: number }[]; weaponStrike: { tileId: number; wandererId: number; weaponKey: string; at: number; hit: boolean; dmg: number; felled: boolean } | null; weaponStrikes?: { tileId: number; wandererId: number; weaponKey: string; at: number; hit: boolean; dmg: number; felled: boolean }[]; strikes?: HomelandStrike[]; rainFalls?: HomelandRainFall[]; battle?: BattleStateView; defenceWorks?: { id: number; placementId: number; kind: string; nodes: { q: number; r: number; hp: number; maxHp: number; mote?: number; pq?: number; pr?: number; born?: number; bank?: number }[] }[]; islandMarches?: IslandMarchView[]; bricks?: BrickStandView[]; levitations?: LevitationView[]; peakFlight?: PeakFlightView | null; terrainBank?: number; elsewhere: { name: string; element: string; where: "fielded" | "staged" }[]; summoning: { company: { awakenedId: number; name: string; imageUrl: string | null; power: number; toughness: number; level: number | null; cost: number }[]; reinforcements: { awakenedId: number; name: string; imageUrl: string | null; power: number; toughness: number; level: number | null; cost: number }[]; summonersPower: number; standCursed: boolean }; pack?: PackView; dropNotices?: string[]; loot?: LootEntry[]; dropEvents?: DropEventView[]; buildPieces?: BuildPiece[]; moonShrooms?: MoonShroom[]; runes?: RuneStanding[]; shrubs?: Shrub[]; darkGrowth?: DarkGrowth; purifies?: { tileId: number; purifiers: number[] }[] }>("getTerritory", {}),
   // THE PACK (the drop table, ruled 2026-10-23; built
   // 2026-10-25): the item screen's own read, and the
   // shard forge — twenty rune shards into one attunement
@@ -1090,6 +1137,10 @@ export const api = {
   // the clicked dark's whole area, each judged 1d6 by the
   // referee. Both answer with the Awoken's stand as it now
   // stands; getTerritory serves the stands beside them.
+  cutPeak: (args: { awakenedId: number; tileId: number }) =>
+    post<{ ok: true; rock: LevitationView | null; sourceTileId: number; sourceHeight: number; severed: number }>("cutPeak", args),
+  throwPeak: (args: { awakenedId: number; tileId: number }) =>
+    post<{ ok: true; flight: PeakFlightView; harm: number; felled: number[]; buried: number[]; ownHurt: { awakenedId: number; hp: number; felled: boolean }[]; hill: { tileId: number; rubbleHeight: number }[]; grants: { tileId: number; points: number }[]; particles: number; particlesLostToCurse: number }>("throwPeak", args),
   raiseBricks: (args: { awakenedId: number }) =>
     post<{ ok: true; brick: BrickStandView }>("raiseBricks", args),
   looseBricks: (args: { wandererId: number }) =>
@@ -1126,7 +1177,7 @@ export const api = {
   setStance: (args: { awakenedId: number; stance: "defense" | "binding"; maxEnergy: number }) =>
     post<{ ok: true }>("setStance", args),
   setLighthouse: (args: { lit: boolean }) =>
-    post<{ ok: true; battle: { shadowMatter: number; protectionBankMs: number; lighthouseLit: boolean; waveIntensity: number } }>("setLighthouse", args),
+    post<{ ok: true; battle: BattleStateView }>("setLighthouse", args),
   attackTile: (args: { awakenedId: number; tileId: number }) =>
     post<{ ok: true; purified: boolean; purifying?: boolean; marching?: boolean; need?: number; have?: number; tileId?: number; sparked?: boolean; hp?: number; maxHp?: number; damage?: number; thorns?: number; thornsDamage?: number; attackerHp?: number; attackerMaxHp?: number; attackerDissipated?: boolean; awakenedId?: number; attackerXp?: { awakenedId: number; xpGain: number; leveledUp: boolean; newLevel: number } }>("attackTile", args),
   moveAwoken: (args: { awakenedId: number; tileId: number }) =>
@@ -1289,12 +1340,16 @@ export const api = {
     post<{ ok: true; tileId: number; buildStage: number; buildPoints: number; buildBranch: string | null; buildFinish: string | null; baked: number; lowered: number; z: number; element: string; wanted: string | null; pool: number; terrainBank: number; maxEnergy: number }>("pourBuild", args),
   attuneTile: (args: { element: string; tileId?: number }) =>
     post<{ ok: true; tileId: number; element: string; attuneElement: string | null; attunePoints: number; growPoints: number; sealedTrays: number; turned: boolean; working: string | null; pool: number }>("attuneTile", args),
-  /** Attune at column grain (Amendment 24): the 3D seat's
-   *  Attune aimed at one tiny column inside a hex — the
-   *  laid points fill that column toward its own rise and
-   *  bank on the tile toward the whole-tile rise. */
+  /** Attune the three columns directly under a standing
+   *  Awokin; the server derives the footprint. */
   attuneColumn: (args: { element: string; tileId: number; colI: number; colJ: number }) =>
-    post<{ ok: true; tileId: number; colI: number; colJ: number; element: string; attuneElement: string; colBank: number; colOffset: number; colSeals: number; riseBank: { root: number; tide: number; sky: number; stone: number; fire: number }; rose: boolean; sealedTrays: number; height: number; laid: number; pool: number }>("attuneColumn", args),
+    post<{ ok: true; tileId: number; colI: number; colJ: number; element: string; attuneElement: string; footprint: { i: number; j: number; offset: number; bank: { root: number; tide: number; sky: number; stone: number }; ready: boolean }[]; riseBank: { root: number; tide: number; sky: number; stone: number }; imbuedFire: number; sealedTrays: number; height: number; laid: number; pool: number }>("attuneColumn", args),
+  raiseColumn: (args: { tileId: number; colI: number; colJ: number }) =>
+    post<{ ok: true; tileId: number; column: { i: number; j: number; offset: number; ready: boolean } }>("raiseColumn", args),
+  bankColumnAttunement: (args: { tileId: number; colI: number; colJ: number }) =>
+    post<{ ok: true; tileId: number; sets: number; tileReady: boolean; riseBank: { root: number; tide: number; sky: number; stone: number } }>("bankColumnAttunement", args),
+  raiseHexFromBank: (args: { tileId: number }) =>
+    post<{ ok: true; tileId: number; element: string; sealedTrays: number; height: number }>("raiseHexFromBank", args),
   setPlacementFollow: (args: { placementId: number; follow: boolean }) =>
     post<{ ok: true; follow: boolean }>("setPlacementFollow", args),
   recallMarch: (args: { awakenedId: number }) =>

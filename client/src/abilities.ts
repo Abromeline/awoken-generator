@@ -180,6 +180,27 @@ export const ABILITY_REGISTRY: readonly AbilityDef[] = [
     requires: { root: 2 },
     blurb: "grass grows on the ground it stands on — every ten sprigs harden that ground",
   },
+  {
+    // CUT (Nigel, 2026-12-05, the voxel design's Amendment 2;
+    // built 2026-12-06): sever a raised stack's peak and hold
+    // it aloft, to throw where it will do the most harm. The
+    // registry's elemental face asks NOTHING — the gate is the
+    // Awoken's POWER and its ASPECT's level, judged at the
+    // server's own door (and read at the wheel from the
+    // placement's served power and aspect level, so the door
+    // is offered only to those the server would accept — the
+    // server judges again regardless, and refuses in plain
+    // words). Its working — the cut, the energy-held levitate,
+    // the throw and the landing — lives in actions.ts and the
+    // cast hook in Territory (beginAbility); this row only
+    // names the gate and the words, as every ability's row
+    // does.
+    key: "cut",
+    name: "Cut",
+    mark: "⛏️",
+    requires: {},
+    blurb: "sever a raised stack's peak and hold it aloft — then throw it",
+  },
 ];
 
 export function abilityByKey(key: string): AbilityDef | undefined {

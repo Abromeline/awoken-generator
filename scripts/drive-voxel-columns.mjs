@@ -1,30 +1,8 @@
-// drive-voxel-columns — COLUMN-GRAIN ATTUNEMENT, end to end
-// (Amendment 24, Nigel, 2026-12-06), driven through the real
-// server's own API on a seeded land — no browser: the seat's
-// road is the API road, and the generator leg is measured on
-// the served tiles with the real voxelGen module.
-//
-//   §1 attune individual columns: 30 root acts on one column
-//      of the stand tile seal it (offset 1); 30 stone acts
-//      seal a second column; every other column and tile
-//      stands untouched.
-//   §2 persistence: two fresh getTerritory snapshots serve
-//      the same difference list — the offsets are stored,
-//      not session weather.
-//   §3 the bank fills: tide and sky to their lines, fire to
-//      9 of 10 — no rise yet (the threshold is EVERY element
-//      at 10), height and element unchanged, offsets as §1.
-//   §4 the rise: one more fire act completes the bank — the
-//      tile rises a tray (height 3 → 4), the bank reads all
-//      zero, the element is unchanged, and EVERY column's
-//      offset is identical to before the rise. The before /
-//      after offset table is printed.
-//   §5 the generator carries it: generateLand over the §3
-//      and §4 served tile sets shows every column of the
-//      tile exactly one level (2 cubes) higher after the
-//      rise, with every within-tile difference preserved.
-// Run after `npm run build:server`:
-//   node scripts/drive-voxel-columns.mjs
+// drive-voxel-columns — stored tiny columns, the 40-point
+// Tender's-choice rise, banked columns lifting the whole
+// tile, the three-column standing footprint, and complete
+// hexes only. Real server API on a scratch DB, then the real
+// generator over served tiles. Run after npm run build:server.
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -51,6 +29,16 @@ const ok = (name, cond, extra = "") => {
   else { fail++; console.log("  FAIL -", name, extra); }
 };
 
+{
+  const legacy = new Database(join(process.env.DATA_DIR, "app.db"));
+  legacy.exec(`CREATE TABLE territory_column_state (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, owner_key TEXT NOT NULL,
+    tile_id INTEGER NOT NULL, col_i INTEGER NOT NULL, col_j INTEGER NOT NULL,
+    offset_cubes INTEGER NOT NULL DEFAULT 0, bank REAL NOT NULL DEFAULT 0,
+    UNIQUE (owner_key, tile_id, col_i, col_j))`);
+  legacy.prepare("INSERT INTO territory_column_state (owner_key,tile_id,col_i,col_j,offset_cubes,bank) VALUES ('legacy',999,1,2,3,4)").run();
+  legacy.close();
+}
 await import("../server/dist/index.js");
 await sleep(2500);
 
@@ -100,6 +88,24 @@ const T = tileIdAt.get("0,0");
 db.prepare("UPDATE territory_tiles SET sealed_trays = 2 WHERE id = ?").run(T);
 db.prepare("UPDATE tender_progress SET tender_tile_id = ? WHERE owner_key = ?").run(T, ownerKey);
 
+const INCOMPLETE = tileIdAt.get("1,0");
+const CURSED = tileIdAt.get("2,0");
+db.prepare("UPDATE territory_tiles SET build_stage = 2, rise_bank = ? WHERE id = ?")
+  .run(JSON.stringify({ root: 10, tide: 10, sky: 10, stone: 10 }), INCOMPLETE);
+db.prepare(`INSERT INTO territory_column_state
+  (owner_key,tile_id,col_i,col_j,offset_cubes,bank_root,bank_tide,bank_sky,bank_stone)
+  VALUES (?,?,17,0,0,10,10,10,10)`).run(ownerKey, INCOMPLETE);
+db.prepare(`INSERT INTO territory_column_state
+  (owner_key,tile_id,col_i,col_j,offset_cubes,bank_root,bank_tide,bank_sky,bank_stone)
+  VALUES (?,?,34,0,2,10,10,10,10)`).run(ownerKey, CURSED);
+const awakenedId = Number(db.prepare(`INSERT INTO awakened
+  (name,minted_name,image_blob_key,composition_json,collection,owner_name,owner_key,created_at)
+  VALUES ('Column Drive Awokin','Column Drive Awokin','drive/awokin.png','[]','tender','Column Drive Tender',?,?)`)
+  .run(ownerKey, now).lastInsertRowid);
+db.prepare(`INSERT INTO field_placements
+  (owner_key,actor_key,awakened_id,tile_id,placed_at,last_moved_at,pos_q,pos_r)
+  VALUES (?,?,?,?,?,?,0,0)`).run(ownerKey, ownerKey, awakenedId, T, now, now);
+
 const territory = async () => (await call("getTerritory", {}, token)).tiles;
 const tileOf = (tiles, id) => tiles.find((t) => t.id === id);
 const offsetsOf = (tile) => {
@@ -109,81 +115,76 @@ const offsetsOf = (tile) => {
 };
 const attune = (element, colI, colJ) => call("attuneColumn", { element, tileId: T, colI, colJ }, token);
 
-// the stand tile's own columns: its centre and two patch columns
-const C1 = { i: 0, j: 0 }, C2 = { i: 1, j: 0 }, C3 = { i: 2, j: 0 };
+const refused = async (name, fn, pattern) => {
+  try { await fn(); ok(name, false, "was accepted"); }
+  catch (e) { ok(name, pattern.test(String(e.message)), String(e.message)); }
+};
+const colOf = (t, i, j) => (t.columns ?? []).find((c) => c.i === i && c.j === j);
 
-console.log("§0 the land at birth");
+console.log("§0 birth, migration and eligibility");
 {
   const tiles = await territory();
   const t = tileOf(tiles, T);
-  ok("stand tile served clean, height 3, element root", t && !t.cursed && t.height === 3 && t.element === "root", JSON.stringify(t && { h: t.height, el: t.element }));
-  ok("no tile carries column state at birth", tiles.every((x) => !x.columns || x.columns.length === 0));
-  ok("rise bank reads zero at birth", t && t.riseBank && ["root", "tide", "sky", "stone", "fire"].every((el) => (t.riseBank[el] ?? 0) === 0), JSON.stringify(t?.riseBank));
+  ok("existing served height and element kept", t.height === 3 && t.element === "root");
+  ok("no column state at birth on the stand tile", !t.columns?.length);
+  ok("rise bank has four lines only", JSON.stringify(Object.keys(t.riseBank).sort()) === JSON.stringify(["root","sky","stone","tide"]));
+  const legacy = db.prepare("SELECT * FROM territory_column_state WHERE owner_key='legacy'").get();
+  ok("migration keeps an old row and adds four bank lines", legacy.offset_cubes === 3 && legacy.bank === 4 && legacy.bank_root === 0 && legacy.bank_stone === 0);
+  const inc = tileOf(tiles, INCOMPLETE);
+  ok("incomplete hex serves no ready column or bank", !inc.columns?.length && Object.values(inc.riseBank).every((n) => n === 0));
+  const cursed = tileOf(tiles, CURSED);
+  ok("cursed hex serves no columns", !cursed.columns?.length);
+  await refused("incomplete attune refused", () => call("attuneColumn", { element: "root", tileId: INCOMPLETE, colI: 17, colJ: 0 }, token), /not complete/);
+  await refused("incomplete column raise refused", () => call("raiseColumn", { tileId: INCOMPLETE, colI: 17, colJ: 0 }, token), /not complete/);
+  await refused("incomplete bank refused", () => call("bankColumnAttunement", { tileId: INCOMPLETE, colI: 17, colJ: 0 }, token), /not complete/);
+  await refused("incomplete hex raise refused", () => call("raiseHexFromBank", { tileId: INCOMPLETE }, token), /not complete/);
+  await refused("cursed attune refused", () => call("attuneColumn", { element: "root", tileId: CURSED, colI: 34, colJ: 0 }, token), /cursed|beyond/);
+  await refused("out-of-footprint attune refused", () => attune("root", 2, 0), /standing on those columns/);
+  await refused("unclaimed attune refused", () => call("attuneColumn", { element: "root", tileId: T, colI: 0, colJ: 0 }), /403|secret/);
+  await refused("another land's hex refused", () => call("raiseHexFromBank", { tileId: 999999 }, token), /not yours/);
 }
 
-console.log("§1 attune individual columns");
+console.log("§1 three columns, 39 points, fire, then ready");
+let footprint;
 {
-  let first;
-  for (let n = 0; n < 30; n++) { const r = await attune("root", C1.i, C1.j); if (n === 0) first = r; if (n === 29) var seal1 = r; }
-  ok("a warden's act lays exactly 1 point", first.laid === 1, `laid=${first.laid}`);
-  ok("the 30th root act seals the column (offset 1, bank 0)", seal1.colSeals === 1 && seal1.colOffset === 1 && seal1.colBank === 0, JSON.stringify(seal1));
-  let seal2;
-  for (let n = 0; n < 30; n++) { const r = await attune("stone", C2.i, C2.j); if (n === 29) seal2 = r; }
-  ok("30 stone acts seal the second column", seal2.colSeals === 1 && seal2.colOffset === 1, JSON.stringify(seal2));
-  ok("no rise yet — the bank holds root and stone only", seal2.rose === false && seal2.riseBank.root === 30 && seal2.riseBank.stone === 30 && seal2.riseBank.tide === 0, JSON.stringify(seal2.riseBank));
-}
-
-console.log("§2 persistence across fresh snapshots");
-let snapMid;
-{
-  const s1 = await territory();
-  const s2 = await territory();
-  const o1 = offsetsOf(tileOf(s1, T)), o2 = offsetsOf(tileOf(s2, T));
-  ok("snapshot 1: exactly the two shaped columns, each offset 1", o1.size === 2 && o1.get("0,0") === 1 && o1.get("1,0") === 1, JSON.stringify([...o1]));
-  ok("snapshot 2 identical — the offsets are stored", JSON.stringify([...o1]) === JSON.stringify([...o2]));
-  ok("no other tile carries column state", s1.every((x) => x.id === T || !x.columns || x.columns.length === 0));
-  snapMid = s1;
-}
-
-console.log("§3 the bank fills — no rise until every element stands at 10");
-{
-  for (let n = 0; n < 10; n++) await attune("tide", C3.i, C3.j);
-  for (let n = 0; n < 10; n++) await attune("sky", C3.i, C3.j);
   let last;
-  for (let n = 0; n < 9; n++) last = await attune("fire", C3.i, C3.j);
-  ok("fire at 9 of 10 — still no rise", last.rose === false, JSON.stringify(last.riseBank));
+  for (const [el, n] of [["root",10],["tide",10],["sky",10],["stone",9]])
+    for (let k = 0; k < n; k++) last = await attune(el, 0, 0);
+  footprint = last.footprint.map((c) => ({ i: c.i, j: c.j }));
+  ok("exactly three standing columns affected", footprint.length === 3, JSON.stringify(footprint));
+  ok("39 points is not ready and nothing rose", last.footprint.every((c) => !c.ready && c.offset === 0));
+  const fire = await attune("fire", 0, 0);
+  ok("fire imbues but does not count for rise", fire.imbuedFire > 0 && fire.footprint.every((c) => !c.ready && c.bank.stone === 9));
+  last = await attune("stone", 0, 0);
+  ok("10/10/10/10 ready but NOT risen", last.footprint.every((c) => c.ready && c.offset === 0));
   const t = tileOf(await territory(), T);
-  ok("bank reads root 30 / stone 30 / tide 10 / sky 10 / fire 9", t.riseBank.root === 30 && t.riseBank.stone === 30 && t.riseBank.tide === 10 && t.riseBank.sky === 10 && t.riseBank.fire === 9, JSON.stringify(t.riseBank));
-  ok("height still 3, element still root", t.height === 3 && t.element === "root", JSON.stringify({ height: t.height, element: t.element, sealed: t.traysSealed, grow: t.growPoints }));
-  const o = offsetsOf(t);
-  // the third column's row is served too — it carries its
-  // banked fill (29 points) at offset 0: a column in the
-  // making, not yet risen. The law is in the OFFSETS: the
-  // two sealed columns stand at 1, nothing else has risen.
-  ok("offsets unchanged: the two sealed columns stand at 1, the filling column still at 0", o.get("0,0") === 1 && o.get("1,0") === 1 && (o.get("2,0") ?? 0) === 0 && [...o.values()].every((v) => v === 0 || v === 1), JSON.stringify([...o]));
-  snapMid = await territory();
+  ok("only the footprint has rows", t.columns.length === 3 && t.height === 3);
+  await refused("full element is not spent again", () => attune("root", 0, 0), /already hold/);
 }
 
-console.log("§4 the rise — the bank completes, the tile lifts, the relief rides whole");
-let snapAfter;
+console.log("§2 Tender raises one, banks one, then raises the hex");
+let snapBeforeHex, snapAfter;
 {
-  const res = await attune("fire", C1.i, C1.j);
-  ok("the completing act reports the rise", res.rose === true, JSON.stringify(res));
+  const [a, b, c] = footprint;
+  const raised = await call("raiseColumn", { tileId: T, colI: a.i, colJ: a.j }, token);
+  ok("raise grows one column only", raised.column.offset === 1 && !raised.column.ready);
+  let t = tileOf(await territory(), T);
+  ok("the other two stay ready at offset 0", [b,c].every((x) => colOf(t,x.i,x.j).ready && colOf(t,x.i,x.j).offset === 0));
+  const banked = await call("bankColumnAttunement", { tileId: T, colI: b.i, colJ: b.j }, token);
+  ok("ten complete sets bank into the whole tile", banked.sets === 10 && banked.tileReady);
+  snapBeforeHex = await territory();
+  t = tileOf(snapBeforeHex, T);
+  ok("tile ready at 40 but not auto-risen", t.height === 3 && Object.values(t.riseBank).every((n) => n === 10));
+  const beforeOffsets = offsetsOf(t);
+  const hex = await call("raiseHexFromBank", { tileId: T }, token);
   snapAfter = await territory();
-  const t = tileOf(snapAfter, T);
-  ok("height 4 — the whole tile rose one tray", t.height === 4, `height=${t.height}`);
-  ok("the bank stands spent — every line zero", ["root", "tide", "sky", "stone", "fire"].every((el) => t.riseBank[el] === 0), JSON.stringify(t.riseBank));
-  ok("the element did not change", t.element === "root", `element=${t.element}`);
-  const before = offsetsOf(tileOf(snapMid, T)), after = offsetsOf(t);
-  console.log("  OFFSET TABLE — tile " + T + " (lattice i,j → offset in cubes)");
-  console.log("    column      before   after");
-  const keys = [...new Set([...before.keys(), ...after.keys()])].sort();
-  for (const k of keys) console.log(`    ${k.padEnd(10)}  ${String(before.get(k) ?? 0).padStart(5)}   ${String(after.get(k) ?? 0).padStart(5)}`);
-  ok("every column's offset identical before and after the rise", keys.every((k) => (before.get(k) ?? 0) === (after.get(k) ?? 0)));
-  ok("the risen columns still stand at 1 and the filling column still at 0 — no column gained or lost shape in the rise", after.get("0,0") === 1 && after.get("1,0") === 1 && (after.get("2,0") ?? 0) === 0);
+  t = tileOf(snapAfter, T);
+  ok("Tender hex rise: height +1, bank zero, element held", hex.height === 4 && t.height === 4 && t.element === "root" && Object.values(t.riseBank).every((n) => n === 0));
+  ok("every offset preserved", JSON.stringify([...offsetsOf(t)]) === JSON.stringify([...beforeOffsets]));
+  ok("third ready column still ready", colOf(t,c.i,c.j).ready);
 }
 
-console.log("§5 the generator carries the rise — served tiles through the real voxelGen");
+console.log("§3 generator carries served state");
 {
   const scratch = mkdtempSync(join(SCRATCH, "gen-"));
   const src = join(scratch, "voxelGen.ts");
@@ -191,21 +192,13 @@ console.log("§5 the generator carries the rise — served tiles through the rea
   const out = join(scratch, "voxelGen.mjs");
   execFileSync(join(root, "node_modules/.bin/esbuild"), [src, "--bundle", "--format=esm", `--outfile=${out}`], { stdio: "pipe" });
   const gen = await import(out);
-  const landBefore = gen.generateLand(snapMid);
-  const landAfter = gen.generateLand(snapAfter);
-  const gtBefore = landBefore.tiles.find((t) => t.tile.id === T);
-  const gtAfter = landAfter.tiles.find((t) => t.tile.id === T);
-  let wrong = 0;
-  for (const c of gtAfter.columns) {
-    const b = landBefore.columns.get(`${c.i},${c.j}`);
-    if (!b || c.top !== b.top + 2) wrong++;
-  }
-  const diffs = (gt) => { const d = []; for (let x = 0; x < gt.columns.length; x++) for (let y = x + 1; y < gt.columns.length; y++) d.push(gt.columns[y].top - gt.columns[x].top); return d; };
-  const dB = diffs(gtBefore), dA = diffs(gtAfter);
-  ok(`every column of the tile exactly +2 cubes after the rise (${gtAfter.columns.length} columns)`, wrong === 0, `wrong=${wrong}`);
-  ok(`all ${dB.length} within-tile differences preserved`, dB.every((v, i) => v === dA[i]));
-  const shaped = gtAfter.columns.filter((c) => c.offset > 0);
-  ok("the generated land shows the two attunement-raised columns standing above the risen crown", shaped.length === 2 && shaped.every((c) => c.top === gtAfter.crown + c.offset), JSON.stringify(shaped.map((c) => ({ k: `${c.i},${c.j}`, top: c.top, off: c.offset }))));
+  const before = gen.generateLand(snapBeforeHex).tiles.find((t) => t.tile.id === T);
+  const afterLand = gen.generateLand(snapAfter);
+  const after = afterLand.tiles.find((t) => t.tile.id === T);
+  ok("289 owned columns", after.columns.length === 289);
+  ok("every column exactly +2 cubes after tile rise", after.columns.every((c, n) => c.top === before.columns[n].top + 2 && c.offset === before.columns[n].offset));
+  ok("tops are crown + stored offset only", after.columns.every((c) => c.top === after.crown + c.offset));
+  ok("cursed tiles draw no normal columns", afterLand.tiles.filter((t) => t.tile.cursed && !(t.tile.rubbleHeight > 0)).every((t) => t.columns.length === 0));
 }
 
 console.log(`\nDRIVE ${fail === 0 ? "PASS" : "FAIL"} — ${pass} ok, ${fail} failed`);

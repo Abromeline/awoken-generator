@@ -1159,6 +1159,63 @@ function fellBuildPiece(ownerKey: string, targetId: number): { removed: number[]
   return { removed, settling };
 }
 
+/* ── WARMTH — FIRE'S SECOND GIFT (Nigel, 2026-12-06,
+ * Amendment 26 as corrected ~17:41; fate chosen ~18:13 —
+ * "wire warmth and baking in as their own builds next";
+ * this is the warmth build, baking follows as its own) ────
+ * Fire does not lift and fire does not grow: fire SUPPORTS.
+ * Fire Awokin imbue the land with energy (the imbuement
+ * store the CUT+LEVITATE reshape built — imbued_fire on
+ * territory_tiles, laid by fire attune acts), and plants
+ * growing on imbued ground draw WARMTH from it and grow
+ * easier for it. The warmth is the LAND's, never a person's:
+ * it is read from the tile's own imbued count at every
+ * settle, the growing is still done by Root's own hands
+ * (the channelers, the standing grass-tenders), and NO fire
+ * Awokin need stand anywhere near — the fire was worked
+ * into the ground beforehand and stays there. (The other
+ * shape — warmth radiating from a fire Awokin standing on
+ * the tile at grow time — is NOT built; it is named here as
+ * the alternative reading, for Nigel's word.)
+ *
+ * THE WIRE, one factor in three growth reckonings — every
+ * place a plant's progress is bought with time on a tile:
+ *   · the Moon Shroom channel (settleMoonShrooms),
+ *   · the Shrub channel (settleShrubs),
+ *   · the grass passive (settleGrassForTile — sprigs grown
+ *     by standing).
+ * In each, the growth a paid second (or a stood hour) buys
+ * is multiplied by the tile's warmth factor. THE PRICE IS
+ * UNTOUCHED — the purse still pays the standing 3 energy a
+ * channel-second, the standing still costs its hours; the
+ * land simply gives more growth for it. That is the reading
+ * of "grow easier": faster at the same price, not a
+ * discount at the same speed (the brief allowed either;
+ * this one is taken and flagged).
+ *
+ * CURSED GROUND: the factor is 1 — warmth changes nothing
+ * there, by the land's standing law (cursed ground grows
+ * nothing of its own; the grass settle never runs on it at
+ * all, and a shrub standing in the curse wilts at its ruled
+ * rate, warmed not at all).
+ *
+ * THE RUNE IS NOT A PLANT: it is stone, and warmth does not
+ * raise it. Fire's gift to rock is BAKING — defence, not
+ * growth — and it is the next build, not this one. The
+ * tray growth of the press is likewise not a plant's
+ * growing and is untouched. */
+export const WARMTH_IMBUED_FIRE_PER_POINT = 0.05; // Keeper-set, awaiting Nigel's ruling: the same per-point figure as the levitate imbuement constant (LEVITATE_IMBUED_FIRE_PER_POINT) — twenty points of fire worked into a tile's ground doubles the growth bought there (factor 1 + 0.05 × imbued). One figure for fire's imbuement across both gifts, so the land's warmth and its lightness are the same fire read two ways; the figure itself is the Keeper's scaling, flagged for his word.
+
+/** A tile's warmth factor: how much growth one paid second
+ *  (or one stood hour) buys on its ground. Plain ground and
+ *  cursed ground read exactly 1 — warmth is imbued fire,
+ *  counted on the tile itself, and nothing else. */
+export function warmthGrowthFactor(tile: { cursed?: unknown; imbuedFire?: unknown } | null | undefined): number {
+  if (!tile || tile.cursed) return 1;
+  const imbued = Math.max(0, Number(tile.imbuedFire) || 0);
+  return 1 + WARMTH_IMBUED_FIRE_PER_POINT * imbued;
+}
+
 /* ── THE MOON SHROOM (Nigel, 2026-11-10) ─────────────────────
  * The third of the six commissioned works: a CHANNELED
  * ability (the Abilities registry's "moon-shroom" — an
@@ -1290,6 +1347,12 @@ async function settleMoonShrooms(ownerKey: string, nowMs: number = Date.now()): 
   const placements = await db.select().from(schema.fieldPlacements)
     .where(eq(schema.fieldPlacements.ownerKey, ownerKey));
   const fielded = new Set(placements.map(p => p.awakenedId));
+  // WARMTH (Amendment 26): each shroom's growth is bought on
+  // its own tile's ground — the tiles are read once here so
+  // every channel below can draw its tile's warmth factor.
+  const growthTiles = await db.select().from(schema.territoryTiles)
+    .where(eq(schema.territoryTiles.ownerKey, ownerKey));
+  const growthTileById = new Map<number, any>(growthTiles.map((t: any) => [Number(t.id), t]));
   const delCh = sqlite.prepare("DELETE FROM moon_shroom_channels WHERE id = ?");
   const updCh = sqlite.prepare("UPDATE moon_shroom_channels SET settled_at = ?, bank = ? WHERE id = ?");
   const updSh = sqlite.prepare("UPDATE moon_shrooms SET growth = ?, invested = ?, updated_at = ? WHERE owner_key = ? AND id = ?");
@@ -1312,13 +1375,18 @@ async function settleMoonShrooms(ownerKey: string, nowMs: number = Date.now()): 
     const wantSeconds = Math.floor(ch.bank / MOON_SHROOM_COST_PER_SECOND + 1e-9);
     if (wantSeconds > 0 && sh.growth < 1) {
       const purse = await getEnergyFor(ch.purseKey);
+      // WARMTH (Amendment 26): the shroom grows on its tile's
+      // ground, and imbued ground gives more growth for every
+      // paid second — the price per second is unchanged.
+      const warmth = warmthGrowthFactor(growthTileById.get(sh.tileId));
       // Never buy more seconds than the shroom can still
-      // take — the rise's own law, chunked to its top.
-      const roomSeconds = Math.max(1, Math.ceil((1 - sh.growth) * MOON_SHROOM_FULL_CHANNEL_SECONDS));
+      // take — the rise's own law, chunked to its top, the
+      // room reckoned in the same warmed seconds.
+      const roomSeconds = Math.max(1, Math.ceil((1 - sh.growth) * MOON_SHROOM_FULL_CHANNEL_SECONDS / warmth));
       const paySeconds = Math.min(wantSeconds, Math.floor(purse / MOON_SHROOM_COST_PER_SECOND), roomSeconds);
       if (paySeconds > 0 && await spendEnergy(ch.purseKey, paySeconds * MOON_SHROOM_COST_PER_SECOND)) {
         ch.bank -= paySeconds * MOON_SHROOM_COST_PER_SECOND;
-        sh.growth = Math.min(1, sh.growth + paySeconds / MOON_SHROOM_FULL_CHANNEL_SECONDS);
+        sh.growth = Math.min(1, sh.growth + paySeconds * warmth / MOON_SHROOM_FULL_CHANNEL_SECONDS);
         sh.invested += paySeconds * MOON_SHROOM_COST_PER_SECOND;
         touched.add(sh.id);
       }
@@ -1803,13 +1871,20 @@ async function settleShrubs(ownerKey: string, nowMs: number = Date.now()): Promi
     const wantSeconds = Math.floor(ch.bank / SHRUB_COST_PER_SECOND + 1e-9);
     if (wantSeconds > 0 && sh.growth < 1) {
       const purse = await getEnergyFor(ch.purseKey);
+      // WARMTH (Amendment 26): the shrub grows on its own
+      // tile's ground (shrubTile, read for the reach above) —
+      // imbued ground gives more growth for every paid
+      // second, the price per second unchanged; cursed
+      // ground reads factor 1, warmed not at all.
+      const warmth = warmthGrowthFactor(shrubTile);
       // Never buy more seconds than the shrub can still
-      // take — the rise's own law, chunked to its top.
-      const roomSeconds = Math.max(1, Math.ceil((1 - sh.growth) * SHRUB_FULL_CHANNEL_SECONDS));
+      // take — the rise's own law, chunked to its top, the
+      // room reckoned in the same warmed seconds.
+      const roomSeconds = Math.max(1, Math.ceil((1 - sh.growth) * SHRUB_FULL_CHANNEL_SECONDS / warmth));
       const paySeconds = Math.min(wantSeconds, Math.floor(purse / SHRUB_COST_PER_SECOND), roomSeconds);
       if (paySeconds > 0 && await spendEnergy(ch.purseKey, paySeconds * SHRUB_COST_PER_SECOND)) {
         ch.bank -= paySeconds * SHRUB_COST_PER_SECOND;
-        sh.growth = Math.min(1, sh.growth + paySeconds / SHRUB_FULL_CHANNEL_SECONDS);
+        sh.growth = Math.min(1, sh.growth + paySeconds * warmth / SHRUB_FULL_CHANNEL_SECONDS);
         touched.add(sh.id);
       }
       if (paySeconds < wantSeconds) {
@@ -2419,6 +2494,252 @@ async function growStack(ownerKey: string, t: any, pts: number) {
   await persistTray(t);
 }
 
+/** CUT AND LEVITATE (Nigel, 2026-12-05, the voxel design's
+ *  Amendments 2, 19 and 22; built 2026-12-06). A mountain is
+ *  a tall attunement-built stack (Amendment 23 — no birth-
+ *  relief, no dealt mountains); an Awoken whose POWER and
+ *  whose ASPECT both stand high enough severs the stack's
+ *  top CLEAN ACROSS and lifts the whole peak — a levitated
+ *  rock — held aloft by ENERGY: an upkeep per hex-worth of
+ *  weight, discounted by the holder's POWER (Amendment 19)
+ *  and by the FIRE IMBUIED INTO THE SOURCE GROUND
+ *  (Amendment 26, as corrected by Nigel 2026-12-06 ~17:41:
+ *  fire does not lift — not itself, not anything; fire
+ *  Awokin imbue the land with energy so it floats easier,
+ *  and the discount rides on the ground the thing was
+ *  lifted from, never on the lifter; the first reading of
+ *  this law, a discount for the holder's own fire aspect,
+ *  was struck by Nigel the same day and never shipped), the
+ *  two discounts multiplied (flagged at
+ *  LEVITATE_IMBUED_FIRE_PER_POINT), charged on the
+ *  game's real clock in the lazy-settle manner (this section
+ *  runs from getTerritory and from the acts themselves, never
+ *  from a timer). When the holder's energy cannot pay, the
+ *  rock falls where it hangs and resolves as a landing. A
+ *  thrown peak lands the same way, aimed: everything standing
+ *  in the landing area is DAMAGED, survivors are BURIED a
+ *  short period and cannot move, the rest are killed — and
+ *  the piece SHATTERS AND SETTLES into a hill of real terrain
+ *  (rubble_height difference rows on the shared world), its
+ *  particles crediting their landing tiles' attunement banks
+ *  at 0.05 of their value (the shatter contract, Amendment
+ *  22).
+ *
+ *  EVERY NUMBER IN THIS BLOCK IS THE KEEPER'S, SET FROM THE
+ *  DESIGN'S SPIRIT AND FLAGGED FOR NIGEL'S RULING — the
+ *  design names the laws (power and aspect both high enough;
+ *  upkeep per hex-worth, power-discounted; buried a short
+ *  period) and rules no figures. Each constant below says so
+ *  in its own comment; changing any of them is one line. */
+const CUT_MIN_POWER = 10; // Keeper-set, awaiting Nigel's ruling: the acting Awokin's POWER (the payload sum — Mor-Gul-Dunn, the strongest of the collection, holds 14).
+const CUT_MIN_ASPECT = 3; // Keeper-set, awaiting Nigel's ruling: the aspect layer's level (the I–IV ladder) — "aspect high enough" read as level III.
+const CUT_MIN_STACK = 3; // Keeper-set, awaiting Nigel's ruling: the shortest stack worth severing, in tray-levels (a born-clean stack stands 1).
+const CUT_REACH_TILES = 1; // Keeper-set, awaiting Nigel's ruling: the cut is worked on the stack the Awokin stands on or beside — no hex-lock, a plain range.
+const LEVITATE_UPKEEP_PER_HEXWORTH_MIN = 1; // Keeper-set, awaiting Nigel's ruling: energy per hex-worth per minute BEFORE the discounts.
+const LEVITATE_IMBUED_FIRE_PER_POINT = 0.05; // Keeper-set, awaiting Nigel's ruling: FIRE IMBUIES THE LAND (Nigel, 2026-12-06, Amendment 26 as corrected ~17:41) — fire does not lift: not itself, not anything. What fire Awokin do is SUPPORT: they imbue the land with energy so it floats easier (and, by the same correction, provide warmth that helps plants grow and bake rock so its defence rises higher — those two are wired in Root's and the walls' own builds, NOT here). So the flotation discount reads the floating thing's own ground: a held rock's upkeep is multiplied by 1 / (1 + this × the imbued fire of the rock's SOURCE tile) — twenty points of fire worked into the ground halve the hold, the same family as the struck holder-aspect factor (1/(1 + 0.25 × level), Fire IV ×0.5) it replaces; this per-point figure is the Keeper's scaling of that family onto a count of points, flagged for his word. THE COMBINATION IS ALSO THE KEEPER'S READING, FLAGGED: the imbuement discount multiplies the standing Amendment 19 power discount (10 / (10 + power)); neither replaces the other — Power is the lifter's strength, imbuement is the ground's readiness, and fire itself lifts nothing. A bastion standing on a tile shares its tile's imbuement (the Keeper's reading, named for his word — bastion flight itself is the named follow-on, NOT built here).
+const PEAK_THROW_RANGE_TILES = 6; // Keeper-set, awaiting Nigel's ruling: RANGE is the throw's only casting gate (the no-hex-lock law) — six hexes from the holder's standing tile.
+const PEAK_DAMAGE_PER_HEXWORTH = 2; // Keeper-set, awaiting Nigel's ruling: harm to everything in the landing area, per hex-worth of the piece.
+const PEAK_BURY_MS = 30000; // Keeper-set, awaiting Nigel's ruling: "buried a short period" — thirty seconds.
+const PEAK_PARTICLES_PER_HEXWORTH = 6; // Keeper-set, awaiting Nigel's ruling: shatter particles per hex-worth; each carries an equal share of the piece's attunement value (hex-worths × TRAY_SEAL points).
+const PEAK_FLIGHT_SERVE_MS = 20000; // how long a landed flight is served for the seat to fly it (client pacing, not a law).
+export const BAKING_IMBUED_FIRE_PER_POINT = 0.05; // Keeper-set, awaiting Nigel's ruling: BAKING — FIRE'S THIRD GIFT (Nigel, 2026-12-06, Amendment 26; fate chosen ~18:13 — baking wired as its own build). Fire BAKES rock, raising its defence even higher. Like warmth, the baking is the LAND's: it reads the imbued fire of the ground a rock stands on (imbued_fire, laid by fire attunes at the attuneTile door — the CUT reshape's store), never a fire Awokin's presence, and reading it never spends it. The rock this game actually harms is the walls: a dark hacking a rock wall or a Black Gate (the WALL_HACK_DMG road in settleHomelandBattle) deals WALL_HACK_DMG / (1 + this × the ground's imbued fire) — twenty points of fire worked into the ground under a wall halve the hack's bite, the same 0.05-per-point family as LEVITATE_IMBUED_FIRE_PER_POINT and WARMTH_IMBUED_FIRE_PER_POINT, so one figure prices fire's imbuement across all three gifts; the figure itself is the Keeper's scaling, flagged for his word. Cursed ground bakes nothing: the curse holds no ledger, so a wall standing on cursed ground takes the plain hack whatever imbuement its row still carries (the count itself is not wiped by a fall — the CUT law left it — it is simply read for nothing while the curse stands, exactly as warmth reads nothing there). NOT wired, named plainly: Bulwark's shields (a ward working's shields are struck "the way a rock is hacked" but they are ward-light, not rock — no baking read is taken for them), bramble and shrubs (Root's growth, not rock), the retired stack-erosion road (presence no longer wears the stack since the mixing law of 2026-10-25 — damageTopTray stands uncalled), the chew (harm gathers as progress on the dark against a curse threshold; no rock is worn by it), damageTileHp (the tile's own generic HP pool, every element alike — not rock's defence), and the peak landing (it harms figures; rock takes no harm there). The Building System's older `baked` flag (a created work's fire finish, 2026-10-19) is a different thing and stands untouched.
+export function bakedHarmFactor(imbued: number): number {
+  return 1 / (1 + BAKING_IMBUED_FIRE_PER_POINT * Math.max(0, Number(imbued) || 0));
+}
+
+type LevitatedRockRow = {
+  id: number; ownerKey: string; holderAwakenedId: number; holderTileId: number; sourceTileId: number;
+  hexWorths: number; element: string; cutAt: number; settledAt: number; upkeepBank: number; state: string;
+};
+function loadLevitatedRocks(ownerKey: string): LevitatedRockRow[] {
+  return (sqlite.prepare(`SELECT id, owner_key AS ownerKey, holder_awakened_id AS holderAwakenedId, holder_tile_id AS holderTileId, source_tile_id AS sourceTileId,
+      hex_worths AS hexWorths, element, cut_at AS cutAt, settled_at AS settledAt, upkeep_bank AS upkeepBank, state
+    FROM levitated_rocks WHERE owner_key = ? ORDER BY id`).all(ownerKey) as any[])
+    .map((r) => ({ ...r, id: Number(r.id), holderAwakenedId: Number(r.holderAwakenedId), holderTileId: Number(r.holderTileId), sourceTileId: Number(r.sourceTileId), hexWorths: Number(r.hexWorths), cutAt: Number(r.cutAt), settledAt: Number(r.settledAt), upkeepBank: Number(r.upkeepBank) }));
+}
+function levitationView(r: LevitatedRockRow) {
+  return { id: r.id, awakenedId: r.holderAwakenedId, holderTileId: r.holderTileId, sourceTileId: r.sourceTileId, hexWorths: r.hexWorths, element: r.element, cutAt: r.cutAt };
+}
+/** The aspect level an Awoken wears — read from its
+ *  composition exactly as igniteWildfire reads it (the aspect
+ *  layer's I–IV ladder); no aspect worn reads 0. */
+function aspectLevelOf(aw: any): number {
+  let layers: any[] = [];
+  try { layers = JSON.parse(aw?.compositionJson ?? "[]"); } catch { layers = []; }
+  const aspect = Array.isArray(layers) ? layers.find((l: any) => l && String(l.category ?? "") === "aspect") : null;
+  if (!aspect) return 0;
+  return Math.max(1, Math.min(4, Number(aspect.aspectLevel) || 1));
+}
+/** Resolve a peak's landing on targetTile — the one road both
+ *  a throw and an unpaid fall walk. Damage and burial fall on
+ *  every figure standing in the area (the target hex and its
+ *  ring): wanderers take the harm whole (the felled leave the
+ *  field, as the weapon roads fell them; survivors are buried
+ *  — held_until carries the movement law, buried_until the
+ *  burial's face), and the Tender's own fielded Awoken in the
+ *  area take the same harm against their bodies, the felled
+ *  dispersing as a curse-fall disperses them. The piece then
+ *  shatters and settles: its hex-worths stand as rubble_height
+ *  on the area's tiles (the centre takes the greater share),
+ *  and its particles — equal shares of the piece's attunement
+ *  value — credit their landing tiles' banks at 0.05 of value
+ *  through pressMixIntoTile, the land's own funnel. Cursed
+ *  ground holds no ledger by the land's own law, so a
+ *  particle that lands on cursed ground is counted, not
+ *  credited — the rubble itself stands there regardless. */
+async function resolvePeakLanding(ownerKey: string, rock: LevitatedRockRow, targetTile: any, now: number, kind: "throw" | "fall") {
+  const tiles = await db.select().from(schema.territoryTiles).where(eq(schema.territoryTiles.ownerKey, ownerKey)) as any[];
+  const byId = new Map<number, any>(tiles.map((t: any) => [Number(t.id), t]));
+  const area = tiles.filter((t: any) => hexDistTiles(targetTile, t) <= 1)
+    .sort((a: any, b: any) => (hexDistTiles(targetTile, a) - hexDistTiles(targetTile, b)) || (Number(a.id) - Number(b.id)));
+  const areaIds = new Set(area.map((t: any) => Number(t.id)));
+  const harm = rock.hexWorths * PEAK_DAMAGE_PER_HEXWORTH;
+  const buryUntil = now + PEAK_BURY_MS;
+  // — the dark standing in the area
+  const felled: number[] = [];
+  const buried: number[] = [];
+  const wanderers = sqlite.prepare("SELECT id, kind, hp, lvl, pos_q AS posQ, pos_r AS posR FROM homeland_wanderers WHERE owner_key = ?").all(ownerKey) as any[];
+  for (const w of wanderers) {
+    const dq = Number(w.posQ ?? 0) - Number(targetTile.q);
+    const dr = Number(w.posR ?? 0) - Number(targetTile.r);
+    const dist = (Math.abs(dq) + Math.abs(dr) + Math.abs(dq + dr)) / 2;
+    if (dist > 1.5) continue;
+    const maxHp = (HOMELAND_DARK_HP[String(w.kind ?? "fray")] ?? 3) + Math.max(0, (Number(w.lvl) || 1) - 1);
+    const next = (w.hp == null ? maxHp : Number(w.hp)) - harm;
+    if (next <= 0) {
+      sqlite.prepare("DELETE FROM homeland_wanderers WHERE id = ?").run(Number(w.id));
+      felled.push(Number(w.id));
+    } else {
+      sqlite.prepare("UPDATE homeland_wanderers SET hp = ?, held_until = MAX(held_until, ?), buried_until = ? WHERE id = ?").run(next, buryUntil, buryUntil, Number(w.id));
+      buried.push(Number(w.id));
+    }
+  }
+  // — the Tender's own fielded Awoken standing in the area
+  const ownHurt: { awakenedId: number; hp: number; felled: boolean }[] = [];
+  const placements = await db.select().from(schema.fieldPlacements).where(eq(schema.fieldPlacements.ownerKey, ownerKey)) as any[];
+  for (const p of placements) {
+    if (!areaIds.has(Number(p.tileId))) continue;
+    const payload = await awakenedPayloadById(Number(p.awakenedId));
+    const maxHp = payload ? payload.toughness : 1;
+    const next = (p.hp == null ? maxHp : Number(p.hp)) - harm;
+    if (next <= 0) {
+      await db.delete(schema.fieldPlacements).where(eq(schema.fieldPlacements.id, Number(p.id)));
+      sqlite.prepare("UPDATE awakened SET dispersed_until = ? WHERE id = ?").run(now + 4 * 60 * 60 * 1000, Number(p.awakenedId));
+      ownHurt.push({ awakenedId: Number(p.awakenedId), hp: 0, felled: true });
+    } else {
+      await db.update(schema.fieldPlacements).set({ hp: next } as any).where(eq(schema.fieldPlacements.id, Number(p.id)));
+      ownHurt.push({ awakenedId: Number(p.awakenedId), hp: next, felled: false });
+    }
+  }
+  // — the hill: the piece's hex-worths stand as rubble on the
+  // area, the centre taking the greater share, the ring the
+  // rest dealt in the land's stored order.
+  const centreShare = Math.ceil(rock.hexWorths / 2);
+  let rest = rock.hexWorths - centreShare;
+  const hill: { tileId: number; rubbleHeight: number }[] = [];
+  for (const t of area) {
+    const share = t.id === targetTile.id ? centreShare : (rest > 0 ? 1 : 0);
+    if (t.id !== targetTile.id && share > 0) rest -= 1;
+    if (share <= 0) continue;
+    const next = (Number(t.rubbleHeight) || 0) + share;
+    await db.update(schema.territoryTiles).set({ rubbleHeight: next } as any).where(eq(schema.territoryTiles.id, Number(t.id)));
+    t.rubbleHeight = next;
+    hill.push({ tileId: Number(t.id), rubbleHeight: next });
+  }
+  // — the shatter's particles (Amendment 22): the piece's
+  // attunement value (hex-worths × the tray seal of 30) split
+  // evenly among its particles; each settles on an area tile,
+  // dealt by a scatter seeded on the rock itself so a landing
+  // always reads the same, and credits that tile's bank 0.05
+  // of its value in stone — the peak was rock.
+  const particleCount = Math.max(1, rock.hexWorths * PEAK_PARTICLES_PER_HEXWORTH);
+  const particleValue = (rock.hexWorths * TRAY_SEAL) / particleCount;
+  const grantPerParticle = 0.05 * particleValue;
+  let seed = (rock.id * 7919 + now) % 2147483647;
+  const scatter = () => { seed = (seed * 48271) % 2147483647; return seed; };
+  const grantByTile = new Map<number, number>();
+  let particlesLostToCurse = 0;
+  for (let i = 0; i < particleCount; i++) {
+    const t = area[scatter() % area.length];
+    if (!t) continue;
+    if (t.cursed) { particlesLostToCurse += 1; continue; }
+    grantByTile.set(Number(t.id), (grantByTile.get(Number(t.id)) ?? 0) + grantPerParticle);
+  }
+  const grants: { tileId: number; points: number }[] = [];
+  for (const [tileId, points] of grantByTile) {
+    const t = byId.get(tileId);
+    if (!t) continue;
+    await pressMixIntoTile(ownerKey, t, { stone: roundMix(points) });
+    grants.push({ tileId, points: roundMix(points) });
+  }
+  const flight = { id: rock.id, fromTileId: rock.holderTileId, toTileId: Number(targetTile.id), at: now, hexWorths: rock.hexWorths, kind };
+  sqlite.prepare("UPDATE levitated_rocks SET state = 'landed', flight = ?, landed_at = ? WHERE id = ?").run(JSON.stringify(flight), now, rock.id);
+  return { flight, harm, felled, buried, ownHurt, hill, grants, particles: particleCount, particlesLostToCurse };
+}
+
+/** The levitate hold's settle (Amendment 19): each held rock
+ *  accrues its upkeep on the real clock since its watermark —
+ *  hex-worths × the per-hex-worth rate, discounted by the
+ *  holder's POWER as base × 10/(10+power) — banked fractionally
+ *  and charged in whole energy points through spendEnergy, the
+ *  purse's own door. A whole point owed that the purse cannot
+ *  pay drops the rock where it hangs: it lands on the tile its
+ *  holder stands on and resolves as any landing. The holder's
+ *  standing tile is refreshed from its placement each settle,
+ *  so a held rock follows its holder at the float law's terms.
+ *  Landed rows older than their flight's serving are purged. */
+async function settleLevitations(ownerKey: string): Promise<void> {
+  const now = Date.now();
+  sqlite.prepare("DELETE FROM levitated_rocks WHERE owner_key = ? AND state = 'landed' AND landed_at < ?").run(ownerKey, now - 60000);
+  const rocks = loadLevitatedRocks(ownerKey).filter((r) => r.state === "held");
+  if (!rocks.length) return;
+  const placements = await db.select().from(schema.fieldPlacements).where(eq(schema.fieldPlacements.ownerKey, ownerKey)) as any[];
+  const tiles = await db.select().from(schema.territoryTiles).where(eq(schema.territoryTiles.ownerKey, ownerKey)) as any[];
+  const tileById = new Map<number, any>(tiles.map((t: any) => [Number(t.id), t]));
+  for (const rock of rocks) {
+    const placement = placements.find((p: any) => Number(p.awakenedId) === rock.holderAwakenedId);
+    const holderTileId = placement ? Number(placement.tileId) : rock.holderTileId;
+    const payload = await awakenedPayloadById(rock.holderAwakenedId);
+    const power = payload ? payload.power : 0;
+    // FIRE IMBUIED IN THE GROUND (Nigel, 2026-12-06,
+    // Amendment 26 as corrected): the hold is lightened by
+    // the fire worked into the rock's SOURCE tile — read live
+    // each settle from the tile itself, so ground imbued
+    // after the cut cheapens the hold from then on. The
+    // lifter's own aspect buys nothing here: fire does not
+    // lift, and a fire holder over unimbued ground pays the
+    // plain Power-discounted rate. The combination
+    // (multiplied against the power discount) is flagged at
+    // LEVITATE_IMBUED_FIRE_PER_POINT.
+    const sourceTile = tileById.get(rock.sourceTileId);
+    const imbuedFire = sourceTile ? Math.max(0, Number(sourceTile.imbuedFire) || 0) : 0;
+    const imbueFactor = 1 / (1 + LEVITATE_IMBUED_FIRE_PER_POINT * imbuedFire);
+    const ratePerMin = rock.hexWorths * LEVITATE_UPKEEP_PER_HEXWORTH_MIN * (10 / (10 + power)) * imbueFactor;
+    const elapsedMin = Math.max(0, (now - rock.settledAt) / 60000);
+    let bank = rock.upkeepBank + elapsedMin * ratePerMin;
+    const whole = Math.floor(bank);
+    let fell = false;
+    if (whole > 0) {
+      const energy = await getEnergyFor(ownerKey);
+      const pay = Math.min(energy, whole);
+      if (pay > 0) await spendEnergy(ownerKey, pay);
+      if (pay < whole) {
+        const holderTile = tileById.get(holderTileId);
+        if (holderTile) {
+          sqlite.prepare("UPDATE levitated_rocks SET settled_at = ?, upkeep_bank = 0, holder_tile_id = ? WHERE id = ?").run(now, holderTileId, rock.id);
+          await resolvePeakLanding(ownerKey, { ...rock, holderTileId }, holderTile, now, "fall");
+          fell = true;
+        }
+      } else {
+        bank -= whole;
+      }
+    }
+    if (!fell) {
+      sqlite.prepare("UPDATE levitated_rocks SET settled_at = ?, upkeep_bank = ?, holder_tile_id = ? WHERE id = ?").run(now, bank, holderTileId, rock.id);
+    }
+  }
+}
+
 /** Settle one tile's press by the spans its company actually
  *  stood (FIX THE CLOCKS): the window since the company's
  *  cursors is SLICED at every placement and cursor boundary,
@@ -2639,6 +2960,14 @@ export async function settleGrassForTile(ownerKey: string, tile: any, nowMs: num
       .where(eq(schema.fieldPlacements.id, r.id));
   }
   if (grown <= 0) return;
+  // WARMTH (Amendment 26): the grass grows on this tile's
+  // ground, and imbued ground gives more growth for the
+  // same stood hours — the standing still costs its hours;
+  // the land gives more grass for them. (This settle is
+  // never called for cursed ground — its head returns
+  // first — so the factor here is the tile's own imbued
+  // fire, and nothing else's.)
+  grown *= warmthGrowthFactor(tile);
   const before = (tile as any).sprigs ?? 0;
   // THE SPRIGS FILL: growth stops at the full stand — a
   // tile at the cap banks no more, however long it is stood
@@ -4061,112 +4390,163 @@ async function persistMixLedger(tile: any, ledger: MixLedger): Promise<{ turned:
 }
 
 /* ── COLUMN-GRAIN ATTUNEMENT + THE RISE BANK (Amendments
- * 21 + 24, Nigel, 2026-12-06) ─────────────────────────────
- * Attune in the 3D seat aims at the TINY COLUMNS inside a
- * hex, and a tile rises whole when its bank stands full —
- * the two records those laws need live here: the tile's
- * rise bank (a field on its row) and the shaped columns
- * (the difference list, territory_column_state). */
+ * 24, 25 and 28; Nigel, 2026-12-06 and 2026-12-08, bank
+ * fate answered 2026-12-10) ───────────────────────────────
+ * A complete hex's tiny columns each keep a four-element
+ * bank and a stored offset. Forty attunement — 10 each of
+ * Root, Air, Tide and Rock — makes a column READY, never
+ * risen. The Tender selects it and chooses to raise that
+ * one column or bank its complete sets into the whole
+ * tile's rise bank. A full tile bank is likewise only ready
+ * until the Tender raises the hex. Fire never counts here;
+ * fire Attune imbues the land, whole and separate. */
 
-/** The five elements the rise bank counts — each ELEMENT
- *  (Amendment 24's answer to Amendment 21's open point).
- *  Fire stands among them: the rise bank is not the
- *  terrain ledger, and fire rests here even though it
- *  stands out of that ledger. */
-const RISE_BANK_ELEMENTS = ["root", "tide", "sky", "stone", "fire"] as const;
+const RISE_BANK_ELEMENTS = ["root", "tide", "sky", "stone"] as const;
 type RiseBankElement = (typeof RISE_BANK_ELEMENTS)[number];
 type RiseBank = Record<RiseBankElement, number>;
-
-/** THE RISE THRESHOLD (Amendment 21, as restated by
- *  Amendment 24): a tile rises when its bank holds this
- *  many points of EACH element. THE ARITHMETIC STANDS
- *  OPEN (asked of Nigel, 2026-12-06): five elements at 10
- *  apiece banks 50 points before a rise spends them,
- *  where his first dictation of the rule said "those 30
- *  points are spent". The constants stand named so his
- *  word changes one line: the per-element threshold here,
- *  and the spent set — on a rise, EVERY banked point is
- *  spent and the bank returns to zero, as he dictated. */
 const RISE_PER_ELEMENT_POINTS = 10;
-
-/** A column's seal: the tray's own 30 points, at column
- *  grain — the fill at which a tiny column's shaping
- *  completes and the column itself rises (Amendment 24). */
-const COLUMN_SEAL_POINTS = TRAY_SEAL;
-
-/** One sealed shaping raises a column by ONE CUBE — one
- *  hex voxel, Amendment 21's own unit for a rise ("forming
- *  a new hex voxel"). The whole-tile rise moves by a
- *  LEVEL (a tray), as it always has; the column is the
- *  finer grain in height as in footprint. (A reading,
- *  named: the design says the column rises, and the voxel
- *  is the column's own measure.) */
 const COLUMN_RISE_CUBES = 1;
 
-/** The column lattice, server-side: tile centres stand
- *  2·PATCH_RADIUS+1 = 11 lattice steps apart and a tile's
- *  dealt patch reaches 5 — the client's voxelGen
- *  constants, named here because the attune door must
- *  judge whether a named column is truly of the named
- *  tile. A point may stand 6 steps out and still belong
- *  to its tile where the tile's full cell reaches past
- *  its patch (the border law: every lattice point is
- *  owned by exactly one tile, its nearest centre) — so
- *  ownership, not the patch alone, is the door's test. */
-const COLUMN_LATTICE_STEP = 11;
-const COLUMN_PATCH_REACH = 6;
+/** The 17-across column lattice, server-side. This is the
+ *  client's voxelGen ownership rule in exact integer
+ *  arithmetic: nearest centre wins, tied points fall to one
+ *  fixed determinant side, every lattice point owned once. */
+const COLUMN_LATTICE_STEP = 17;
+const COLUMN_AXIAL_DIRS: [number, number][] = [[1, 0], [1, -1], [0, -1], [-1, 0], [-1, 1], [0, 1]];
+const columnHexDist = (i: number, j: number) => (Math.abs(i) + Math.abs(j) + Math.abs(i + j)) / 2;
+const COLUMN_OWNED_OFFSETS: { di: number; dj: number }[] = (() => {
+  const owns = (di: number, dj: number) => {
+    const d0 = columnHexDist(di, dj);
+    for (const [dq, dr] of COLUMN_AXIAL_DIRS) {
+      const dn = columnHexDist(di - COLUMN_LATTICE_STEP * dq, dj - COLUMN_LATTICE_STEP * dr);
+      if (dn < d0) return false;
+      if (dn === d0 && dq * dj - dr * di <= 0) return false;
+    }
+    return true;
+  };
+  const out: { di: number; dj: number }[] = [];
+  for (let di = -COLUMN_LATTICE_STEP; di <= COLUMN_LATTICE_STEP; di++)
+    for (let dj = -COLUMN_LATTICE_STEP; dj <= COLUMN_LATTICE_STEP; dj++)
+      if (owns(di, dj)) out.push({ di, dj });
+  return out;
+})();
+const COLUMN_OWNED_KEYS = new Set(COLUMN_OWNED_OFFSETS.map((o) => `${o.di},${o.dj}`));
+function columnOwnedByTile(tile: any, colI: number, colJ: number): boolean {
+  return COLUMN_OWNED_KEYS.has(`${colI - COLUMN_LATTICE_STEP * tile.q},${colJ - COLUMN_LATTICE_STEP * tile.r}`);
+}
+/** The three columns a standing Awokin is directly on:
+ *  the nearest three of the tile's own columns to its
+ *  stored standing point, measured in world space. The
+ *  client never names the footprint. */
+function standingFootprint(tile: any, placement: any): { i: number; j: number }[] {
+  const q = placement.posQ == null ? tile.q : Number(placement.posQ);
+  const r = placement.posR == null ? tile.r : Number(placement.posR);
+  const si = COLUMN_LATTICE_STEP * q, sj = COLUMN_LATTICE_STEP * r;
+  const sx = si + sj / 2, sy = (Math.sqrt(3) / 2) * sj;
+  return COLUMN_OWNED_OFFSETS
+    .map((o) => {
+      const i = COLUMN_LATTICE_STEP * tile.q + o.di;
+      const j = COLUMN_LATTICE_STEP * tile.r + o.dj;
+      const x = i + j / 2, y = (Math.sqrt(3) / 2) * j;
+      return { i, j, d: (x - sx) ** 2 + (y - sy) ** 2 };
+    })
+    .sort((a, b) => a.d - b.d || a.i - b.i || a.j - b.j)
+    .slice(0, 3)
+    .map(({ i, j }) => ({ i, j }));
+}
 
-function emptyRiseBank(): RiseBank { return { root: 0, tide: 0, sky: 0, stone: 0, fire: 0 }; }
-
-/** A tile's rise bank, read from rise_bank. Cursed ground
- *  banks nothing — its bank died with the fall, as its
- *  terrain ledger did. */
+function emptyRiseBank(): RiseBank { return { root: 0, tide: 0, sky: 0, stone: 0 }; }
+function riseBankReady(bank: RiseBank): boolean {
+  return RISE_BANK_ELEMENTS.every((el) => bank[el] >= RISE_PER_ELEMENT_POINTS);
+}
 function riseBankOf(tile: any): RiseBank {
   const bank = emptyRiseBank();
-  if (tile.cursed) return bank;
+  if (tile.cursed || buildUnderway(tile)) return bank;
   if (tile.riseBank != null && tile.riseBank !== "") {
     try {
       const raw = JSON.parse(tile.riseBank as string);
-      for (const el of RISE_BANK_ELEMENTS) bank[el] = Math.max(0, Number(raw?.[el]) || 0);
+      for (const el of RISE_BANK_ELEMENTS)
+        bank[el] = Math.min(RISE_PER_ELEMENT_POINTS, Math.max(0, Number(raw?.[el]) || 0));
     } catch { /* a torn bank reads as empty rather than inventing points */ }
   }
   return bank;
 }
-
 async function persistRiseBank(tile: any, bank: RiseBank): Promise<void> {
   tile.riseBank = JSON.stringify({
-    root: roundMix(bank.root), tide: roundMix(bank.tide), sky: roundMix(bank.sky),
-    stone: roundMix(bank.stone), fire: roundMix(bank.fire),
+    root: roundMix(bank.root), tide: roundMix(bank.tide),
+    sky: roundMix(bank.sky), stone: roundMix(bank.stone),
   });
   await db.update(schema.territoryTiles).set({ riseBank: tile.riseBank } as any)
     .where(eq(schema.territoryTiles.id, tile.id));
 }
 
-/** One shaped column's stored state, or undefined when
- *  the column stands exactly as generated. */
-function columnStateOf(ownerKey: string, tileId: number, colI: number, colJ: number): { offset: number; bank: number } | undefined {
-  return sqlite.prepare("SELECT offset_cubes AS offset, bank FROM territory_column_state WHERE owner_key = ? AND tile_id = ? AND col_i = ? AND col_j = ?")
-    .get(ownerKey, tileId, colI, colJ) as { offset: number; bank: number } | undefined;
+type ColumnState = { i: number; j: number; offset: number; bank: RiseBank; ready: boolean };
+function columnStateOf(ownerKey: string, tileId: number, colI: number, colJ: number): ColumnState {
+  const row = sqlite.prepare(`SELECT offset_cubes AS offset, bank_root AS root, bank_tide AS tide,
+      bank_sky AS sky, bank_stone AS stone FROM territory_column_state
+    WHERE owner_key = ? AND tile_id = ? AND col_i = ? AND col_j = ?`)
+    .get(ownerKey, tileId, colI, colJ) as any;
+  const bank = emptyRiseBank();
+  if (row) for (const el of RISE_BANK_ELEMENTS)
+    bank[el] = Math.min(RISE_PER_ELEMENT_POINTS, Math.max(0, Number(row[el]) || 0));
+  return { i: colI, j: colJ, offset: row?.offset ?? 0, bank, ready: riseBankReady(bank) };
 }
-
-function persistColumnState(ownerKey: string, tileId: number, colI: number, colJ: number, offset: number, bank: number): void {
-  sqlite.prepare(`INSERT INTO territory_column_state (owner_key, tile_id, col_i, col_j, offset_cubes, bank)
-    VALUES (?, ?, ?, ?, ?, ?)
-    ON CONFLICT (owner_key, tile_id, col_i, col_j) DO UPDATE SET offset_cubes = excluded.offset_cubes, bank = excluded.bank`)
-    .run(ownerKey, tileId, colI, colJ, offset, roundMix(bank));
+function persistColumnState(ownerKey: string, tileId: number, state: ColumnState): void {
+  sqlite.prepare(`INSERT INTO territory_column_state
+      (owner_key, tile_id, col_i, col_j, offset_cubes, bank_root, bank_tide, bank_sky, bank_stone)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT (owner_key, tile_id, col_i, col_j) DO UPDATE SET
+      offset_cubes = excluded.offset_cubes, bank_root = excluded.bank_root,
+      bank_tide = excluded.bank_tide, bank_sky = excluded.bank_sky, bank_stone = excluded.bank_stone`)
+    .run(ownerKey, tileId, state.i, state.j, state.offset,
+      roundMix(state.bank.root), roundMix(state.bank.tide), roundMix(state.bank.sky), roundMix(state.bank.stone));
+  state.ready = riseBankReady(state.bank);
 }
-
-/** Every shaped column of a land, grouped by tile — the
- *  difference list getTerritory serves with the tiles. */
-function columnStatesByTile(ownerKey: string): Map<number, { i: number; j: number; offset: number; bank: number }[]> {
-  const rows = sqlite.prepare("SELECT tile_id AS tileId, col_i AS i, col_j AS j, offset_cubes AS offset, bank FROM territory_column_state WHERE owner_key = ? ORDER BY col_i, col_j").all(ownerKey) as any[];
-  const byTile = new Map<number, { i: number; j: number; offset: number; bank: number }[]>();
+function columnStatesByTile(ownerKey: string): Map<number, ColumnState[]> {
+  const rows = sqlite.prepare(`SELECT tile_id AS tileId, col_i AS i, col_j AS j, offset_cubes AS offset,
+      bank_root AS root, bank_tide AS tide, bank_sky AS sky, bank_stone AS stone
+    FROM territory_column_state WHERE owner_key = ? ORDER BY col_i, col_j`).all(ownerKey) as any[];
+  const byTile = new Map<number, ColumnState[]>();
   for (const row of rows) {
+    const bank = emptyRiseBank();
+    for (const el of RISE_BANK_ELEMENTS)
+      bank[el] = Math.min(RISE_PER_ELEMENT_POINTS, Math.max(0, Number(row[el]) || 0));
     const list = byTile.get(row.tileId) ?? [];
-    list.push({ i: row.i, j: row.j, offset: row.offset, bank: Math.round(row.bank * 100) / 100 });
+    list.push({ i: row.i, j: row.j, offset: row.offset, bank, ready: riseBankReady(bank) });
     byTile.set(row.tileId, list);
   }
   return byTile;
+}
+
+/** One door for every column act: claimed Tender, own land,
+ *  standing reach, and Nigel's complete-hex law
+ *  (2026-12-10: only complete hexes can be affected by
+ *  attunement). Cursed and baked ground keep their standing
+ *  refusals. */
+async function columnTileFor(ctx: ActionContext | undefined, tileId: number) {
+  if (!ctx?.tender) throw Object.assign(new Error("Claim your secret code first."), { status: 403 });
+  const ownerKey = landKeyFor(ctx);
+  const stand = ctx?.room
+    ? { tileId: ctx.room.seatTileId ?? null }
+    : sqlite.prepare("SELECT tender_tile_id AS tileId FROM tender_progress WHERE owner_key = ?").get(ownerKey) as any;
+  if (!stand?.tileId) badRequest("You stand nowhere on your land — step onto the ground you would attune.");
+  const standRows = await db.select().from(schema.territoryTiles)
+    .where(and(eq(schema.territoryTiles.id, Number(stand.tileId)), eq(schema.territoryTiles.ownerKey, ownerKey))).limit(1);
+  const standTile = standRows[0] as any;
+  if (!standTile) badRequest("The ground beneath you is not yours to attune.");
+  const rows = await db.select().from(schema.territoryTiles)
+    .where(and(eq(schema.territoryTiles.id, tileId), eq(schema.territoryTiles.ownerKey, ownerKey))).limit(1);
+  const tile = rows[0] as any;
+  if (!tile) badRequest("That hex is not yours to attune.");
+  if (tile.id !== standTile.id) {
+    const reach = 1 + attuneReachFor(actorKeyFor(ctx));
+    if (hexDistTiles(standTile, tile) > reach)
+      badRequest(`That ground lies beyond your attuning reach — Attune touches your own hex and its ring${reach > 1 ? `, and ${reach - 1} ring${reach > 2 ? "s" : ""} more by your skill` : ""}. Step closer, and attune again.`);
+  }
+  if (tile.cursed) badRequest("That ground is still cursed — attunement rests only on purified land. Win it first, and the ground will turn.");
+  if (buildUnderway(tile)) badRequest("That hex is not complete — only complete hexes can be affected by attunement.");
+  if ((tile as any).baked) badRequest("That ground is baked sealed — the kiln shut its ledger, and no attunement pours into it.");
+  return { ownerKey, tile };
 }
 
 /** THE LIFT GATE — FULL ATTUNEMENT (Nigel, 2026-11-12,
@@ -9871,6 +10251,24 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
     const dt = Math.min(STEP_MS, elapsed - s * STEP_MS) / 1000;
     if (dt <= 0) break;
     // ── THE WALK ────────────────────────────────────────
+    // BAKING (Nigel, 2026-12-06, Amendment 26): rock standing
+    // on ground a fire Awokin imbued is baked, and baked rock
+    // takes less harm. The measure is read from the GROUND
+    // UNDER THE NODE — the tile its point rounds to — live at
+    // every hack: no fire Awokin need stand anywhere near when
+    // the blow lands, and the reading spends nothing. Cursed
+    // ground bakes nothing (the curse holds no ledger — see
+    // BAKING_IMBUED_FIRE_PER_POINT). Only the rock roads read
+    // it: the Black Gate and the rock wall below. Bulwark's
+    // shields, the bramble and the shrubs are hacked at the
+    // plain measure, as they were — ward-light and root are
+    // not rock.
+    const bakedHackFor = (node: WorkNode): number => {
+      const cell = axialRound(node.q, node.r);
+      const ground = byKey.get(`${cell.q},${cell.r}`);
+      const imbued = ground && !ground.cursed ? Math.max(0, Number(ground.imbuedFire) || 0) : 0;
+      return WALL_HACK_DMG * bakedHarmFactor(imbued);
+    };
     for (const d of darks) {
       if (d.dead || lit) continue;
       if (d.pinnedBeats > 0 || tNow < d.heldUntil) continue; // a Lattice's hold, or the Hold Rune's: it neither wanders nor chews
@@ -10123,15 +10521,17 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
       for (const w of works) {
         if (w.gone || w.kind !== "blackgate") continue;
         const node = w.nodes.find(n => n.hp > 0 && axialDist(d, n) <= 0.75);
-        if (node) { node.hp -= WALL_HACK_DMG; w.dirty = true; gateHacked = true; break; }
+        if (node) { node.hp -= bakedHackFor(node); w.dirty = true; gateHacked = true; break; }
       }
       if (gateHacked) continue;
-      // A rock in its face is hacked (WALL_HACK_DMG, the PG's pencil).
+      // A rock in its face is hacked (WALL_HACK_DMG, the PG's pencil) —
+      // at the BAKED measure where its ground carries imbued fire
+      // (bakedHackFor, above): baked rock takes less harm.
       let hacked = false;
       for (const w of works) {
         if (w.gone || w.kind !== "rockwall") continue;
         const node = w.nodes.find(n => n.hp > 0 && axialDist(d, n) <= 0.75);
-        if (node) { node.hp -= WALL_HACK_DMG; w.dirty = true; hacked = true; break; }
+        if (node) { node.hp -= bakedHackFor(node); w.dirty = true; hacked = true; break; }
       }
       if (hacked) continue;
       // A SHRUB in its face is hacked the same way (Nigel,
@@ -13859,12 +14259,12 @@ export const handlers = {
     // prepared Tender's reckoning, and the reign's own
     // escalation, stand exactly as they stood.
     let intensity = Math.max(1, Number(prow?.intensity) || 1);
-    const viewOf = (w: { id: number; tileId: number; kind: string; posQ: number | null; posR: number | null; hp: number | null; lvl: number }) => {
+    const viewOf = (w: { id: number; tileId: number; kind: string; posQ: number | null; posR: number | null; hp: number | null; lvl: number; buriedUntil?: number | null }) => {
       const t = byId.get(w.tileId);
       const maxHp = (HOMELAND_DARK_HP[w.kind] ?? 3) + Math.max(0, (Number(w.lvl) || 1) - 1);
-      return { id: w.id, tileId: w.tileId, kind: w.kind, posQ: w.posQ == null ? (t?.q ?? 0) : Number(w.posQ), posR: w.posR == null ? (t?.r ?? 0) : Number(w.posR), hp: w.hp == null ? maxHp : Number(w.hp), maxHp };
+      return { id: w.id, tileId: w.tileId, kind: w.kind, posQ: w.posQ == null ? (t?.q ?? 0) : Number(w.posQ), posR: w.posR == null ? (t?.r ?? 0) : Number(w.posR), hp: w.hp == null ? maxHp : Number(w.hp), maxHp, buriedUntil: Number(w.buriedUntil ?? 0) };
     };
-    let rows = sqlite.prepare("SELECT id, tile_id AS tileId, kind, pos_q AS posQ, pos_r AS posR, hp, lvl FROM homeland_wanderers WHERE owner_key = ?").all(ownerKey) as any[];
+    let rows = sqlite.prepare("SELECT id, tile_id AS tileId, kind, pos_q AS posQ, pos_r AS posR, hp, lvl, buried_until AS buriedUntil FROM homeland_wanderers WHERE owner_key = ?").all(ownerKey) as any[];
     // A wanderer whose tile is gone from the world is gone
     // with it; every other standing figure keeps its point.
     rows = rows.filter(w => {
@@ -14227,6 +14627,12 @@ export const handlers = {
     // The first seed's waves land before the territory is read
     // (Nigel via Wake, 2026-10-17): the hold's lazy settle.
     await settleFirstSeedEvent(ownerKey);
+    // CUT AND LEVITATE (2026-12-06): the hold's upkeep is
+    // charged on the game's real clock at every read — and a
+    // rock whose upkeep cannot be paid falls here, before the
+    // snapshot is drawn, so the served world already holds
+    // its hill.
+    await settleLevitations(ownerKey);
     // THE DRAW (the growth cycle, 2026-10-25): every living
     // seed drinks while the Tender herself stands on its
     // hex — feeding settles here, on the field's own read,
@@ -14397,11 +14803,11 @@ export const handlers = {
       // fresh views below are read after this pass) and
       // their fight begins with the next read's window.
       await spawnFirstSeedRising(ownerKey, tiles as any[]);
-      wandererViews = (sqlite.prepare("SELECT id, tile_id AS tileId, kind, pos_q AS posQ, pos_r AS posR, hp, lvl FROM homeland_wanderers WHERE owner_key = ?").all(ownerKey) as any[])
+      wandererViews = (sqlite.prepare("SELECT id, tile_id AS tileId, kind, pos_q AS posQ, pos_r AS posR, hp, lvl, buried_until AS buriedUntil FROM homeland_wanderers WHERE owner_key = ?").all(ownerKey) as any[])
         .map(w => {
           const t = (tiles as any[]).find((x: any) => x.id === w.tileId);
           const maxHp = (HOMELAND_DARK_HP[String(w.kind ?? "fray")] ?? 3) + Math.max(0, (Number(w.lvl) || 1) - 1);
-          return { id: Number(w.id), tileId: Number(w.tileId), kind: String(w.kind ?? "fray"), posQ: w.posQ == null ? (t?.q ?? 0) : Number(w.posQ), posR: w.posR == null ? (t?.r ?? 0) : Number(w.posR), hp: w.hp == null ? maxHp : Number(w.hp), maxHp };
+          return { id: Number(w.id), tileId: Number(w.tileId), kind: String(w.kind ?? "fray"), posQ: w.posQ == null ? (t?.q ?? 0) : Number(w.posQ), posR: w.posR == null ? (t?.r ?? 0) : Number(w.posR), hp: w.hp == null ? maxHp : Number(w.hp), maxHp, buriedUntil: Number(w.buriedUntil ?? 0) };
         });
       const body = await this.tenderBodyView(ownerKey);
       if (body) tenderView = { ...tenderStand, ...body };
@@ -14756,6 +15162,12 @@ export const handlers = {
         }
         (t as any).columns = null;
         (t as any).riseBank = emptyRiseBank();
+      } else if (buildUnderway(t as any)) {
+        // Only complete hexes can be affected by attunement
+        // (Nigel, 2026-12-10): an unfinished hex serves no
+        // shaped or ready column and no rise bank.
+        (t as any).columns = null;
+        (t as any).riseBank = emptyRiseBank();
       } else {
         (t as any).columns = columnMap.get((t as any).id) ?? null;
         (t as any).riseBank = riseBankOf(t as any);
@@ -14808,6 +15220,13 @@ export const handlers = {
       // island-march gate reads it at the wheel, as the
       // flight law reads it from the strikes).
       (p as any).level = aw ? Math.max(1, awokenLevelOf((aw as any).experience ?? 0)) : 1;
+      // CUT's GATE, served beside the sums (2026-12-06): the
+      // Awoken's POWER and its ASPECT's level, so the wheel
+      // offers the Cut door only to those the server's door
+      // would accept — the server judges again at the door
+      // regardless, in plain words.
+      (p as any).power = aw ? (await awakenedPayloadById(Number(p.awakenedId)))?.power ?? 0 : 0;
+      (p as any).aspectLevel = aw ? aspectLevelOf(aw) : 0;
     }
     const placedIdSet = new Set(placements.map(p => p.awakenedId));
     const stagedIdSet = new Set(stagedIdsFor(actorKeyFor(ctx)));
@@ -14960,7 +15379,15 @@ export const handlers = {
       }
       guestAwoken = await awakenedPayloadsForRows(foreignRows);
     }
-    return { guestAwoken, tiles, placements, buildings, mood, workings, islandMarches: this.islandMarchView(ownerKey), bricks: brickViews, tender: tenderView, wanderers: wandererViews, weaponStrike: weaponStrikeView, weaponStrikes: recentHomelandWeaponStrikes(ownerKey), strikes: recentHomelandStrikes(ownerKey), rainFalls: recentHomelandRainFalls(ownerKey), terrainBank: await terrainBankFor(ownerKey), elsewhere, summoning, battle: await battleStateView(ownerKey), pack: inventoryView(ctx?.room ? actorKeyFor(ctx) : ownerKey), dropNotices: drainDropNotices(ctx?.room ? actorKeyFor(ctx) : ownerKey), loot: homelandPackView(ownerKey), dropEvents: drainDropEvents(ownerKey), buildPieces, moonShrooms, runes, shrubs, purifies, darkGrowth, defenceWorks: [...(sqlite.prepare("SELECT id, placement_id AS placementId, kind, nodes FROM defence_works WHERE owner_key = ?").all(ownerKey) as any[]).map(w => { let nodes: { q: number; r: number; hp: number; maxHp: number; mote?: number; pq?: number; pr?: number; born?: number; bank?: number }[] = []; try { nodes = JSON.parse(w.nodes ?? "[]"); } catch { nodes = []; } return { id: Number(w.id), placementId: Number(w.placementId), kind: String(w.kind), nodes }; }), ...shrubWorks] };
+    // CUT AND LEVITATE (2026-12-06): the peaks held aloft on
+    // this land, and the freshest landed flight — the seat
+    // draws the held rocks over their holders and flies a
+    // landing once, exactly as the server judged it.
+    const levitations = loadLevitatedRocks(ownerKey).filter(r => r.state === "held").map(levitationView);
+    const landedRow = sqlite.prepare("SELECT flight FROM levitated_rocks WHERE owner_key = ? AND state = 'landed' AND flight IS NOT NULL ORDER BY landed_at DESC LIMIT 1").get(ownerKey) as any;
+    let peakFlight: any = null;
+    if (landedRow?.flight) { try { const f = JSON.parse(landedRow.flight); if (Date.now() - Number(f.at) < PEAK_FLIGHT_SERVE_MS) peakFlight = f; } catch { peakFlight = null; } }
+    return { guestAwoken, tiles, placements, buildings, mood, workings, islandMarches: this.islandMarchView(ownerKey), bricks: brickViews, levitations, peakFlight, tender: tenderView, wanderers: wandererViews, weaponStrike: weaponStrikeView, weaponStrikes: recentHomelandWeaponStrikes(ownerKey), strikes: recentHomelandStrikes(ownerKey), rainFalls: recentHomelandRainFalls(ownerKey), terrainBank: await terrainBankFor(ownerKey), elsewhere, summoning, battle: await battleStateView(ownerKey), pack: inventoryView(ctx?.room ? actorKeyFor(ctx) : ownerKey), dropNotices: drainDropNotices(ctx?.room ? actorKeyFor(ctx) : ownerKey), loot: homelandPackView(ownerKey), dropEvents: drainDropEvents(ownerKey), buildPieces, moonShrooms, runes, shrubs, purifies, darkGrowth, defenceWorks: [...(sqlite.prepare("SELECT id, placement_id AS placementId, kind, nodes FROM defence_works WHERE owner_key = ?").all(ownerKey) as any[]).map(w => { let nodes: { q: number; r: number; hp: number; maxHp: number; mote?: number; pq?: number; pr?: number; born?: number; bank?: number }[] = []; try { nodes = JSON.parse(w.nodes ?? "[]"); } catch { nodes = []; } return { id: Number(w.id), placementId: Number(w.placementId), kind: String(w.kind), nodes }; }), ...shrubWorks] };
   },
 
   /** The Tender walks his own land: the client reports the hex
@@ -15120,8 +15547,10 @@ export const handlers = {
    *  element, the point also feeds the growing tray, as a
    *  matching press point does on the same beat (the tray's
    *  own seal and cap: 30 points seal a tray, six trays
-   *  stand at most). Fire is refused at this door — it
-   *  stands out of the terrain ledger (see below).
+   *  stand at most). Fire stands out of the terrain
+   *  ledger at this door too — but it is no longer refused:
+   *  a fire spend pours into the tile's imbued-fire count
+   *  instead (see below).
    *  ATTUNE IS AN ABILITY NOW (Nigel, 2026-10-21 16:37):
    *  the door is the action wheel — Ability → Attune →
    *  element → tap a tile — on every ground; the homeland's
@@ -15153,9 +15582,17 @@ export const handlers = {
    *  is NOT refused: no homeland law seals it, and a
    *  company standing there presses it like any ground —
    *  the Table's seed refusal is the Table's own law, not
-   *  the land's. Fire is refused whole: it stands out of
-   *  the terrain ledger (Nigel, 2026-10-25), though the
-   *  Table act still takes all five into its own store. */
+   *  the land's. Fire stands out of the terrain ledger
+   *  (Nigel, 2026-10-25) — no line, no turning, no tray —
+   *  though the Table act still takes all five into its own
+   *  store. But Fire's place on the land is ruled at last
+   *  (Nigel, 2026-12-06, Amendment 26 as corrected): fire
+   *  IMBUIES the land with energy so it floats easier. So
+   *  this door takes a fire spend whole and pours it into
+   *  the tile's imbued-fire count — the one fire store the
+   *  land keeps — under the same refusals as any attune
+   *  (cursed, building, baked ground take no fire either:
+   *  imbuement rests only where attunement rests). */
   async attuneTile(args: unknown, ctx?: ActionContext) {
     if (!ctx?.tender) throw Object.assign(new Error("Claim your secret code first."), { status: 403 });
     const ownerKey = landKeyFor(ctx);
@@ -15191,12 +15628,14 @@ export const handlers = {
     if (buildUnderway(tile)) badRequest("A work is rising on that ground — its pours are the builder's, ten at a time. Attune it when it stands finished, or stand elsewhere.");
     if ((tile as any).baked) badRequest("That ground is baked sealed — the kiln shut its ledger, and no attunement pours into it.");
     // Fire stands OUT of the terrain ledger (Nigel, 2026-10-25:
-    // no Fire texture exists in his sheet, and Fire's place on
-    // terrain is an open pencil). A Fire point has no line to
-    // land on — spending it would either vanish it or invent
-    // Fire's seat — so the door refuses it in plain words
-    // rather than take the point.
-    if (element === "fire") badRequest("Fire does not rest on the land — the terrain holds sky, stone, tide and root, and Fire's place on it is not yet ruled.");
+    // no Fire texture exists in his sheet, and the ledger
+    // holds no line for it) — but Fire's place on the land is
+    // ruled now (Nigel, 2026-12-06, Amendment 26 as
+    // corrected): fire IMBUIES the land with energy. A fire
+    // spend at this door is taken whole, like any element's,
+    // and turns aside after the spend into the tile's
+    // imbued-fire count (below) — no ledger line, no
+    // turning, no tray, exactly as the correction names it.
     // THE BINDER'S GIFT (Nigel, 2026-10-22; Recovery R9):
     // one point still leaves her pool — the spend is the
     // same spend every hand makes — but what the spend LAYS
@@ -15282,9 +15721,36 @@ export const handlers = {
     // does, only now. There is no bank and no turning, and a
     // label change resets nothing: the ground keeps every
     // element it is given. (Fire never reaches this line —
-    // the door refuses it above.) The answer's attune fields
+    // it turns aside into the tile's imbuement just above.)
+    // The answer's attune fields
     // now read the ledger: the element laid, and the ground's
     // hold of it after the lay.
+    if (element === "fire") {
+      // FIRE IMBUIES THE LAND (Nigel, 2026-12-06, Amendment
+      // 26 as corrected): the spent point — reckoned by the
+      // same lay as every element's (pourLaidFor's, the
+      // Binder's triple and the attunement rate alike) — is
+      // worked into the tile's ground as imbued fire, where
+      // it stays and makes anything lifted from that ground
+      // cheaper to keep aloft (the levitate settle reads it;
+      // LEVITATE_IMBUED_FIRE_PER_POINT). The tile's element
+      // does not turn, its ledger gains no line, its tray
+      // does not grow: fire's work on land is support, and
+      // support only. The answer names the ground's imbued
+      // hold after the lay, as the ledger road names its own.
+      const imbuedAfter = Math.max(0, Number((tile as any).imbuedFire) || 0) + laidPoints;
+      (tile as any).imbuedFire = imbuedAfter;
+      await db.update(schema.territoryTiles).set({ imbuedFire: imbuedAfter } as any)
+        .where(eq(schema.territoryTiles.id, tile.id));
+      return {
+        ok: true as const, tileId: tile.id, element: tile.element as string,
+        attuneElement: "fire" as string, attunePoints: Math.round(imbuedAfter * 100) / 100,
+        imbuedFire: Math.round(imbuedAfter * 100) / 100,
+        growPoints: tile.growPoints ?? 0, sealedTrays: tile.sealedTrays ?? 0, turned: false,
+        working: workingName, laid,
+        pool: await aspectPoolFor(actorKeyFor(ctx), "fire"),
+      };
+    }
     const elementBefore = tile.element as string;
     const { turned } = await pressMixIntoTile(ownerKey, tile, { [element]: laidPoints } as Partial<Record<TerrainMixElement, number>>);
     let traysMoved = false;
@@ -15321,57 +15787,18 @@ export const handlers = {
     };
   },
 
-  /* ── ATTUNE AT COLUMN GRAIN (Amendment 24, Nigel,
-   *  2026-12-06: "change it so that the Awoken Attune is
-   *  more detailed affecting the tinier in each large hex
-   *  individually") — the 3D seat's attune door. The door
-   *  is attuneTile's own — the same claim, the same stand,
-   *  the same reach measured to the column's TILE, the
-   *  same refusals in the same plain words, the same spend
-   *  of one pool point and the same laid reckoning (the
-   *  Binder's gift and the attunement rate ride it, as at
-   *  every Attune door) — re-aimed: the tap names a tiny
-   *  column inside the hex, and the shaping lands on THAT
-   *  column. What is read differently here, named plainly:
-   *   - THE SHAPING SINK: at tile grain a matching pour
-   *     grows the tile's growing tray; at column grain the
-   *     laid points grow the COLUMN's own fill, and at the
-   *     tray's own seal (30 points) the column itself
-   *     rises one cube, the remainder staying banked on
-   *     the column. The column has no element of its own
-   *     to match, so its fill grows on every lay, whatever
-   *     element is in hand — the composition is kept where
-   *     composition belongs, in the tile's bank.
-   *   - THE TILE'S RISE BANK (Amendment 21): the laid
-   *     points also bank on the tile, in the spent
-   *     element's line of the rise bank — an attunement
-   *     act lands on the tile through its column. When
-   *     every element's line stands at
-   *     RISE_PER_ELEMENT_POINTS the tile RISES: one tray
-   *     seals (its crown rises one level), every banked
-   *     point is spent and the bank returns to zero, its
-   *     element does not change, and every column's offset
-   *     stands exactly as it stood — the rise carries the
-   *     tile's attunement-made relief up whole (Amendment
-   *     24: "the different heights of the separate columns
-   *     within stay the same"). A tile whose trays already
-   *     stand at the cap cannot rise; its bank is NOT
-   *     spent and waits, as a full stack's growing tray
-   *     waits (growTrayGrowth's own cap law).
-   *   - NO TERRAIN LEDGER, NO TRAY: this door pours
-   *     nothing into the tile's mix ledger and grows no
-   *     tray — the ledger is the tile's elemental
-   *     identity, fed by the standing press and the flat
-   *     face's Attune, and no label turns and no Air lift
-   *     rides on a column act. FIRE RESTS HERE, though
-   *     the ledger refuses it there: the rise bank counts
-   *     each ELEMENT, fire among them, so this door takes
-   *     fire into the bank and the column's fill — it has
-   *     a line to land on at last, and the line is this
-   *     bank, not the terrain. */
+  /* ── ATTUNE AT COLUMN GRAIN (Amendments 24, 25 and 28)
+   * The tap names a column, but the server derives the act:
+   * a fielded Awokin of the Tender's must be standing on
+   * that complete hex, the tapped column must be one of the
+   * three columns directly under it, and only those three
+   * take the attunement. Keeper reading, flagged: each of
+   * the three takes the act's full laid points, capped at
+   * 10 in the element, so the patch the Awokin stands on
+   * readies together; if none can take the element, the
+   * pool point is not spent. Fire imbues the tile and adds
+   * nothing to any rise bank. Nothing raises here. */
   async attuneColumn(args: unknown, ctx?: ActionContext) {
-    if (!ctx?.tender) throw Object.assign(new Error("Claim your secret code first."), { status: 403 });
-    const ownerKey = landKeyFor(ctx);
     const parsed = z.object({
       element: z.enum(["root", "tide", "sky", "stone", "fire"]),
       tileId: z.number().int().positive(),
@@ -15380,92 +15807,112 @@ export const handlers = {
     }).safeParse(args);
     if (!parsed.success) badRequest("Name an element, a hex of your land, and one of its tiny columns to attune.");
     const { element, tileId, colI, colJ } = parsed.data;
-    // The stand and the reach are attuneTile's own (see
-    // its door): in a room, the seat's stand on this land;
-    // at home, the progress row's.
-    const stand = ctx?.room
-      ? { tileId: ctx.room.seatTileId ?? null }
-      : sqlite.prepare("SELECT tender_tile_id AS tileId FROM tender_progress WHERE owner_key = ?").get(ownerKey) as any;
-    if (!stand?.tileId) badRequest("You stand nowhere on your land — step onto the ground you would attune.");
-    const standRows = await db.select().from(schema.territoryTiles)
-      .where(and(eq(schema.territoryTiles.id, Number(stand.tileId)), eq(schema.territoryTiles.ownerKey, ownerKey))).limit(1);
-    const standTile = standRows[0] as any;
-    if (!standTile) badRequest("The ground beneath you is not yours to attune.");
-    const rows = await db.select().from(schema.territoryTiles)
-      .where(and(eq(schema.territoryTiles.id, tileId), eq(schema.territoryTiles.ownerKey, ownerKey))).limit(1);
-    const tile = rows[0] as any;
-    if (!tile) badRequest("That hex is not yours to attune.");
-    if (tile.id !== standTile.id) {
-      const reach = 1 + attuneReachFor(actorKeyFor(ctx));
-      if (hexDistTiles(standTile, tile) > reach) {
-        badRequest(`That ground lies beyond your attuning reach — Attune touches your own hex and its ring${reach > 1 ? `, and ${reach - 1} ring${reach > 2 ? "s" : ""} more by your skill` : ""}. Step closer, and attune again.`);
-      }
-    }
-    if (tile.cursed) badRequest("That ground is still cursed — attunement rests only on purified land. Win it first, and the ground will turn.");
-    if (buildUnderway(tile)) badRequest("A work is rising on that ground — its pours are the builder's, ten at a time. Attune it when it stands finished, or stand elsewhere.");
-    if ((tile as any).baked) badRequest("That ground is baked sealed — the kiln shut its ledger, and no attunement pours into it.");
-    // THE COLUMN MUST BE THE TILE'S OWN: its lattice
-    // address read against the tile's centre (centres
-    // stand COLUMN_LATTICE_STEP apart), and — where the
-    // address stands past the dealt patch, in the tile's
-    // full cell — no neighbour's centre strictly nearer:
-    // the border law's ownership, so the door judges the
-    // very columns the generator deals.
-    const ci = COLUMN_LATTICE_STEP * (tile.q as number), cj = COLUMN_LATTICE_STEP * (tile.r as number);
-    const di = colI - ci, dj = colJ - cj;
-    const dist = (Math.abs(di) + Math.abs(dj) + Math.abs(di + dj)) / 2;
-    if (dist > COLUMN_PATCH_REACH) badRequest("That column is not part of that hex — attune a column the hex itself holds.");
-    if (dist > 5) {
-      const allTiles = await db.select().from(schema.territoryTiles).where(eq(schema.territoryTiles.ownerKey, ownerKey));
-      for (const n of allTiles as any[]) {
-        if (n.id === tile.id || (n.z ?? 0) !== (tile.z ?? 0)) continue;
-        const ni = COLUMN_LATTICE_STEP * (n.q as number) - colI, nj = COLUMN_LATTICE_STEP * (n.r as number) - colJ;
-        const nd = (Math.abs(ni) + Math.abs(nj) + Math.abs(ni + nj)) / 2;
-        if (nd < dist) badRequest("That column belongs to the neighbouring hex — attune it under its own tile.");
-      }
-    }
-    // The spend and the lay are attuneTile's own reckoning:
-    // one point leaves the pool; what it lays is reckoned
-    // by the book (pourLaidFor) and the attunement rate.
+    const { ownerKey, tile } = await columnTileFor(ctx, tileId);
+    if (!columnOwnedByTile(tile, colI, colJ))
+      badRequest("That column is not part of that hex — attune a column the hex itself holds.");
+    const now = Date.now();
+    const placements = await db.select().from(schema.fieldPlacements)
+      .where(and(eq(schema.fieldPlacements.ownerKey, ownerKey), eq(schema.fieldPlacements.tileId, tile.id))) as any[];
+    const standing = placements.filter((pl) =>
+      (pl.actorKey == null || pl.actorKey === actorKeyFor(ctx)) &&
+      !pl.patrolPath && !(pl.marchPath && Number(pl.marchEnds ?? 0) > now));
+    const found = standing
+      .map((pl) => ({ pl, footprint: standingFootprint(tile, pl) }))
+      .find((x) => x.footprint.some((c) => c.i === colI && c.j === colJ));
+    if (!found)
+      badRequest("No Awokin of yours is standing on those columns — attunement touches only the columns directly under an Awokin.");
+    const states = found.footprint.map((c) => columnStateOf(ownerKey, tile.id, c.i, c.j));
+    if (element !== "fire" && states.every((c) => c.bank[element] >= RISE_PER_ELEMENT_POINTS))
+      badRequest("Those columns already hold all of that element they can — your point is not spent.");
     const attuneProgress = await getTenderProgress(actorKeyFor(ctx));
     const laidPoints = pourLaidFor(attuneProgress.classKey, null, 1) * (1 + fxSum(ownerKey, "attunementRate"));
     const spent = await spendAttunement(actorKeyFor(ctx), element, 1);
     if (!spent.ok) badRequest(`Attuning the ground costs 1 ${element} point — your ${element} pool holds ${Math.floor(spent.held)}.`);
-    // THE COLUMN'S OWN FILL: the tray's arithmetic at
-    // column grain — the fill grows by the laid points,
-    // each full seal raises the column one cube, and the
-    // remainder stays banked on the column.
-    const before = columnStateOf(ownerKey, tile.id, colI, colJ);
-    let colOffset = before?.offset ?? 0;
-    let colBank = (before?.bank ?? 0) + laidPoints;
-    let colSeals = 0;
-    while (colBank >= COLUMN_SEAL_POINTS) { colBank -= COLUMN_SEAL_POINTS; colOffset += COLUMN_RISE_CUBES; colSeals += 1; }
-    persistColumnState(ownerKey, tile.id, colI, colJ, colOffset, colBank);
-    // THE TILE'S RISE BANK — and, when it stands full, the
-    // rise itself: a tray seals, the bank empties, the
-    // element stands as it stood, and no column's offset
-    // is touched (persistTray writes the tray fields
-    // only), so the tile's relief rides up whole.
-    const bank = riseBankOf(tile);
-    bank[element as RiseBankElement] = roundMix(bank[element as RiseBankElement] + laidPoints);
-    let rose = false;
-    if (RISE_BANK_ELEMENTS.every((el) => bank[el] >= RISE_PER_ELEMENT_POINTS)) {
-      if ((tile.sealedTrays ?? 0) < TRAY_CAP) {
-        tile.sealedTrays = (tile.sealedTrays ?? 0) + 1;
-        await persistTray(tile);
-        for (const el of RISE_BANK_ELEMENTS) bank[el] = 0;
-        rose = true;
+    let imbuedFire = Math.max(0, Number((tile as any).imbuedFire) || 0);
+    if (element === "fire") {
+      imbuedFire += laidPoints;
+      (tile as any).imbuedFire = imbuedFire;
+      await db.update(schema.territoryTiles).set({ imbuedFire } as any)
+        .where(eq(schema.territoryTiles.id, tile.id));
+    } else {
+      for (const state of states) {
+        state.bank[element] = Math.min(RISE_PER_ELEMENT_POINTS, roundMix(state.bank[element] + laidPoints));
+        persistColumnState(ownerKey, tile.id, state);
       }
     }
-    await persistRiseBank(tile, bank);
     return {
       ok: true as const, tileId: tile.id, colI, colJ,
       element: tile.element as string, attuneElement: element as string,
-      colBank: Math.round(colBank * 100) / 100, colOffset, colSeals,
-      riseBank: bank, rose,
-      sealedTrays: tile.sealedTrays ?? 0, height: tile.cursed ? 0 : trayStackHeight(tile),
+      footprint: states, riseBank: riseBankOf(tile),
+      imbuedFire: Math.round(imbuedFire * 100) / 100,
+      sealedTrays: tile.sealedTrays ?? 0, height: trayStackHeight(tile),
       laid: laidPoints,
       pool: await aspectPoolFor(actorKeyFor(ctx), element),
+    };
+  },
+
+  /** Raise one ready column by one hex cube. The Tender's
+   *  choice is the only road up; its 40 are spent. */
+  async raiseColumn(args: unknown, ctx?: ActionContext) {
+    const parsed = z.object({ tileId: z.number().int().positive(), colI: z.number().int(), colJ: z.number().int() }).safeParse(args);
+    if (!parsed.success) badRequest("Name a ready column to raise.");
+    const { tileId, colI, colJ } = parsed.data;
+    const { ownerKey, tile } = await columnTileFor(ctx, tileId);
+    if (!columnOwnedByTile(tile, colI, colJ)) badRequest("That column is not part of that hex.");
+    const state = columnStateOf(ownerKey, tile.id, colI, colJ);
+    if (!state.ready) badRequest("That column is not ready — a rise takes 10 each of Root, Air, Tide and Rock.");
+    state.offset += COLUMN_RISE_CUBES;
+    state.bank = emptyRiseBank();
+    persistColumnState(ownerKey, tile.id, state);
+    return { ok: true as const, tileId: tile.id, column: state, riseBank: riseBankOf(tile) };
+  },
+
+  /** Bank a ready column's attunement into the whole tile,
+   *  in sets of 1 point each of Root, Air, Tide and Rock
+   *  (Nigel, 2026-12-10: banked columns lift the whole
+   *  tile). Only sets the tile bank can still take move;
+   *  the rest stay on the column. The tile does not rise. */
+  async bankColumnAttunement(args: unknown, ctx?: ActionContext) {
+    const parsed = z.object({ tileId: z.number().int().positive(), colI: z.number().int(), colJ: z.number().int() }).safeParse(args);
+    if (!parsed.success) badRequest("Name a ready column to bank.");
+    const { tileId, colI, colJ } = parsed.data;
+    const { ownerKey, tile } = await columnTileFor(ctx, tileId);
+    if (!columnOwnedByTile(tile, colI, colJ)) badRequest("That column is not part of that hex.");
+    const state = columnStateOf(ownerKey, tile.id, colI, colJ);
+    if (!state.ready) badRequest("That column is not ready — banking takes its full 10 each of Root, Air, Tide and Rock.");
+    const bank = riseBankOf(tile);
+    const sets = Math.min(
+      ...RISE_BANK_ELEMENTS.map((el) => Math.floor(state.bank[el])),
+      ...RISE_BANK_ELEMENTS.map((el) => Math.floor(RISE_PER_ELEMENT_POINTS - bank[el])),
+    );
+    if (sets <= 0) badRequest("The hex's bank is already full — raise the hex first.");
+    for (const el of RISE_BANK_ELEMENTS) {
+      state.bank[el] = roundMix(state.bank[el] - sets);
+      bank[el] = roundMix(bank[el] + sets);
+    }
+    persistColumnState(ownerKey, tile.id, state);
+    await persistRiseBank(tile, bank);
+    return { ok: true as const, tileId: tile.id, column: state, riseBank: bank, sets, tileReady: riseBankReady(bank) };
+  },
+
+  /** Raise a ready hex whole. Its bank returns to zero, its
+   *  element does not change, and no column row is touched,
+   *  so every offset rides up unchanged. At the tray cap the
+   *  bank is kept, never spent into nothing. */
+  async raiseHexFromBank(args: unknown, ctx?: ActionContext) {
+    const parsed = z.object({ tileId: z.number().int().positive() }).safeParse(args);
+    if (!parsed.success) badRequest("Name a ready hex to raise.");
+    const { tile } = await columnTileFor(ctx, parsed.data.tileId);
+    const bank = riseBankOf(tile);
+    if (!riseBankReady(bank)) badRequest("That hex is not ready — its bank takes 10 each of Root, Air, Tide and Rock.");
+    if ((tile.sealedTrays ?? 0) >= TRAY_CAP) badRequest("That hex already stands at the tray cap — its bank is kept.");
+    tile.sealedTrays = (tile.sealedTrays ?? 0) + 1;
+    await persistTray(tile);
+    const empty = emptyRiseBank();
+    await persistRiseBank(tile, empty);
+    return {
+      ok: true as const, tileId: tile.id, element: tile.element as string,
+      riseBank: empty, sealedTrays: tile.sealedTrays, height: trayStackHeight(tile),
     };
   },
 
@@ -17257,6 +17704,106 @@ export const handlers = {
     else sqlite.prepare("UPDATE homeland_wanderers SET hp = ? WHERE id = ?").run(next, wanderer.id);
     if (felled) await creditBattleKill(ownerKey, String(wanderer.kind ?? "fray"), markTile.element ?? null, null, undefined, { q: Number(markTile.q), r: Number(markTile.r) });
     return { ok: true as const, loosed: true as const, workingId: loosedBlades[0].workingId, fromTileId: loosedBlades[0].fromTileId, targetId: wandererId, harm: totalHarm, felled, chargesLeft: loosedBlades[0].chargesLeft, loosedBlades };
+  },
+
+  // CUT A PEAK (Cut, Nigel 2026-12-05, the voxel design's
+  // Amendment 2; built 2026-12-06): the shaping flow's first
+  // act — the Awoken is chosen at the wheel, the land by the
+  // tap, and the act happens: no confirmation anywhere
+  // (Amendment 15). The door judges the Awoken's POWER and
+  // its ASPECT against the gate (CUT_MIN_POWER /
+  // CUT_MIN_ASPECT — Keeper-set numbers, flagged in the
+  // section above for Nigel's ruling) and the stack against
+  // CUT_MIN_STACK within CUT_REACH_TILES of the Awoken's
+  // standing tile. The sever takes the stack's top half,
+  // rounded up — clean across, the lower stack standing as it
+  // stood — and the piece becomes a levitated rock held by
+  // that Awoken (settleLevitations keeps its upkeep). A
+  // stack under a building is not severed under it; cursed
+  // ground holds no stack to sever.
+  async cutPeak(args: unknown, ctx?: ActionContext) {
+    if (!ctx?.tender) throw Object.assign(new Error("Claim your secret code first."), { status: 403 });
+    const parsed = z.object({ awakenedId: z.number().int().positive(), tileId: z.number().int().positive() }).safeParse(args);
+    if (!parsed.success) badRequest("The cut needs an Awoken and a stack of ground to name.");
+    const { awakenedId, tileId } = parsed.data;
+    const ownerKey = landKeyFor(ctx);
+    await settleLevitations(ownerKey);
+    const placement = (await db.select().from(schema.fieldPlacements).where(eq(schema.fieldPlacements.ownerKey, ownerKey)) as any[])
+      .find(p => Number(p.awakenedId) === awakenedId);
+    if (!placement) throw badRequest("That Awoken is not standing on your field — a peak is cut by an Awoken standing beside it.");
+    const aw = (await db.select().from(schema.awakened).where(eq(schema.awakened.id, awakenedId)))[0] as any;
+    if (!aw || String(aw.ownerKey) !== ownerKey) throw badRequest("That Awoken is not yours to cut with.");
+    const payload = await awakenedPayloadById(awakenedId);
+    const power = payload ? payload.power : 0;
+    const name = String(aw.name ?? "That Awoken");
+    if (power < CUT_MIN_POWER) {
+      throw badRequest(`Cutting a peak asks Power ${CUT_MIN_POWER} or more — ${name} holds ${power}. The stack stands whole.`);
+    }
+    const aspectLevel = aspectLevelOf(aw);
+    if (aspectLevel < CUT_MIN_ASPECT) {
+      throw badRequest(`Cutting a peak asks an aspect of level ${CUT_MIN_ASPECT} or more — ${name} wears ${aspectLevel > 0 ? `level ${aspectLevel}` : "no aspect"}. The stack stands whole.`);
+    }
+    if (loadLevitatedRocks(ownerKey).some(r => r.state === "held" && r.holderAwakenedId === awakenedId)) {
+      throw badRequest(`${name} already holds a peak aloft — one pair of hands, one peak. Throw it or let it fall first.`);
+    }
+    const tiles = await db.select().from(schema.territoryTiles).where(eq(schema.territoryTiles.ownerKey, ownerKey)) as any[];
+    const tile = tiles.find((t: any) => Number(t.id) === tileId);
+    if (!tile) throw badRequest("That ground is not part of this land.");
+    if (tile.cursed) throw badRequest("Cursed ground holds no stack to sever — the peak must be cut from raised, living land.");
+    if (tile.building) throw badRequest("A building stands on that ground — the stack is not severed out from under it.");
+    if (tile.buildUnderway) throw badRequest("A work is rising on that ground — the stack is not severed out from under it.");
+    const standTile = tiles.find((t: any) => Number(t.id) === Number(placement.tileId));
+    if (!standTile || hexDistTiles(standTile, tile) > CUT_REACH_TILES) {
+      throw badRequest(`${name} must stand on the stack or beside it to cut it.`);
+    }
+    const height = trayStackHeight(tile);
+    if (height < CUT_MIN_STACK) {
+      throw badRequest(`That ground stands only ${height} ${height === 1 ? "tray" : "trays"} high — a peak worth severing asks ${CUT_MIN_STACK} or more.`);
+    }
+    const severed = Math.ceil(height / 2);
+    const remaining = height - severed;
+    tile.sealedTrays = Math.max(0, remaining - 1);
+    tile.growPoints = 0;
+    tile.topPoints = null;
+    await persistTray(tile);
+    const now = Date.now();
+    const info = sqlite.prepare(`INSERT INTO levitated_rocks (owner_key, holder_awakened_id, holder_tile_id, source_tile_id, hex_worths, element, cut_at, settled_at, upkeep_bank, state)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 'held')`)
+      .run(ownerKey, awakenedId, Number(placement.tileId), tileId, severed, String(tile.element ?? "stone"), now, now);
+    const rock = loadLevitatedRocks(ownerKey).find(r => r.id === Number(info.lastInsertRowid));
+    return { ok: true as const, rock: rock ? levitationView(rock) : null, sourceTileId: tileId, sourceHeight: remaining, severed };
+  },
+
+  // THROW THE PEAK (Cut's second face, Amendment 19): the
+  // holder aims at a point of ground and lets the peak go.
+  // RANGE is the only casting gate (the no-hex-lock law):
+  // PEAK_THROW_RANGE_TILES from the holder's standing tile,
+  // nothing else. The landing is judged whole by
+  // resolvePeakLanding — damage, burial, the shatter and the
+  // hill — and the flight is served back (and on the next
+  // snapshot) so the seat flies exactly what was judged.
+  async throwPeak(args: unknown, ctx?: ActionContext) {
+    if (!ctx?.tender) throw Object.assign(new Error("Claim your secret code first."), { status: 403 });
+    const parsed = z.object({ awakenedId: z.number().int().positive(), tileId: z.number().int().positive() }).safeParse(args);
+    if (!parsed.success) badRequest("The throw needs an Awoken and a landing point to name.");
+    const { awakenedId, tileId } = parsed.data;
+    const ownerKey = landKeyFor(ctx);
+    await settleLevitations(ownerKey);
+    const rock = loadLevitatedRocks(ownerKey).find(r => r.state === "held" && r.holderAwakenedId === awakenedId);
+    if (!rock) throw badRequest("That Awoken holds no peak aloft — there is nothing to throw.");
+    const placement = (await db.select().from(schema.fieldPlacements).where(eq(schema.fieldPlacements.ownerKey, ownerKey)) as any[])
+      .find(p => Number(p.awakenedId) === awakenedId);
+    if (!placement) throw badRequest("That Awoken is not standing on your field — its peak has nowhere to be thrown from.");
+    const tiles = await db.select().from(schema.territoryTiles).where(eq(schema.territoryTiles.ownerKey, ownerKey)) as any[];
+    const target = tiles.find((t: any) => Number(t.id) === tileId);
+    if (!target) throw badRequest("That ground is not part of this land.");
+    const standTile = tiles.find((t: any) => Number(t.id) === Number(placement.tileId));
+    if (!standTile || hexDistTiles(standTile, target) > PEAK_THROW_RANGE_TILES) {
+      throw badRequest(`The peak cannot be thrown that far — ${PEAK_THROW_RANGE_TILES} hexes is the reach of a throw.`);
+    }
+    const now = Date.now();
+    const reckoning = await resolvePeakLanding(ownerKey, { ...rock, holderTileId: Number(placement.tileId) }, target, now, "throw");
+    return { ok: true as const, ...reckoning };
   },
 
   // RAISE BRICKS (Brick, Nigel 2026-10-27 / 2026-11-10 /

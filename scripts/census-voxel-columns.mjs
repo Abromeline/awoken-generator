@@ -118,9 +118,9 @@ function runLand(tiles, shapedTileId, label) {
   if (!gt || gt.columns.length === 0) { console.log(`  FAIL: tile ${shapedTileId} dealt no columns`); return false; }
   const picks = [gt.columns[0], gt.columns[Math.floor(gt.columns.length / 2)], gt.columns[gt.columns.length - 1]];
   const diffList = [
-    { i: picks[0].i, j: picks[0].j, offset: 1, bank: 0 },
-    { i: picks[1].i, j: picks[1].j, offset: 2, bank: 0 },
-    { i: picks[2].i, j: picks[2].j, offset: 1, bank: 0 },
+    { i: picks[0].i, j: picks[0].j, offset: 1, bank: { root: 0, tide: 0, sky: 0, stone: 0 }, ready: false },
+    { i: picks[1].i, j: picks[1].j, offset: 2, bank: { root: 0, tide: 0, sky: 0, stone: 0 }, ready: false },
+    { i: picks[2].i, j: picks[2].j, offset: 1, bank: { root: 0, tide: 0, sky: 0, stone: 0 }, ready: false },
   ];
   const shapedRows = tiles.map((t) => t.id === shapedTileId ? { ...t, columns: diffList } : t);
   const shaped = gen.generateLand(shapedRows);

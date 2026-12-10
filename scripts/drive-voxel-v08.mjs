@@ -270,7 +270,7 @@ console.log("§0 the full-size land, counted through the real generator");
   }
   const midTris = 680 * 7 * 24, farTris = 680 * 24;
   console.log(`   680 tiles → ${columns} columns in ${genMs}ms; near-tier whole-land ceiling ${nearTris} tris (never drawn at once — tiers gate it); a heart-zoomed view (near heart + mid ring + far rim) ≈ ${Math.round(nearTris * 0.06 + midTris * 0.45 + farTris * 0.5)} tris; whole-land from the sky (mid/far only) ≈ ${midTris} tris`);
-  ok("the full 680-tile land generates whole (61,880 columns)", columns === 61880, `columns=${columns}`);
+  ok("the full 680-tile land generates whole (82,280 columns — the border patch completed, 121 a tile)", columns === 82280, `columns=${columns}`);
   ok("generation is fast enough to be a load step, not a wait (under 2s in Node)", genMs < 2000, `${genMs}ms`);
 }
 
@@ -328,8 +328,8 @@ console.log("   stats:", JSON.stringify(stats));
 // the land may have grown past the seeded 680 while the
 // drive walked (the game's own frontier mint, live on read,
 // as it is for every Tender) — the census is checked against
-// the land as it stands: every tile carries its 91 columns
-ok("the seat's census reports the whole served land (every tile, 91 columns each)", !!stats && stats.tiles >= 340 && stats.columns === stats.tiles * 91, JSON.stringify(stats));
+// the land as it stands: every tile carries its 121 columns
+ok("the seat's census reports the whole served land (every tile, 121 columns each)", !!stats && stats.tiles >= 340 && stats.columns === stats.tiles * 121, JSON.stringify(stats));
 ok("the chunk queue is draining or drained (the census stands either way)", !!stats && stats.queued <= 40, `queued=${stats?.queued}`);
 ok("the scene carries real geometry (triangles > 40k on the served land)", !!stats && stats.triangles > 40000, `triangles=${stats?.triangles}`);
 ok("the fielded company stands in the scene (figures ≥ 8: 3 Awokin, the Tender, buildings, seeds)", !!stats && stats.figures >= 8, `figures=${stats?.figures}`);
