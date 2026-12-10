@@ -1358,14 +1358,14 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
     });
   };
   const tfParse = (key: string) => { const [tileId, i, j] = key.split(":").map(Number); return { tileId, i, j }; };
-  const tfMark = async (mark: "raise" | "lower" | null) => {
-    if (!tfSelection.length) { showHexNotice("Choose columns first — drag a section, Shift-click to add, Ctrl-click to toggle."); return; }
+  const tfMark = async (mark: "raise" | "mine" | null) => {
+    if (!tfSelection.length) { showHexNotice("Choose columns first — draw a lasso round them, Shift adds, Ctrl toggles."); return; }
     try {
       const r = await api.terraformMark({ mark, columns: tfSelection.map(tfParse) });
       await refreshTerritory();
       showHexNotice(mark === null ? `The mark is lifted from ${r.marked} columns.`
-        : mark === "raise" ? `${r.marked} columns marked Raise — the Awokin will bring blocks here.`
-        : `${r.marked} columns marked Lower — the Awokin will take blocks from here.`);
+        : mark === "raise" ? `${r.marked} columns marked Raise — the Awokin will bring blocks here, from the middle out, and a peak will grow in your shape.`
+        : `${r.marked} columns marked Mine — the Awokin will dig here, from the middle out, and carry the blocks to your Raise ground.`);
     } catch (e) { showHexNotice(refusalText(e, "The mark would not take.")); }
   };
   const tfTap = async (t: { id: number }, tap: { colI?: number; colJ?: number }, mods: { shift: boolean; ctrl: boolean }) => {
@@ -10311,7 +10311,7 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
               terraformMode={terraformMode}
               terraformSelection={tfSelection}
               onTerraformTap={(t, tap, mods) => { void tfTap(t, tap, mods); }}
-              onTerraformBand={(cols, mods) => tfApplySelection(cols.map((c) => `${c.tileId}:${c.i}:${c.j}`), mods)}
+              onTerraformLasso={(cols, mods) => tfApplySelection(cols.map((c) => `${c.tileId}:${c.i}:${c.j}`), mods)}
               cameraCtlRef={camera3dCtlRef}
               onFigureTap={(t, cx, cy, tap, awakenedId) => {
                 // A tap on a fielded Awokin's ground is a tap
@@ -11307,11 +11307,11 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
             <div style={{ background: "rgba(12,10,24,0.88)", border: "1px solid #b89b5e", borderRadius: 10, padding: 8, color: "#ffeebb", maxWidth: 240 }}>
               <div style={{ fontSize: 13, marginBottom: 6 }}>
                 {tfHeld ? "Hex lifted — tap a column to place it (2 energy)."
-                  : `${tfSelection.length} column${tfSelection.length === 1 ? "" : "s"} chosen. Drag a section; Shift adds, Ctrl toggles.`}
+                  : `${tfSelection.length} column${tfSelection.length === 1 ? "" : "s"} chosen. Draw a lasso round the hex tops; Shift adds, Ctrl toggles.`}
               </div>
               <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                 <button className="abtn small" style={{color:"#0d2b12",background:"#7de08f"}} onClick={() => void tfMark("raise")}>▲ Raise</button>
-                <button className="abtn small" style={{color:"#2b1206",background:"#ff9a55"}} onClick={() => void tfMark("lower")}>▼ Lower</button>
+                <button className="abtn small" style={{color:"#2b1206",background:"#ff9a55"}} onClick={() => void tfMark("mine")}>⛏ Mine</button>
                 <button className="abtn small" style={{color:"#221a08",background:"#e8dcc0"}} onClick={() => void tfMark(null)}>Clear mark</button>
                 <button className="abtn small" style={{color:"#221a08",background:"#ffd700"}} disabled={tfSelection.length !== 1 && !tfHeld}
                   onClick={() => {

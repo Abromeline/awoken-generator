@@ -719,9 +719,13 @@ export const territoryColumnState = sqliteTable("territory_column_state", {
   bankSky: real("bank_sky").notNull().default(0),
   bankStone: real("bank_stone").notNull().default(0),
   // TERRAFORM MARKS (Nigel, 2026-12-10): standing Raise /
-  // Lower work on this column, stored for the Awokin jobs
-  // of the passive lives. NULL = unmarked.
+  // Mine work on this column, stored for the Awokin jobs
+  // of the passive lives. NULL = unmarked. terraform_order
+  // is the centre-out work rank within its drawn shape
+  // (0 = the middle, worked first; Nigel, 2026-12-10
+  // 14:44 — peaks and lakes form from the middle out).
   terraformMark: text("terraform_mark"),
+  terraformOrder: integer("terraform_order"),
 });
 
 // Terrain stage art (Nigel, 2026-10-15): the creator's uploaded faces for

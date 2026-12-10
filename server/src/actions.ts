@@ -4480,32 +4480,35 @@ async function persistRiseBank(tile: any, bank: RiseBank): Promise<void> {
     .where(eq(schema.territoryTiles.id, tile.id));
 }
 
-type ColumnState = { i: number; j: number; offset: number; bank: RiseBank; ready: boolean; mark: "raise" | "lower" | null };
+type ColumnState = { i: number; j: number; offset: number; bank: RiseBank; ready: boolean; mark: "raise" | "mine" | null; markOrder: number | null };
+// Lower was renamed Mine (Nigel, 2026-12-10 14:45); rows
+// written before the rename read as mine, writes say mine.
+const readMark = (v: unknown): "raise" | "mine" | null => v === "raise" ? "raise" : v === "mine" || v === "lower" ? "mine" : null;
 function columnStateOf(ownerKey: string, tileId: number, colI: number, colJ: number): ColumnState {
   const row = sqlite.prepare(`SELECT offset_cubes AS offset, bank_root AS root, bank_tide AS tide,
-      bank_sky AS sky, bank_stone AS stone, terraform_mark AS mark FROM territory_column_state
+      bank_sky AS sky, bank_stone AS stone, terraform_mark AS mark, terraform_order AS markOrder FROM territory_column_state
     WHERE owner_key = ? AND tile_id = ? AND col_i = ? AND col_j = ?`)
     .get(ownerKey, tileId, colI, colJ) as any;
   const bank = emptyRiseBank();
   if (row) for (const el of RISE_BANK_ELEMENTS)
     bank[el] = Math.min(RISE_PER_ELEMENT_POINTS, Math.max(0, Number(row[el]) || 0));
-  return { i: colI, j: colJ, offset: row?.offset ?? 0, bank, ready: riseBankReady(bank), mark: row?.mark === "raise" || row?.mark === "lower" ? row.mark : null };
+  return { i: colI, j: colJ, offset: row?.offset ?? 0, bank, ready: riseBankReady(bank), mark: readMark(row?.mark), markOrder: row?.markOrder ?? null };
 }
 function persistColumnState(ownerKey: string, tileId: number, state: ColumnState): void {
   sqlite.prepare(`INSERT INTO territory_column_state
-      (owner_key, tile_id, col_i, col_j, offset_cubes, bank_root, bank_tide, bank_sky, bank_stone, terraform_mark)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      (owner_key, tile_id, col_i, col_j, offset_cubes, bank_root, bank_tide, bank_sky, bank_stone, terraform_mark, terraform_order)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT (owner_key, tile_id, col_i, col_j) DO UPDATE SET
       offset_cubes = excluded.offset_cubes, bank_root = excluded.bank_root,
       bank_tide = excluded.bank_tide, bank_sky = excluded.bank_sky, bank_stone = excluded.bank_stone,
-      terraform_mark = excluded.terraform_mark`)
+      terraform_mark = excluded.terraform_mark, terraform_order = excluded.terraform_order`)
     .run(ownerKey, tileId, state.i, state.j, state.offset,
-      roundMix(state.bank.root), roundMix(state.bank.tide), roundMix(state.bank.sky), roundMix(state.bank.stone), state.mark);
+      roundMix(state.bank.root), roundMix(state.bank.tide), roundMix(state.bank.sky), roundMix(state.bank.stone), state.mark, state.markOrder);
   state.ready = riseBankReady(state.bank);
 }
 function columnStatesByTile(ownerKey: string): Map<number, ColumnState[]> {
   const rows = sqlite.prepare(`SELECT tile_id AS tileId, col_i AS i, col_j AS j, offset_cubes AS offset,
-      bank_root AS root, bank_tide AS tide, bank_sky AS sky, bank_stone AS stone, terraform_mark AS mark
+      bank_root AS root, bank_tide AS tide, bank_sky AS sky, bank_stone AS stone, terraform_mark AS mark, terraform_order AS markOrder
     FROM territory_column_state WHERE owner_key = ? ORDER BY col_i, col_j`).all(ownerKey) as any[];
   const byTile = new Map<number, ColumnState[]>();
   for (const row of rows) {
@@ -4513,7 +4516,7 @@ function columnStatesByTile(ownerKey: string): Map<number, ColumnState[]> {
     for (const el of RISE_BANK_ELEMENTS)
       bank[el] = Math.min(RISE_PER_ELEMENT_POINTS, Math.max(0, Number(row[el]) || 0));
     const list = byTile.get(row.tileId) ?? [];
-    list.push({ i: row.i, j: row.j, offset: row.offset, bank, ready: riseBankReady(bank), mark: row.mark === "raise" || row.mark === "lower" ? row.mark : null });
+    list.push({ i: row.i, j: row.j, offset: row.offset, bank, ready: riseBankReady(bank), mark: readMark(row.mark), markOrder: row.markOrder ?? null });
     byTile.set(row.tileId, list);
   }
   return byTile;
@@ -15923,7 +15926,7 @@ export const handlers = {
    * attunement. The Tender's hand lifts the surface hex of
    * one column and places it on another: matter is carried,
    * never conjured or deleted, so the two offsets move by
-   * exactly one in opposite directions. Raise / Lower marks
+   * exactly one in opposite directions. Raise / Mine marks
    * are standing work stored per column for the passive
    * lives (step 4) — this build does not fake Awokin
    * carrying; simultaneous marks feed each other when the
@@ -15978,21 +15981,28 @@ export const handlers = {
     };
   },
 
-  /** Mark selected columns Raise or Lower (or clear the
+  /** Mark the lassoed columns Raise or Mine (or clear the
    *  mark): standing work for the Awokin, stored server-side
-   *  per column. Sections, never a whole territory by
-   *  accident — only the columns named are marked. */
+   *  per column. The shape may hold pieces of several
+   *  territories (Nigel, 2026-12-10 14:44). The work order
+   *  is centre-out: each column's rank by distance from the
+   *  middle of the drawn shape (0 = the middle, worked
+   *  first), so a large Raise grows a peak and a large Mine
+   *  digs a lake basin in the shape drawn. "lower" is
+   *  accepted as the old name of Mine and stored as mine. */
   async terraformMark(args: unknown, ctx?: ActionContext) {
     const parsed = z.object({
-      mark: z.enum(["raise", "lower"]).nullable(),
+      mark: z.enum(["raise", "mine", "lower"]).nullable(),
       columns: z.array(z.object({
         tileId: z.number().int().positive(), i: z.number().int(), j: z.number().int(),
-      })).min(1).max(600),
+      })).min(1).max(2400),
     }).safeParse(args);
-    if (!parsed.success) badRequest("Choose columns, then say Raise or Lower.");
+    if (!parsed.success) badRequest("Choose columns, then say Raise or Mine.");
     if (!ctx?.tender) throw Object.assign(new Error("Claim your secret code first."), { status: 403 });
+    const mark = parsed.data.mark === "lower" ? "mine" : parsed.data.mark;
     const ownerKey = landKeyFor(ctx);
-    const tileIds = [...new Set(parsed.data.columns.map((c) => c.tileId))];
+    const columns = [...new Map(parsed.data.columns.map((c) => [`${c.tileId}:${c.i}:${c.j}`, c])).values()];
+    const tileIds = [...new Set(columns.map((c) => c.tileId))];
     const tiles = new Map<number, any>();
     for (const tileId of tileIds) {
       const rows = await db.select().from(schema.territoryTiles)
@@ -16004,15 +16014,29 @@ export const handlers = {
       if ((tile as any).baked) badRequest("Some of that ground is baked sealed — nothing was marked.");
       tiles.set(tileId, tile);
     }
-    for (const c of parsed.data.columns)
+    for (const c of columns)
       if (!columnOwnedByTile(tiles.get(c.tileId), c.i, c.j))
         badRequest("A chosen column is not part of its territory — nothing was marked.");
-    for (const c of parsed.data.columns) {
+    // Centre-out order from the middle of the shape, in the
+    // lattice's own world measure (x = i + j/2, y = √3/2·j).
+    const wx = (c: { i: number; j: number }) => c.i + c.j / 2;
+    const wy = (c: { i: number; j: number }) => (Math.sqrt(3) / 2) * c.j;
+    const cx = columns.reduce((a, c) => a + wx(c), 0) / columns.length;
+    const cy = columns.reduce((a, c) => a + wy(c), 0) / columns.length;
+    const ordered = [...columns].sort((a, b) =>
+      ((wx(a) - cx) ** 2 + (wy(a) - cy) ** 2) - ((wx(b) - cx) ** 2 + (wy(b) - cy) ** 2)
+      || a.i - b.i || a.j - b.j || a.tileId - b.tileId);
+    ordered.forEach((c, rank) => {
       const state = columnStateOf(ownerKey, c.tileId, c.i, c.j);
-      state.mark = parsed.data.mark;
+      state.mark = mark;
+      state.markOrder = mark === null ? null : rank;
       persistColumnState(ownerKey, c.tileId, state);
-    }
-    return { ok: true as const, mark: parsed.data.mark, marked: parsed.data.columns.length };
+    });
+    return {
+      ok: true as const, mark, marked: columns.length,
+      centre: mark === null ? null : ordered[0],
+      territories: tileIds.length,
+    };
   },
 
   /** Follow the Tender (the homeland twin of the Table's order):

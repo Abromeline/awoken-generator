@@ -537,16 +537,18 @@ export interface VoxelLand3DProps {
   /** TERRAFORM (Nigel, 2026-12-10): while the mode stands,
    *  the left hand / finger chooses COLUMNS (hex = 1 block,
    *  column = all its hex blocks): a tap names one column
-   *  with its Shift/Ctrl modifiers, a drag bands a section.
+   *  with its Shift/Ctrl modifiers, and a drag FREE-DRAWS A
+   *  LASSO round the hex tops (14:44 — no square; organic
+   *  shapes, pieces of several territories at once).
    *  Territory keeps the selection and every reckoning;
    *  marks ride the tiles' served columns and are drawn
-   *  here. Touch: in the mode a one-finger drag bands the
-   *  section (two fingers still pinch/pan); out of the mode
+   *  here. Touch: in the mode a one-finger drag draws the
+   *  lasso (two fingers still pinch/pan); out of the mode
    *  panning is untouched. Keeper reading, flagged. */
   terraformMode?: boolean;
   terraformSelection?: string[];
   onTerraformTap?: (tile: TerritoryTile, tap: { q: number; r: number; colI?: number; colJ?: number }, mods: { shift: boolean; ctrl: boolean }) => void;
-  onTerraformBand?: (cols: { tileId: number; i: number; j: number }[], mods: { shift: boolean; ctrl: boolean }) => void;
+  onTerraformLasso?: (cols: { tileId: number; i: number; j: number }[], mods: { shift: boolean; ctrl: boolean }) => void;
   /** The compass's road to this camera (Territory's buttons). */
   cameraCtlRef?: { current: ((act: string) => void) | null };
   /** A tap on the Tender's own tile — his wheel blooms at
@@ -1594,9 +1596,12 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     downX: number; downY: number; moved: boolean; active: boolean;
     shift: boolean; ctrl: boolean;
     pinchD: number; lineA: { q: number; r: number } | null;
+    /** the free-drawn lasso's path, host points (Terraform) */
+    path: { x: number; y: number }[];
   } | null>(null);
   const [overlay, setOverlay] = useState<
     | { kind: "band"; x0: number; y0: number; x1: number; y1: number }
+    | { kind: "lasso"; pts: { x: number; y: number }[] }
     | { kind: "line"; x0: number; y0: number; x1: number; y1: number; n: number }
     | null>(null);
 
@@ -1612,12 +1617,12 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     const rt = rtRef.current;
     if (pointers.current.size === 2) {
       const [a, b] = [...pointers.current.values()];
-      gesture.current = { kind: "pinch", downX: e.clientX, downY: e.clientY, moved: true, active: false, pinchD: Math.hypot(a.x - b.x, a.y - b.y), lineA: null, shift: false, ctrl: false };
+      gesture.current = { kind: "pinch", downX: e.clientX, downY: e.clientY, moved: true, active: false, pinchD: Math.hypot(a.x - b.x, a.y - b.y), lineA: null, shift: false, ctrl: false, path: [] };
       setOverlay(null);
       return;
     }
     if (pointers.current.size !== 1) return;
-    const base = { downX: e.clientX, downY: e.clientY, moved: false, active: false, pinchD: 0, lineA: null as { q: number; r: number } | null, shift: e.shiftKey, ctrl: e.ctrlKey || e.metaKey };
+    const base = { downX: e.clientX, downY: e.clientY, moved: false, active: false, pinchD: 0, lineA: null as { q: number; r: number } | null, shift: e.shiftKey, ctrl: e.ctrlKey || e.metaKey, path: [] as { x: number; y: number }[] };
     if (e.pointerType === "mouse") {
       if (e.button === 1) {
         e.preventDefault(); // a middle press must not wake the browser's autoscroll
@@ -1665,7 +1670,15 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
       if (!gst.active && dist < 9) return;
       gst.active = true; gst.moved = true;
       const a = hostPoint(gst.downX, gst.downY), b = hostPoint(e.clientX, e.clientY);
-      setOverlay({ kind: "band", x0: a.x, y0: a.y, x1: b.x, y1: b.y });
+      if (propsRef.current.terraformMode) {
+        // the lasso: the hand's own path, closed on release
+        if (!gst.path.length) gst.path.push(a);
+        const last = gst.path[gst.path.length - 1];
+        if (Math.hypot(b.x - last.x, b.y - last.y) >= 4) gst.path.push(b);
+        setOverlay({ kind: "lasso", pts: [...gst.path] });
+      } else {
+        setOverlay({ kind: "band", x0: a.x, y0: a.y, x1: b.x, y1: b.y });
+      }
       return;
     }
     if (gst.kind === "line") {
@@ -1714,15 +1727,30 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
         }
         (window as unknown as Record<string, unknown>).__v08LastBand = { ids, at: Date.now() };
         if (p.terraformMode && rt.land) {
+          // the lasso closes itself: every column whose top
+          // stands inside the drawn shape is chosen, across
+          // territories; cursed and still-building ground is
+          // left out of the shape, as the band left it.
+          const pts = [...gst.path, hp];
+          const inShape = (pt: { x: number; y: number } | null) => {
+            if (!pt || pts.length < 3) return false;
+            let hit = false;
+            for (let a = 0, b = pts.length - 1; a < pts.length; b = a++) {
+              const pa = pts[a], pb = pts[b];
+              if ((pa.y > pt.y) !== (pb.y > pt.y) &&
+                  pt.x < ((pb.x - pa.x) * (pt.y - pa.y)) / (pb.y - pa.y) + pa.x) hit = !hit;
+            }
+            return hit;
+          };
           const cols: { tileId: number; i: number; j: number }[] = [];
           const tileById = new Map(p.tiles.map((t) => [t.id, t]));
           for (const c of rt.land.columns.values()) {
             const t = tileById.get(c.tileId);
             if (!t || t.cursed || (t.buildStage ?? 0) >= 1 && (t.buildStage ?? 0) <= 4) continue;
-            if (inside(projectWorld(rt, host, new THREE.Vector3(c.x, c.y, c.top)))) cols.push({ tileId: c.tileId, i: c.i, j: c.j });
+            if (inShape(projectWorld(rt, host, new THREE.Vector3(c.x, c.y, c.top)))) cols.push({ tileId: c.tileId, i: c.i, j: c.j });
           }
-          (window as unknown as Record<string, unknown>).__v08LastTerraformBand = { cols, at: Date.now() };
-          p.onTerraformBand?.(cols, { shift: gst.shift, ctrl: gst.ctrl });
+          (window as unknown as Record<string, unknown>).__v08LastTerraformLasso = { cols, pts: pts.length, at: Date.now() };
+          p.onTerraformLasso?.(cols, { shift: gst.shift, ctrl: gst.ctrl });
         } else {
           p.onBandSelect?.(ids, e.clientX, e.clientY);
         }
@@ -1822,12 +1850,15 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
       onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); }}
     >
       {overlay && (
-        <svg className={overlay.kind === "band" ? "voxel-band" : "voxel-march-line"}
+        <svg className={overlay.kind === "band" ? "voxel-band" : overlay.kind === "lasso" ? "voxel-lasso" : "voxel-march-line"}
           style={{ position: "absolute", inset: 0, width: "100%", height: "100%", pointerEvents: "none", zIndex: 2 }}>
           {overlay.kind === "band" ? (
             <rect x={Math.min(overlay.x0, overlay.x1)} y={Math.min(overlay.y0, overlay.y1)}
               width={Math.abs(overlay.x1 - overlay.x0)} height={Math.abs(overlay.y1 - overlay.y0)}
               fill="rgba(255,215,0,0.10)" stroke="#ffd700" strokeWidth={1.5} strokeDasharray="5 4" />
+          ) : overlay.kind === "lasso" ? (
+            <polygon points={overlay.pts.map((pt) => `${pt.x},${pt.y}`).join(" ")}
+              fill="rgba(255,215,0,0.14)" stroke="#ffd700" strokeWidth={2.5} strokeDasharray="7 4" strokeLinejoin="round" />
           ) : (
             <>
               <line x1={overlay.x0} y1={overlay.y0} x2={overlay.x1} y2={overlay.y1}
@@ -1938,19 +1969,22 @@ function syncSelectionRings(rt: Runtime) {
   syncTerraformMarkers(rt);
 }
 
-/** Chosen columns gold, Raise ground green, Lower ground
- *  ember — small rings on the column tops, readable at a
- *  glance (Nigel, 2026-12-10). Rebuilt when the served
+/** Chosen columns gold, Raise ground green, Mine ground
+ *  ember — bold rings on the column tops,
+ *  readable at ordinary camera distance (the first rings
+ *  were faint, named 2026-12-10). The middle of a shape
+ *  (work rank 0, where the peak or lake begins) wears a
+ *  wider white-hearted ring. Rebuilt when the served
  *  marks or the selection change; capped for the iPad. */
 let _tfMarkerSig = "";
 function syncTerraformMarkers(rt: Runtime) {
   const p = _propsRef?.current;
   if (!p || !rt.land) return;
   const sel = new Set(p.terraformSelection ?? []);
-  const marks: { key: string; kind: string }[] = [];
+  const marks: { key: string; kind: string; order: number | null }[] = [];
   for (const t of p.tiles) for (const c of t.columns ?? [])
-    if (c.mark) marks.push({ key: `${t.id}:${c.i}:${c.j}`, kind: c.mark });
-  const sig = [...sel].sort().join(",") + "|" + marks.map((m) => m.key + m.kind).sort().join(",");
+    if (c.mark) marks.push({ key: `${t.id}:${c.i}:${c.j}`, kind: c.mark, order: c.markOrder ?? null });
+  const sig = [...sel].sort().join(",") + "|" + marks.map((m) => m.key + m.kind + (m.order ?? "")).sort().join(",");
   if (sig === _tfMarkerSig) return;
   _tfMarkerSig = sig;
   for (const child of [...rt.ringGroup.children]) {
@@ -1966,7 +2000,7 @@ function syncTerraformMarkers(rt: Runtime) {
     if (!c) return;
     const mesh = new THREE.Mesh(
       new THREE.RingGeometry(inner, outer, 6),
-      new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.95, side: THREE.DoubleSide, depthTest: false }),
+      new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 1, side: THREE.DoubleSide, depthTest: false }),
     );
     mesh.rotation.z = Math.PI / 6;
     mesh.renderOrder = 7;
@@ -1974,8 +2008,12 @@ function syncTerraformMarkers(rt: Runtime) {
     mesh.position.set(c.x, c.y, c.top + lift);
     rt.ringGroup.add(mesh);
   };
-  for (const m of marks.slice(0, 1200)) add(m.key, m.kind === "raise" ? 0x51ff7a : 0xff7a33, 0.16, 0.27, 0.22);
-  for (const key of [...sel].slice(0, 1200)) add(key, 0xffd700, 0.28, 0.38, 0.34);
+  for (const m of marks.slice(0, 1200)) {
+    const centre = m.order === 0;
+    add(m.key, m.kind === "raise" ? 0x51ff7a : 0xff7a33,
+      centre ? 0.14 : 0.09, centre ? 0.34 : 0.22, 0.3);
+  }
+  for (const key of [...sel].slice(0, 1200)) add(key, 0xffd700, 0.23, 0.31, 0.46);
 }
 
 function tierFor(rt: Runtime, cx: number, cy: number): number {
