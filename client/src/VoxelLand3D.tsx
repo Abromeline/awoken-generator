@@ -73,7 +73,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import type { Awakened, DarkGrowth, EnemyArtMap, FieldPlacement, HomelandStrike, MoonShroom, RuneStanding, Shrub, TerritoryTile } from "./api";
 import {
-  generateLand, seatTopAt, tileDeal, hash3, mulberry32, rubbleCubesAt,
+  generateLand, seatTopAt, tileDeal, hash3, mulberry32, rubbleCubesAt, HEX_HEIGHT, hexZ,
   LATTICE_S, PATCH_RADIUS, type GenColumn, type GenLand, type GenTile, type Skin,
 } from "./voxelGen";
 import { loadImage } from "./wakeShared";
@@ -172,14 +172,19 @@ class Bucket {
 // 60+60k degrees, and the lattice dirs land on the same six
 // bearings) — the culling table
 const SIDE_DIRS = [[0, 1], [-1, 1], [-1, 0], [0, -1], [1, -1], [1, 0]] as const;
-function addPrism(topB: Bucket, sideB: Bucket, cx: number, cy: number, z: number, rad: number, span: number, sideMask = 0b111111, top = true, bottom = true) {
+function addPrism(topB: Bucket, sideB: Bucket, cx: number, cy: number, z: number, rad: number, span: number, sideMask = 0b111111, top = true, bottom = true, layerH = HEX_HEIGHT) {
+  // z counts hex layers; the world top face stands at z·layerH
+  // and the foot one layer below — a terrain hex is one EDGE
+  // tall (Nigel, 2026-12-10); bastion/held-peak prisms keep
+  // their old world layer by passing layerH = 1.
+  const zw = z * layerH, zb = (z - 1) * layerH;
   const uOff = hash3(cx * 3.1, cy * 2.3, z) * 3.0, vOff = hash3(cx * 1.7, cy * 4.1, z) * 3.0;
   if (top) {
-    const cen = topB.vert(cx, cy, z, 0, 0, 1, cx / span + uOff, cy / span + vOff, 1, 1, 1);
+    const cen = topB.vert(cx, cy, zw, 0, 0, 1, cx / span + uOff, cy / span + vOff, 1, 1, 1);
     const ring: number[] = [];
     for (let k = 0; k < 6; k++) {
       const px = cx + CORNERS[k][0] * rad, py = cy + CORNERS[k][1] * rad;
-      ring.push(topB.vert(px, py, z, 0, 0, 1, px / span + uOff, py / span + vOff, 1, 1, 1));
+      ring.push(topB.vert(px, py, zw, 0, 0, 1, px / span + uOff, py / span + vOff, 1, 1, 1));
     }
     for (let k = 0; k < 6; k++) topB.tri(cen, ring[k], ring[(k + 1) % 6]);
   }
@@ -196,19 +201,19 @@ function addPrism(topB: Bucket, sideB: Bucket, cx: number, cy: number, z: number
     // at its foot, so a column is a stack of hexes, never one
     // continuous prism
     const f = shadeF[k] * (0.92 + 0.16 * hash3(cx * 5.3, cy * 3.9, z * 1.7));
-    const u1 = (ax + ay) / span + uOff, u2 = (bx + by) / span + uOff, vT = z / span, vB = (z - 1) / span;
-    const a1 = sideB.vert(ax, ay, z, nx, ny, 0, u1, vT, f, f, f);
-    const b1 = sideB.vert(bx, by, z, nx, ny, 0, u2, vT, f, f, f);
-    const b0 = sideB.vert(bx, by, z - 1, nx, ny, 0, u2, vB, f * 0.5, f * 0.5, f * 0.5);
-    const a0 = sideB.vert(ax, ay, z - 1, nx, ny, 0, u1, vB, f * 0.5, f * 0.5, f * 0.5);
+    const u1 = (ax + ay) / span + uOff, u2 = (bx + by) / span + uOff, vT = zw / span, vB = zb / span;
+    const a1 = sideB.vert(ax, ay, zw, nx, ny, 0, u1, vT, f, f, f);
+    const b1 = sideB.vert(bx, by, zw, nx, ny, 0, u2, vT, f, f, f);
+    const b0 = sideB.vert(bx, by, zb, nx, ny, 0, u2, vB, f * 0.5, f * 0.5, f * 0.5);
+    const a0 = sideB.vert(ax, ay, zb, nx, ny, 0, u1, vB, f * 0.5, f * 0.5, f * 0.5);
     sideB.quad(a1, b1, b0, a0);
   }
   if (bottom) {
-    const cenB = sideB.vert(cx, cy, z - 1, 0, 0, -1, cx / span + uOff, cy / span + vOff, 0.7, 0.7, 0.7);
+    const cenB = sideB.vert(cx, cy, zb, 0, 0, -1, cx / span + uOff, cy / span + vOff, 0.7, 0.7, 0.7);
     const ringB: number[] = [];
     for (let k = 0; k < 6; k++) {
       const px = cx + CORNERS[k][0] * rad, py = cy + CORNERS[k][1] * rad;
-      ringB.push(sideB.vert(px, py, z - 1, 0, 0, -1, px / span + uOff, py / span + vOff, 0.7, 0.7, 0.7));
+      ringB.push(sideB.vert(px, py, zb, 0, 0, -1, px / span + uOff, py / span + vOff, 0.7, 0.7, 0.7));
     }
     for (let k = 0; k < 6; k++) sideB.tri(cenB, ringB[(k + 1) % 6], ringB[k]);
   }
@@ -224,11 +229,11 @@ function addLayeredPrism(b: Bucket, cx: number, cy: number, zTop: number, zBot: 
   for (let z = zTop; z > zBot; z--) {
     const uOff = hash3(cx * 3.1, cy * 2.3, z) * 3.0, vOff = hash3(cx * 1.7, cy * 4.1, z) * 3.0;
     if (z === zTop) {
-      const cen = b.vert(cx, cy, z, 0, 0, 1, cx / span + uOff, cy / span + vOff, topTint[0], topTint[1], topTint[2]);
+      const cen = b.vert(cx, cy, hexZ(z), 0, 0, 1, cx / span + uOff, cy / span + vOff, topTint[0], topTint[1], topTint[2]);
       const ring: number[] = [];
       for (let k = 0; k < 6; k++) {
         const px = cx + CORNERS[k][0] * rad, py = cy + CORNERS[k][1] * rad;
-        ring.push(b.vert(px, py, z, 0, 0, 1, px / span + uOff, py / span + vOff, topTint[0], topTint[1], topTint[2]));
+        ring.push(b.vert(px, py, hexZ(z), 0, 0, 1, px / span + uOff, py / span + vOff, topTint[0], topTint[1], topTint[2]));
       }
       for (let k = 0; k < 6; k++) b.tri(cen, ring[k], ring[(k + 1) % 6]);
     }
@@ -239,18 +244,18 @@ function addLayeredPrism(b: Bucket, cx: number, cy: number, zTop: number, zBot: 
       const bx = cx + CORNERS[k2][0] * rad, by = cy + CORNERS[k2][1] * rad;
       const mx = (ax + bx) / 2 - cx, my = (ay + by) / 2 - cy, ml = Math.hypot(mx, my) || 1;
       const f = shadeF[k] * layerTint;
-      const a1 = b.vert(ax, ay, z, mx / ml, my / ml, 0, (ax + ay) / span + uOff, z / span, sideTint[0] * f, sideTint[1] * f, sideTint[2] * f);
-      const b1 = b.vert(bx, by, z, mx / ml, my / ml, 0, (bx + by) / span + uOff, z / span, sideTint[0] * f, sideTint[1] * f, sideTint[2] * f);
-      const b0 = b.vert(bx, by, z - 1, mx / ml, my / ml, 0, (bx + by) / span + uOff, (z - 1) / span, sideTint[0] * f * 0.5, sideTint[1] * f * 0.5, sideTint[2] * f * 0.5);
-      const a0 = b.vert(ax, ay, z - 1, mx / ml, my / ml, 0, (ax + ay) / span + uOff, (z - 1) / span, sideTint[0] * f * 0.5, sideTint[1] * f * 0.5, sideTint[2] * f * 0.5);
+      const a1 = b.vert(ax, ay, hexZ(z), mx / ml, my / ml, 0, (ax + ay) / span + uOff, hexZ(z) / span, sideTint[0] * f, sideTint[1] * f, sideTint[2] * f);
+      const b1 = b.vert(bx, by, hexZ(z), mx / ml, my / ml, 0, (bx + by) / span + uOff, hexZ(z) / span, sideTint[0] * f, sideTint[1] * f, sideTint[2] * f);
+      const b0 = b.vert(bx, by, hexZ(z - 1), mx / ml, my / ml, 0, (bx + by) / span + uOff, hexZ(z - 1) / span, sideTint[0] * f * 0.5, sideTint[1] * f * 0.5, sideTint[2] * f * 0.5);
+      const a0 = b.vert(ax, ay, hexZ(z - 1), mx / ml, my / ml, 0, (ax + ay) / span + uOff, hexZ(z - 1) / span, sideTint[0] * f * 0.5, sideTint[1] * f * 0.5, sideTint[2] * f * 0.5);
       b.quad(a1, b1, b0, a0);
     }
     if (z === zBot + 1) {
-      const cenB = b.vert(cx, cy, zBot, 0, 0, -1, cx / span + uOff, cy / span + vOff, sideTint[0] * 0.55, sideTint[1] * 0.55, sideTint[2] * 0.55);
+      const cenB = b.vert(cx, cy, hexZ(zBot), 0, 0, -1, cx / span + uOff, cy / span + vOff, sideTint[0] * 0.55, sideTint[1] * 0.55, sideTint[2] * 0.55);
       const ringB: number[] = [];
       for (let k = 0; k < 6; k++) {
         const px = cx + CORNERS[k][0] * rad, py = cy + CORNERS[k][1] * rad;
-        ringB.push(b.vert(px, py, zBot, 0, 0, -1, px / span + uOff, py / span + vOff, sideTint[0] * 0.55, sideTint[1] * 0.55, sideTint[2] * 0.55));
+        ringB.push(b.vert(px, py, hexZ(zBot), 0, 0, -1, px / span + uOff, py / span + vOff, sideTint[0] * 0.55, sideTint[1] * 0.55, sideTint[2] * 0.55));
       }
       for (let k = 0; k < 6; k++) b.tri(cenB, ringB[(k + 1) % 6], ringB[k]);
     }
@@ -1693,7 +1698,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     if (dist > 3) gst.moved = true;
     if (!gst.moved) return;
     rt.goal.az -= dx * 0.0052;
-    rt.goal.el = clamp(rt.goal.el + dy * 0.0042, 0.14, 1.38);
+    rt.goal.el = clamp(rt.goal.el + dy * 0.0042, -0.42, 1.38); // below the horizon too: the one-edge land's underside must be viewable (Nigel, 2026-12-10)
   };
   const endPointer = (e: React.PointerEvent, cancelled = false) => {
     e.stopPropagation();
@@ -1747,7 +1752,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
           for (const c of rt.land.columns.values()) {
             const t = tileById.get(c.tileId);
             if (!t || t.cursed || (t.buildStage ?? 0) >= 1 && (t.buildStage ?? 0) <= 4) continue;
-            if (inShape(projectWorld(rt, host, new THREE.Vector3(c.x, c.y, c.top)))) cols.push({ tileId: c.tileId, i: c.i, j: c.j });
+            if (inShape(projectWorld(rt, host, new THREE.Vector3(c.x, c.y, hexZ(c.top))))) cols.push({ tileId: c.tileId, i: c.i, j: c.j });
           }
           (window as unknown as Record<string, unknown>).__v08LastTerraformLasso = { cols, pts: pts.length, at: Date.now() };
           p.onTerraformLasso?.(cols, { shift: gst.shift, ctrl: gst.ctrl });
@@ -2005,7 +2010,7 @@ function syncTerraformMarkers(rt: Runtime) {
     mesh.rotation.z = Math.PI / 6;
     mesh.renderOrder = 7;
     mesh.userData.terraform = true;
-    mesh.position.set(c.x, c.y, c.top + lift);
+    mesh.position.set(c.x, c.y, hexZ(c.top) + lift);
     rt.ringGroup.add(mesh);
   };
   for (const m of marks.slice(0, 1200)) {
@@ -2156,7 +2161,7 @@ function buildChunk(rt: Runtime, job: { key: string; tiles: GenTile[]; tier: num
         if (hash3(col.x * 11, col.y * 13, 77) < density && tuftXforms.length < 3000) {
           tuftXforms.push({
             x: col.x + (hash3(col.x, col.y, 61) - 0.5) * 0.4, y: col.y + (hash3(col.y, col.x, 62) - 0.5) * 0.4,
-            z: col.top, s: 0.8 + hash3(col.x, col.y, 63) * 0.55, rot: hash3(col.x, col.y, 64) * Math.PI * 2,
+            z: hexZ(col.top), s: 0.8 + hash3(col.x, col.y, 63) * 0.55, rot: hash3(col.x, col.y, 64) * Math.PI * 2,
             hue: hash3(col.x, col.y, 65),
           });
         }
@@ -2168,7 +2173,7 @@ function buildChunk(rt: Runtime, job: { key: string; tiles: GenTile[]; tier: num
     // in the figure pass (they ride their own signature).
     if (!t.cursed && !t.building && (t.element === "root" || t.element === "neutral") && tileDeal(t, 77) < 0.09) {
       const cc = gt.columns.reduce((best, c) => (Math.abs(c.dist) < Math.abs(best.dist) ? c : best), gt.columns[0]);
-      if (cc) growTree(cc.x, cc.y, cc.top, `v08-tree-${t.id}`, 2.6, 0.3, 4, 1.05, treeOut);
+      if (cc) growTree(cc.x, cc.y, hexZ(cc.top), `v08-tree-${t.id}`, 2.6, 0.3, 4, 1.05, treeOut);
     }
   }
 
@@ -2239,11 +2244,12 @@ function buildMidTile(land: GenLand, gt: GenTile, isDark: boolean, bucketFor: (s
 
 function addWaterPrism(bucket: Bucket, cx: number, cy: number, zTop: number, zBot: number, rad = PRISM_R * 0.99) {
   const uvScale = 3.0;
-  const cen = bucket.vert(cx, cy, zTop, 0, 0, 1, cx / uvScale, cy / uvScale, 1, 1, 1);
+  const zTw = hexZ(zTop), zBw = hexZ(zBot); // counted in hexes
+  const cen = bucket.vert(cx, cy, zTw, 0, 0, 1, cx / uvScale, cy / uvScale, 1, 1, 1);
   const ring: number[] = [];
   for (let k = 0; k < 6; k++) {
     const px = cx + CORNERS[k][0] * rad, py = cy + CORNERS[k][1] * rad;
-    ring.push(bucket.vert(px, py, zTop, 0, 0, 1, px / uvScale, py / uvScale, 1, 1, 1));
+    ring.push(bucket.vert(px, py, zTw, 0, 0, 1, px / uvScale, py / uvScale, 1, 1, 1));
   }
   for (let k = 0; k < 6; k++) bucket.tri(cen, ring[k], ring[(k + 1) % 6]);
   for (let k = 0; k < 6; k++) {
@@ -2251,10 +2257,10 @@ function addWaterPrism(bucket: Bucket, cx: number, cy: number, zTop: number, zBo
     const ax = cx + CORNERS[k][0] * rad, ay = cy + CORNERS[k][1] * rad;
     const bx = cx + CORNERS[k2][0] * rad, by = cy + CORNERS[k2][1] * rad;
     const mx = (ax + bx) / 2 - cx, my = (ay + by) / 2 - cy, ml = Math.hypot(mx, my) || 1;
-    const a1 = bucket.vert(ax, ay, zTop, mx / ml, my / ml, 0, ax / uvScale, zTop * 0.55, 0.75, 0.85, 0.95);
-    const b1 = bucket.vert(bx, by, zTop, mx / ml, my / ml, 0, bx / uvScale, zTop * 0.55, 0.75, 0.85, 0.95);
-    const b0 = bucket.vert(bx, by, zBot, mx / ml, my / ml, 0, bx / uvScale, zBot * 0.55, 0.4, 0.55, 0.7);
-    const a0 = bucket.vert(ax, ay, zBot, mx / ml, my / ml, 0, ax / uvScale, zBot * 0.55, 0.4, 0.55, 0.7);
+    const a1 = bucket.vert(ax, ay, zTw, mx / ml, my / ml, 0, ax / uvScale, zTw * 0.55, 0.75, 0.85, 0.95);
+    const b1 = bucket.vert(bx, by, zTw, mx / ml, my / ml, 0, bx / uvScale, zTw * 0.55, 0.75, 0.85, 0.95);
+    const b0 = bucket.vert(bx, by, zBw, mx / ml, my / ml, 0, bx / uvScale, zBw * 0.55, 0.4, 0.55, 0.7);
+    const a0 = bucket.vert(ax, ay, zBw, mx / ml, my / ml, 0, ax / uvScale, zBw * 0.55, 0.4, 0.55, 0.7);
     bucket.quad(a1, b1, b0, a0);
   }
 }
@@ -2278,7 +2284,7 @@ function buildHitMesh(rt: Runtime, land: GenLand): THREE.Mesh {
   const positions: number[] = [], tileAttr: number[] = [], idx: number[] = [];
   let v = 0;
   for (const gt of land.tiles) {
-    const zTop = Math.max(gt.crown, ...gt.columns.map((c) => c.top)) + 0.6, zBot = gt.crown - 5, rad = TILE_PRISM_R;
+    const zTop = hexZ(Math.max(gt.crown, ...gt.columns.map((c) => c.top))) + 0.6, zBot = hexZ(gt.crown - 5), rad = TILE_PRISM_R;
     const ring: number[] = [];
     for (let k = 0; k < 6; k++) {
       positions.push(gt.cx + CORNERS[k][0] * rad, gt.cy + CORNERS[k][1] * rad, zTop);
@@ -2420,7 +2426,7 @@ function projectAxial(rt: Runtime, host: HTMLElement, q: number, r: number): { x
   const i = step * q, j = step * r;
   const wx = LATTICE_S * (i + j / 2), wy = LATTICE_S * (Math.sqrt(3) / 2) * j;
   const gt = rt.land.tiles.find((t) => t.tile.q === Math.round(q) && t.tile.r === Math.round(r));
-  const wz = (gt ? gt.crown : 0) + 0.6;
+  const wz = hexZ(gt ? gt.crown : 0) + 0.6;
   const v = new THREE.Vector3(wx, wy, wz).project(rt.camera);
   if (v.z > 1) return null;
   const rect = host.getBoundingClientRect();
@@ -2662,7 +2668,7 @@ function updateStills(rt: Runtime, p: VoxelLand3DProps, loader: THREE.TextureLoa
       const fighting = p.lighthouseLit || served >= 2;
       const faint = !fighting && served >= 1;
       if (fighting || faint) {
-        rt.beaconLight.position.set(gtFirst.cx, gtFirst.cy, gtFirst.crown + 6);
+        rt.beaconLight.position.set(gtFirst.cx, gtFirst.cy, hexZ(gtFirst.crown) + 6);
         rt.beaconLight.intensity = fighting ? 300 : 70;
         rt.beaconLight.distance = fighting ? 36 : 20;
       } else {
@@ -2684,7 +2690,7 @@ function updateStills(rt: Runtime, p: VoxelLand3DProps, loader: THREE.TextureLoa
     if (!t.building) continue;
     if (t.building === "bastion") {
       const sd = seedByTile.get(t.id);
-      const form = buildBastionForm(gt.cx, gt.cy, gt.crown - 0.1, `bastion-${t.id}`, sd ? bastionGathered(sd) : 20, rt.glowMat);
+      const form = buildBastionForm(gt.cx, gt.cy, hexZ(gt.crown) - 0.1, `bastion-${t.id}`, sd ? bastionGathered(sd) : 20, rt.glowMat);
       rt.stillGroup.add(form.mesh); addGlowLight(form.heart.x, form.heart.y, form.heart.z, 240, 30);
       continue;
     }
@@ -2692,7 +2698,7 @@ function updateStills(rt: Runtime, p: VoxelLand3DProps, loader: THREE.TextureLoa
     if (!url) continue;
     const h = t.building === "watchtower" ? 11 : t.building === "hall-of-champions" ? 9.5 : 7.6;
     const spr = makeSprite(h, 0.9);
-    spr.position.set(gt.cx, gt.cy, gt.crown - 0.1);
+    spr.position.set(gt.cx, gt.cy, hexZ(gt.crown) - 0.1);
     rt.stillGroup.add(spr);
     loader.load(url, (tex) => { tex.colorSpace = THREE.SRGBColorSpace; dressSprite(spr, tex, h); });
   }
@@ -2706,19 +2712,19 @@ function updateStills(rt: Runtime, p: VoxelLand3DProps, loader: THREE.TextureLoa
     if (!gt) continue;
     if (sd.stage === "sapling") {
       const out: TreeOut = { bark: [], leaf: [] };
-      growTree(gt.cx, gt.cy, gt.crown - 0.1, `v08-glowtree-${sd.tileId}`, 3.4, 0.34, 3, 1, out, true);
+      growTree(gt.cx, gt.cy, hexZ(gt.crown) - 0.1, `v08-glowtree-${sd.tileId}`, 3.4, 0.34, 3, 1, out, true);
       if (out.bark.length) rt.stillGroup.add(new THREE.Mesh(mergeGeoms(out.bark), rt.glowBarkMat));
-      addGlowLight(gt.cx, gt.cy, gt.crown + 5.5, 170, 24);
+      addGlowLight(gt.cx, gt.cy, hexZ(gt.crown) + 5.5, 170, 24);
       continue;
     }
     if (sd.stage === "beacon" || sd.stage === "bastion") {
       if (gt.tile.building === "bastion") continue; // the building's own form stands above
-      const form = buildBastionForm(gt.cx, gt.cy, gt.crown - 0.1, `bastion-${sd.tileId}`, bastionGathered(sd), rt.glowMat);
+      const form = buildBastionForm(gt.cx, gt.cy, hexZ(gt.crown) - 0.1, `bastion-${sd.tileId}`, bastionGathered(sd), rt.glowMat);
       rt.stillGroup.add(form.mesh); addGlowLight(form.heart.x, form.heart.y, form.heart.z, 240, 30);
       continue;
     }
     const spr = makeSprite(7, 0.8);
-    spr.position.set(gt.cx, gt.cy, gt.crown - 0.1);
+    spr.position.set(gt.cx, gt.cy, hexZ(gt.crown) - 0.1);
     rt.stillGroup.add(spr);
     loader.load(seedBeaconArt, (tex) => { tex.colorSpace = THREE.SRGBColorSpace; dressSprite(spr, tex, 7); });
   }
@@ -2745,7 +2751,7 @@ function updateStills(rt: Runtime, p: VoxelLand3DProps, loader: THREE.TextureLoa
     const cc = centreTop(gt);
     const h = 0.8 + sh.growth * 1.7;
     const spr = makeSprite(h, 0.9);
-    spr.position.set(cc.x, cc.y, cc.top - 0.05);
+    spr.position.set(cc.x, cc.y, hexZ(cc.top) - 0.05);
     rt.stillGroup.add(spr);
     loader.load(shrubArt, (tex) => { tex.colorSpace = THREE.SRGBColorSpace; dressSprite(spr, tex, h); });
   }
@@ -2755,10 +2761,10 @@ function updateStills(rt: Runtime, p: VoxelLand3DProps, loader: THREE.TextureLoa
     if (!gt) continue;
     const cc = centreTop(gt);
     const s = 0.35 + ms.growth * 0.85;
-    growShroom(cc.x, cc.y, cc.top, s, hash3(cc.x, cc.y, 5) * Math.PI * 2, shroomStems, shroomCaps);
-    if (ms.growth > 0.4) growShroom(cc.x + 0.55, cc.y + 0.3, cc.top, s * 0.68, hash3(cc.y, cc.x, 6) * Math.PI * 2, shroomStems, shroomCaps);
-    if (ms.growth > 0.7) growShroom(cc.x - 0.42, cc.y + 0.5, cc.top, s * 0.55, hash3(cc.x, cc.y, 7) * Math.PI * 2, shroomStems, shroomCaps);
-    addShroomLight(cc.x, cc.y, cc.top + 1.7 * s);
+    growShroom(cc.x, cc.y, hexZ(cc.top), s, hash3(cc.x, cc.y, 5) * Math.PI * 2, shroomStems, shroomCaps);
+    if (ms.growth > 0.4) growShroom(cc.x + 0.55, cc.y + 0.3, hexZ(cc.top), s * 0.68, hash3(cc.y, cc.x, 6) * Math.PI * 2, shroomStems, shroomCaps);
+    if (ms.growth > 0.7) growShroom(cc.x - 0.42, cc.y + 0.5, hexZ(cc.top), s * 0.55, hash3(cc.x, cc.y, 7) * Math.PI * 2, shroomStems, shroomCaps);
+    addShroomLight(cc.x, cc.y, hexZ(cc.top) + 1.7 * s);
   }
   if (shroomStems.length) {
     rt.stillGroup.add(new THREE.Mesh(mergeGeoms(shroomStems), rt.shroomStemMat));
@@ -2769,7 +2775,7 @@ function updateStills(rt: Runtime, p: VoxelLand3DProps, loader: THREE.TextureLoa
     if (!gt) continue;
     const h = 2 + rn.progress * 6;
     const geo = new THREE.CylinderGeometry(0.42, 0.55, h, 6);
-    geo.rotateX(Math.PI / 2); geo.translate(gt.cx, gt.cy, gt.crown + h / 2);
+    geo.rotateX(Math.PI / 2); geo.translate(gt.cx, gt.cy, hexZ(gt.crown) + h / 2);
     const mat = new THREE.MeshStandardMaterial({ color: new THREE.Color(0.9, 0.95, 1.05), emissive: new THREE.Color(0x2a5a72), emissiveIntensity: rn.complete ? 0.9 : 0.35, roughness: 0.6 });
     rt.stillGroup.add(new THREE.Mesh(geo, mat));
   }
@@ -3092,7 +3098,7 @@ function buildBastionForm(cx: number, cy: number, baseZ: number, seedKey: string
   const colAt = (i: number, j: number) => ({ x: cx + OLD_LATTICE_S * (i + j / 2), y: cy + OLD_LATTICE_S * (Math.sqrt(3) / 2) * j });
   const stack = (i: number, j: number, h: number, rScale = 1) => {
     const c = colAt(i, j);
-    for (let z = 0; z < h; z++) addPrism(bucket, bucket, c.x, c.y, baseZ + z, rad * rScale, 3);
+    for (let z = 0; z < h; z++) addPrism(bucket, bucket, c.x, c.y, baseZ + z, rad * rScale, 3, 0b111111, true, true, 1);
   };
   // the body: nineteen columns, five across, stepping inward
   // (the ring-1 tops are remembered as they stand — the
@@ -3109,8 +3115,8 @@ function buildBastionForm(cx: number, cy: number, baseZ: number, seedKey: string
   // to a point, up through where the crown will sprawl
   const cc = colAt(0, 0);
   let sz = baseZ + 10;
-  for (const rs of [1, 0.78, 0.55, 0.34]) { addPrism(bucket, bucket, cc.x, cc.y, sz, rad * rs, 3); sz += 1; }
-  addPrism(bucket, bucket, cc.x, cc.y, sz, rad * 0.16, 3);
+  for (const rs of [1, 0.78, 0.55, 0.34]) { addPrism(bucket, bucket, cc.x, cc.y, sz, rad * rs, 3, 0b111111, true, true, 1); sz += 1; }
+  addPrism(bucket, bucket, cc.x, cc.y, sz, rad * 0.16, 3, 0b111111, true, true, 1);
   const topZ = sz + 1;
   // the crown: the study's bud-born construction, grown by
   // the gathered meter through the event model's growth
@@ -3262,7 +3268,7 @@ function noteStrikes(rt: Runtime, p: VoxelLand3DProps) {
     const tenderG = rt.glides.get("tender");
     if (!gt || !tenderG) continue;
     const from = axialWorld(tenderG.curQ, tenderG.curR);
-    spawnFlight(rt, from.x, from.y, seatTopAt(land, tenderG.curQ, tenderG.curR) + 4.2, gt.cx, gt.cy, gt.crown + 2.4, "#ffd98a", 1);
+    spawnFlight(rt, from.x, from.y, seatTopAt(land, tenderG.curQ, tenderG.curR) + 4.2, gt.cx, gt.cy, hexZ(gt.crown) + 2.4, "#ffd98a", 1);
   }
 }
 
@@ -3286,7 +3292,7 @@ function buildRockMesh(rt: Runtime, hexWorths: number): THREE.Group {
   const per = 1; // ONE LEVEL = ONE HEX (Nigel, 2026-12-10): a held peak of N hex-worths stands N hexes tall
   for (let lv = 0; lv < levels * per; lv++) {
     const shrink = 1 - (lv / (levels * per)) * 0.45;
-    addPrism(top, side, 0, 0, lv - (levels * per) / 2, OLD_PRISM_R * 2.6 * shrink, 1, 0b111111, true, lv === 0);
+    addPrism(top, side, 0, 0, lv - (levels * per) / 2, OLD_PRISM_R * 2.6 * shrink, 1, 0b111111, true, lv === 0, 1);
   }
   const tm = top.build(rt.mats.rock); if (tm) group.add(tm);
   const sm = side.build(rt.mats.rockFace); if (sm) group.add(sm);
@@ -3347,7 +3353,7 @@ function shatterPeak(rt: Runtime, peak: PeakAnim) {
   const rng = mulberry32(peak.hexWorths * 131 + Math.floor(px * 7 + py * 13));
   for (let i = 0; i < count; i++) {
     const b = new Bucket();
-    addPrism(b, b, 0, 0, 0, OLD_PRISM_R * (0.5 + rng() * 0.7), 1, 0b111111, true, true);
+    addPrism(b, b, 0, 0, 0, OLD_PRISM_R * (0.5 + rng() * 0.7), 1, 0b111111, true, true, 1);
     const mesh = b.build(rt.mats.scree);
     if (!mesh) continue;
     mesh.position.set(px, py, pz);

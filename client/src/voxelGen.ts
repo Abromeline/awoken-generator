@@ -72,6 +72,17 @@ const SQRT3_2 = Math.sqrt(3) / 2;
  *  this; the 2D/Table faces keep their own tray lift and
  *  never read this module. */
 export const CUBES_PER_LEVEL = 1;
+/** HEX HEIGHT = ONE EDGE (Nigel, 2026-12-10 14:53, confirmed
+ *  on the pancake pictures 15:03 — "one edge is good"): a hex
+ *  is only as tall as one of its edges. The edge is the prism
+ *  radius S/√3 (≈0.273 world units at 17 across, was 1), so
+ *  the land is wide and low and a mountain is earned hex by
+ *  hex. Column top/bottom/crown stay counted in HEXES; every
+ *  world-z conversion in the 3D seat reads hexZ(). */
+export const HEX_EDGE = LATTICE_S / Math.sqrt(3);
+export const HEX_HEIGHT = HEX_EDGE;
+/** A height counted in hexes → world z. */
+export function hexZ(hexes: number): number { return hexes * HEX_HEIGHT; }
 /** THE APPROVED UNDERSIDE (Nigel, 2026-12-10 14:15–14:33,
  *  approved on pictures): the straight edge runs 2 hexes
  *  below the surface and after −2 the hexes begin stepping
@@ -602,8 +613,8 @@ export function generateLand(tiles: TerritoryTile[]): GenLand {
   return { tiles: genTiles, byTileId: new Map(genTiles.map((g) => [g.tile.id, g])), columns, centre, radius };
 }
 
-/** The ground height a figure stands on at a fractional axial
- *  point: the top of the column nearest the point. */
+/** The ground height (world z) a figure stands on at a
+ *  fractional axial point: the top of the nearest column. */
 export function seatTopAt(land: GenLand, q: number, r: number): number {
   const w = axialToWorld(q, r);
   const t = land.tiles.find((g) => g.tile.q === Math.round(q) && g.tile.r === Math.round(r))
@@ -617,7 +628,7 @@ export function seatTopAt(land: GenLand, q: number, r: number): number {
     const d = (c.x - w.x) ** 2 + (c.y - w.y) ** 2;
     if (d < bd) { bd = d; best = c; }
   }
-  return best ? best.top : t.crown;
+  return hexZ(best ? best.top : t.crown);
 }
 
 /** A deterministic dealing from a tile (grass tufts, trees):

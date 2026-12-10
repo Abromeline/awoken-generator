@@ -15936,7 +15936,9 @@ export const handlers = {
   async terraformMoveHex(args: unknown, ctx?: ActionContext) {
     const TERRAFORM_HAND_ENERGY = 2; // Keeper-set price per hex moved by hand
     const TERRAFORM_MIN_OFFSET = -2; // Keeper-set: how far below the crown a column may be dug
-    const TERRAFORM_MAX_OFFSET = 12; // Keeper-set: how high a column may be stacked by hand
+    // NO HEIGHT CAP (Nigel, 2026-12-10 15:06): the old Keeper
+    // stacking bound (+12) is struck — a column may rise as
+    // high as matter and erosion allow.
     const parsed = z.object({
       fromTileId: z.number().int().positive(), fromI: z.number().int(), fromJ: z.number().int(),
       toTileId: z.number().int().positive(), toI: z.number().int(), toJ: z.number().int(),
@@ -15965,8 +15967,6 @@ export const handlers = {
     const to = columnStateOf(ownerKey, toTile.id, toI, toJ);
     if (from.offset - 1 < TERRAFORM_MIN_OFFSET)
       badRequest("That column is dug as deep as the hand may dig — lift from higher ground.");
-    if (to.offset + 1 > TERRAFORM_MAX_OFFSET)
-      badRequest("That column stands as high as the hand may stack — place the hex on lower ground.");
     const purse = actorKeyFor(ctx);
     if (!(await spendEnergy(purse, TERRAFORM_HAND_ENERGY)))
       badRequest(`Moving a hex by hand costs ${TERRAFORM_HAND_ENERGY} energy — your pool holds ${Math.floor(await getEnergyFor(purse))}.`);

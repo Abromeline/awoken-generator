@@ -75,6 +75,8 @@ try {
     return `
 import { hash3, LATTICE_S } from "./${genLabel}.mjs";
 import * as __gen from "./${genLabel}.mjs";
+const HEX_HEIGHT: number = (__gen as any).HEX_HEIGHT ?? 1;
+const hexZ: (n: number) => number = (__gen as any).hexZ ?? ((n: number) => n);
 const rubbleCubesAt: any = __gen.rubbleCubesAt;
 const LAND_FLOOR: number = (__gen as any).LAND_FLOOR ?? -6;
 ${prismHead}
@@ -402,7 +404,7 @@ export { buildNear, buildMid, buildFar, midPrisms, farPrisms, PRISM_R };
         if (!owner) { badTris++; continue; }
         fanCount.set(owner, (fanCount.get(owner) ?? 0) + 1);
         for (const v of vs) {
-          if (b.pos[v * 3 + 2] !== owner.bottom - 1) badZ++;
+          if (Math.abs(b.pos[v * 3 + 2] - (owner.bottom - 1) * (gen.HEX_HEIGHT ?? 1)) > 1e-9) badZ++;
           if (v === centreV) continue;
           const d = Math.hypot(b.pos[v * 3] - owner.x, b.pos[v * 3 + 1] - owner.y);
           if (Math.abs(d - PR) > 1e-6) badRing++;
@@ -465,6 +467,10 @@ export { buildNear, buildMid, buildFar, midPrisms, farPrisms, PRISM_R };
       }
     }
     if (Math.abs(game.PRISM_R - gen.LATTICE_S / Math.sqrt(3)) > 1e-12) fail(label, "PRISM_R is not exactly S/√3");
+    // HEX HEIGHT = ONE EDGE (Nigel, 2026-12-10): the emitted
+    // layer thickness, measured between the approved island's
+    // surface and its deepest bottom face, is the edge S/√3.
+    if (Math.abs((gen.HEX_HEIGHT ?? 1) - gen.LATTICE_S / Math.sqrt(3)) > 1e-12) fail(label, "HEX_HEIGHT is not exactly one hex edge S/√3");
     if (noShare) fail(label, `${noShare} neighbour pairs stand apart vertically with a gap in their shared edge`);
 
     let bandPairs = 0;
@@ -514,7 +520,7 @@ export { buildNear, buildMid, buildFar, midPrisms, farPrisms, PRISM_R };
       const expBot = Math.min(
         Math.round(list.reduce((s, c) => s + (c.bottom - 1), 0) / list.length),
         neighbourMin(gt), expTop - 2);
-      if (p.zBot !== expBot || p.zTop !== expTop) midBad++;
+      if (Math.abs(p.zBot - expBot * (gen.HEX_HEIGHT ?? 1)) > 1e-9 || Math.abs(p.zTop - expTop * (gen.HEX_HEIGHT ?? 1)) > 1e-9) midBad++;
     }
     if (midBad) fail(label, `${midBad} mid prisms' emitted spans are not the mean of the columns they cover`);
     let farBad = 0;
@@ -524,7 +530,7 @@ export { buildNear, buildMid, buildFar, midPrisms, farPrisms, PRISM_R };
       const expBot = Math.min(
         Math.round(gt.columns.reduce((s, c) => s + (c.bottom - 1), 0) / gt.columns.length),
         neighbourMin(gt), expTop - 2);
-      if (p.zBot !== expBot || p.zTop !== expTop) farBad++;
+      if (Math.abs(p.zBot - expBot * (gen.HEX_HEIGHT ?? 1)) > 1e-9 || Math.abs(p.zTop - expTop * (gen.HEX_HEIGHT ?? 1)) > 1e-9) farBad++;
     }
     if (farBad) fail(label, `${farBad} far prisms' emitted spans break the far root law`);
 
