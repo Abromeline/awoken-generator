@@ -21,7 +21,7 @@
 //   (c) RISEN: the same rows with that tile's served height
 //       +1 (the Amendment 21 rise, crown +1 level) and the
 //       difference list UNCHANGED — every column of the
-//       tile stands exactly 2 cubes (one level) higher than
+//       tile stands exactly 1 hex (one level = one hex, Nigel 2026-12-10) higher than
 //       in (b), and every within-tile height difference is
 //       identical before and after: the rise carries the
 //       relief whole.
@@ -136,14 +136,14 @@ function runLand(tiles, shapedTileId, label) {
 
   // (c) the rise: same rows, the tile's served height +1,
   // the difference list byte-identical — every column of
-  // the tile +2 cubes, every within-tile difference held.
+  // the tile +1 hex, every within-tile difference held.
   const risenRows = shapedRows.map((t) => t.id === shapedTileId ? { ...t, height: (t.height ?? 0) + 1 } : t);
   const risen = gen.generateLand(risenRows);
   const beforeByKey = new Map([...shaped.columns].map(([k, c]) => [k, c]));
   let roseWrong = 0, othersMoved = 0;
   for (const [key, c] of risen.columns) {
     const before = beforeByKey.get(key);
-    if (c.tileId === shapedTileId) { if (c.top !== before.top + 2) roseWrong++; }
+    if (c.tileId === shapedTileId) { if (c.top !== before.top + 1) roseWrong++; }
     else if (c.top !== before.top) othersMoved++;
   }
   // within-tile pairwise differences, before vs after
@@ -155,7 +155,7 @@ function runLand(tiles, shapedTileId, label) {
   };
   const dBefore = diffsOf(shaped), dAfter = diffsOf(risen);
   const diffsHeld = dBefore.length === dAfter.length && dBefore.every((v, i) => v === dAfter[i]);
-  console.log(`  RISEN: ${roseWrong} columns of the tile off +2 cubes; ${othersMoved} columns of other tiles moved; ${dBefore.length} within-tile differences ${diffsHeld ? "all identical" : "CHANGED"}`);
+  console.log(`  RISEN: ${roseWrong} columns of the tile off +1 hex; ${othersMoved} columns of other tiles moved; ${dBefore.length} within-tile differences ${diffsHeld ? "all identical" : "CHANGED"}`);
   if (roseWrong !== 0 || othersMoved !== 0 || !diffsHeld) { ok = false; console.log("  FAIL: the rise did not carry the relief whole"); }
   return ok;
 }

@@ -111,7 +111,7 @@ run("Facade check", "node", ["scripts/facade-check.mjs"]);
 run("Schema audit (DDL guarantees every column)", "node", ["scripts/schema-audit.mjs"]);
 run("Pillar audit (pillar radii + drawn seats agree on both grounds)", "node", ["scripts/pillar-audit.mjs"]);
 run("Hex census (near tier tiles edge-to-edge, measured on emitted geometry)", "node", ["scripts/hex-census.mjs"]);
-run("Taper census (tapered undersides: dealt depths, whole bottom faces, no air bands, tops unmoved)", "node", ["scripts/census-voxel-taper.mjs"]);
+run("Taper census (approved underside: one level = one hex, straight 2, joined taper, mountain push, no air bands)", "node", ["scripts/census-voxel-taper.mjs"]);
 run("Build server", "npm", ["run", "build:server"]);
 
 step++;

@@ -9,7 +9,7 @@
 // a mis-drawn hex fails the build itself.
 //
 // What it does: lifts the prism head (PRISM_R and the corner
-// table), the geometry bucket, addPrism, addStretchedPrism,
+// table), the geometry bucket, addPrism, addLayeredPrism,
 // the near tier's own seat/radius lines, buildMidTile and
 // addWaterPrism VERBATIM out of this tree's
 // client/src/VoxelLand3D.tsx, runs them over lands from the
@@ -74,8 +74,8 @@ try {
     const sideDirs = lift(fileText, "const SIDE_DIRS", "function addPrism", "side dirs")
       .replace(/[\s\S]*?(const SIDE_DIRS)/, "$1");
     const bucket = lift(fileText, "class Bucket", "/** One unit prism", "bucket");
-    const addPrism = lift(fileText, "function addPrism", "/** A prism stretched", "addPrism");
-    const stretched = lift(fileText, "function addStretchedPrism", "/* ── geometry merge", "stretched");
+    const addPrism = lift(fileText, "function addPrism", "/** A prism drawn hex layer", "addPrism");
+    const stretched = lift(fileText, "function addLayeredPrism", "/* ── geometry merge", "layered");
     const seatSpan = lift(fileText, "const drawCol", "for (let z = col.bottom", "seat span");
     const midTile = lift(fileText, "function buildMidTile", "function addWaterPrism", "mid tile");
     const water = lift(fileText, "function addWaterPrism", "/* props access", "water");
@@ -93,7 +93,7 @@ ${seatSpan}
   return { cx, cy, rad };
 }
 ${midTile}
-export { seatOf, addPrism, addStretchedPrism, buildMidTile, Bucket, PRISM_R, TILE_PRISM_R, MID_PRISM_R, MATTER };
+export { seatOf, addPrism, addLayeredPrism, buildMidTile, Bucket, PRISM_R, TILE_PRISM_R, MID_PRISM_R, MATTER };
 `;
   }
 
@@ -313,14 +313,14 @@ export { seatOf, addPrism, addStretchedPrism, buildMidTile, Bucket, PRISM_R, TIL
     return { prisms: prisms.length, within, withinOverlap, adjacencies: trench.size, openTrenches, trenchMax };
   }
 
-  /* ── FAR: the game's own far line — one stretched prism per
+  /* ── FAR: the game's own far line — one layered prism per
         tile at the tile's centre ── */
   function measureFar(mod, land, label) {
-    const { addStretchedPrism, Bucket, PRISM_R, TILE_PRISM_R } = mod;
+    const { addLayeredPrism, Bucket, PRISM_R, TILE_PRISM_R } = mod;
     const prisms = [];
     for (const gt of land.tiles) {
       const b = new Bucket();
-      addStretchedPrism(b, gt.cx, gt.cy, gt.crown, gt.crown - (4 + Math.round(gt.crown / 3)), TILE_PRISM_R, 3.0, [1, 1, 1], [0.8, 0.8, 0.8]);
+      addLayeredPrism(b, gt.cx, gt.cy, gt.crown, gt.crown - (4 + Math.round(gt.crown / 3)), TILE_PRISM_R, 3.0, [1, 1, 1], [0.8, 0.8, 0.8]);
       prisms.push({ tile: gt.tile.id, q: gt.tile.q, r: gt.tile.r, ...ringOf(b) });
     }
     let pairs = 0, shared = 0, overlap = 0, voidPairs = 0, worstGap = 0;

@@ -1,52 +1,30 @@
-// census-voxel-taper — the build gate for the tapered
-// undersides (Amendment 27, in the form Nigel approved on
-// pictures, 2026-12-09: "THE TAPER AT THE BOTTOM IS
-// GOOD"). Two earlier forms were rejected — a point on
-// every small column ("a bundle of pencils") and whole-
-// tile prisms stepping in ("a big ugly shape") — and this
-// gate exists so neither can come back unnoticed: the
-// approved mechanism is NO new shapes at all, only the
-// game's ordinary full hex columns ending at staggered
-// depths, fewer hexes at each deeper level, the centre
-// hex deepest.
-//
-// The law, as approved:
+// census-voxel-taper — the build gate for the APPROVED
+// underside (Nigel, 2026-12-10 14:15–14:33, approved on
+// pictures taper-combination-01/02):
+//   · ONE LEVEL = ONE HEX — a territory level is one hex
+//     cube tall; rising one level rises exactly one hex;
+//   · the straight edge runs 2 hexes below the surface and
+//     after −2 the hexes step down in number into ONE
+//     joined taper under the whole island (taper fall 7
+//     hexes, the approved pictures' own measure) — no fixed
+//     floor, no 10-hex cliff, no per-territory points;
+//   · a mountain / raised column pushes its bottom down
+//     equally: one block on top, one on the bottom, extra
+//     points beyond the overall taper;
 //   · every column is a full hex prism (corners 30°+60k°,
-//     radius exactly S/√3) with a FLAT bottom face — no
-//     vertex of any column is narrowed, ever;
-//   · a clean tile's underside plane sits at
-//     LAND_FLOOR − rootDepth, where rootDepth is dealt
-//     from the generated land alone: island depth (one
-//     cube per tile-step inward from the nearest undrawn
-//     ground, rim earns none, capped at 5) + tallness
-//     (one cube per two cubes of top over the island's
-//     lowest top, capped at 6);
-//   · within a tile, a column's bottom is its tile's
-//     plane less its ring extension grouped into Push 132 seven cubes: the
-//     outermost owned ring ends at the plane, rings inward end
-//     deeper in grouped steps, the centre deepest;
-//   · a rubble heap on cursed ground steps by the same
-//     law at the floor's plane (no island depth); cursed
-//     tiles otherwise still deal nothing;
-//   · Push 124's law survives: no air band opens under a
-//     higher column above a lower neighbour's top, at any
-//     tier — a deeper root only ever closes bands;
-//   · TOPS ARE UNTOUCHED: tile centres, crowns and water
-//     are identical to Push 132's, and unshaped fine columns
-//     stand flat at the crown — Push 125's law, re-proven here
-//     because Nigel's second verdict on the proof
-//     pictures was "THE TOPS SEEM DISTORTED" (that was
-//     the proof rig's own dealing; the game's tops come
-//     from the served data, and this gate proves the
-//     build did not move one of them).
-//
-// Everything is measured on EMITTED geometry (the hex
-// law: proofs measure what is drawn): the seat's own
+//     radius exactly S/√3), flat-bottomed, neighbours
+//     sharing full edges; individual hex layers read (each
+//     layer its own prism with a dark foot seam, all tiers);
+//   · cursed ground deals no normal columns (a rubble heap
+//     wears the same underside as its own small island);
+//   · Push 124's law survives: no air band under a higher
+//     column above a lower neighbour's top, at any tier —
+//     a tall cliff extends its straight edge to close it.
+// Everything is measured on EMITTED geometry: the seat's own
 // builders are lifted verbatim from this tree's
 // VoxelLand3D.tsx and driven over the real generator, and
 // the dealt law is recomputed independently from the
-// fixture rows — never read back out of the generator's
-// own constants. A gate that cannot measure fails closed.
+// fixture rows. A gate that cannot measure fails closed.
 // Run: node scripts/census-voxel-taper.mjs (a prepush stage)
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -56,7 +34,7 @@ const root = new URL("..", import.meta.url).pathname;
 process.chdir(root);
 const scratch = mkdtempSync(join(process.env.HOME, "workspace/census-taper-"));
 const esbuild = join(root, "node_modules/.bin/esbuild");
-const BASE = "fd3922f"; // Push 132: approved taper at 11 across
+const BASE = "fd3922f"; // Push 132, for the triangle price only
 
 let exitCode = 0;
 try {
@@ -75,42 +53,41 @@ try {
     if (b < 0) throw new Error(`lift ${label}: end marker not found: ${toMarker}`);
     return text.slice(a, b).trimEnd();
   }
-
-  /* ── the seat's builders, lifted per tree ───────────── */
   function harnessFrom(fileText, genLabel, tree) {
     const prismHead = lift(fileText, "const PRISM_R", "/* ── merged-geometry buckets", "prism head");
     const matter = lift(fileText, "const MATTER", "function hashStr", "matter");
     const sideDirs = lift(fileText, "const SIDE_DIRS", "function addPrism", "side dirs")
       .replace(/[\s\S]*?(const SIDE_DIRS)/, "$1");
     const bucket = lift(fileText, "class Bucket", "/** One unit prism", "bucket");
-    const addPrism = lift(fileText, "function addPrism", "/** A prism stretched", "addPrism");
-    const stretched = lift(fileText, "function addStretchedPrism", "/* ── geometry merge", "stretched");
+    const addPrism = tree
+      ? lift(fileText, "function addPrism", "/** A prism drawn hex layer", "addPrism")
+      : lift(fileText, "function addPrism", "/** A prism stretched", "addPrism");
+    const layered = tree
+      ? lift(fileText, "function addLayeredPrism", "/* ── geometry merge", "layered")
+      : lift(fileText, "function addStretchedPrism", "/* ── geometry merge", "stretched");
     const prismMatter = lift(fileText, "function prismMatter", "const LATTICE_DIRS", "prism matter");
     const latticeDirsLine = fileText.match(/const LATTICE_DIRS = .*/)[0];
     const midTile = lift(fileText, "function buildMidTile", "function addWaterPrism", "mid tile");
     const water = lift(fileText, "function addWaterPrism", "/* props access", "water");
-    // the FAR tier's own lines: on the flat build the prism
-    // call itself (rooted at LAND_FLOOR); on this tree the
-    // rootZ dealing that feeds it, lifted with the call so
-    // the census measures the game's own root, not a copy
     const farSpan = tree
-      ? lift(fileText, "const rootZ = gt.columns.length", "]);", "far root") + "]);"
-      : lift(fileText, "addStretchedPrism(bucketFor(skin), gt.cx", "]);", "far line") + "]);";
+      ? lift(fileText, "const farTop =", "continue;", "far root")
+      : lift(fileText, "const rootZ = gt.columns.length", "]);", "far root") + "]);";
     return `
-import { hash3, LATTICE_S, LAND_FLOOR } from "./${genLabel}.mjs";
+import { hash3, LATTICE_S } from "./${genLabel}.mjs";
 import * as __gen from "./${genLabel}.mjs";
 const rubbleCubesAt: any = __gen.rubbleCubesAt;
+const LAND_FLOOR: number = (__gen as any).LAND_FLOOR ?? -6;
 ${prismHead}
 ${matter}
 ${sideDirs}
 ${bucket}
 ${addPrism}
-${stretched}
+${layered}
 ${water}
 ${prismMatter}
 ${latticeDirsLine}
 ${midTile}
-function farPrism(bucketFor: any, gt: any, skin: any) {
+function farPrism(bucketFor: any, land: any, gt: any, skin: any) {
   const t = gt.tile; const def = MATTER[skin as keyof typeof MATTER];
   ${farSpan}
 }
@@ -118,9 +95,6 @@ function farSkin(t: any): string {
   return t.cursed ? "scree" : t.building ? "pad"
     : t.element === "root" ? "grass" : t.element === "stone" ? "rock" : t.element === "sky" ? "skyrock" : t.element === "tide" ? "wetrock" : t.element === "fire" ? "clay" : "dirt";
 }
-/* buildChunk's NEAR loop, prisms and water only, isDark=false —
-   the same shell rule, the same mask, kept per tile so each
-   tile's emitted bottom faces can be measured on their own */
 function buildNear(land: any) {
   const perTile = new Map<number, Bucket>();
   let tris = 0;
@@ -182,15 +156,12 @@ function buildFar(land: any): number {
   const bucketFor = (s: string) => { let b = buckets.get(s); if (!b) { b = new Bucket(); buckets.set(s, b); } return b; };
   for (const gt of land.tiles) {
     if (gt.tile.cursed && !gt.columns.length) continue;
-    farPrism(bucketFor, gt, farSkin(gt.tile));
+    farPrism(bucketFor, land, gt, farSkin(gt.tile));
   }
   let tris = 0;
   for (const b of buckets.values()) tris += b.idx.length / 3;
   return tris;
 }
-/* the emitted spans of the stretched tiers, read back out
-   of the game's own buckets (a stretched prism fills
-   [zBot, zTop] exactly) */
 function spanOf(b: Bucket) {
   let lo = Infinity, hi = -Infinity;
   for (let i = 2; i < b.pos.length; i += 3) { if (b.pos[i] < lo) lo = b.pos[i]; if (b.pos[i] > hi) hi = b.pos[i]; }
@@ -212,7 +183,7 @@ function farPrisms(land: any) {
   for (const gt of land.tiles) {
     if (gt.tile.cursed && !gt.columns.length) continue;
     const b = new Bucket();
-    farPrism(() => b, gt, farSkin(gt.tile));
+    farPrism(() => b, land, gt, farSkin(gt.tile));
     out.push({ tileId: gt.tile.id, gt, ...spanOf(b) });
   }
   return out;
@@ -233,16 +204,29 @@ export { buildNear, buildMid, buildFar, midPrisms, farPrisms, PRISM_R };
   const gen = await import(join(scratch, "gen-tree.mjs"));
   const genBase = await import(join(scratch, "gen-base.mjs"));
   const game = await bundleTs(harnessFrom(landTreeSrc, "gen-tree", true), "harness-tree", { "gen-tree.ts": genTreeSrc });
-  const gameBase = await bundleTs(harnessFrom(landBaseSrc, "gen-base", true), "harness-base", { "gen-base.ts": genBaseSrc });
+  const gameBase = await bundleTs(harnessFrom(landBaseSrc, "gen-base", false), "harness-base", { "gen-base.ts": genBaseSrc });
 
-  /* ── fixtures (the hex census's own rows, plus two) ─── */
   const hexDist = (q, r) => (Math.abs(q) + Math.abs(r) + Math.abs(q + r)) / 2;
+  const DIRS = [[1, 0], [1, -1], [0, -1], [-1, 0], [-1, 1], [0, 1]];
+  function ownedOffsets() {
+    const STEP = 17, out = [];
+    for (let di = -STEP; di <= STEP; di++) for (let dj = -STEP; dj <= STEP; dj++) {
+      const d0 = hexDist(di, dj); let ok = true;
+      for (const [dq, dr] of DIRS) {
+        const dn = hexDist(di - STEP * dq, dj - STEP * dr);
+        if (dn < d0 || (dn === d0 && dq * dj - dr * di <= 0)) ok = false;
+      }
+      if (ok) out.push({ di, dj, dist: d0 });
+    }
+    return out;
+  }
+  const OWNED = ownedOffsets();
   function tileRow(id, q, r, cursed, seedSalt = 0, rubbleHeight = 0) {
     return {
       id, q, r, element: "root", cursed, spark: false, building: null,
       height: cursed ? 0 : 3 + ((q * 7 + r * 13 + seedSalt) % 3),
       attunePoints: 0, attuneElement: null, mix: null, traysSealed: cursed ? 0 : 2,
-      rubbleHeight,
+      rubbleHeight, columns: [],
     };
   }
   const probeTiles = [];
@@ -250,13 +234,30 @@ export { buildNear, buildMid, buildFar, midPrisms, farPrisms, PRISM_R };
   const islandTiles = [];
   { let id = 1; for (let q = -2; q <= 2; q++) for (let r = -2; r <= 2; r++) { if (hexDist(q, r) > 2) continue; islandTiles.push(tileRow(id++, q, r, false, 5)); } }
   const stalactiteTiles = [
-    { id: 1, q: 0, r: 0, element: "root", cursed: false, spark: false, building: null, height: 6, attunePoints: 0, attuneElement: null, mix: null, traysSealed: 2, rubbleHeight: 0 },
+    { id: 1, q: 0, r: 0, element: "root", cursed: false, spark: false, building: null, height: 6, attunePoints: 0, attuneElement: null, mix: null, traysSealed: 2, rubbleHeight: 0, columns: [] },
   ];
-  { let id = 2; for (const [q, r] of [[1, 0], [1, -1], [0, -1], [-1, 0], [-1, 1], [0, 1]]) stalactiteTiles.push({ id: id++, q, r, element: "root", cursed: false, spark: false, building: null, height: 1, attunePoints: 0, attuneElement: null, mix: null, traysSealed: 2, rubbleHeight: 0 }); }
+  { let id = 2; for (const [q, r] of DIRS) stalactiteTiles.push({ id: id++, q, r, element: "root", cursed: false, spark: false, building: null, height: 1, attunePoints: 0, attuneElement: null, mix: null, traysSealed: 2, rubbleHeight: 0, columns: [] }); }
   const rubbleTiles = [
-    { id: 1, q: 0, r: 0, element: "root", cursed: false, spark: false, building: null, height: 3, attunePoints: 0, attuneElement: null, mix: null, traysSealed: 2, rubbleHeight: 0 },
-    { id: 2, q: 1, r: 0, element: "neutral", cursed: true, spark: false, building: null, height: 0, attunePoints: 0, attuneElement: null, mix: null, traysSealed: 0, rubbleHeight: 2 },
-    { id: 3, q: 0, r: 1, element: "neutral", cursed: true, spark: false, building: null, height: 0, attunePoints: 0, attuneElement: null, mix: null, traysSealed: 0, rubbleHeight: 0 },
+    { id: 1, q: 0, r: 0, element: "root", cursed: false, spark: false, building: null, height: 3, attunePoints: 0, attuneElement: null, mix: null, traysSealed: 2, rubbleHeight: 0, columns: [] },
+    { id: 2, q: 1, r: 0, element: "neutral", cursed: true, spark: false, building: null, height: 0, attunePoints: 0, attuneElement: null, mix: null, traysSealed: 0, rubbleHeight: 2, columns: [] },
+    { id: 3, q: 0, r: 1, element: "neutral", cursed: true, spark: false, building: null, height: 0, attunePoints: 0, attuneElement: null, mix: null, traysSealed: 0, rubbleHeight: 0, columns: [] },
+  ];
+  // THE APPROVED PICTURE ITSELF: centre territory raised 1
+  // level (=1 hex), ring at level 1, mountain peak +4 at
+  // lattice (14,-3), rings +3/+2 — taper-combination-01/02.
+  const approvedTiles = [
+    { id: 1, q: 0, r: 0, element: "root", cursed: false, spark: false, building: null, height: 2, attunePoints: 0, attuneElement: null, mix: null, traysSealed: 2, rubbleHeight: 0, columns: [] },
+  ];
+  { let id = 2; for (const [q, r] of DIRS) approvedTiles.push({ id: id++, q, r, element: "root", cursed: false, spark: false, building: null, height: 1, attunePoints: 0, attuneElement: null, mix: null, traysSealed: 2, rubbleHeight: 0, columns: [] }); }
+  for (const t of approvedTiles) {
+    for (const o of OWNED) {
+      const i = 17 * t.q + o.di, j = 17 * t.r + o.dj;
+      const d = hexDist(i - 14, j - (-3));
+      if (d <= 2) t.columns.push({ i, j, offset: 4 - d });
+    }
+  }
+  const singleTiles = [
+    { id: 1, q: 0, r: 0, element: "root", cursed: false, spark: false, building: null, height: 1, attunePoints: 0, attuneElement: null, mix: null, traysSealed: 2, rubbleHeight: 0, columns: [] },
   ];
   const hash2 = (a, b) => { let h = 2166136261; for (const n of [a, b]) { h ^= n & 0xffff; h = Math.imul(h, 16777619); h ^= (n >> 16) & 0xffff; h = Math.imul(h, 16777619); } return (h >>> 0) / 4294967296; };
   const ELEMENTS = ["root", "stone", "tide", "sky", "fire", "neutral"];
@@ -276,10 +277,12 @@ export { buildNear, buildMid, buildFar, midPrisms, farPrisms, PRISM_R };
       element: ELEMENTS[Math.floor(hash2(t.q * 13, t.r * 29) * ELEMENTS.length) % ELEMENTS.length],
       cursed: !clean, spark: false, building: null,
       height: clean ? sealed + (sealed >= 6 ? 0 : 1) : 0,
-      attunePoints: 0, attuneElement: null, mix: null, traysSealed: sealed, rubbleHeight: 0,
+      attunePoints: 0, attuneElement: null, mix: null, traysSealed: sealed, rubbleHeight: 0, columns: [],
     };
   });
   const LANDS = [
+    ["approved picture island", approvedTiles],
+    ["single territory", singleTiles],
     ["probe island", probeTiles],
     ["19-tile island", islandTiles],
     ["stalactite stand", stalactiteTiles],
@@ -288,36 +291,27 @@ export { buildNear, buildMid, buildFar, midPrisms, farPrisms, PRISM_R };
   ];
 
   /* ── the law, recomputed from the fixture rows ──────── */
-  const FLOOR = -6, RINGS = 11, TAPER_CUBES = 7, ISLAND_CAP = 5, TALLNESS_CAP = 6;
-  const DIRS = [[1, 0], [1, -1], [0, -1], [-1, 0], [-1, 1], [0, 1]];
+  const taperDepth = (dist, maxDist) => {
+    let depth = 2;
+    for (let t = 1; t <= 7; t++) {
+      const thresh = maxDist - Math.ceil((t * maxDist) / 7);
+      if (dist <= thresh) depth = 2 + t;
+    }
+    return depth;
+  };
   function lawFor(rows) {
-    const crown = (t) => (t.cursed ? 0 : Math.max(0, Math.min(6, t.height)) * 2);
+    const crown = (t) => (t.cursed ? 0 : Math.max(0, Math.min(6, t.height))); // ONE LEVEL = ONE HEX
     const rubbleAt = (t, dist) => {
       const levels = Math.max(0, Math.floor(t.rubbleHeight ?? 0));
       if (levels <= 0) return 0;
-      return Math.max(0, Math.round(levels * 2 * (1 - dist / 9)));
+      return Math.max(0, Math.round(levels * (1 - dist / 9)));
     };
-    const topOf = (t) => crown(t) + rubbleAt(t, 0);
     const cleanAt = new Map();
     for (const t of rows) if (!t.cursed) cleanAt.set(`${t.q},${t.r}`, t);
-    const exitSteps = new Map();
-    const queue = [];
-    for (const t of cleanAt.values()) {
-      if (DIRS.some(([dq, dr]) => !cleanAt.has(`${t.q + dq},${t.r + dr}`))) { exitSteps.set(`${t.q},${t.r}`, 1); queue.push(t); }
-    }
-    for (let h = 0; h < queue.length; h++) {
-      const t = queue[h], d = exitSteps.get(`${t.q},${t.r}`);
-      for (const [dq, dr] of DIRS) {
-        const n = cleanAt.get(`${t.q + dq},${t.r + dr}`);
-        if (n && !exitSteps.has(`${n.q},${n.r}`)) { exitSteps.set(`${n.q},${n.r}`, d + 1); queue.push(n); }
-      }
-    }
-    const islandOf = new Map(); const lowTopOf = new Map(); const seen = new Set();
-    let islandCount = 0;
+    const islandOf = new Map(); const seen = new Set();
     for (const t of cleanAt.values()) {
       const k0 = `${t.q},${t.r}`;
       if (seen.has(k0)) continue;
-      islandCount++;
       const members = []; const stack = [t]; seen.add(k0);
       while (stack.length) {
         const m = stack.pop(); members.push(m);
@@ -326,28 +320,68 @@ export { buildNear, buildMid, buildFar, midPrisms, farPrisms, PRISM_R };
           if (n && !seen.has(`${n.q},${n.r}`)) { seen.add(`${n.q},${n.r}`); stack.push(n); }
         }
       }
-      const low = Math.min(...members.map(topOf));
-      for (const m of members) { islandOf.set(m.id, islandCount); lowTopOf.set(m.id, low); }
+      let si = 0, sj = 0, n = 0;
+      for (const m of members) for (const o of OWNED) { si += 17 * m.q + o.di; sj += 17 * m.r + o.dj; n++; }
+      const ci = si / n, cj = sj / n;
+      let centre = { i: 0, j: 0 }, bestD = Infinity;
+      for (const m of members) for (const o of OWNED) {
+        const i = 17 * m.q + o.di, j = 17 * m.r + o.dj;
+        const d = (i - ci) ** 2 + (j - cj) ** 2;
+        if (d < bestD) { bestD = d; centre = { i, j }; }
+      }
+      let maxDist = 0;
+      for (const m of members) for (const o of OWNED) {
+        maxDist = Math.max(maxDist, hexDist(17 * m.q + o.di - centre.i, 17 * m.r + o.dj - centre.j));
+      }
+      for (const m of members) islandOf.set(m.id, { centre, maxDist });
     }
-    const rootDepth = new Map();
+    const cols = new Map();
     for (const t of rows) {
-      if (t.cursed) { rootDepth.set(t.id, 0); continue; }
-      const steps = exitSteps.get(`${t.q},${t.r}`) ?? 1;
-      rootDepth.set(t.id, Math.min(ISLAND_CAP, steps - 1) + Math.min(TALLNESS_CAP, Math.floor(Math.max(0, topOf(t) - lowTopOf.get(t.id)) / 2)));
+      const ci = 17 * t.q, cj = 17 * t.r;
+      if (t.cursed && (t.rubbleHeight ?? 0) <= 0) continue;
+      if (t.cursed) {
+        for (let di = -8; di <= 8; di++) for (let dj = -8; dj <= 8; dj++) {
+          const dist = hexDist(di, dj);
+          if (dist > 8) continue;
+          const rubble = rubbleAt(t, dist);
+          const td = taperDepth(dist, 8);
+          cols.set(`${ci + di},${cj + dj}`, {
+            top: rubble, bottom: Math.min(0 - td + 1 - rubble, rubble - 1),
+            raise: rubble, taperDepth: td,
+          });
+        }
+        continue;
+      }
+      const island = islandOf.get(t.id);
+      const shaped = new Map((t.columns ?? []).map((c) => [`${c.i},${c.j}`, c.offset]));
+      for (const o of OWNED) {
+        const i = ci + o.di, j = cj + o.dj;
+        const offset = shaped.get(`${i},${j}`) ?? 0;
+        const rubble = rubbleAt(t, o.dist);
+        const top = crown(t) + offset + rubble;
+        const raise = Math.max(0, offset) + rubble;
+        const td = taperDepth(hexDist(i - island.centre.i, j - island.centre.j), island.maxDist);
+        cols.set(`${i},${j}`, {
+          top, bottom: Math.min(crown(t) - td + 1 - raise, top - 1),
+          raise, taperDepth: td,
+        });
+      }
     }
-    const bottomFor = (t, dist) => FLOOR - rootDepth.get(t.id) - Math.round(((RINGS - dist) * TAPER_CUBES) / RINGS);
-    return { crown, rubbleAt, topOf, exitSteps, islandOf, rootDepth, bottomFor };
+    for (const [key, c] of cols) {
+      const [i, j] = key.split(",").map(Number);
+      for (const [di, dj] of DIRS) {
+        const n = cols.get(`${i + di},${j + dj}`);
+        if (n && c.bottom > n.top + 1) c.bottom = n.top + 1;
+      }
+    }
+    return { crown, rubbleAt, islandOf, cols };
   }
 
-  /* ── the measures ───────────────────────────────────── */
   const failures = [];
   const fail = (land, msg) => failures.push(`${land}: ${msg}`);
   const PAIR_DIRS = [[1, 0], [0, 1], [1, -1]];
   const MID_OFFS = [[0, 0], [5, 0], [5, -5], [0, -5], [-5, 0], [-5, 5], [0, 5]];
 
-  /** (B) every column's emitted bottom face: exactly six
-   *  fan triangles, centre on the column's own seat, every
-   *  ring vertex at exactly PRISM_R — no narrowed vertex. */
   function measureBottomFaces(mod, land, label) {
     const { perTile } = mod.buildNear(land);
     const PR = mod.PRISM_R;
@@ -360,7 +394,6 @@ export { buildNear, buildMid, buildFar, midPrisms, farPrisms, PRISM_R };
       for (let t = 0; t < b.idx.length; t += 3) {
         const vs = [b.idx[t], b.idx[t + 1], b.idx[t + 2]];
         if (!vs.every((v) => b.nor[v * 3 + 2] === -1)) continue;
-        // the fan's centre vertex is one of the tile's own column seats
         let owner = null, centreV = -1;
         for (const v of vs) {
           const c = centres.get(`${b.pos[v * 3].toFixed(6)},${b.pos[v * 3 + 1].toFixed(6)}`);
@@ -389,43 +422,51 @@ export { buildNear, buildMid, buildFar, midPrisms, farPrisms, PRISM_R };
     const land = gen.generateLand(rows);
     const landBase = genBase.generateLand(rows);
 
-    /* (A) the dealt law, column by column */
-    let colsChecked = 0, dealtBad = 0, depthBad = 0, minBottom = Infinity;
+    let colsChecked = 0, dealtBad = 0, islandBad = 0, minBottom = Infinity;
     for (const gt of land.tiles) {
-      if (gt.rootDepth !== law.rootDepth.get(gt.tile.id)) depthBad++;
+      if (!gt.tile.cursed) {
+        const isl = law.islandOf.get(gt.tile.id);
+        if (!isl || gt.islandCentre.i !== isl.centre.i || gt.islandCentre.j !== isl.centre.j || gt.islandMaxDist !== isl.maxDist) islandBad++;
+        if (gt.crown !== law.crown(gt.tile)) dealtBad++;
+        if (gt.columns.length !== 289) dealtBad++;
+      }
+      if (gt.tile.cursed && (gt.tile.rubbleHeight ?? 0) <= 0 && gt.columns.length) dealtBad++;
       for (const c of gt.columns) {
         colsChecked++;
-        if (c.bottom !== law.bottomFor(gt.tile, c.dist)) dealtBad++;
+        const exp = law.cols.get(`${c.i},${c.j}`);
+        if (!exp || c.top !== exp.top || c.bottom !== exp.bottom || c.raise !== exp.raise || c.taperDepth !== exp.taperDepth) dealtBad++;
         if (c.bottom < minBottom) minBottom = c.bottom;
       }
     }
-    if (dealtBad) fail(label, `${dealtBad} of ${colsChecked} columns root at a depth the law does not deal`);
-    if (depthBad) fail(label, `${depthBad} tiles carry a rootDepth the law does not deal`);
+    if (dealtBad) fail(label, `${dealtBad} columns/tiles break the approved underside law (one level = one hex, straight 2, joined taper, mountain push)`);
+    if (islandBad) fail(label, `${islandBad} tiles carry an island centre/maxDist the law does not deal`);
 
-    /* (E) tile tops untouched by the finer division:
-       centres, crowns and water identical to Push 132; every
-       clean tile owns 289 columns and, unshaped, every one
-       stands flat at its crown (rubble fixtures are cursed) */
-    let topBad = 0;
-    const baseByTile = new Map(landBase.tiles.map((g) => [g.tile.id, g]));
-    for (const gt of land.tiles) {
-      const gb = baseByTile.get(gt.tile.id);
-      if (!gb || gb.crown !== gt.crown || gb.waterTop !== gt.waterTop || Math.abs(gb.cx-gt.cx)>1e-9 || Math.abs(gb.cy-gt.cy)>1e-9) { topBad++; continue; }
-      if (!gt.tile.cursed) {
-        if (gt.columns.length !== 289) topBad++;
-        for (const c of gt.columns) if (c.top !== gt.crown + c.offset + c.rubble) topBad++;
-      }
+    const again = gen.generateLand(rows);
+    let detBad = 0;
+    for (const [k, c] of land.columns) {
+      const d = again.columns.get(k);
+      if (!d || d.top !== c.top || d.bottom !== c.bottom) detBad++;
     }
-    if (topBad) fail(label, `${topBad} columns/tiles move a tile centre, crown, count or unshaped top — TOPS MUST NOT MOVE`);
+    if (detBad) fail(label, `${detBad} columns deal differently on a second generation`);
 
-    /* (B) emitted bottom faces */
     const bf = measureBottomFaces(game, land, label);
     if (bf.badTris) fail(label, `${bf.badTris} columns do not emit exactly one full six-triangle bottom face`);
-    if (bf.badRing) fail(label, `${bf.badRing} bottom-face ring vertices stand off S/√3 — a narrowed or widened hex`);
+    if (bf.badRing) fail(label, `${bf.badRing} bottom-face ring vertices stand off S/√3`);
     if (bf.badZ) fail(label, `${bf.badZ} bottom-face vertices stand off their column's dealt bottom level`);
 
-    /* (C) air bands — near, on the land data (Push 124's
-       own formula), and the stretched tiers on emitted spans */
+    let pairs = 0, sharedLayers = 0, noShare = 0;
+    for (const c of land.columns.values()) {
+      for (const [di, dj] of PAIR_DIRS) {
+        const n = land.columns.get(`${c.i + di},${c.j + dj}`);
+        if (!n) continue;
+        pairs++;
+        const overlap = Math.min(c.top, n.top) - Math.max(c.bottom, n.bottom) + 1;
+        if (overlap < 0) noShare++; else sharedLayers += Math.max(0, overlap); // overlap 0 = cliff faces meeting at a plane, no air band
+      }
+    }
+    if (Math.abs(game.PRISM_R - gen.LATTICE_S / Math.sqrt(3)) > 1e-12) fail(label, "PRISM_R is not exactly S/√3");
+    if (noShare) fail(label, `${noShare} neighbour pairs stand apart vertically with a gap in their shared edge`);
+
     let bandPairs = 0;
     for (const c of land.columns.values()) {
       for (const [di, dj] of PAIR_DIRS) {
@@ -456,10 +497,11 @@ export { buildNear, buildMid, buildFar, midPrisms, farPrisms, PRISM_R };
       return bands;
     };
     const spanBands = bandsIn(midSpans) + bandsIn(farSpans);
-    if (spanBands) fail(label, `${spanBands} stretched-tier prism pairs hang with an air band (Push 124)`);
+    if (spanBands) fail(label, `${spanBands} mid/far prism pairs hang with an air band (Push 124)`);
 
-    /* (F) MID spans carry the law: each prism's emitted
-       span is the rounded mean of the columns it covers */
+    const neighbourMin = (gt) => Math.min(...land.tiles
+      .filter((g) => g.columns.length && hexDist(g.tile.q - gt.tile.q, g.tile.r - gt.tile.r) === 1)
+      .map((g) => g.crown), Infinity);
     let midBad = 0;
     for (const p of midSpans) {
       const gt = p.gt;
@@ -468,56 +510,77 @@ export { buildNear, buildMid, buildFar, midPrisms, farPrisms, PRISM_R };
       const anchor = land.columns.get(`${centre.i + oi},${centre.j + oj}`) ?? centre;
       const covered = gt.columns.filter((c) => Math.max(Math.abs(c.i - anchor.i), Math.abs(c.j - anchor.j), Math.abs((c.i - anchor.i) + (c.j - anchor.j))) <= 3);
       const list = covered.length ? covered : [anchor];
-      const expBot = Math.round(list.reduce((s, c) => s + c.bottom, 0) / list.length);
       const expTop = Math.round(list.reduce((s, c) => s + c.top, 0) / list.length);
+      const expBot = Math.min(
+        Math.round(list.reduce((s, c) => s + (c.bottom - 1), 0) / list.length),
+        neighbourMin(gt), expTop - 2);
       if (p.zBot !== expBot || p.zTop !== expTop) midBad++;
     }
     if (midBad) fail(label, `${midBad} mid prisms' emitted spans are not the mean of the columns they cover`);
-
-    /* (G) FAR spans carry the law: the prism roots at the
-       mean of its tile's dealt bottoms, tops at the crown */
     let farBad = 0;
     for (const p of farSpans) {
       const gt = p.gt;
-      const expBot = Math.round(gt.columns.reduce((s, c) => s + c.bottom, 0) / gt.columns.length);
-      const expTop = gt.crown + law.rubbleAt(gt.tile, 0);
+      const expTop = gt.tile.cursed ? law.rubbleAt(gt.tile, 0) : gt.crown + law.rubbleAt(gt.tile, 0);
+      const expBot = Math.min(
+        Math.round(gt.columns.reduce((s, c) => s + (c.bottom - 1), 0) / gt.columns.length),
+        neighbourMin(gt), expTop - 2);
       if (p.zBot !== expBot || p.zTop !== expTop) farBad++;
     }
     if (farBad) fail(label, `${farBad} far prisms' emitted spans break the far root law`);
 
-    /* (D) same stand, same profile */
-    const stands = new Map();
-    for (const gt of land.tiles) {
-      if (gt.tile.cursed) continue;
-      const key = `${law.islandOf.get(gt.tile.id)}|${law.topOf(gt.tile)}|${law.exitSteps.get(`${gt.tile.q},${gt.tile.r}`)}`;
-      const profile = gt.columns.map((c) => c.bottom).sort((x, y) => x - y).join(",");
-      if (!stands.has(key)) stands.set(key, { depth: gt.rootDepth, profile });
-      else {
-        const s = stands.get(key);
-        if (s.depth !== gt.rootDepth || s.profile !== profile) fail(label, `tile ${gt.tile.id} shares a stand with another tile but not its underside profile`);
+    if (label === "approved picture island") {
+      const counts = {};
+      for (const c of land.columns.values()) {
+        if (c.raise) continue;
+        const surf = land.byTileId.get(c.tileId).crown;
+        for (let z = c.bottom; z <= surf; z++) counts[surf - z + 1] = (counts[surf - z + 1] ?? 0) + 1;
+      }
+      const expected = { 1: 2004, 2: 2004, 3: 1752, 4: 1242, 5: 798, 6: 466, 7: 217, 8: 61, 9: 1 };
+      if (JSON.stringify(counts) !== JSON.stringify(expected)) {
+        fail(label, `footprint by depth ${JSON.stringify(counts)} is not the approved picture's ${JSON.stringify(expected)} — straight 2 / taper after −2 broken`);
+      }
+      const peak = land.columns.get("14,-3");
+      if (!peak || peak.top !== 5 || peak.bottom !== -7 || peak.raise !== 4) {
+        fail(label, `mountain peak top/bottom/raise ${peak?.top}/${peak?.bottom}/${peak?.raise}, approved picture says 5/−7/4 (one on top, one on the bottom)`);
+      }
+      for (const c of land.columns.values()) {
+        if (!c.raise) continue;
+        const surf = land.byTileId.get(c.tileId).crown;
+        if (c.bottom !== surf - c.taperDepth + 1 - c.raise) {
+          fail(label, `mountain column ${c.i},${c.j} extra depth is not its top raise`);
+          break;
+        }
+      }
+    }
+    if (label === "single territory") {
+      const counts = {};
+      for (const c of land.columns.values()) for (let z = c.bottom; z <= 1; z++) counts[1 - z + 1] = (counts[1 - z + 1] ?? 0) + 1;
+      const expected = { 1: 289, 2: 289, 3: 259, 4: 169, 5: 127, 6: 61, 7: 37, 8: 7, 9: 1 };
+      if (JSON.stringify(counts) !== JSON.stringify(expected)) {
+        fail(label, `single-territory footprint ${JSON.stringify(counts)} is not the approved ${JSON.stringify(expected)}`);
       }
     }
 
-    /* the price, three tiers, this tree vs the flat build */
     const tTree = { near: game.buildNear(land).tris, mid: game.buildMid(land), far: game.buildFar(land) };
     const tBase = { near: gameBase.buildNear(landBase).tris, mid: gameBase.buildMid(landBase), far: gameBase.buildFar(landBase) };
     const drawn = land.tiles.filter((g) => g.columns.length);
-    console.log(`${label}: ${colsChecked} columns over ${drawn.length} drawn tiles, rootDepth 0..${Math.max(0, ...land.tiles.map((g) => g.rootDepth))}, deepest bottom ${minBottom === Infinity ? "—" : minBottom}`);
-    console.log(`  dealt law ${dealtBad ? "BROKEN" : "holds"} · rootDepth ${depthBad ? "BROKEN" : "holds"} · tops vs Push 132 ${topBad ? "MOVED" : "identical"} · bottom faces ${bf.checked} checked, ${bf.badTris + bf.badRing + bf.badZ} faults`);
-    console.log(`  air bands: near ${bandPairs}, stretched tiers ${spanBands} · mid spans ${midBad} off-law · far spans ${farBad} off-law`);
-    console.log(`  triangles — NEAR ${tBase.near} → ${tTree.near} · MID ${tBase.mid} → ${tTree.mid} · FAR ${tBase.far} → ${tTree.far} (Push 132 11-across → 17-across)`);
+    console.log(`${label}: ${colsChecked} columns over ${drawn.length} drawn tiles, deepest bottom face ${minBottom === Infinity ? "—" : minBottom - 1}`);
+    console.log(`  dealt law ${dealtBad ? "BROKEN" : "holds"} · island centre ${islandBad ? "BROKEN" : "holds"} · bottom faces ${bf.checked} checked, ${bf.badTris + bf.badRing + bf.badZ} faults`);
+    console.log(`  neighbour pairs ${pairs} sharing ${sharedLayers} full-edge layers · air bands near ${bandPairs}, mid/far ${spanBands} · mid spans ${midBad} off-law · far spans ${farBad} off-law`);
+    console.log(`  triangles — NEAR ${tBase.near} → ${tTree.near} · MID ${tBase.mid} → ${tTree.mid} · FAR ${tBase.far} → ${tTree.far} (Push 132 → approved underside)`);
   }
 
   if (failures.length) {
-    console.error("\nTAPER CENSUS FAILED — the undersides break the approved law (Amendment 27, Nigel, 2026-12-09):");
-    console.error("full hex columns only, flat bottoms at S/√3, stepping down in number toward each tile's centre,");
-    console.error("island heart and tall tiles deepest, no air bands, and not one top moved.");
+    console.error("\nTAPER CENSUS FAILED — the undersides break the approved law (Nigel, 2026-12-10):");
+    console.error("one level = one hex, straight 2, taper after −2, one joined island taper,");
+    console.error("mountains pushing their bottoms down equally, no air bands, cursed ground undrawn.");
     for (const f of failures) console.error(`  ✗ ${f}`);
     exitCode = 1;
   } else {
-    console.log("\nTAPER CENSUS PASSED — every column a full hex with a flat bottom at its dealt depth,");
-    console.log("every bottom face emitted whole at S/√3, no air band at any tier, and every top");
-    console.log("at Push 132's crowns, on all five lands, measured on emitted geometry.");
+    console.log("\nTAPER CENSUS PASSED — the approved underside on every land, measured on emitted geometry:");
+    console.log("one level = one hex, straight exactly 2 on the approved island, taper after −2,");
+    console.log("extra depth = top raise on every mountain column, whole bottom faces at S/√3,");
+    console.log("neighbours sharing full edges, no air band at any tier.");
   }
 } catch (e) {
   console.error(`\nTAPER CENSUS FAILED — the gate could not measure (it fails closed, never passes in silence):\n  ${e.message}`);

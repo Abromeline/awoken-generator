@@ -196,7 +196,7 @@ console.log("§3 generator carries served state");
   const afterLand = gen.generateLand(snapAfter);
   const after = afterLand.tiles.find((t) => t.tile.id === T);
   ok("289 owned columns", after.columns.length === 289);
-  ok("every column exactly +2 cubes after tile rise", after.columns.every((c, n) => c.top === before.columns[n].top + 2 && c.offset === before.columns[n].offset));
+  ok("every column exactly +1 hex after tile rise (one level = one hex)", after.columns.every((c, n) => c.top === before.columns[n].top + 1 && c.offset === before.columns[n].offset));
   ok("tops are crown + stored offset only", after.columns.every((c) => c.top === after.crown + c.offset));
   ok("cursed tiles draw no normal columns", afterLand.tiles.filter((t) => t.tile.cursed && !(t.tile.rubbleHeight > 0)).every((t) => t.columns.length === 0));
 }

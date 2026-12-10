@@ -74,7 +74,7 @@ import * as THREE from "three";
 import type { Awakened, DarkGrowth, EnemyArtMap, FieldPlacement, HomelandStrike, MoonShroom, RuneStanding, Shrub, TerritoryTile } from "./api";
 import {
   generateLand, seatTopAt, tileDeal, hash3, mulberry32, rubbleCubesAt,
-  LATTICE_S, PATCH_RADIUS, LAND_FLOOR, type GenColumn, type GenLand, type GenTile, type Skin,
+  LATTICE_S, PATCH_RADIUS, type GenColumn, type GenLand, type GenTile, type Skin,
 } from "./voxelGen";
 import { loadImage } from "./wakeShared";
 import { TENDER_CLASSES, tenderPose, type TenderClassId } from "./tenderArt";
@@ -190,12 +190,17 @@ function addPrism(topB: Bucket, sideB: Bucket, cx: number, cy: number, z: number
     const ax = cx + CORNERS[k][0] * rad, ay = cy + CORNERS[k][1] * rad;
     const bx = cx + CORNERS[k2][0] * rad, by = cy + CORNERS[k2][1] * rad;
     const mx = (ax + bx) / 2 - cx, my = (ay + by) / 2 - cy, ml = Math.hypot(mx, my) || 1;
-    const nx = mx / ml, ny = my / ml, f = shadeF[k];
+    const nx = mx / ml, ny = my / ml;
+    // individual hex layers READ (Nigel, 2026-12-10): each
+    // cube layer carries its own slight tint and a dark seam
+    // at its foot, so a column is a stack of hexes, never one
+    // continuous prism
+    const f = shadeF[k] * (0.92 + 0.16 * hash3(cx * 5.3, cy * 3.9, z * 1.7));
     const u1 = (ax + ay) / span + uOff, u2 = (bx + by) / span + uOff, vT = z / span, vB = (z - 1) / span;
     const a1 = sideB.vert(ax, ay, z, nx, ny, 0, u1, vT, f, f, f);
     const b1 = sideB.vert(bx, by, z, nx, ny, 0, u2, vT, f, f, f);
-    const b0 = sideB.vert(bx, by, z - 1, nx, ny, 0, u2, vB, f * 0.82, f * 0.82, f * 0.82);
-    const a0 = sideB.vert(ax, ay, z - 1, nx, ny, 0, u1, vB, f * 0.82, f * 0.82, f * 0.82);
+    const b0 = sideB.vert(bx, by, z - 1, nx, ny, 0, u2, vB, f * 0.5, f * 0.5, f * 0.5);
+    const a0 = sideB.vert(ax, ay, z - 1, nx, ny, 0, u1, vB, f * 0.5, f * 0.5, f * 0.5);
     sideB.quad(a1, b1, b0, a0);
   }
   if (bottom) {
@@ -209,39 +214,47 @@ function addPrism(topB: Bucket, sideB: Bucket, cx: number, cy: number, z: number
   }
 }
 
-/** A prism stretched over a whole height in one step — the
- *  mid and far grains: top face, long sides, bottom face,
- *  twenty triangles however tall the ground stands. */
-function addStretchedPrism(b: Bucket, cx: number, cy: number, zTop: number, zBot: number, rad: number, span: number, topTint: [number, number, number], sideTint: [number, number, number]) {
-  const uOff = hash3(cx * 3.1, cy * 2.3, zTop) * 3.0, vOff = hash3(cx * 1.7, cy * 4.1, zTop) * 3.0;
-  const [tr, tg, tb] = topTint, [sr, sg, sb] = sideTint;
-  const cen = b.vert(cx, cy, zTop, 0, 0, 1, cx / span + uOff, cy / span + vOff, tr, tg, tb);
-  const ring: number[] = [];
-  for (let k = 0; k < 6; k++) {
-    const px = cx + CORNERS[k][0] * rad, py = cy + CORNERS[k][1] * rad;
-    ring.push(b.vert(px, py, zTop, 0, 0, 1, px / span + uOff, py / span + vOff, tr, tg, tb));
-  }
-  for (let k = 0; k < 6; k++) b.tri(cen, ring[k], ring[(k + 1) % 6]);
+/** A prism drawn hex layer by hex layer — the mid and far
+ *  grains under the approved underside: the silhouette keeps
+ *  the taper's mean depth, and every layer reads with its
+ *  own tint and dark foot seam, as at the near grain.
+ *  zBot is the bottom FACE; layers stand zBot+1 … zTop. */
+function addLayeredPrism(b: Bucket, cx: number, cy: number, zTop: number, zBot: number, rad: number, span: number, topTint: [number, number, number], sideTint: [number, number, number]) {
   const shadeF = [0.94, 0.86, 0.99, 0.94, 0.86, 0.99];
-  for (let k = 0; k < 6; k++) {
-    const k2 = (k + 1) % 6;
-    const ax = cx + CORNERS[k][0] * rad, ay = cy + CORNERS[k][1] * rad;
-    const bx = cx + CORNERS[k2][0] * rad, by = cy + CORNERS[k2][1] * rad;
-    const mx = (ax + bx) / 2 - cx, my = (ay + by) / 2 - cy, ml = Math.hypot(mx, my) || 1;
-    const f = shadeF[k];
-    const a1 = b.vert(ax, ay, zTop, mx / ml, my / ml, 0, (ax + ay) / span + uOff, zTop / span, sr * f, sg * f, sb * f);
-    const b1 = b.vert(bx, by, zTop, mx / ml, my / ml, 0, (bx + by) / span + uOff, zTop / span, sr * f, sg * f, sb * f);
-    const b0 = b.vert(bx, by, zBot, mx / ml, my / ml, 0, (bx + by) / span + uOff, zBot / span, sr * f * 0.7, sg * f * 0.7, sb * f * 0.7);
-    const a0 = b.vert(ax, ay, zBot, mx / ml, my / ml, 0, (ax + ay) / span + uOff, zBot / span, sr * f * 0.7, sg * f * 0.7, sb * f * 0.7);
-    b.quad(a1, b1, b0, a0);
+  for (let z = zTop; z > zBot; z--) {
+    const uOff = hash3(cx * 3.1, cy * 2.3, z) * 3.0, vOff = hash3(cx * 1.7, cy * 4.1, z) * 3.0;
+    if (z === zTop) {
+      const cen = b.vert(cx, cy, z, 0, 0, 1, cx / span + uOff, cy / span + vOff, topTint[0], topTint[1], topTint[2]);
+      const ring: number[] = [];
+      for (let k = 0; k < 6; k++) {
+        const px = cx + CORNERS[k][0] * rad, py = cy + CORNERS[k][1] * rad;
+        ring.push(b.vert(px, py, z, 0, 0, 1, px / span + uOff, py / span + vOff, topTint[0], topTint[1], topTint[2]));
+      }
+      for (let k = 0; k < 6; k++) b.tri(cen, ring[k], ring[(k + 1) % 6]);
+    }
+    const layerTint = 0.92 + 0.16 * hash3(cx * 5.3, cy * 3.9, z * 1.7);
+    for (let k = 0; k < 6; k++) {
+      const k2 = (k + 1) % 6;
+      const ax = cx + CORNERS[k][0] * rad, ay = cy + CORNERS[k][1] * rad;
+      const bx = cx + CORNERS[k2][0] * rad, by = cy + CORNERS[k2][1] * rad;
+      const mx = (ax + bx) / 2 - cx, my = (ay + by) / 2 - cy, ml = Math.hypot(mx, my) || 1;
+      const f = shadeF[k] * layerTint;
+      const a1 = b.vert(ax, ay, z, mx / ml, my / ml, 0, (ax + ay) / span + uOff, z / span, sideTint[0] * f, sideTint[1] * f, sideTint[2] * f);
+      const b1 = b.vert(bx, by, z, mx / ml, my / ml, 0, (bx + by) / span + uOff, z / span, sideTint[0] * f, sideTint[1] * f, sideTint[2] * f);
+      const b0 = b.vert(bx, by, z - 1, mx / ml, my / ml, 0, (bx + by) / span + uOff, (z - 1) / span, sideTint[0] * f * 0.5, sideTint[1] * f * 0.5, sideTint[2] * f * 0.5);
+      const a0 = b.vert(ax, ay, z - 1, mx / ml, my / ml, 0, (ax + ay) / span + uOff, (z - 1) / span, sideTint[0] * f * 0.5, sideTint[1] * f * 0.5, sideTint[2] * f * 0.5);
+      b.quad(a1, b1, b0, a0);
+    }
+    if (z === zBot + 1) {
+      const cenB = b.vert(cx, cy, zBot, 0, 0, -1, cx / span + uOff, cy / span + vOff, sideTint[0] * 0.55, sideTint[1] * 0.55, sideTint[2] * 0.55);
+      const ringB: number[] = [];
+      for (let k = 0; k < 6; k++) {
+        const px = cx + CORNERS[k][0] * rad, py = cy + CORNERS[k][1] * rad;
+        ringB.push(b.vert(px, py, zBot, 0, 0, -1, px / span + uOff, py / span + vOff, sideTint[0] * 0.55, sideTint[1] * 0.55, sideTint[2] * 0.55));
+      }
+      for (let k = 0; k < 6; k++) b.tri(cenB, ringB[(k + 1) % 6], ringB[k]);
+    }
   }
-  const cenB = b.vert(cx, cy, zBot, 0, 0, -1, cx / span + uOff, cy / span + vOff, sr * 0.55, sg * 0.55, sb * 0.55);
-  const ringB: number[] = [];
-  for (let k = 0; k < 6; k++) {
-    const px = cx + CORNERS[k][0] * rad, py = cy + CORNERS[k][1] * rad;
-    ringB.push(b.vert(px, py, zBot, 0, 0, -1, px / span + uOff, py / span + vOff, sr * 0.55, sg * 0.55, sb * 0.55));
-  }
-  for (let k = 0; k < 6; k++) b.tri(cenB, ringB[(k + 1) % 6], ringB[k]);
 }
 
 /* ── geometry merge (the studies' helper) ───────────────── */
@@ -2047,20 +2060,21 @@ function buildChunk(rt: Runtime, job: { key: string; tiles: GenTile[]; tier: num
       const skin: Skin = t.cursed ? "scree" : isDark ? "darkgrowth" : t.building ? "pad"
         : t.element === "root" ? "grass" : t.element === "stone" ? "rock" : t.element === "sky" ? "skyrock" : t.element === "tide" ? "wetrock" : t.element === "fire" ? "clay" : "dirt";
       const def = MATTER[skin];
-      // rooted at the tile's own underside (Amendment 27):
-      // the far prism once rooted at the one flat floor;
-      // it now stands at the mean of its tile's dealt
-      // column bottoms, so the far silhouette carries the
-      // taper's stepped profile in average — the heart of
-      // an island hangs lower than its rim at this grain
-      // too. A stretched prism costs twenty triangles
-      // however deep it stands, so the root is free; and
-      // the mean root never hangs an air band over a lower
-      // neighbour, as Push 124's law requires.
-      const rootZ = gt.columns.length
-        ? Math.round(gt.columns.reduce((s, c) => s + c.bottom, 0) / gt.columns.length)
-        : LAND_FLOOR;
-      addStretchedPrism(bucketFor(skin), gt.cx, gt.cy, t.cursed ? rubbleCubesAt(t, 0) : gt.crown + rubbleCubesAt(t, 0), rootZ, TILE_PRISM_R, def.span, [1, 1, 1], [0.8, 0.8, 0.8]);
+      // rooted at the tile's own underside under the
+      // APPROVED form: the far prism stands at the mean of
+      // its tile's dealt column bottom faces, drawn hex
+      // layer by hex layer so the layers read at this grain
+      // too, and never hangs an air band over a lower drawn
+      // neighbour (Push 124's law) — a tall cliff extends
+      // the root to the neighbour's crown.
+      const farTop = t.cursed ? rubbleCubesAt(t, 0) : gt.crown + rubbleCubesAt(t, 0);
+      const neighbourMin = Math.min(...land.tiles
+        .filter((g) => g.columns.length && Math.abs(g.tile.q - t.q) + Math.abs(g.tile.r - t.r) + Math.abs((g.tile.q - t.q) + (g.tile.r - t.r)) === 2)
+        .map((g) => g.crown), Infinity);
+      const rootZ = Math.min(
+        gt.columns.length ? Math.round(gt.columns.reduce((s, c) => s + (c.bottom - 1), 0) / gt.columns.length) : farTop - 2,
+        neighbourMin, farTop - 2);
+      addLayeredPrism(bucketFor(skin), gt.cx, gt.cy, farTop, rootZ, TILE_PRISM_R, def.span, [1, 1, 1], [0.8, 0.8, 0.8]);
       continue;
     }
     if (job.tier === TIER_MID) {
@@ -2160,23 +2174,24 @@ function buildMidTile(land: GenLand, gt: GenTile, isDark: boolean, bucketFor: (s
     const covered = gt.columns.filter((c) => Math.max(Math.abs(c.i - anchor.i), Math.abs(c.j - anchor.j), Math.abs((c.i - anchor.i) + (c.j - anchor.j))) <= 3);
     const list = covered.length ? covered : [anchor];
     const top = Math.round(list.reduce((s, c) => s + c.top, 0) / list.length);
-    // the covered columns' dealt bottoms, averaged (the
-    // taper, Amendment 27): a mid prism roots at the mean
-    // depth of the ground it covers, so the underside's
-    // stepping reads at this grain too — the centre prism
-    // of a tile stands over its deepest columns and roots
-    // deepest, the rim prisms root at their shallower
-    // ground, and no prism hangs an air band over a lower
-    // neighbour (Push 124's law, asserted by the taper
-    // census on the emitted spans)
-    const bottom = Math.round(list.reduce((s, c) => s + c.bottom, 0) / list.length);
+    // the covered columns' dealt bottom faces, averaged
+    // (the approved underside): a mid prism roots at the
+    // mean depth of the ground it covers, drawn hex layer
+    // by hex layer, and never hangs an air band over a
+    // lower drawn neighbour tile (Push 124's law)
+    const neighbourMin = Math.min(...land.tiles
+      .filter((g) => g.columns.length && Math.abs(g.tile.q - gt.tile.q) + Math.abs(g.tile.r - gt.tile.r) + Math.abs((g.tile.q - gt.tile.q) + (g.tile.r - gt.tile.r)) === 2)
+      .map((g) => g.crown), Infinity);
+    const bottom = Math.min(
+      Math.round(list.reduce((s, c) => s + (c.bottom - 1), 0) / list.length),
+      neighbourMin, top - 2);
     const skinCount = new Map<Skin, number>();
     for (const c of list) skinCount.set(c.skin, (skinCount.get(c.skin) ?? 0) + 1);
     let skin: Skin = "rock", bestN = -1;
     for (const [s, n] of skinCount) if (n > bestN) { bestN = n; skin = s; }
     if (isDark) skin = "darkgrowth";
     const def = MATTER[skin];
-    addStretchedPrism(bucketFor(skin), anchor.x, anchor.y, top, bottom, MID_PRISM_R, def.span, [1, 1, 1], [0.82, 0.82, 0.82]);
+    addLayeredPrism(bucketFor(skin), anchor.x, anchor.y, top, bottom, MID_PRISM_R, def.span, [1, 1, 1], [0.82, 0.82, 0.82]);
   }
   if (gt.waterTop !== null) {
     // one broad sheet over the basin, at the mid grain
@@ -3230,7 +3245,7 @@ function buildRockMesh(rt: Runtime, hexWorths: number): THREE.Group {
   const group = new THREE.Group();
   const top = new Bucket(); const side = new Bucket();
   const levels = Math.max(1, hexWorths);
-  const per = 2; // cubes per tray-level, the land's own grain (CUBES_PER_LEVEL)
+  const per = 1; // ONE LEVEL = ONE HEX (Nigel, 2026-12-10): a held peak of N hex-worths stands N hexes tall
   for (let lv = 0; lv < levels * per; lv++) {
     const shrink = 1 - (lv / (levels * per)) * 0.45;
     addPrism(top, side, 0, 0, lv - (levels * per) / 2, OLD_PRISM_R * 2.6 * shrink, 1, 0b111111, true, lv === 0);
