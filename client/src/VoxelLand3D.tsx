@@ -787,7 +787,21 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
        galaxies and knots behind them and letting only a
        faint glimmer of star dust shine through, as real
        dark nebulae do. The green stays dominant; the black
-       is plainly present all the way around the sky. ──── */
+       is plainly present all the way around the sky.
+       BLUE AND YELLOW FORWARD (Nigel, 2026-12-09, after the
+       black proofs: "DID WE LOOOSE THE BLUE AND YELLOW
+       SECTIONS?" — then his tapped choice, "Bring the blue
+       and yellow forward"): the black stays, but it no
+       longer swallows the colours. The colour countries are
+       dealt at a slightly finer grain so cadmium and
+       Prussian come round more often, their thresholds open
+       a little, the Prussian ramp carries more blue against
+       its green so it reads as blue rather than teal, and
+       the black's countries shrink to their true hearts and
+       thin where they cross an established cadmium or
+       Prussian country — dark nebula still veiling the
+       borders, never drinking the whole country down. The
+       green stays the dominant family. ──── */
     const skyGroup = new THREE.Group();
     scene.add(skyGroup);
     const skySpin: { obj: THREE.Object3D; rate: number }[] = [];
@@ -984,12 +998,12 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
           // where the cadmium meets the green and toward
           // deep teal where the Prussian does; the green
           // stays the sky's dominant family
-          float reg = fbm(dom * 1.05 + uOffset * 0.41 + vec3(8.4, 3.2, 6.9), 3);
-          float wCad = smoothstep(0.575, 0.755, reg);
-          float wPru = 1.0 - smoothstep(0.245, 0.425, reg);
+          float reg = fbm(dom * 1.38 + uOffset * 0.41 + vec3(8.4, 3.2, 6.9), 3);
+          float wCad = smoothstep(0.490, 0.625, reg);
+          float wPru = 1.0 - smoothstep(0.250, 0.420, reg);
           vec3 col = ramp(d, core, uDeep, uDark, uBody, uTeal, uGlow, uPale);
           col = mix(col, ramp(d, core, uCadDeep, uCadDark, uCadBody, uCadTeal, uCadGlow, uCadPale), wCad * 0.92);
-          col = mix(col, ramp(d, core, uPruDeep, uPruDark, uPruBody, uPruTeal, uPruGlow, uPruPale), wPru * 0.90);
+          col = mix(col, ramp(d, core, uPruDeep, uPruDark, uPruBody, uPruTeal, uPruGlow, uPruPale), wPru * 0.95);
           // BLACK (Nigel, 2026-12-09, liking the blue and
           // the yellow: "id like to see more black in there
           // as well"): a fourth family, dealt by its OWN
@@ -1012,7 +1026,14 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
           // of star dust still shines through
           float regB = fbm(dom * 1.35 + uOffset * 0.53 + vec3(5.1, 9.7, 2.8), 3);
           float regB2 = fbm(dom * 3.1 + uOffset * 0.37 + vec3(9.3, 2.6, 7.4), 3);
-          float wBlk = max(smoothstep(0.40, 0.52, regB), smoothstep(0.44, 0.56, regB2) * 0.60) * (0.45 + 0.55 * smoothstep(0.04, 0.50, d));
+          float wBlk = max(smoothstep(0.415, 0.525, regB), smoothstep(0.445, 0.555, regB2) * 0.60) * (0.45 + 0.55 * smoothstep(0.04, 0.50, d));
+          // ...and the black thins where it crosses an
+          // established cadmium or Prussian country (Nigel,
+          // 2026-12-09: "Bring the blue and yellow forward"):
+          // it still veils their borders and stands at full
+          // strength over the greens, but a colour country's
+          // heart is never drunk down to void
+          wBlk *= 1.0 - 0.68 * max(wCad, wPru);
           col = mix(col, ramp(d, core, uBlkDeep, uBlkDark, uBlkBody, uBlkTeal, uBlkGlow, uBlkPale), wBlk * 0.70);
           // STAR MATTER (Nigel, 2026-12-09): bright knots of
           // star-forming gas riding the filament ridges, and
@@ -1032,7 +1053,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
           // heart even a bright cloud behind it is drunk
           // down to near-black, the colour feathering back
           // in as the weight falls at the borders
-          col *= (1.0 - wBlk * 0.88);
+          col *= (1.0 - wBlk * 0.86);
           col *= uLift;
           // STARS, A WHOLE LOT MORE (Nigel, 2026-12-09):
           // three depths of procedural stars in front of the
@@ -1084,12 +1105,12 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
         // Prussian blue, the deep blue-green pigment: an
         // ink depth rising through the dark blue to a
         // teal shoulder and pale ice cores
-        uPruDeep: { value: skyRGB(5, 15, 23) },
-        uPruDark: { value: skyRGB(7, 33, 51) },
-        uPruBody: { value: skyRGB(11, 57, 85) },
-        uPruTeal: { value: skyRGB(17, 86, 100) },
-        uPruGlow: { value: skyRGB(50, 124, 146) },
-        uPruPale: { value: skyRGB(148, 196, 204) },
+        uPruDeep: { value: skyRGB(4, 13, 28) },
+        uPruDark: { value: skyRGB(6, 28, 62) },
+        uPruBody: { value: skyRGB(10, 50, 102) },
+        uPruTeal: { value: skyRGB(14, 76, 124) },
+        uPruGlow: { value: skyRGB(40, 110, 172) },
+        uPruPale: { value: skyRGB(138, 188, 230) },
         // black, the fourth family (Nigel, 2026-12-09):
         // near-black stops with a breath of blue in them,
         // so a black country reads as dark matter cloud —
