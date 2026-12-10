@@ -718,6 +718,10 @@ export const territoryColumnState = sqliteTable("territory_column_state", {
   bankTide: real("bank_tide").notNull().default(0),
   bankSky: real("bank_sky").notNull().default(0),
   bankStone: real("bank_stone").notNull().default(0),
+  // TERRAFORM MARKS (Nigel, 2026-12-10): standing Raise /
+  // Lower work on this column, stored for the Awokin jobs
+  // of the passive lives. NULL = unmarked.
+  terraformMark: text("terraform_mark"),
 });
 
 // Terrain stage art (Nigel, 2026-10-15): the creator's uploaded faces for

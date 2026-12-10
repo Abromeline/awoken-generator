@@ -521,6 +521,19 @@ export interface VoxelLand3DProps {
   onBandSelect?: (ids: number[], clientX: number, clientY: number) => void;
   onRightClickGround?: (clientX: number, clientY: number, axial: { q: number; r: number }) => void;
   onMarchLine?: (a: { q: number; r: number }, b: { q: number; r: number }) => void;
+  /** TERRAFORM (Nigel, 2026-12-10): while the mode stands,
+   *  the left hand / finger chooses COLUMNS (hex = 1 block,
+   *  column = all its hex blocks): a tap names one column
+   *  with its Shift/Ctrl modifiers, a drag bands a section.
+   *  Territory keeps the selection and every reckoning;
+   *  marks ride the tiles' served columns and are drawn
+   *  here. Touch: in the mode a one-finger drag bands the
+   *  section (two fingers still pinch/pan); out of the mode
+   *  panning is untouched. Keeper reading, flagged. */
+  terraformMode?: boolean;
+  terraformSelection?: string[];
+  onTerraformTap?: (tile: TerritoryTile, tap: { q: number; r: number; colI?: number; colJ?: number }, mods: { shift: boolean; ctrl: boolean }) => void;
+  onTerraformBand?: (cols: { tileId: number; i: number; j: number }[], mods: { shift: boolean; ctrl: boolean }) => void;
   /** The compass's road to this camera (Territory's buttons). */
   cameraCtlRef?: { current: ((act: string) => void) | null };
   /** A tap on the Tender's own tile — his wheel blooms at
@@ -1566,6 +1579,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
   const gesture = useRef<{
     kind: "band" | "orbit" | "right" | "line" | "pinch";
     downX: number; downY: number; moved: boolean; active: boolean;
+    shift: boolean; ctrl: boolean;
     pinchD: number; lineA: { q: number; r: number } | null;
   } | null>(null);
   const [overlay, setOverlay] = useState<
@@ -1585,12 +1599,12 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     const rt = rtRef.current;
     if (pointers.current.size === 2) {
       const [a, b] = [...pointers.current.values()];
-      gesture.current = { kind: "pinch", downX: e.clientX, downY: e.clientY, moved: true, active: false, pinchD: Math.hypot(a.x - b.x, a.y - b.y), lineA: null };
+      gesture.current = { kind: "pinch", downX: e.clientX, downY: e.clientY, moved: true, active: false, pinchD: Math.hypot(a.x - b.x, a.y - b.y), lineA: null, shift: false, ctrl: false };
       setOverlay(null);
       return;
     }
     if (pointers.current.size !== 1) return;
-    const base = { downX: e.clientX, downY: e.clientY, moved: false, active: false, pinchD: 0, lineA: null as { q: number; r: number } | null };
+    const base = { downX: e.clientX, downY: e.clientY, moved: false, active: false, pinchD: 0, lineA: null as { q: number; r: number } | null, shift: e.shiftKey, ctrl: e.ctrlKey || e.metaKey };
     if (e.pointerType === "mouse") {
       if (e.button === 1) {
         e.preventDefault(); // a middle press must not wake the browser's autoscroll
@@ -1615,7 +1629,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     // Awokin chooses the company; from anywhere else it moves
     // the camera, so choosing never steals ordinary looking.
     const hp = hostPoint(e.clientX, e.clientY);
-    const onAwokin = !!(rt && hostRef.current && pickFigureKey(rt, hostRef.current, hp.x, hp.y)?.startsWith("aw:"));
+    const onAwokin = !!propsRef.current.terraformMode || !!(rt && hostRef.current && pickFigureKey(rt, hostRef.current, hp.x, hp.y)?.startsWith("aw:"));
     gesture.current = { ...base, kind: onAwokin ? "band" : "orbit" };
   };
   const onPointerMove = (e: React.PointerEvent) => {
@@ -1686,10 +1700,22 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
               inside(projectWorld(rt, host, g.spr.position.clone().add(new THREE.Vector3(0, 0, 4.2))))) ids.push(pl.awakenedId);
         }
         (window as unknown as Record<string, unknown>).__v08LastBand = { ids, at: Date.now() };
-        p.onBandSelect?.(ids, e.clientX, e.clientY);
+        if (p.terraformMode && rt.land) {
+          const cols: { tileId: number; i: number; j: number }[] = [];
+          const tileById = new Map(p.tiles.map((t) => [t.id, t]));
+          for (const c of rt.land.columns.values()) {
+            const t = tileById.get(c.tileId);
+            if (!t || t.cursed || (t.buildStage ?? 0) >= 1 && (t.buildStage ?? 0) <= 4) continue;
+            if (inside(projectWorld(rt, host, new THREE.Vector3(c.x, c.y, c.top)))) cols.push({ tileId: c.tileId, i: c.i, j: c.j });
+          }
+          (window as unknown as Record<string, unknown>).__v08LastTerraformBand = { cols, at: Date.now() };
+          p.onTerraformBand?.(cols, { shift: gst.shift, ctrl: gst.ctrl });
+        } else {
+          p.onBandSelect?.(ids, e.clientX, e.clientY);
+        }
       } else if (gst.kind === "band" || (gst.kind === "orbit" && e.pointerType !== "mouse" && !gst.moved)) {
         // an unmoved left click, or a finger's tap, is a tap
-        dispatchTap(rt, host, hp.x, hp.y);
+        dispatchTap(rt, host, hp.x, hp.y, { shift: gst.shift, ctrl: gst.ctrl });
       } else if (gst.kind === "line" && gst.moved && gst.lineA) {
         const b = groundAxial(rt, host, hp.x, hp.y);
         if (b) p.onMarchLine?.(gst.lineA, b);
@@ -1896,6 +1922,47 @@ function syncSelectionRings(rt: Runtime) {
     }
     mesh.position.set(g.spr.position.x, g.spr.position.y, g.spr.position.z + 0.18);
   }
+  syncTerraformMarkers(rt);
+}
+
+/** Chosen columns gold, Raise ground green, Lower ground
+ *  ember — small rings on the column tops, readable at a
+ *  glance (Nigel, 2026-12-10). Rebuilt when the served
+ *  marks or the selection change; capped for the iPad. */
+let _tfMarkerSig = "";
+function syncTerraformMarkers(rt: Runtime) {
+  const p = _propsRef?.current;
+  if (!p || !rt.land) return;
+  const sel = new Set(p.terraformSelection ?? []);
+  const marks: { key: string; kind: string }[] = [];
+  for (const t of p.tiles) for (const c of t.columns ?? [])
+    if (c.mark) marks.push({ key: `${t.id}:${c.i}:${c.j}`, kind: c.mark });
+  const sig = [...sel].sort().join(",") + "|" + marks.map((m) => m.key + m.kind).sort().join(",");
+  if (sig === _tfMarkerSig) return;
+  _tfMarkerSig = sig;
+  for (const child of [...rt.ringGroup.children]) {
+    if ((child as THREE.Mesh).userData.terraform) {
+      rt.ringGroup.remove(child);
+      (child as THREE.Mesh).geometry.dispose();
+      ((child as THREE.Mesh).material as THREE.Material).dispose();
+    }
+  }
+  const add = (key: string, color: number, inner: number, outer: number, lift: number) => {
+    const [, i, j] = key.split(":").map(Number);
+    const c = rt.land!.columns.get(`${i},${j}`);
+    if (!c) return;
+    const mesh = new THREE.Mesh(
+      new THREE.RingGeometry(inner, outer, 6),
+      new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.95, side: THREE.DoubleSide, depthTest: false }),
+    );
+    mesh.rotation.z = Math.PI / 6;
+    mesh.renderOrder = 7;
+    mesh.userData.terraform = true;
+    mesh.position.set(c.x, c.y, c.top + lift);
+    rt.ringGroup.add(mesh);
+  };
+  for (const m of marks.slice(0, 1200)) add(m.key, m.kind === "raise" ? 0x51ff7a : 0xff7a33, 0.16, 0.27, 0.22);
+  for (const key of [...sel].slice(0, 1200)) add(key, 0xffd700, 0.28, 0.38, 0.34);
 }
 
 function tierFor(rt: Runtime, cx: number, cy: number): number {
@@ -2204,7 +2271,7 @@ function buildHitMesh(rt: Runtime, land: GenLand): THREE.Mesh {
  *  nearer meeting wins: a figure in front of the ground
  *  it occludes is the thing that was clicked, exactly as
  *  a click on its figure is at home. */
-function dispatchTap(rt: Runtime, host: HTMLElement, px: number, py: number): boolean {
+function dispatchTap(rt: Runtime, host: HTMLElement, px: number, py: number, mods: { shift: boolean; ctrl: boolean } = { shift: false, ctrl: false }): boolean {
   if (!rt.hitMesh || !rt.land) return false;
   const rect = host.getBoundingClientRect();
   const ndc = new THREE.Vector2((px / rect.width) * 2 - 1, -((py / rect.height) * 2 - 1));
@@ -2276,6 +2343,7 @@ function dispatchTap(rt: Runtime, host: HTMLElement, px: number, py: number): bo
   }
   const tap: { q: number; r: number; colI?: number; colJ?: number } = tappedCol ? { ...frac, colI: tappedCol.i, colJ: tappedCol.j } : frac;
   w.__v08LastTap = { tileId: gt.tile.id, q: frac.q, r: frac.r, colI: tap.colI, colJ: tap.colJ, at: Date.now() };
+  if (p.terraformMode) { p.onTerraformTap?.(gt.tile, tap, mods); return true; }
   // a tap on a fielded Awokin's ground is a tap on the
   // Awokin (its wheel opens, as a click on its figure opens
   // it at home); a tap on the Tender's ground is a tap on

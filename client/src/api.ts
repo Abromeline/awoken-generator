@@ -218,7 +218,7 @@ export interface TerritoryTile {
   mix?: { sky: number; stone: number; tide: number; root: number } | null;
   /** Stored tiny columns: offset, four-element bank and
    *  server-reckoned readiness. Absent/null = born level. */
-  columns?: { i: number; j: number; offset: number; bank: { root: number; tide: number; sky: number; stone: number }; ready: boolean }[] | null;
+  columns?: { i: number; j: number; offset: number; bank: { root: number; tide: number; sky: number; stone: number }; ready: boolean; mark?: "raise" | "lower" | null }[] | null;
   /** Whole-tile rise bank, Root/Tide/Air/Rock only. */
   riseBank?: { root: number; tide: number; sky: number; stone: number } | null;
   /** Terraforming trays (Nigel, 2026-10-15): the hex's stack as the
@@ -1350,6 +1350,14 @@ export const api = {
     post<{ ok: true; tileId: number; sets: number; tileReady: boolean; riseBank: { root: number; tide: number; sky: number; stone: number } }>("bankColumnAttunement", args),
   raiseHexFromBank: (args: { tileId: number }) =>
     post<{ ok: true; tileId: number; element: string; sealedTrays: number; height: number }>("raiseHexFromBank", args),
+  /** Terraform by hand: lift the surface hex of one column
+   *  and place it on another. Spends energy; matter moves. */
+  terraformMoveHex: (args: { fromTileId: number; fromI: number; fromJ: number; toTileId: number; toI: number; toJ: number }) =>
+    post<{ ok: true; energySpent: number; energy: number }>("terraformMoveHex", args),
+  /** Mark chosen columns Raise or Lower: standing work for
+   *  the Awokin, stored server-side. */
+  terraformMark: (args: { mark: "raise" | "lower" | null; columns: { tileId: number; i: number; j: number }[] }) =>
+    post<{ ok: true; mark: "raise" | "lower" | null; marked: number }>("terraformMark", args),
   setPlacementFollow: (args: { placementId: number; follow: boolean }) =>
     post<{ ok: true; follow: boolean }>("setPlacementFollow", args),
   recallMarch: (args: { awakenedId: number }) =>

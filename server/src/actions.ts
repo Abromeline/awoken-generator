@@ -4480,31 +4480,32 @@ async function persistRiseBank(tile: any, bank: RiseBank): Promise<void> {
     .where(eq(schema.territoryTiles.id, tile.id));
 }
 
-type ColumnState = { i: number; j: number; offset: number; bank: RiseBank; ready: boolean };
+type ColumnState = { i: number; j: number; offset: number; bank: RiseBank; ready: boolean; mark: "raise" | "lower" | null };
 function columnStateOf(ownerKey: string, tileId: number, colI: number, colJ: number): ColumnState {
   const row = sqlite.prepare(`SELECT offset_cubes AS offset, bank_root AS root, bank_tide AS tide,
-      bank_sky AS sky, bank_stone AS stone FROM territory_column_state
+      bank_sky AS sky, bank_stone AS stone, terraform_mark AS mark FROM territory_column_state
     WHERE owner_key = ? AND tile_id = ? AND col_i = ? AND col_j = ?`)
     .get(ownerKey, tileId, colI, colJ) as any;
   const bank = emptyRiseBank();
   if (row) for (const el of RISE_BANK_ELEMENTS)
     bank[el] = Math.min(RISE_PER_ELEMENT_POINTS, Math.max(0, Number(row[el]) || 0));
-  return { i: colI, j: colJ, offset: row?.offset ?? 0, bank, ready: riseBankReady(bank) };
+  return { i: colI, j: colJ, offset: row?.offset ?? 0, bank, ready: riseBankReady(bank), mark: row?.mark === "raise" || row?.mark === "lower" ? row.mark : null };
 }
 function persistColumnState(ownerKey: string, tileId: number, state: ColumnState): void {
   sqlite.prepare(`INSERT INTO territory_column_state
-      (owner_key, tile_id, col_i, col_j, offset_cubes, bank_root, bank_tide, bank_sky, bank_stone)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      (owner_key, tile_id, col_i, col_j, offset_cubes, bank_root, bank_tide, bank_sky, bank_stone, terraform_mark)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT (owner_key, tile_id, col_i, col_j) DO UPDATE SET
       offset_cubes = excluded.offset_cubes, bank_root = excluded.bank_root,
-      bank_tide = excluded.bank_tide, bank_sky = excluded.bank_sky, bank_stone = excluded.bank_stone`)
+      bank_tide = excluded.bank_tide, bank_sky = excluded.bank_sky, bank_stone = excluded.bank_stone,
+      terraform_mark = excluded.terraform_mark`)
     .run(ownerKey, tileId, state.i, state.j, state.offset,
-      roundMix(state.bank.root), roundMix(state.bank.tide), roundMix(state.bank.sky), roundMix(state.bank.stone));
+      roundMix(state.bank.root), roundMix(state.bank.tide), roundMix(state.bank.sky), roundMix(state.bank.stone), state.mark);
   state.ready = riseBankReady(state.bank);
 }
 function columnStatesByTile(ownerKey: string): Map<number, ColumnState[]> {
   const rows = sqlite.prepare(`SELECT tile_id AS tileId, col_i AS i, col_j AS j, offset_cubes AS offset,
-      bank_root AS root, bank_tide AS tide, bank_sky AS sky, bank_stone AS stone
+      bank_root AS root, bank_tide AS tide, bank_sky AS sky, bank_stone AS stone, terraform_mark AS mark
     FROM territory_column_state WHERE owner_key = ? ORDER BY col_i, col_j`).all(ownerKey) as any[];
   const byTile = new Map<number, ColumnState[]>();
   for (const row of rows) {
@@ -4512,7 +4513,7 @@ function columnStatesByTile(ownerKey: string): Map<number, ColumnState[]> {
     for (const el of RISE_BANK_ELEMENTS)
       bank[el] = Math.min(RISE_PER_ELEMENT_POINTS, Math.max(0, Number(row[el]) || 0));
     const list = byTile.get(row.tileId) ?? [];
-    list.push({ i: row.i, j: row.j, offset: row.offset, bank, ready: riseBankReady(bank) });
+    list.push({ i: row.i, j: row.j, offset: row.offset, bank, ready: riseBankReady(bank), mark: row.mark === "raise" || row.mark === "lower" ? row.mark : null });
     byTile.set(row.tileId, list);
   }
   return byTile;
@@ -15914,6 +15915,104 @@ export const handlers = {
       ok: true as const, tileId: tile.id, element: tile.element as string,
       riseBank: empty, sealedTrays: tile.sealedTrays, height: trayStackHeight(tile),
     };
+  },
+
+  /* ── TERRAFORM (Nigel, 2026-12-10) ───────────────────────
+   * HEX = 1 block, COLUMN = all its hex blocks, TERRITORY
+   * = the full collection of columns, full and ready for
+   * attunement. The Tender's hand lifts the surface hex of
+   * one column and places it on another: matter is carried,
+   * never conjured or deleted, so the two offsets move by
+   * exactly one in opposite directions. Raise / Lower marks
+   * are standing work stored per column for the passive
+   * lives (step 4) — this build does not fake Awokin
+   * carrying; simultaneous marks feed each other when the
+   * Awokin work them. Keeper-set, named for Nigel's play:
+   * the hand price and the offset bounds below. Marking is
+   * an order and costs nothing; the work spends energy. */
+  async terraformMoveHex(args: unknown, ctx?: ActionContext) {
+    const TERRAFORM_HAND_ENERGY = 2; // Keeper-set price per hex moved by hand
+    const TERRAFORM_MIN_OFFSET = -2; // Keeper-set: how far below the crown a column may be dug
+    const TERRAFORM_MAX_OFFSET = 12; // Keeper-set: how high a column may be stacked by hand
+    const parsed = z.object({
+      fromTileId: z.number().int().positive(), fromI: z.number().int(), fromJ: z.number().int(),
+      toTileId: z.number().int().positive(), toI: z.number().int(), toJ: z.number().int(),
+    }).safeParse(args);
+    if (!parsed.success) badRequest("Name the column to lift a hex from, and the column to place it on.");
+    if (!ctx?.tender) throw Object.assign(new Error("Claim your secret code first."), { status: 403 });
+    const { fromTileId, fromI, fromJ, toTileId, toI, toJ } = parsed.data;
+    if (fromTileId === toTileId && fromI === toI && fromJ === toJ)
+      badRequest("That hex already stands there — choose another column to place it on.");
+    const ownerKey = landKeyFor(ctx);
+    const tileOf = async (tileId: number) => {
+      const rows = await db.select().from(schema.territoryTiles)
+        .where(and(eq(schema.territoryTiles.id, tileId), eq(schema.territoryTiles.ownerKey, ownerKey))).limit(1);
+      const tile = rows[0] as any;
+      if (!tile) badRequest("That ground is not yours to terraform.");
+      if (tile.cursed) badRequest("That ground is still cursed — win it first, and then it can be shaped.");
+      if (buildUnderway(tile)) badRequest("That territory is not complete — it must stand full before its columns are worked.");
+      if ((tile as any).baked) badRequest("That ground is baked sealed — the kiln shut it, and no hex lifts from it.");
+      return tile;
+    };
+    const fromTile = await tileOf(fromTileId);
+    const toTile = await tileOf(toTileId);
+    if (!columnOwnedByTile(fromTile, fromI, fromJ)) badRequest("That column is not part of that territory.");
+    if (!columnOwnedByTile(toTile, toI, toJ)) badRequest("That column is not part of that territory.");
+    const from = columnStateOf(ownerKey, fromTile.id, fromI, fromJ);
+    const to = columnStateOf(ownerKey, toTile.id, toI, toJ);
+    if (from.offset - 1 < TERRAFORM_MIN_OFFSET)
+      badRequest("That column is dug as deep as the hand may dig — lift from higher ground.");
+    if (to.offset + 1 > TERRAFORM_MAX_OFFSET)
+      badRequest("That column stands as high as the hand may stack — place the hex on lower ground.");
+    const purse = actorKeyFor(ctx);
+    if (!(await spendEnergy(purse, TERRAFORM_HAND_ENERGY)))
+      badRequest(`Moving a hex by hand costs ${TERRAFORM_HAND_ENERGY} energy — your pool holds ${Math.floor(await getEnergyFor(purse))}.`);
+    from.offset -= 1;
+    to.offset += 1;
+    persistColumnState(ownerKey, fromTile.id, from);
+    persistColumnState(ownerKey, toTile.id, to);
+    return {
+      ok: true as const, energySpent: TERRAFORM_HAND_ENERGY,
+      energy: await getEnergyFor(purse),
+      from: { tileId: fromTile.id, column: from }, to: { tileId: toTile.id, column: to },
+    };
+  },
+
+  /** Mark selected columns Raise or Lower (or clear the
+   *  mark): standing work for the Awokin, stored server-side
+   *  per column. Sections, never a whole territory by
+   *  accident — only the columns named are marked. */
+  async terraformMark(args: unknown, ctx?: ActionContext) {
+    const parsed = z.object({
+      mark: z.enum(["raise", "lower"]).nullable(),
+      columns: z.array(z.object({
+        tileId: z.number().int().positive(), i: z.number().int(), j: z.number().int(),
+      })).min(1).max(600),
+    }).safeParse(args);
+    if (!parsed.success) badRequest("Choose columns, then say Raise or Lower.");
+    if (!ctx?.tender) throw Object.assign(new Error("Claim your secret code first."), { status: 403 });
+    const ownerKey = landKeyFor(ctx);
+    const tileIds = [...new Set(parsed.data.columns.map((c) => c.tileId))];
+    const tiles = new Map<number, any>();
+    for (const tileId of tileIds) {
+      const rows = await db.select().from(schema.territoryTiles)
+        .where(and(eq(schema.territoryTiles.id, tileId), eq(schema.territoryTiles.ownerKey, ownerKey))).limit(1);
+      const tile = rows[0] as any;
+      if (!tile) badRequest("Some of that ground is not yours to terraform — nothing was marked.");
+      if (tile.cursed) badRequest("Some of that ground is still cursed — nothing was marked. Win it first.");
+      if (buildUnderway(tile)) badRequest("That territory is not complete — nothing was marked. It must stand full first.");
+      if ((tile as any).baked) badRequest("Some of that ground is baked sealed — nothing was marked.");
+      tiles.set(tileId, tile);
+    }
+    for (const c of parsed.data.columns)
+      if (!columnOwnedByTile(tiles.get(c.tileId), c.i, c.j))
+        badRequest("A chosen column is not part of its territory — nothing was marked.");
+    for (const c of parsed.data.columns) {
+      const state = columnStateOf(ownerKey, c.tileId, c.i, c.j);
+      state.mark = parsed.data.mark;
+      persistColumnState(ownerKey, c.tileId, state);
+    }
+    return { ok: true as const, mark: parsed.data.mark, marked: parsed.data.columns.length };
   },
 
   /** Follow the Tender (the homeland twin of the Table's order):

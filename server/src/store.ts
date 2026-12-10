@@ -575,6 +575,9 @@ sqlite.exec(`CREATE TABLE IF NOT EXISTS territory_column_state (
       sqlite.exec(`ALTER TABLE territory_column_state ADD COLUMN ${name} REAL NOT NULL DEFAULT 0`);
     }
   }
+  if (!columnCols.some((col) => col.name === "terraform_mark")) {
+    sqlite.exec(`ALTER TABLE territory_column_state ADD COLUMN terraform_mark TEXT`);
+  }
 }
 sqlite.exec(`CREATE INDEX IF NOT EXISTS idx_territory_column_state_owner ON territory_column_state (owner_key);`);
 // THE BUILDING SYSTEM (Nigel, 2026-10-19): the creation stages on

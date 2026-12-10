@@ -1338,6 +1338,51 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
   // THE 3D MOUSE LAW (Nigel, 2026-12-10): the voxel seat's
   // camera, spoken to by the compass below.
   const camera3dCtlRef = useRef<((act: string) => void) | null>(null);
+  // TERRAFORM (Nigel, 2026-12-10): hex = 1 block, column =
+  // all its hex blocks, territory = the full collection of
+  // columns ready for attunement. The mode's selection is
+  // columns by "tileId:i:j"; a lifted hex waits for its
+  // placing tap. Shift adds, Ctrl toggles, plain is fresh.
+  const [terraformMode, setTerraformMode] = useState(false);
+  const [tfSelection, setTfSelection] = useState<string[]>([]);
+  const [tfHeld, setTfHeld] = useState<string | null>(null);
+  const tfApplySelection = (keys: string[], mods: { shift: boolean; ctrl: boolean }) => {
+    setTfSelection((prev) => {
+      if (mods.ctrl) {
+        const next = new Set(prev);
+        for (const k of keys) { if (next.has(k)) next.delete(k); else next.add(k); }
+        return [...next];
+      }
+      if (mods.shift) return [...new Set([...prev, ...keys])];
+      return [...new Set(keys)];
+    });
+  };
+  const tfParse = (key: string) => { const [tileId, i, j] = key.split(":").map(Number); return { tileId, i, j }; };
+  const tfMark = async (mark: "raise" | "lower" | null) => {
+    if (!tfSelection.length) { showHexNotice("Choose columns first — drag a section, Shift-click to add, Ctrl-click to toggle."); return; }
+    try {
+      const r = await api.terraformMark({ mark, columns: tfSelection.map(tfParse) });
+      await refreshTerritory();
+      showHexNotice(mark === null ? `The mark is lifted from ${r.marked} columns.`
+        : mark === "raise" ? `${r.marked} columns marked Raise — the Awokin will bring blocks here.`
+        : `${r.marked} columns marked Lower — the Awokin will take blocks from here.`);
+    } catch (e) { showHexNotice(refusalText(e, "The mark would not take.")); }
+  };
+  const tfTap = async (t: { id: number }, tap: { colI?: number; colJ?: number }, mods: { shift: boolean; ctrl: boolean }) => {
+    if (tap.colI == null || tap.colJ == null) { showHexNotice("Tap a column of the land to choose it."); return; }
+    const key = `${t.id}:${tap.colI}:${tap.colJ}`;
+    if (tfHeld && !mods.shift && !mods.ctrl && key !== tfHeld) {
+      const from = tfParse(tfHeld); const to = tfParse(key);
+      try {
+        const r = await api.terraformMoveHex({ fromTileId: from.tileId, fromI: from.i, fromJ: from.j, toTileId: to.tileId, toI: to.i, toJ: to.j });
+        setTfHeld(null); setTfSelection([key]);
+        await refreshTerritory();
+        showHexNotice(`The hex is placed — ${r.energySpent} energy spent, ${Math.floor(r.energy)} left.`);
+      } catch (e) { showHexNotice(refusalText(e, "The hex would not move.")); }
+      return;
+    }
+    tfApplySelection([key], mods);
+  };
   const panDragRef = useRef<{ cx: number; cy: number; panX: number; panY: number; moved: boolean } | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
   const svgPoint = (clientX: number, clientY: number): { x: number; y: number } | null => {
@@ -9210,7 +9255,7 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
             <button className="abtn small" onClick={() => unhouse.mutate(room.roomIndex)}>Leave room</button>
             {championId === resident.id
               ? <span className="quiet" style={{ alignSelf: "center" }}>Your champion — represents you in the Confluence.</span>
-              : <button className="abtn small" disabled={makeChampion.isPending} onClick={() => makeChampion.mutate(resident.id)} title="Crown this Awokin as your champion">⭐ Make Champion</button>}
+              : <button className="abtn small" style={{color:"#221a08",background:"#ffd700"}} disabled={makeChampion.isPending} onClick={() => makeChampion.mutate(resident.id)} title="Crown this Awokin as your champion">⭐ Make Champion</button>}
           </div>
           {feedNote && <div className={`hall-feed-note ${feedNote.tone}`}>{feedNote.text}</div>}
         </div>
@@ -10263,6 +10308,10 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
               onBandSelect={completeBand3d}
               onRightClickGround={rightClick3d}
               onMarchLine={marchLine3d}
+              terraformMode={terraformMode}
+              terraformSelection={tfSelection}
+              onTerraformTap={(t, tap, mods) => { void tfTap(t, tap, mods); }}
+              onTerraformBand={(cols, mods) => tfApplySelection(cols.map((c) => `${c.tileId}:${c.i}:${c.j}`), mods)}
               cameraCtlRef={camera3dCtlRef}
               onFigureTap={(t, cx, cy, tap, awakenedId) => {
                 // A tap on a fielded Awokin's ground is a tap
@@ -11247,6 +11296,36 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
           </div>
         )}
       </div>
+      {face3d && (
+        <div style={{ position: "absolute", left: 12, top: 64, zIndex: 95, display: "flex", flexDirection: "column", gap: 6, alignItems: "flex-start" }}>
+          <button className="abtn small" aria-pressed={terraformMode}
+            style={terraformMode ? { background: "#6b5410", color: "#ffeebb" } : undefined}
+            onClick={() => { setTerraformMode((v) => !v); setTfHeld(null); if (terraformMode) setTfSelection([]); }}>
+            ⛏ Terraform
+          </button>
+          {terraformMode && (
+            <div style={{ background: "rgba(12,10,24,0.88)", border: "1px solid #b89b5e", borderRadius: 10, padding: 8, color: "#ffeebb", maxWidth: 240 }}>
+              <div style={{ fontSize: 13, marginBottom: 6 }}>
+                {tfHeld ? "Hex lifted — tap a column to place it (2 energy)."
+                  : `${tfSelection.length} column${tfSelection.length === 1 ? "" : "s"} chosen. Drag a section; Shift adds, Ctrl toggles.`}
+              </div>
+              <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                <button className="abtn small" style={{color:"#0d2b12",background:"#7de08f"}} onClick={() => void tfMark("raise")}>▲ Raise</button>
+                <button className="abtn small" style={{color:"#2b1206",background:"#ff9a55"}} onClick={() => void tfMark("lower")}>▼ Lower</button>
+                <button className="abtn small" style={{color:"#221a08",background:"#e8dcc0"}} onClick={() => void tfMark(null)}>Clear mark</button>
+                <button className="abtn small" style={{color:"#221a08",background:"#ffd700"}} disabled={tfSelection.length !== 1 && !tfHeld}
+                  onClick={() => {
+                    if (tfHeld) { setTfHeld(null); return; }
+                    if (tfSelection.length !== 1) { showHexNotice("Choose one column to lift its top hex."); return; }
+                    setTfHeld(tfSelection[0]);
+                  }}>
+                  {tfHeld ? "Set it back" : "Lift top hex"}
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
       <div className="nav-compass">
         <button className="compass-btn north" onClick={() => face3d ? camera3dCtlRef.current?.("north") : setPan(p => ({ ...p, y: p.y + 40 }))} aria-label="Pan up">▲</button>
         <button className="compass-btn west" onClick={() => face3d ? camera3dCtlRef.current?.("west") : setPan(p => ({ ...p, x: p.x + 40 }))} aria-label="Pan left">◀</button>
