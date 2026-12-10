@@ -776,7 +776,18 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
        mixing toward gold-green and deep teal at their
        borders, the green staying dominant. The additions
        are hashes and one fixed galaxy loop, no new octave
-       stacks, so the iPad bound holds. ──── */
+       stacks, so the iPad bound holds.
+       MORE BLACK (Nigel, 2026-12-09, liking the blue and
+       the yellow): "id like to see more black in there as
+       well" — black joins as a fourth family in the region
+       field: whole cloud countries of dark-matter nebula
+       and deep-space void dealt by their own broad field
+       across all three colour families, feathered by the
+       cloud's own density at their borders, veiling the
+       galaxies and knots behind them and letting only a
+       faint glimmer of star dust shine through, as real
+       dark nebulae do. The green stays dominant; the black
+       is plainly present all the way around the sky. ──── */
     const skyGroup = new THREE.Group();
     scene.add(skyGroup);
     const skySpin: { obj: THREE.Object3D; rate: number }[] = [];
@@ -826,6 +837,12 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
         uniform vec3 uPruTeal;
         uniform vec3 uPruGlow;
         uniform vec3 uPruPale;
+        uniform vec3 uBlkDeep;
+        uniform vec3 uBlkDark;
+        uniform vec3 uBlkBody;
+        uniform vec3 uBlkTeal;
+        uniform vec3 uBlkGlow;
+        uniform vec3 uBlkPale;
         float hash13(vec3 p) {
           p = fract(p * 0.1031);
           p += dot(p, p.zyx + 31.32);
@@ -973,19 +990,49 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
           vec3 col = ramp(d, core, uDeep, uDark, uBody, uTeal, uGlow, uPale);
           col = mix(col, ramp(d, core, uCadDeep, uCadDark, uCadBody, uCadTeal, uCadGlow, uCadPale), wCad * 0.92);
           col = mix(col, ramp(d, core, uPruDeep, uPruDark, uPruBody, uPruTeal, uPruGlow, uPruPale), wPru * 0.90);
+          // BLACK (Nigel, 2026-12-09, liking the blue and
+          // the yellow: "id like to see more black in there
+          // as well"): a fourth family, dealt by its OWN
+          // broad field at a slightly finer grain, so black
+          // countries fall across all three colour families
+          // mixed throughout the sky — and a second, finer
+          // field lays smaller dark wisps between the
+          // countries, so some black stands in every view.
+          // The black is nebula,
+          // not a hole: the same density ramp walked through
+          // near-black stops, so its clouds keep the
+          // filament structure at their edges, and its
+          // weight is feathered by the density itself — a
+          // black country is only as dark as its cloud is
+          // thick, and thins out into the coloured cloud at
+          // its borders. Inside the black the deeper layers
+          // are veiled, as a real dark nebula veils what
+          // stands behind it: the galaxies and the bright
+          // knots nearly go out, and only a faint glimmer
+          // of star dust still shines through
+          float regB = fbm(dom * 1.35 + uOffset * 0.53 + vec3(5.1, 9.7, 2.8), 3);
+          float regB2 = fbm(dom * 3.1 + uOffset * 0.37 + vec3(9.3, 2.6, 7.4), 3);
+          float wBlk = max(smoothstep(0.40, 0.52, regB), smoothstep(0.44, 0.56, regB2) * 0.60) * (0.45 + 0.55 * smoothstep(0.04, 0.50, d));
+          col = mix(col, ramp(d, core, uBlkDeep, uBlkDark, uBlkBody, uBlkTeal, uBlkGlow, uBlkPale), wBlk * 0.70);
           // STAR MATTER (Nigel, 2026-12-09): bright knots of
           // star-forming gas riding the filament ridges, and
           // a fine sparkle of young stars embedded in the
           // clouds where they run thick enough to hold them
           float knots = smoothstep(0.76, 0.97, ridge) * smoothstep(0.42, 0.85, d);
-          col += mix(uPale, vec3(1.0, 0.83, 0.50), 0.45) * knots * 0.5;
+          col += mix(uPale, vec3(1.0, 0.83, 0.50), 0.45) * knots * 0.5 * (1.0 - 0.85 * wBlk);
           float spark = vnoise(q * 6.5 + vec3(1.7, 8.4, 3.9));
-          col += vec3(0.92, 0.96, 0.86) * pow(spark, 6.0) * smoothstep(0.30, 0.80, d) * 0.85;
+          col += vec3(0.92, 0.96, 0.86) * pow(spark, 6.0) * smoothstep(0.30, 0.80, d) * 0.85 * (1.0 - 0.85 * wBlk);
           // GALAXIES (Nigel, 2026-12-09): the deepest layer —
           // they shine through where the cloud runs thin and
           // are veiled where it runs thick
           float cover = smoothstep(0.10, 0.72, d);
-          col += galaxyField(dom) * (1.0 - 0.68 * cover) * uGalaxyAmt;
+          col += galaxyField(dom) * (1.0 - 0.68 * cover) * (1.0 - 0.90 * wBlk) * uGalaxyAmt;
+          // and the black ABSORBS: a dark nebula is a
+          // silhouette, not a blend — at a black country's
+          // heart even a bright cloud behind it is drunk
+          // down to near-black, the colour feathering back
+          // in as the weight falls at the borders
+          col *= (1.0 - wBlk * 0.88);
           col *= uLift;
           // STARS, A WHOLE LOT MORE (Nigel, 2026-12-09):
           // three depths of procedural stars in front of the
@@ -998,7 +1045,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
           stars += starLayer(dom, 128.0, 0.60, 0.21, 0.42, cluster);
           stars += starLayer(dom, 62.0, 0.76, 0.27, 0.85, cluster);
           stars += starLayer(dom, 29.0, 0.90, 0.36, 1.50, cluster);
-          col += stars * uStarAmt * (1.0 - 0.45 * core);
+          col += stars * uStarAmt * (1.0 - 0.45 * core) * (1.0 - 0.80 * wBlk);
           // a grain of dither, so the dark gradients never
           // band into steps
           col += (hash12(gl_FragCoord.xy) - 0.5) * 0.004;
@@ -1043,6 +1090,17 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
         uPruTeal: { value: skyRGB(17, 86, 100) },
         uPruGlow: { value: skyRGB(50, 124, 146) },
         uPruPale: { value: skyRGB(148, 196, 204) },
+        // black, the fourth family (Nigel, 2026-12-09):
+        // near-black stops with a breath of blue in them,
+        // so a black country reads as dark matter cloud —
+        // its filaments lifting only a whisper at the
+        // shoulder — and never as a flat cut-out
+        uBlkDeep: { value: skyRGB(1, 1, 2) },
+        uBlkDark: { value: skyRGB(4, 4, 6) },
+        uBlkBody: { value: skyRGB(9, 9, 13) },
+        uBlkTeal: { value: skyRGB(19, 23, 31) },
+        uBlkGlow: { value: skyRGB(33, 40, 52) },
+        uBlkPale: { value: skyRGB(74, 86, 104) },
       });
       const backdropMat = new THREE.ShaderMaterial({
         vertexShader: SKY_VERT, fragmentShader: SKY_FRAG,
