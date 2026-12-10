@@ -69,7 +69,7 @@
 // first (the seat once fed the resolver the wrong shape
 // and silently fell back to the bundled stills forever).
 
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import type { Awakened, DarkGrowth, EnemyArtMap, FieldPlacement, HomelandStrike, MoonShroom, RuneStanding, Shrub, TerritoryTile } from "./api";
 import {
@@ -509,7 +509,20 @@ export interface VoxelLand3DProps {
   /** The tap point rides along (fractional axial + the tapped
    *  tiny column, when the ground point names one of the tile's
    *  own) for Attune at column grain (Amendment 24). */
-  onFigureTap: (tile: TerritoryTile, clientX: number, clientY: number, tap?: { q: number; r: number; colI?: number; colJ?: number }) => void;
+  onFigureTap: (tile: TerritoryTile, clientX: number, clientY: number, tap?: { q: number; r: number; colI?: number; colJ?: number }, awakenedId?: number) => void;
+  /** THE 3D MOUSE LAW (Nigel, 2026-12-10): the choosing and
+   *  the armed March, read down from Territory so this face
+   *  can draw the band, the line with its blips and the gold
+   *  rings — and the raw gestures, spoken back up. Territory
+   *  keeps every reckoning (the wheel, the march verbs, the
+   *  refusals); this face only names what the hand did. */
+  selectedIds?: number[];
+  pendingMarchIds?: number[] | null;
+  onBandSelect?: (ids: number[], clientX: number, clientY: number) => void;
+  onRightClickGround?: (clientX: number, clientY: number, axial: { q: number; r: number }) => void;
+  onMarchLine?: (a: { q: number; r: number }, b: { q: number; r: number }) => void;
+  /** The compass's road to this camera (Territory's buttons). */
+  cameraCtlRef?: { current: ((act: string) => void) | null };
   /** A tap on the Tender's own tile — his wheel blooms at
    *  the point, as it does at home. */
   onTenderTap: (tile: TerritoryTile, clientX: number, clientY: number, tap?: { q: number; r: number; colI?: number; colJ?: number }) => void;
@@ -579,6 +592,8 @@ interface Runtime {
    *  is flown once, never re-flown on the next snapshot. */
   flownPeaks: Set<number>;
   glides: Map<string, Glide>;
+  ringGroup: THREE.Group;
+  rings: Map<number, THREE.Mesh>;
   flights: Flight[];
   glowLights: THREE.PointLight[];
   /** The beacon's own light: one dedicated PointLight in
@@ -1211,6 +1226,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
 
     const worldGroup = new THREE.Group(); scene.add(worldGroup);
     const figureGroup = new THREE.Group(); scene.add(figureGroup);
+    const ringGroup = new THREE.Group(); scene.add(ringGroup);
     const stillGroup = new THREE.Group(); scene.add(stillGroup);
     const flightGroup = new THREE.Group(); scene.add(flightGroup);
     const rockGroup = new THREE.Group(); scene.add(rockGroup);
@@ -1242,7 +1258,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     const rt: Runtime = {
       renderer, scene, camera, worldGroup, figureGroup, stillGroup, flightGroup, rockGroup,
       peaks: new Map(), flownPeaks: new Set(),
-      glides: new Map(), flights: [], glowLights: [], beaconLight, glowMat, glowBarkMat,
+      glides: new Map(), ringGroup, rings: new Map(), flights: [], glowLights: [], beaconLight, glowMat, glowBarkMat,
       shroomLights: [], shroomStemMat, shroomCapMat,
       shardTex: shardTexture(), hemi, keyLight: key, rain: null,
       tileKeys: null, strikesInit: false, lastStrikeId: 0, lastWeaponAt: 0,
@@ -1281,6 +1297,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
       const now = performance.now();
       const dt = Math.min(0.1, (now - lastT) / 1000); lastT = now;
       advanceGlides(rt, dt);
+      syncSelectionRings(rt);
       advanceFlights(rt, dt);
       advancePeaks(rt, dt);
       advanceRain(rt, dt);
@@ -1338,6 +1355,11 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
       detail: () => getDetailLevel(),
       setDetail: (level: string) => {
         if (level === "near" || level === "far" || level === "full") setDetailLevel(level);
+      },
+      camera: () => ({ goal: { ...rt.goal }, cam: { ...rt.cam } }),
+      projectFigure: (id: number) => {
+        const g = rt.glides.get(`aw:${id}`); if (!g) return null;
+        return { feet: projectWorld(rt, host, g.spr.position), mid: projectWorld(rt, host, g.spr.position.clone().add(new THREE.Vector3(0, 0, 4.2))) };
       },
       tapAt: (q: number, r: number) => {
         const p = projectAxial(rt, host, q, r);
@@ -1518,20 +1540,83 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     applyMood(rt, props.mood?.mood ?? null);
   }, [props.mood]);
 
-  /* ── gestures: orbit / pan / pinch / tap ── */
+  /* ── THE 3D MOUSE LAW (Nigel, 2026-12-10) ────────────────
+     The same hands as awokin.gg's flat face, seated here.
+     The root of their absence: the band, the company wheel,
+     the right-click march and the right-drag line all lived
+     in the SVG this seat does not render, and this canvas
+     swallowed every pointer event — left-drag orbited,
+     right-drag panned, only a tap reached the game.
+     Now, by the button law (Nigel, 2026-10-23) with the one
+     3D turn he approved: the LEFT hand chooses (a click
+     taps, a drag draws the band), the MIDDLE hand orbits
+     the camera (on the flat face it pans; here WASD, the
+     arrows and the compass move the view), and the RIGHT
+     hand only ever clicks or, with a March armed, draws the
+     line with its blips. A finger keeps the Table's shape:
+     a drag beginning on one of my own Awokin draws the
+     band, a drag from empty ground moves the camera, and
+     two fingers pinch and pan as they always have here.
+     Thresholds are the flat face's own: the band at 9px,
+     a right press moved past 6px spent. Shift and Ctrl are
+     left unclaimed on purpose — they are the Terraform
+     build's editing selection (Nigel, 2026-12-10), and
+     nothing here may stand in their road. */
   const pointers = useRef(new Map<number, { x: number; y: number }>());
-  const gesture = useRef<{ downX: number; downY: number; downT: number; moved: boolean; panning: boolean; pinchD: number } | null>(null);
+  const gesture = useRef<{
+    kind: "band" | "orbit" | "right" | "line" | "pinch";
+    downX: number; downY: number; moved: boolean; active: boolean;
+    pinchD: number; lineA: { q: number; r: number } | null;
+  } | null>(null);
+  const [overlay, setOverlay] = useState<
+    | { kind: "band"; x0: number; y0: number; x1: number; y1: number }
+    | { kind: "line"; x0: number; y0: number; x1: number; y1: number; n: number }
+    | null>(null);
+
+  const hostPoint = (clientX: number, clientY: number) => {
+    const rect = hostRef.current?.getBoundingClientRect();
+    return { x: clientX - (rect?.left ?? 0), y: clientY - (rect?.top ?? 0) };
+  };
 
   const onPointerDown = (e: React.PointerEvent) => {
     e.stopPropagation();
     (e.target as HTMLElement).setPointerCapture?.(e.pointerId);
     pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    if (pointers.current.size === 1) {
-      gesture.current = { downX: e.clientX, downY: e.clientY, downT: performance.now(), moved: false, panning: e.button === 2 || e.shiftKey, pinchD: 0 };
-    } else if (pointers.current.size === 2) {
+    const rt = rtRef.current;
+    if (pointers.current.size === 2) {
       const [a, b] = [...pointers.current.values()];
-      gesture.current = { downX: e.clientX, downY: e.clientY, downT: performance.now(), moved: true, panning: false, pinchD: Math.hypot(a.x - b.x, a.y - b.y) };
+      gesture.current = { kind: "pinch", downX: e.clientX, downY: e.clientY, moved: true, active: false, pinchD: Math.hypot(a.x - b.x, a.y - b.y), lineA: null };
+      setOverlay(null);
+      return;
     }
+    if (pointers.current.size !== 1) return;
+    const base = { downX: e.clientX, downY: e.clientY, moved: false, active: false, pinchD: 0, lineA: null as { q: number; r: number } | null };
+    if (e.pointerType === "mouse") {
+      if (e.button === 1) {
+        e.preventDefault(); // a middle press must not wake the browser's autoscroll
+        gesture.current = { ...base, kind: "orbit" };
+      } else if (e.button === 2) {
+        // With a March armed the right-drag is the line; the
+        // armed order is the gate, as on every ground.
+        if (propsRef.current.pendingMarchIds?.length && rt && hostRef.current) {
+          const hp = hostPoint(e.clientX, e.clientY);
+          gesture.current = { ...base, kind: "line", lineA: groundAxial(rt, hostRef.current, hp.x, hp.y) };
+        } else {
+          gesture.current = { ...base, kind: "right" };
+        }
+      } else if (e.button === 0) {
+        gesture.current = { ...base, kind: "band" };
+      } else {
+        gesture.current = { ...base, kind: "right", moved: true }; // back/forward buttons: spent
+      }
+      return;
+    }
+    // A finger or pencil: a drag beginning on one of my own
+    // Awokin chooses the company; from anywhere else it moves
+    // the camera, so choosing never steals ordinary looking.
+    const hp = hostPoint(e.clientX, e.clientY);
+    const onAwokin = !!(rt && hostRef.current && pickFigureKey(rt, hostRef.current, hp.x, hp.y)?.startsWith("aw:"));
+    gesture.current = { ...base, kind: onAwokin ? "band" : "orbit" };
   };
   const onPointerMove = (e: React.PointerEvent) => {
     e.stopPropagation();
@@ -1540,8 +1625,8 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     const gst = gesture.current; if (!gst || !prev) return;
     const dx = e.clientX - prev.x, dy = e.clientY - prev.y;
-    if (Math.hypot(e.clientX - gst.downX, e.clientY - gst.downY) > 7) gst.moved = true;
-    if (pointers.current.size === 2) {
+    const dist = Math.hypot(e.clientX - gst.downX, e.clientY - gst.downY);
+    if (gst.kind === "pinch" && pointers.current.size === 2) {
       const [a, b] = [...pointers.current.values()];
       const d = Math.hypot(a.x - b.x, a.y - b.y);
       if (gst.pinchD > 0 && d > 0) rt.goal.radius = clamp(rt.goal.radius * (gst.pinchD / d), 14, 420);
@@ -1549,24 +1634,73 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
       panBy(rt, dx / 2, dy / 2);
       return;
     }
+    if (gst.kind === "band") {
+      if (!gst.active && dist < 9) return;
+      gst.active = true; gst.moved = true;
+      const a = hostPoint(gst.downX, gst.downY), b = hostPoint(e.clientX, e.clientY);
+      setOverlay({ kind: "band", x0: a.x, y0: a.y, x1: b.x, y1: b.y });
+      return;
+    }
+    if (gst.kind === "line") {
+      if (dist > 6) gst.moved = true;
+      if (!gst.moved) return;
+      const a = hostPoint(gst.downX, gst.downY), b = hostPoint(e.clientX, e.clientY);
+      setOverlay({ kind: "line", x0: a.x, y0: a.y, x1: b.x, y1: b.y, n: propsRef.current.pendingMarchIds?.length ?? 1 });
+      return;
+    }
+    if (gst.kind === "right") { if (dist > 6) gst.moved = true; return; }
+    // orbit
+    if (dist > 3) gst.moved = true;
     if (!gst.moved) return;
-    if (gst.panning) { panBy(rt, dx, dy); return; }
     rt.goal.az -= dx * 0.0052;
     rt.goal.el = clamp(rt.goal.el + dy * 0.0042, 0.14, 1.38);
   };
-  const endPointer = (e: React.PointerEvent) => {
+  const endPointer = (e: React.PointerEvent, cancelled = false) => {
     e.stopPropagation();
     const rt = rtRef.current;
-    const wasTap = gesture.current && !gesture.current.moved && performance.now() - gesture.current.downT < 600 && pointers.current.size === 1;
+    const gst = gesture.current;
+    const wasSingle = pointers.current.size === 1;
     pointers.current.delete(e.pointerId);
-    if (pointers.current.size === 0) {
-      if (wasTap && rt && hostRef.current) {
-        const rect = hostRef.current.getBoundingClientRect();
-        dispatchTap(rt, hostRef.current, e.clientX - rect.left, e.clientY - rect.top);
+    if (pointers.current.size > 0) return;
+    gesture.current = null;
+    setOverlay(null);
+    if (!cancelled && wasSingle && gst && rt && hostRef.current) {
+      const host = hostRef.current;
+      const hp = hostPoint(e.clientX, e.clientY);
+      const p = propsRef.current;
+      if (gst.kind === "band" && gst.active) {
+        // The wardens inside the band are chosen, where they
+        // are DRAWN standing (the glide's own place): feet or
+        // mid-body inside the box, so a box drawn round the
+        // figures gathers them even when its lower edge cuts
+        // above their feet.
+        const a = hostPoint(gst.downX, gst.downY);
+        const x0 = Math.min(a.x, hp.x), x1 = Math.max(a.x, hp.x);
+        const y0 = Math.min(a.y, hp.y), y1 = Math.max(a.y, hp.y);
+        const inside = (pt: { x: number; y: number } | null) => !!pt && pt.x >= x0 && pt.x <= x1 && pt.y >= y0 && pt.y <= y1;
+        const ids: number[] = [];
+        for (const pl of p.placements) {
+          const g = rt.glides.get(`aw:${pl.awakenedId}`);
+          if (!g) continue;
+          if (inside(projectWorld(rt, host, g.spr.position)) ||
+              inside(projectWorld(rt, host, g.spr.position.clone().add(new THREE.Vector3(0, 0, 4.2))))) ids.push(pl.awakenedId);
+        }
+        (window as unknown as Record<string, unknown>).__v08LastBand = { ids, at: Date.now() };
+        p.onBandSelect?.(ids, e.clientX, e.clientY);
+      } else if (gst.kind === "band" || (gst.kind === "orbit" && e.pointerType !== "mouse" && !gst.moved)) {
+        // an unmoved left click, or a finger's tap, is a tap
+        dispatchTap(rt, host, hp.x, hp.y);
+      } else if (gst.kind === "line" && gst.moved && gst.lineA) {
+        const b = groundAxial(rt, host, hp.x, hp.y);
+        if (b) p.onMarchLine?.(gst.lineA, b);
+      } else if (gst.kind === "right" && !gst.moved) {
+        const axial = groundAxial(rt, host, hp.x, hp.y);
+        if (axial) p.onRightClickGround?.(e.clientX, e.clientY, axial);
       }
-      gesture.current = null;
-      if (rt) scheduleTierCheck(rt);
+      // a moved right press is simply spent, as at home; an
+      // unmoved line press leaves the March armed
     }
+    if (rt) scheduleTierCheck(rt);
   };
   useEffect(() => {
     const host = hostRef.current; if (!host) return;
@@ -1580,6 +1714,62 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     return () => host.removeEventListener("wheel", wheel);
   }, []);
 
+  /* WASD and the arrows move the VIEW in this seat (Nigel,
+     2026-12-10), ground-relative to where the camera looks;
+     Territory sets the Tender's own stride keys down while
+     this face stands, so the one hand never does two things.
+     The compass speaks through cameraCtlRef to the same
+     camera. */
+  useEffect(() => {
+    const held = new Set<string>();
+    const KEYS = new Set(["w", "a", "s", "d", "arrowup", "arrowdown", "arrowleft", "arrowright"]);
+    const isText = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      return !!t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable);
+    };
+    const down = (e: KeyboardEvent) => {
+      const k = e.key.toLowerCase();
+      if (!KEYS.has(k) || e.ctrlKey || e.metaKey || e.altKey || isText(e)) return;
+      e.preventDefault();
+      held.add(k);
+    };
+    const up = (e: KeyboardEvent) => held.delete(e.key.toLowerCase());
+    const blur = () => held.clear();
+    const iv = window.setInterval(() => {
+      const rt = rtRef.current;
+      if (!rt || !held.size) return;
+      const right = (held.has("d") || held.has("arrowright") ? 1 : 0) - (held.has("a") || held.has("arrowleft") ? 1 : 0);
+      const fwd = (held.has("w") || held.has("arrowup") ? 1 : 0) - (held.has("s") || held.has("arrowdown") ? 1 : 0);
+      if (right || fwd) { moveView(rt, right, fwd, rt.goal.radius * 0.025); scheduleTierCheck(rt); }
+    }, 50);
+    window.addEventListener("keydown", down);
+    window.addEventListener("keyup", up);
+    window.addEventListener("blur", blur);
+    return () => {
+      window.clearInterval(iv);
+      window.removeEventListener("keydown", down);
+      window.removeEventListener("keyup", up);
+      window.removeEventListener("blur", blur);
+    };
+  }, []);
+  if (props.cameraCtlRef) {
+    props.cameraCtlRef.current = (act: string) => {
+      const rt = rtRef.current; if (!rt) return;
+      const step = rt.goal.radius * 0.22;
+      if (act === "north") moveView(rt, 0, 1, step);
+      else if (act === "south") moveView(rt, 0, -1, step);
+      else if (act === "east") moveView(rt, 1, 0, step);
+      else if (act === "west") moveView(rt, -1, 0, step);
+      else if (act === "zoom-in") rt.goal.radius = clamp(rt.goal.radius / 1.25, 14, 420);
+      else if (act === "zoom-out") rt.goal.radius = clamp(rt.goal.radius * 1.25, 14, 420);
+      else if (act === "find") {
+        const g = rt.glides.get("tender");
+        if (g) { rt.goal.tx = g.spr.position.x; rt.goal.ty = g.spr.position.y; }
+      }
+      scheduleTierCheck(rt);
+    };
+  }
+
   return (
     <div
       ref={hostRef}
@@ -1588,10 +1778,34 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={endPointer}
-      onPointerCancel={endPointer}
+      onPointerCancel={(e) => endPointer(e, true)}
       onClick={(e) => e.stopPropagation()}
       onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); }}
-    />
+    >
+      {overlay && (
+        <svg className={overlay.kind === "band" ? "voxel-band" : "voxel-march-line"}
+          style={{ position: "absolute", inset: 0, width: "100%", height: "100%", pointerEvents: "none", zIndex: 2 }}>
+          {overlay.kind === "band" ? (
+            <rect x={Math.min(overlay.x0, overlay.x1)} y={Math.min(overlay.y0, overlay.y1)}
+              width={Math.abs(overlay.x1 - overlay.x0)} height={Math.abs(overlay.y1 - overlay.y0)}
+              fill="rgba(255,215,0,0.10)" stroke="#ffd700" strokeWidth={1.5} strokeDasharray="5 4" />
+          ) : (
+            <>
+              <line x1={overlay.x0} y1={overlay.y0} x2={overlay.x1} y2={overlay.y1}
+                stroke="rgba(255,215,0,0.9)" strokeWidth={2} strokeDasharray="6 4" />
+              {(overlay.n <= 1 ? [{ x: overlay.x1, y: overlay.y1 }]
+                : Array.from({ length: overlay.n }, (_, i) => ({
+                    x: overlay.x0 + (overlay.x1 - overlay.x0) * (i / (overlay.n - 1)),
+                    y: overlay.y0 + (overlay.y1 - overlay.y0) * (i / (overlay.n - 1)),
+                  }))).map((bl, i) => (
+                <circle key={i} className="voxel-blip" cx={bl.x} cy={bl.y} r={5}
+                  fill="#ffd700" stroke="rgba(20,16,4,0.85)" strokeWidth={1.2} />
+              ))}
+            </>
+          )}
+        </svg>
+      )}
+    </div>
   );
 }
 
@@ -1604,6 +1818,84 @@ function panBy(rt: Runtime, dx: number, dy: number) {
   rt.goal.tx += (-sin * dx + cos * dy * Math.sin(rt.goal.el)) * scale * -1;
   rt.goal.ty += (cos * dx + sin * dy * Math.sin(rt.goal.el)) * scale * -1;
   rt.goal.tx = clamp(rt.goal.tx, -400, 400); rt.goal.ty = clamp(rt.goal.ty, -400, 400);
+}
+
+/** Move the view over the ground, relative to where the
+ *  camera looks: right and forward in the screen's own
+ *  directions, whatever the azimuth. */
+function moveView(rt: Runtime, right: number, fwd: number, step: number) {
+  const az = rt.goal.az;
+  const fx = -Math.cos(az), fy = -Math.sin(az); // forward, away from the camera
+  const rx = -Math.sin(az), ry = Math.cos(az);  // screen-right on the ground
+  const n = Math.hypot(right, fwd) || 1;
+  rt.goal.tx = clamp(rt.goal.tx + ((rx * right + fx * fwd) / n) * step, -400, 400);
+  rt.goal.ty = clamp(rt.goal.ty + ((ry * right + fy * fwd) / n) * step, -400, 400);
+}
+
+function projectWorld(rt: Runtime, host: HTMLElement, pos: THREE.Vector3): { x: number; y: number } | null {
+  const v = pos.clone().project(rt.camera);
+  if (v.z > 1 || v.z < -1) return null;
+  const rect = host.getBoundingClientRect();
+  return { x: ((v.x + 1) / 2) * rect.width, y: ((1 - v.y) / 2) * rect.height };
+}
+
+function rayAt(rt: Runtime, host: HTMLElement, px: number, py: number): THREE.Raycaster {
+  const rect = host.getBoundingClientRect();
+  const ray = new THREE.Raycaster();
+  ray.setFromCamera(new THREE.Vector2((px / rect.width) * 2 - 1, -((py / rect.height) * 2 - 1)), rt.camera);
+  return ray;
+}
+
+/** The ground point under a screen point, in fractional
+ *  axial: the land's own hit-mesh first, and where the ray
+ *  meets no tile (the sky, the deep between isles) the
+ *  ground plane itself — on the flat face a click on empty
+ *  sky still names the nearest hex, and the march verbs
+ *  reckon that nearness in Territory, not here. */
+function groundAxial(rt: Runtime, host: HTMLElement, px: number, py: number): { q: number; r: number } | null {
+  if (!rt.land) return null;
+  const ray = rayAt(rt, host, px, py);
+  if (rt.hitMesh) {
+    const hits = ray.intersectObject(rt.hitMesh, false);
+    if (hits.length) return worldToAxialLocal(hits[0].point.x, hits[0].point.y);
+  }
+  const pt = new THREE.Vector3();
+  if (!ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 0, 1), 0), pt)) return null;
+  return worldToAxialLocal(pt.x, pt.y);
+}
+
+function pickFigureKey(rt: Runtime, host: HTMLElement, px: number, py: number): string | null {
+  const hits = rayAt(rt, host, px, py).intersectObjects(rt.figureGroup.children, false);
+  for (const h of hits) {
+    const key = (h.object as THREE.Sprite).userData.glideKey as string | undefined;
+    if (key) return key;
+  }
+  return null;
+}
+
+/** The choosing, drawn: a gold ring at each chosen Awokin's
+ *  feet (the flat face's gold, #ffd700), riding the glide
+ *  so a marching company keeps its rings on the road. */
+function syncSelectionRings(rt: Runtime) {
+  const want = new Set(_propsRef?.current.selectedIds ?? []);
+  for (const [id, mesh] of rt.rings) {
+    if (!want.has(id)) { rt.ringGroup.remove(mesh); mesh.geometry.dispose(); (mesh.material as THREE.Material).dispose(); rt.rings.delete(id); }
+  }
+  for (const id of want) {
+    const g = rt.glides.get(`aw:${id}`);
+    if (!g) continue;
+    let mesh = rt.rings.get(id);
+    if (!mesh) {
+      mesh = new THREE.Mesh(
+        new THREE.RingGeometry(1.7, 2.05, 40),
+        new THREE.MeshBasicMaterial({ color: 0xffd700, transparent: true, opacity: 0.95, side: THREE.DoubleSide, depthTest: false }),
+      );
+      mesh.renderOrder = 6;
+      rt.rings.set(id, mesh);
+      rt.ringGroup.add(mesh);
+    }
+    mesh.position.set(g.spr.position.x, g.spr.position.y, g.spr.position.z + 0.18);
+  }
 }
 
 function tierFor(rt: Runtime, cx: number, cy: number): number {
@@ -1944,7 +2236,7 @@ function dispatchTap(rt: Runtime, host: HTMLElement, px: number, py: number): bo
     } else if (key.startsWith("aw:")) {
       const pl = p.placements.find((x) => x.awakenedId === Number(key.slice(3)));
       const gt = pl ? rt.land.byTileId.get(pl.tileId) : undefined;
-      if (gt && pl) { w.__v08LastTap = { tileId: gt.tile.id, figure: key, at: Date.now() }; p.onFigureTap(gt.tile, clientX, clientY, standingTap(gt, pl.posQ ?? gt.tile.q, pl.posR ?? gt.tile.r)); return true; }
+      if (gt && pl) { w.__v08LastTap = { tileId: gt.tile.id, figure: key, at: Date.now() }; p.onFigureTap(gt.tile, clientX, clientY, standingTap(gt, pl.posQ ?? gt.tile.q, pl.posR ?? gt.tile.r), pl.awakenedId); return true; }
     } else if (key.startsWith("wd:")) {
       const wd = p.wanderers.find((x) => x.id === Number(key.slice(3)));
       const gt = wd ? rt.land.byTileId.get(wd.tileId) : undefined;

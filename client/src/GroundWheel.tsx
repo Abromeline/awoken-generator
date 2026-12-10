@@ -214,9 +214,15 @@ export default function GroundWheel({ cx, cy, tab, onTab, entries, caption, pinn
   const [drag, setDrag] = useState<DiscDrag | null>(null);
   return (
     <>
-      <div className="gw-catch" onClick={onClose}
-        onContextMenu={(e) => { e.preventDefault(); onClose(); }} />
-      <div className="gw-wheel" style={{ left: cx, top: cy }}>
+      {/* Closing the wheel is not a click on empty ground:
+          the catch and the wheel keep their clicks, so the
+          choosing the wheel spoke for still stands when it
+          closes (the 3D mouse law's drive, 2026-12-10 — the
+          bubbled click cleared the company, and the
+          right-click march that followed had no one to order). */}
+      <div className="gw-catch" onClick={(e) => { e.stopPropagation(); onClose(); }}
+        onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); onClose(); }} />
+      <div className="gw-wheel" style={{ left: cx, top: cy }} onClick={(e) => e.stopPropagation()}>
         {/* The zodiac rings: three guide circles, six spokes,
             six dots on the outer ring — the Ground's own svg. */}
         <svg className="gw-rings" width={264} height={264} viewBox="-132 -132 264 264">

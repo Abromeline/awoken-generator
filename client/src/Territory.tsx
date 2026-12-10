@@ -1335,6 +1335,9 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
   const bandRectRef = useRef<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
   const completeBandRef = useRef<(clientX: number, clientY: number) => void>(() => {});
   const bandClosedAt = useRef(0);
+  // THE 3D MOUSE LAW (Nigel, 2026-12-10): the voxel seat's
+  // camera, spoken to by the compass below.
+  const camera3dCtlRef = useRef<((act: string) => void) | null>(null);
   const panDragRef = useRef<{ cx: number; cy: number; panX: number; panY: number; moved: boolean } | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
   const svgPoint = (clientX: number, clientY: number): { x: number; y: number } | null => {
@@ -3113,6 +3116,11 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
       }
       const k = e.key.toLowerCase();
       if (!MOVE_KEYS.has(k)) return;
+      // In the 3D seat WASD and the arrows move the VIEW
+      // (Nigel, 2026-12-10) — the voxel face keeps that hand,
+      // and the body's stride sets it down here so the one
+      // key never walks and pans at once.
+      if (face3d) return;
       if (isTextTarget(e) || tenderInputBlockedRef.current || !tenderStandRef.current) return;
       e.preventDefault();
       tenderKeysRef.current.add(k);
@@ -9381,6 +9389,49 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
     return () => { window.removeEventListener("pointerup", up); window.removeEventListener("pointercancel", cancel); };
   }, []);
 
+  // ── THE 3D MOUSE LAW'S DOORS (Nigel, 2026-12-10) ───────
+  // The voxel face names raw gestures; every reckoning stays
+  // here, the flat face's own. A 3D ground point is spoken
+  // into the flat face's measure through screenToAxial's
+  // exact inverse, so orderRightClickMarch and fireLineMarch
+  // run UNCHANGED — the same crowd, the same fallbacks, the
+  // same refusals in plain words, on either face.
+  const axialSvgPoint = (a: { q: number; r: number }) => {
+    const { px, py } = isoOffset(a.q, a.r, HEX_BASE_SIZE * zoom);
+    return { x: 250 + px + pan.x, y: 170 + py + pan.y };
+  };
+  const completeBand3d = (ids: number[], clientX: number, clientY: number) => {
+    bandClosedAt.current = Date.now();
+    // An empty band changes nothing, exactly as at home.
+    if (ids.length === 1) {
+      setSelectedGroup([]);
+      setSelectedAwoken(ids[0]);
+      setOrdersWheel({ ids: [ids[0]], x: clientX, y: clientY });
+    } else if (ids.length > 1) {
+      setSelectedAwoken(null);
+      setSelectedGroup(ids);
+      setOrdersWheel({ ids, x: clientX, y: clientY });
+    }
+  };
+  const rightClick3d = (clientX: number, clientY: number, axial: { q: number; r: number }) => {
+    // The click law whole: a readied working is cancelled
+    // first; else the chosen march at once; else the Tender's
+    // wheel where the hand rests (client measure in this seat).
+    if (!tenderStandRef.current) return;
+    if (castMode) { endMapCastRunRef.current(); return; }
+    if (tenderInputBlockedRef.current) return;
+    const chosenIds = selectedAwoken !== null ? [selectedAwoken] : selectedGroup;
+    if (chosenIds.length > 0 && orderRightClickMarch(chosenIds, axialSvgPoint(axial))) return;
+    setTenderRadial({ x: clientX, y: clientY });
+  };
+  const marchLine3d = (a: { q: number; r: number }, b: { q: number; r: number }) => {
+    if (!pendingMarch) return;
+    const ids = pendingMarch.ids;
+    setPendingMarch(null);
+    setSelectedGroup([]);
+    void fireLineMarch(ids, axialSvgPoint(a), axialSvgPoint(b));
+  };
+
   // ── THE TERRAIN CURTAIN (Nigel, 2026-12-05) ─────────────
   // "create a loading screen for awokin that shows my little
   // meteor animation traveling across a loading bar as the
@@ -10207,7 +10258,13 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
               strikes={servedStrikes}
               weaponStrikes={servedWeaponStrikes}
               onLandStanding={() => setSeatLandReady(true)}
-              onFigureTap={(t, cx, cy, tap) => {
+              selectedIds={selectedAwoken !== null ? [selectedAwoken] : selectedGroup}
+              pendingMarchIds={pendingMarch?.ids ?? null}
+              onBandSelect={completeBand3d}
+              onRightClickGround={rightClick3d}
+              onMarchLine={marchLine3d}
+              cameraCtlRef={camera3dCtlRef}
+              onFigureTap={(t, cx, cy, tap, awakenedId) => {
                 // A tap on a fielded Awokin's ground is a tap
                 // on the Awokin. An armed order takes the tap
                 // through the land's own door, as the tile's
@@ -10222,7 +10279,10 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
                 // (Amendment 24), as every armed order here does.
                 if (attuneElement || purifyTargeting || moveTargeting || patrolSettingFor !== null || pendingMarch || islandMarchFor !== null || moonShroomFor !== null || runeFor !== null || shrubFor !== null || cutFor !== null || peakThrowFor !== null) { void handleHexTap(t, tap); return; }
                 if (readyColumnAt(t, tap)) { void handleHexTap(t, tap); return; }
-                const pl = placements.find((p) => p.tileId === t.id);
+                // The figure actually clicked, when the ray named
+                // one — never merely the first on its tile.
+                const pl = (awakenedId != null ? placements.find((p) => p.awakenedId === awakenedId) : undefined)
+                  ?? placements.find((p) => p.tileId === t.id);
                 if (!pl) { void handleHexTap(t); return; }
                 setSelectedAwoken(pl.awakenedId);
                 setOrbInfo({ kind: "awoken", awakenedId: pl.awakenedId });
@@ -11188,15 +11248,15 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
         )}
       </div>
       <div className="nav-compass">
-        <button className="compass-btn north" onClick={() => setPan(p => ({ ...p, y: p.y + 40 }))} aria-label="Pan up">▲</button>
-        <button className="compass-btn west" onClick={() => setPan(p => ({ ...p, x: p.x + 40 }))} aria-label="Pan left">◀</button>
-        <button className="compass-btn east" onClick={() => setPan(p => ({ ...p, x: p.x - 40 }))} aria-label="Pan right">▶</button>
-        <button className="compass-btn south" onClick={() => setPan(p => ({ ...p, y: p.y - 40 }))} aria-label="Pan down">▼</button>
-        <button className="compass-btn zoom-in" onClick={() => setZoom(z => Math.min(z + 0.2, 3))} aria-label="Zoom in">＋</button>
-        <button className="compass-btn zoom-out" onClick={() => setZoom(z => Math.max(z - 0.2, 0.3))} aria-label="Zoom out">－</button>
+        <button className="compass-btn north" onClick={() => face3d ? camera3dCtlRef.current?.("north") : setPan(p => ({ ...p, y: p.y + 40 }))} aria-label="Pan up">▲</button>
+        <button className="compass-btn west" onClick={() => face3d ? camera3dCtlRef.current?.("west") : setPan(p => ({ ...p, x: p.x + 40 }))} aria-label="Pan left">◀</button>
+        <button className="compass-btn east" onClick={() => face3d ? camera3dCtlRef.current?.("east") : setPan(p => ({ ...p, x: p.x - 40 }))} aria-label="Pan right">▶</button>
+        <button className="compass-btn south" onClick={() => face3d ? camera3dCtlRef.current?.("south") : setPan(p => ({ ...p, y: p.y - 40 }))} aria-label="Pan down">▼</button>
+        <button className="compass-btn zoom-in" onClick={() => face3d ? camera3dCtlRef.current?.("zoom-in") : setZoom(z => Math.min(z + 0.2, 3))} aria-label="Zoom in">＋</button>
+        <button className="compass-btn zoom-out" onClick={() => face3d ? camera3dCtlRef.current?.("zoom-out") : setZoom(z => Math.max(z - 0.2, 0.3))} aria-label="Zoom out">－</button>
         {tenderStand && (
           <button className="compass-btn find-tender" aria-label="Find my Tender"
-            onClick={() => { findMyTender(); pingRoadNav("find", roadQueryClient); }}>🧭</button>
+            onClick={() => { if (face3d) camera3dCtlRef.current?.("find"); else findMyTender(); pingRoadNav("find", roadQueryClient); }}>🧭</button>
         )}
         <button className="compass-btn" onClick={() => {
           if (!tracksRef.current.length) {
