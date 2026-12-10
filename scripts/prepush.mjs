@@ -14,8 +14,16 @@
  *                       EMITTED geometry, never the construction constants
  *                       (Nigel's hex law, 2026-12-06). MID and FAR are
  *                       reported there, not asserted; their rulings pend.
- *   6. build            the server builds clean
- *   7. boot smoke       the server boots against a FRESH scratch database
+ *   6. taper-census     the tapered undersides (Amendment 27, approved
+ *                       2026-12-09): full hex columns only, flat bottom
+ *                       faces at S/√3 at their dealt ring+island depths,
+ *                       no air band at any tier, and every column top
+ *                       identical to the flat build's — again measured on
+ *                       emitted geometry, so neither rejected form (the
+ *                       per-column points, the whole-tile prisms) can
+ *                       return unnoticed.
+ *   7. build            the server builds clean
+ *   8. boot smoke       the server boots against a FRESH scratch database
  *                       (every migration runs), answers health + a few
  *                       anonymous reads — then boots AGAIN against the same
  *                       database, because migrations must survive re-runs
@@ -103,6 +111,7 @@ run("Facade check", "node", ["scripts/facade-check.mjs"]);
 run("Schema audit (DDL guarantees every column)", "node", ["scripts/schema-audit.mjs"]);
 run("Pillar audit (pillar radii + drawn seats agree on both grounds)", "node", ["scripts/pillar-audit.mjs"]);
 run("Hex census (near tier tiles edge-to-edge, measured on emitted geometry)", "node", ["scripts/hex-census.mjs"]);
+run("Taper census (tapered undersides: dealt depths, whole bottom faces, no air bands, tops unmoved)", "node", ["scripts/census-voxel-taper.mjs"]);
 run("Build server", "npm", ["run", "build:server"]);
 
 step++;
@@ -121,4 +130,4 @@ try {
   rmSync(scratch, { recursive: true, force: true });
 }
 
-console.log("\nPREPUSH PASSED — typecheck, facades, schema, pillars, hexes, and migrations all verified.");
+console.log("\nPREPUSH PASSED — typecheck, facades, schema, pillars, hexes, tapers, and migrations all verified.");
