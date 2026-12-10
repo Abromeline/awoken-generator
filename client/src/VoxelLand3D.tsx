@@ -30,14 +30,21 @@
 // stands them, hovering over the deep where their ground is
 // cursed, and the invaders' whole road in from the rim is
 // drawn — no fog, no fade, no pop at the land's edge.
-// (2) The background is a living, swirling NASA starfield
-// built the EVE way: a full-sky nebula backdrop (a real
-// Hubble photograph, layered over itself at a second scale
-// and drift, the way EVE layers its nebula cube maps so the
-// sky is never empty black), with star shells at two depths
-// turning at their own rates — and the field is kept bright
-// enough that the dark invader figures stay readable
-// against it everywhere. (3) The camera does NOT move for
+// (2) The background is a living, swirling starfield built
+// the EVE way: a full-sky nebula backdrop (layered over
+// itself at a second scale and drift, the way EVE layers
+// its nebula cube maps so the sky is never empty black),
+// with star shells at two depths turning at their own
+// rates — and the field is kept bright enough that the
+// dark invader figures stay readable against it
+// everywhere. THE MADE SKY (Nigel, 2026-12-09): the
+// backdrop began as a real Hubble photograph, but its
+// edges drew seams no darkening could hide ("the seams
+// are still visible"), so the photograph RETIRES and the
+// nebula is now MADE — generated from the view direction
+// itself, seamless by construction, wearing the
+// photograph's own greens. See the sky stand-up below.
+// (3) The camera does NOT move for
 // any of this: the seat's first-sight framing and distance
 // are Push 115's own, untouched — only the cursed geometry
 // vanishes and the void becomes the sky. (4) The detail
@@ -76,7 +83,6 @@ import { buildingImage, wheatStageImage, dreamWeedStageImage } from "./BuildingM
 import { detailDistance, getDetailLevel, onDetailChange, setDetailLevel } from "./voxelDetail";
 import shrubArt from "./assets/shrubs/shrub.png";
 import seedBeaconArt from "./assets/starseed/beacon.png";
-import nebulaSky from "./assets/voxel-sky/nebula-tarantula.jpg";
 import rockColor from "./assets/voxel/rock-color.jpg";
 import rockNormal from "./assets/voxel/rock-normalgl.jpg";
 import grassColor from "./assets/voxel/grass-color.jpg";
@@ -610,6 +616,10 @@ interface Runtime {
    *  the field swirl rather than slide. */
   skyGroup: THREE.Group;
   skySpin: { obj: THREE.Object3D; rate: number }[];
+  /** The made sky's shader materials, whose shared clock
+   *  the frame loop advances — the nebula's slow inner
+   *  drift rides on it, beside the layers' turning. */
+  skyMats: THREE.ShaderMaterial[];
   /** The detail distance the tiers are currently dealt by
    *  (the Tender's graphics setting, voxelDetail.ts). */
   detailDist: number;
@@ -689,9 +699,9 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     host.appendChild(renderer.domElement);
     const scene = new THREE.Scene();
-    // the fallback colour behind the sky (seen only until
-    // the photograph loads) and the fog's colour both sit in
-    // the nebula's own deep register, so the land's far edge
+    // the fallback colour behind the sky (seen only in the
+    // first instant) and the fog's colour both sit in the
+    // nebula's own deep register, so the land's far edge
     // fades toward the sky it stands in, not toward black
     scene.background = new THREE.Color(0x0c1f13);
     scene.fog = new THREE.Fog(0x0c1f13, 300, 700);
@@ -722,64 +732,429 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
 
     const texLoader = new THREE.TextureLoader();
 
-    /* ── THE SKY (Nigel, 2026-12-06): a living, swirling
-       NASA starfield, built the EVE way. EVE's space scenes
-       hang on a full-sky nebula backdrop — layered nebula
-       imagery so the sky is never empty black in any
-       direction — with stars standing at their own depths
-       in front of it. Here the layers are one real
-       photograph, NASA's Hubble view of the Tarantula
-       Nebula (PIA14415, public domain), dealt three ways:
-       the backdrop sphere itself; the same photograph
-       re-dealt at a second scale and drift, translucent,
-       turning against the first, so the clouds have depth
-       and the whole field slowly swirls; and two shells of
-       stars at different radii turning at their own rates.
-       The group rides on the camera, so the sky is a true
-       backdrop — it never moves the world, and the world
-       never reaches its edge. The materials carry a
-       brightness lift (a colour multiplier over the
-       photograph): Nigel's floor — the field must never be
-       so dark that the dark invader figures vanish against
-       it. Fog never touches the sky or the figures.
-       The photograph itself is graded at the asset (Nigel's
-       steering, later the same day — "more green, not
-       purple; the green will match Awokin more"): its
-       magenta/pink family is hue-shifted into the greens,
-       blues into teal-greens, star points left near-white,
-       and value untouched, so the field is green-dominant
-       and the brightness floor stands exactly as lifted.
-       The lift multipliers lean green to match. ──── */
+    /* ── THE SKY: first a living, swirling NASA starfield
+       built the EVE way (Nigel, 2026-12-06) — a full-sky
+       nebula backdrop layered over itself at a second scale
+       and drift, with stars standing at their own depths in
+       front of it, so the sky is never empty black in any
+       direction. THE MADE SKY (Nigel, 2026-12-09): the
+       backdrop was then one real photograph, NASA's Hubble
+       view of the Tarantula Nebula, hue-shifted into the
+       Awokin greens — but a photograph dealt on a sphere
+       carries its edges with it, and where the edges met
+       they drew seams. Darkening the seam sections was
+       tried and failed his eye ("the seams are still
+       visible"): multiplied streaks are still streaks, and
+       each dark band ended in a tonal edge. So the
+       photograph RETIRES, and the nebula is now MADE: each
+       layer's colour is generated in the fragment shader
+       from the view direction itself — fractal value noise
+       sampled in direction space. There is no texture, no
+       wrap edge, no pole to pinch: seamlessness is
+       mathematical, not blended. The palette is the
+       photograph's own, sampled off the graded asset
+       before it retired (its luminance percentiles, deep
+       green-black to pale core), so the made sky wears the
+       same family's greens at the same general level —
+       Nigel's floor stands: never so dark that the dark
+       invader figures vanish against it. Two layers, as
+       before: the backdrop, and a finer translucent wash
+       turning against it, so the clouds keep their depth
+       and the field slowly swirls; the layers' turning is
+       joined by a whisper of drift inside the noise
+       domain. The group rides on the camera, so the sky is
+       a true backdrop — it never moves the world, and the
+       world never reaches its edge. Fog never touches the
+       sky or the figures. The noise is bounded (five
+       octaves at most in the backdrop, three in the wash)
+       for the iPads this fullscreen sky must run on.
+       THE ENRICHMENT (Nigel, 2026-12-09, over the first
+       made sky's proof frames): the made sky as first built
+       read too empty and too silky, so it is enriched —
+       "ADD A WHOLE LOT MORE STARS, STAR MATTER AND
+       GALAXIES TO THIS," and "ALSO ADD IN AREAS OF CADMIUM
+       YELLOW AND PRUSSIAN BLUE MIXED THROUGHOUT. IN NEBULA
+       FORM." All of it generated, all of it in direction
+       space, so the seamlessness stands: three depths of
+       cell-hashed stars gathered into clusters; bright
+       star-forming knots and sparkle embedded in the
+       clouds; fourteen hash-placed galaxies in the deepest
+       layer, veiled where the cloud runs thick; and whole
+       cloud countries of cadmium yellow and Prussian blue
+       dealt by a broad region field, each family ramped
+       through the same density as the greens so the gold
+       and the deep blue carry the nebula's own filaments —
+       mixing toward gold-green and deep teal at their
+       borders, the green staying dominant. The additions
+       are hashes and one fixed galaxy loop, no new octave
+       stacks, so the iPad bound holds.
+       MORE BLACK (Nigel, 2026-12-09, liking the blue and
+       the yellow): "id like to see more black in there as
+       well" — black joins as a fourth family in the region
+       field: whole cloud countries of dark-matter nebula
+       and deep-space void dealt by their own broad field
+       across all three colour families, feathered by the
+       cloud's own density at their borders, veiling the
+       galaxies and knots behind them and letting only a
+       faint glimmer of star dust shine through, as real
+       dark nebulae do. The green stays dominant; the black
+       is plainly present all the way around the sky.
+       BLUE AND YELLOW FORWARD (Nigel, 2026-12-09, after the
+       black proofs: "DID WE LOOOSE THE BLUE AND YELLOW
+       SECTIONS?" — then his tapped choice, "Bring the blue
+       and yellow forward"): the black stays, but it no
+       longer swallows the colours. The colour countries are
+       dealt at a slightly finer grain so cadmium and
+       Prussian come round more often, their thresholds open
+       a little, the Prussian ramp carries more blue against
+       its green so it reads as blue rather than teal, and
+       the black's countries shrink to their true hearts and
+       thin where they cross an established cadmium or
+       Prussian country — dark nebula still veiling the
+       borders, never drinking the whole country down. The
+       green stays the dominant family. ──── */
     const skyGroup = new THREE.Group();
     scene.add(skyGroup);
     const skySpin: { obj: THREE.Object3D; rate: number }[] = [];
+    const skyMats: THREE.ShaderMaterial[] = [];
     {
-      const skyTex = texLoader.load(nebulaSky);
-      skyTex.colorSpace = THREE.SRGBColorSpace;
-      skyTex.wrapS = THREE.MirroredRepeatWrapping; // the wrap seam mirrors itself shut
-      const backdrop = new THREE.Mesh(
-        new THREE.SphereGeometry(880, 40, 24),
-        new THREE.MeshBasicMaterial({ map: skyTex, side: THREE.BackSide, fog: false, depthWrite: false }),
-      );
-      (backdrop.material as THREE.MeshBasicMaterial).color.setRGB(1.2, 1.3, 1.14);
+      // the photograph's own greens, sampled off the graded
+      // Tarantula asset at its luminance percentiles before
+      // it retired (sRGB, carried into the shader as linear
+      // uniforms): deep green-black depths, an emerald body
+      // with a teal shoulder, luminous green, pale cores
+      const skyRGB = (r: number, g: number, b: number) =>
+        new THREE.Color().setRGB(r / 255, g / 255, b / 255, THREE.SRGBColorSpace);
+      const SKY_VERT = /* glsl */ `
+        varying vec3 vDir;
+        void main() {
+          vDir = position;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `;
+      const SKY_FRAG = /* glsl */ `
+        varying vec3 vDir;
+        uniform float uTime;
+        uniform float uScale;
+        uniform vec3 uOffset;
+        uniform vec3 uLift;
+        uniform float uOpacity;
+        uniform float uDensityAlpha;
+        uniform int uOctaves;
+        uniform int uDetailOctaves;
+        uniform float uStarAmt;
+        uniform float uGalaxyAmt;
+        uniform vec3 uDeep;
+        uniform vec3 uDark;
+        uniform vec3 uBody;
+        uniform vec3 uTeal;
+        uniform vec3 uGlow;
+        uniform vec3 uPale;
+        uniform vec3 uCadDeep;
+        uniform vec3 uCadDark;
+        uniform vec3 uCadBody;
+        uniform vec3 uCadTeal;
+        uniform vec3 uCadGlow;
+        uniform vec3 uCadPale;
+        uniform vec3 uPruDeep;
+        uniform vec3 uPruDark;
+        uniform vec3 uPruBody;
+        uniform vec3 uPruTeal;
+        uniform vec3 uPruGlow;
+        uniform vec3 uPruPale;
+        uniform vec3 uBlkDeep;
+        uniform vec3 uBlkDark;
+        uniform vec3 uBlkBody;
+        uniform vec3 uBlkTeal;
+        uniform vec3 uBlkGlow;
+        uniform vec3 uBlkPale;
+        float hash13(vec3 p) {
+          p = fract(p * 0.1031);
+          p += dot(p, p.zyx + 31.32);
+          return fract((p.x + p.y) * p.z);
+        }
+        float hash12(vec2 p) {
+          vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+          p3 += dot(p3, p3.yzx + 33.33);
+          return fract((p3.x + p3.y) * p3.z);
+        }
+        float vnoise(vec3 p) {
+          vec3 i = floor(p);
+          vec3 f = fract(p);
+          f = f * f * (3.0 - 2.0 * f);
+          return mix(
+            mix(mix(hash13(i), hash13(i + vec3(1.0, 0.0, 0.0)), f.x),
+                mix(hash13(i + vec3(0.0, 1.0, 0.0)), hash13(i + vec3(1.0, 1.0, 0.0)), f.x), f.y),
+            mix(mix(hash13(i + vec3(0.0, 0.0, 1.0)), hash13(i + vec3(1.0, 0.0, 1.0)), f.x),
+                mix(hash13(i + vec3(0.0, 1.0, 1.0)), hash13(i + vec3(1.0, 1.0, 1.0)), f.x), f.y),
+            f.z);
+        }
+        float fbm(vec3 p, int octaves) {
+          // a fixed rotation between octaves, so the noise
+          // never lines up with its own axes
+          const mat3 ROT = mat3(
+            0.00, 0.80, 0.60,
+            -0.80, 0.36, -0.48,
+            -0.60, -0.48, 0.64);
+          float v = 0.0;
+          float a = 0.5;
+          for (int i = 0; i < 5; i++) {
+            if (i >= octaves) break;
+            v += a * vnoise(p);
+            p = ROT * p * 2.03 + vec3(11.3, 7.1, 5.7);
+            a *= 0.5;
+          }
+          return v;
+        }
+        // one family's nebula ramp: the shared density d
+        // walked from its depths to its pale cores, so every
+        // colour country carries the same filament structure
+        vec3 ramp(float d, float core, vec3 deep, vec3 dark, vec3 body, vec3 teal, vec3 glow, vec3 pale) {
+          vec3 col = deep;
+          col = mix(col, dark, smoothstep(0.05, 0.35, d));
+          col = mix(col, body, smoothstep(0.28, 0.58, d));
+          col = mix(col, teal, smoothstep(0.48, 0.78, d) * 0.7);
+          col = mix(col, glow, core * 0.85);
+          col += pale * pow(core, 3.0) * 0.6;
+          return col;
+        }
+        // one depth of stars: a 3D cell hash laid over the
+        // direction — each cell holds at most one star at a
+        // hashed offset, a pure function of direction, so
+        // the field is seamless by construction. keep is
+        // the share of cells left empty; the cluster field
+        // gathers the stars into drifts and swarms
+        vec3 starLayer(vec3 d, float scale, float keep, float size, float bright, float cluster) {
+          vec3 p = d * scale;
+          vec3 cell = floor(p);
+          float h = hash13(cell);
+          if (h < keep) return vec3(0.0);
+          vec3 c = 0.16 + 0.68 * vec3(hash13(cell + 19.19), hash13(cell + 7.77), hash13(cell + 3.31));
+          float dist = length(fract(p) - c);
+          float m = pow(clamp(1.0 - dist / size, 0.0, 1.0), 3.0);
+          float mag = (h - keep) / max(1.0 - keep, 0.001);
+          vec3 tint = mix(vec3(0.82, 0.89, 1.0), vec3(1.0, 0.87, 0.62), hash13(cell + 5.55));
+          return tint * (m * bright * (0.30 + 0.70 * mag) * cluster);
+        }
+        // distant galaxies, hash-placed on the sphere: soft
+        // tilted discs, half of them spirals with two arms
+        // winding out, each behind the nebula's clouds.
+        // Fourteen fixed seats, no two alike, never a pattern
+        vec3 galaxyField(vec3 d) {
+          vec3 g = vec3(0.0);
+          for (int i = 0; i < 14; i++) {
+            float fi = float(i) + 1.0;
+            float h1 = hash13(vec3(fi * 1.37, 4.2, 9.1));
+            float h2 = hash13(vec3(2.9, fi * 2.11, 5.5));
+            float h3 = hash13(vec3(7.7, 1.3, fi * 3.71));
+            float h4 = hash13(vec3(fi * 0.91, 8.8, 2.2));
+            float h5 = hash13(vec3(3.3, fi * 1.73, 6.6));
+            float z = h1 * 2.0 - 1.0;
+            float th = h2 * 6.2831853;
+            float rr = sqrt(max(0.0, 1.0 - z * z));
+            vec3 gd = vec3(rr * cos(th), rr * sin(th), z);
+            float sig = mix(0.010, 0.038, pow(h3, 2.2));
+            float ca = dot(d, gd);
+            if (ca < cos(sig * 5.0)) continue;
+            vec3 t1 = normalize(cross(gd, abs(gd.z) > 0.9 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 0.0, 1.0)));
+            vec3 t2 = cross(gd, t1);
+            vec3 rel = d - gd * ca;
+            float lx = dot(rel, t1);
+            float ly = dot(rel, t2);
+            float rot = h4 * 3.14159265;
+            float cr = cos(rot), sr = sin(rot);
+            float rx = cr * lx - sr * ly;
+            float ry = (sr * lx + cr * ly) / (0.30 + 0.45 * h5);
+            float rad = length(vec2(rx, ry));
+            float disc = exp(-(rad * rad) / (2.0 * sig * sig));
+            float coreG = exp(-(rad * rad) / (2.0 * sig * sig * 0.09));
+            float arms = 1.0;
+            if (h5 > 0.45) {
+              float wind = atan(ry, rx) * 2.0 - rad / sig * 2.6;
+              arms = 0.72 + 0.50 * pow(0.5 + 0.5 * cos(wind), 2.0) * smoothstep(0.15, 0.9, rad / sig);
+            }
+            vec3 tint = mix(vec3(0.80, 0.87, 1.0), vec3(1.0, 0.90, 0.70), fract(h3 * 5.77));
+            g += tint * (disc * arms * 0.55 + coreG * 0.80) * mix(0.10, 0.30, h4);
+          }
+          return g;
+        }
+        void main() {
+          vec3 dir = normalize(vDir);
+          // the slow inner drift: the sample domain turns a
+          // whisper about the sky's axis and slides a little
+          // along itself, so the field evolves as it turns
+          float ang = uTime * 0.0035;
+          float ca = cos(ang), sa = sin(ang);
+          vec3 dom = dir;
+          dom = vec3(ca * dom.x - sa * dom.y, sa * dom.x + ca * dom.y, dom.z);
+          vec3 q = dom * uScale + uOffset + uTime * vec3(0.00035, -0.00022, 0.00028);
+          float body = fbm(q, uOctaves);
+          float detail = fbm(q * 2.63 + vec3(4.7, 9.1, 2.3), uDetailOctaves);
+          // the detail field ridged gives the clouds their
+          // lacy filaments; the raw sum is then stretched,
+          // because fbm huddles around its mean and the
+          // palette's full range — depths to cores — wants
+          // the whole of the field, not its middle
+          float ridge = 1.0 - abs(2.0 * detail - 1.0);
+          float raw = body * 0.66 + detail * 0.34 + ridge * ridge * 0.22 - 0.05;
+          float d = clamp((raw - 0.28) * 1.85, 0.0, 1.15);
+          float core = smoothstep(0.72, 1.0, d);
+          // THE COLOUR COUNTRIES (Nigel, 2026-12-09): a low
+          // broad field over the direction deals whole cloud
+          // regions to three families — the Awokin greens,
+          // cadmium yellow, Prussian blue — each ramped
+          // through the same density, so the gold and the
+          // deep blue are nebula, not tint: gassy regions
+          // with the same filaments, mixing toward gold-green
+          // where the cadmium meets the green and toward
+          // deep teal where the Prussian does; the green
+          // stays the sky's dominant family
+          float reg = fbm(dom * 1.38 + uOffset * 0.41 + vec3(8.4, 3.2, 6.9), 3);
+          float wCad = smoothstep(0.490, 0.625, reg);
+          float wPru = 1.0 - smoothstep(0.250, 0.420, reg);
+          vec3 col = ramp(d, core, uDeep, uDark, uBody, uTeal, uGlow, uPale);
+          col = mix(col, ramp(d, core, uCadDeep, uCadDark, uCadBody, uCadTeal, uCadGlow, uCadPale), wCad * 0.92);
+          col = mix(col, ramp(d, core, uPruDeep, uPruDark, uPruBody, uPruTeal, uPruGlow, uPruPale), wPru * 0.95);
+          // BLACK (Nigel, 2026-12-09, liking the blue and
+          // the yellow: "id like to see more black in there
+          // as well"): a fourth family, dealt by its OWN
+          // broad field at a slightly finer grain, so black
+          // countries fall across all three colour families
+          // mixed throughout the sky — and a second, finer
+          // field lays smaller dark wisps between the
+          // countries, so some black stands in every view.
+          // The black is nebula,
+          // not a hole: the same density ramp walked through
+          // near-black stops, so its clouds keep the
+          // filament structure at their edges, and its
+          // weight is feathered by the density itself — a
+          // black country is only as dark as its cloud is
+          // thick, and thins out into the coloured cloud at
+          // its borders. Inside the black the deeper layers
+          // are veiled, as a real dark nebula veils what
+          // stands behind it: the galaxies and the bright
+          // knots nearly go out, and only a faint glimmer
+          // of star dust still shines through
+          float regB = fbm(dom * 1.35 + uOffset * 0.53 + vec3(5.1, 9.7, 2.8), 3);
+          float regB2 = fbm(dom * 3.1 + uOffset * 0.37 + vec3(9.3, 2.6, 7.4), 3);
+          float wBlk = max(smoothstep(0.415, 0.525, regB), smoothstep(0.445, 0.555, regB2) * 0.60) * (0.45 + 0.55 * smoothstep(0.04, 0.50, d));
+          // ...and the black thins where it crosses an
+          // established cadmium or Prussian country (Nigel,
+          // 2026-12-09: "Bring the blue and yellow forward"):
+          // it still veils their borders and stands at full
+          // strength over the greens, but a colour country's
+          // heart is never drunk down to void
+          wBlk *= 1.0 - 0.68 * max(wCad, wPru);
+          col = mix(col, ramp(d, core, uBlkDeep, uBlkDark, uBlkBody, uBlkTeal, uBlkGlow, uBlkPale), wBlk * 0.70);
+          // STAR MATTER (Nigel, 2026-12-09): bright knots of
+          // star-forming gas riding the filament ridges, and
+          // a fine sparkle of young stars embedded in the
+          // clouds where they run thick enough to hold them
+          float knots = smoothstep(0.76, 0.97, ridge) * smoothstep(0.42, 0.85, d);
+          col += mix(uPale, vec3(1.0, 0.83, 0.50), 0.45) * knots * 0.5 * (1.0 - 0.85 * wBlk);
+          float spark = vnoise(q * 6.5 + vec3(1.7, 8.4, 3.9));
+          col += vec3(0.92, 0.96, 0.86) * pow(spark, 6.0) * smoothstep(0.30, 0.80, d) * 0.85 * (1.0 - 0.85 * wBlk);
+          // GALAXIES (Nigel, 2026-12-09): the deepest layer —
+          // they shine through where the cloud runs thin and
+          // are veiled where it runs thick
+          float cover = smoothstep(0.10, 0.72, d);
+          col += galaxyField(dom) * (1.0 - 0.68 * cover) * (1.0 - 0.90 * wBlk) * uGalaxyAmt;
+          // and the black ABSORBS: a dark nebula is a
+          // silhouette, not a blend — at a black country's
+          // heart even a bright cloud behind it is drunk
+          // down to near-black, the colour feathering back
+          // in as the weight falls at the borders
+          col *= (1.0 - wBlk * 0.86);
+          col *= uLift;
+          // STARS, A WHOLE LOT MORE (Nigel, 2026-12-09):
+          // three depths of procedural stars in front of the
+          // clouds — a dense faint field, a middling drift,
+          // and a sparse bright watch — gathered by a cluster
+          // field into swarms, and dimmed a little where the
+          // brightest cores burn behind them
+          float cluster = 0.55 + 0.90 * fbm(dom * 2.3 + uOffset * 0.7 + vec3(2.2, 5.5, 9.9), 2);
+          vec3 stars = vec3(0.0);
+          stars += starLayer(dom, 128.0, 0.60, 0.21, 0.42, cluster);
+          stars += starLayer(dom, 62.0, 0.76, 0.27, 0.85, cluster);
+          stars += starLayer(dom, 29.0, 0.90, 0.36, 1.50, cluster);
+          col += stars * uStarAmt * (1.0 - 0.45 * core) * (1.0 - 0.80 * wBlk);
+          // a grain of dither, so the dark gradients never
+          // band into steps
+          col += (hash12(gl_FragCoord.xy) - 0.5) * 0.004;
+          float alpha = mix(uOpacity, smoothstep(0.30, 0.90, d) * uOpacity, uDensityAlpha);
+          gl_FragColor = vec4(col, alpha);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+        }
+      `;
+      const skyUniforms = (lift: [number, number, number], scale: number, offset: [number, number, number], opacity: number, densityAlpha: number, octaves: number, detailOctaves: number, starAmt: number, galaxyAmt: number) => ({
+        uTime: { value: 0 },
+        uScale: { value: scale },
+        uOffset: { value: new THREE.Vector3(...offset) },
+        uLift: { value: new THREE.Vector3(...lift) },
+        uOpacity: { value: opacity },
+        uDensityAlpha: { value: densityAlpha },
+        uOctaves: { value: octaves },
+        uDetailOctaves: { value: detailOctaves },
+        uStarAmt: { value: starAmt },
+        uGalaxyAmt: { value: galaxyAmt },
+        uDeep: { value: skyRGB(19, 36, 22) },
+        uDark: { value: skyRGB(24, 62, 28) },
+        uBody: { value: skyRGB(32, 88, 52) },
+        uTeal: { value: skyRGB(40, 94, 80) },
+        uGlow: { value: skyRGB(95, 136, 104) },
+        uPale: { value: skyRGB(150, 196, 150) },
+        // cadmium yellow, the pigment's own register: a
+        // burnt-gold depth rising to the rich warm yellow
+        // and pale straw cores
+        uCadDeep: { value: skyRGB(38, 26, 6) },
+        uCadDark: { value: skyRGB(88, 58, 10) },
+        uCadBody: { value: skyRGB(168, 118, 16) },
+        uCadTeal: { value: skyRGB(206, 156, 30) },
+        uCadGlow: { value: skyRGB(240, 190, 58) },
+        uCadPale: { value: skyRGB(250, 226, 150) },
+        // Prussian blue, the deep blue-green pigment: an
+        // ink depth rising through the dark blue to a
+        // teal shoulder and pale ice cores
+        uPruDeep: { value: skyRGB(4, 13, 28) },
+        uPruDark: { value: skyRGB(6, 28, 62) },
+        uPruBody: { value: skyRGB(10, 50, 102) },
+        uPruTeal: { value: skyRGB(14, 76, 124) },
+        uPruGlow: { value: skyRGB(40, 110, 172) },
+        uPruPale: { value: skyRGB(138, 188, 230) },
+        // black, the fourth family (Nigel, 2026-12-09):
+        // near-black stops with a breath of blue in them,
+        // so a black country reads as dark matter cloud —
+        // its filaments lifting only a whisper at the
+        // shoulder — and never as a flat cut-out
+        uBlkDeep: { value: skyRGB(1, 1, 2) },
+        uBlkDark: { value: skyRGB(4, 4, 6) },
+        uBlkBody: { value: skyRGB(9, 9, 13) },
+        uBlkTeal: { value: skyRGB(19, 23, 31) },
+        uBlkGlow: { value: skyRGB(33, 40, 52) },
+        uBlkPale: { value: skyRGB(74, 86, 104) },
+      });
+      const backdropMat = new THREE.ShaderMaterial({
+        vertexShader: SKY_VERT, fragmentShader: SKY_FRAG,
+        uniforms: skyUniforms([1.55, 1.65, 1.45], 2.35, [0.0, 0.0, 0.0], 1.0, 0.0, 5, 3, 1.0, 1.0),
+        side: THREE.BackSide, depthWrite: false, fog: false,
+      });
+      const backdrop = new THREE.Mesh(new THREE.SphereGeometry(880, 40, 24), backdropMat);
       backdrop.renderOrder = -10;
       skyGroup.add(backdrop);
+      skyMats.push(backdropMat);
       skySpin.push({ obj: backdrop, rate: 0.006 });
 
-      const washTex = skyTex.clone();
-      washTex.wrapS = THREE.MirroredRepeatWrapping;
-      washTex.wrapT = THREE.MirroredRepeatWrapping;
-      washTex.repeat.set(1.7, 1.7);
-      washTex.offset.set(0.37, 0.11);
-      washTex.needsUpdate = true;
-      const wash = new THREE.Mesh(
-        new THREE.SphereGeometry(845, 40, 24),
-        new THREE.MeshBasicMaterial({ map: washTex, side: THREE.BackSide, fog: false, depthWrite: false, transparent: true, opacity: 0.38 }),
-      );
-      (wash.material as THREE.MeshBasicMaterial).color.setRGB(1.08, 1.18, 1.06);
+      const washMat = new THREE.ShaderMaterial({
+        vertexShader: SKY_VERT, fragmentShader: SKY_FRAG,
+        uniforms: skyUniforms([1.10, 1.22, 1.08], 4.6, [3.1, 7.7, 1.9], 0.45, 1.0, 3, 3, 0.30, 0.0),
+        side: THREE.BackSide, depthWrite: false, fog: false, transparent: true,
+      });
+      const wash = new THREE.Mesh(new THREE.SphereGeometry(845, 40, 24), washMat);
       wash.rotation.z = 2.1;
       wash.renderOrder = -9;
       skyGroup.add(wash);
+      skyMats.push(washMat);
       skySpin.push({ obj: wash, rate: -0.004 });
 
       const starShell = (n: number, radius: number, size: number, opacity: number, seed: number) => {
@@ -873,7 +1248,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
       tileKeys: null, strikesInit: false, lastStrikeId: 0, lastWeaponAt: 0,
       hitMesh: null,
       mats, barkMat, leafMat, tuftMat, tuftGeo: tuftGeometry(), waterMat,
-      skyGroup, skySpin, detailDist: detailDistance(),
+      skyGroup, skySpin, skyMats, detailDist: detailDistance(),
       cam: { az: Math.PI / 4, el: 0.62, radius: 190, tx: 0, ty: 0, tz: 0 },
       goal: { az: Math.PI / 4, el: 0.62, radius: 190, tx: 0, ty: 0, tz: 0 },
       chunks: new Map(), buildQueue: [], land: null, raf: 0, settleTimer: 0, disposed: false, standingFired: false,
@@ -910,8 +1285,10 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
       advancePeaks(rt, dt);
       advanceRain(rt, dt);
       // the sky lives: each layer turns at its own rate, so
-      // the field swirls slowly against itself
+      // the field swirls slowly against itself, and the
+      // made sky's own clock advances its inner drift
       for (const s of rt.skySpin) s.obj.rotation.z += s.rate * dt;
+      for (const m of rt.skyMats) (m.uniforms.uTime as THREE.IUniform).value = now / 1000;
       // build queue: ~7ms a frame
       const deadline = now + 7;
       while (rt.buildQueue.length && performance.now() < deadline) {
