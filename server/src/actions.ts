@@ -4389,6 +4389,170 @@ async function persistMixLedger(tile: any, ledger: MixLedger): Promise<{ turned:
   return { turned };
 }
 
+/* ── COLUMN-GRAIN ATTUNEMENT + THE RISE BANK (Amendments
+ * 24, 25 and 28; Nigel, 2026-12-06 and 2026-12-08, bank
+ * fate answered 2026-12-10) ───────────────────────────────
+ * A complete hex's tiny columns each keep a four-element
+ * bank and a stored offset. Forty attunement — 10 each of
+ * Root, Air, Tide and Rock — makes a column READY, never
+ * risen. The Tender selects it and chooses to raise that
+ * one column or bank its complete sets into the whole
+ * tile's rise bank. A full tile bank is likewise only ready
+ * until the Tender raises the hex. Fire never counts here;
+ * fire Attune imbues the land, whole and separate. */
+
+const RISE_BANK_ELEMENTS = ["root", "tide", "sky", "stone"] as const;
+type RiseBankElement = (typeof RISE_BANK_ELEMENTS)[number];
+type RiseBank = Record<RiseBankElement, number>;
+const RISE_PER_ELEMENT_POINTS = 10;
+const COLUMN_RISE_CUBES = 1;
+
+/** The 17-across column lattice, server-side. This is the
+ *  client's voxelGen ownership rule in exact integer
+ *  arithmetic: nearest centre wins, tied points fall to one
+ *  fixed determinant side, every lattice point owned once. */
+const COLUMN_LATTICE_STEP = 17;
+const COLUMN_AXIAL_DIRS: [number, number][] = [[1, 0], [1, -1], [0, -1], [-1, 0], [-1, 1], [0, 1]];
+const columnHexDist = (i: number, j: number) => (Math.abs(i) + Math.abs(j) + Math.abs(i + j)) / 2;
+const COLUMN_OWNED_OFFSETS: { di: number; dj: number }[] = (() => {
+  const owns = (di: number, dj: number) => {
+    const d0 = columnHexDist(di, dj);
+    for (const [dq, dr] of COLUMN_AXIAL_DIRS) {
+      const dn = columnHexDist(di - COLUMN_LATTICE_STEP * dq, dj - COLUMN_LATTICE_STEP * dr);
+      if (dn < d0) return false;
+      if (dn === d0 && dq * dj - dr * di <= 0) return false;
+    }
+    return true;
+  };
+  const out: { di: number; dj: number }[] = [];
+  for (let di = -COLUMN_LATTICE_STEP; di <= COLUMN_LATTICE_STEP; di++)
+    for (let dj = -COLUMN_LATTICE_STEP; dj <= COLUMN_LATTICE_STEP; dj++)
+      if (owns(di, dj)) out.push({ di, dj });
+  return out;
+})();
+const COLUMN_OWNED_KEYS = new Set(COLUMN_OWNED_OFFSETS.map((o) => `${o.di},${o.dj}`));
+function columnOwnedByTile(tile: any, colI: number, colJ: number): boolean {
+  return COLUMN_OWNED_KEYS.has(`${colI - COLUMN_LATTICE_STEP * tile.q},${colJ - COLUMN_LATTICE_STEP * tile.r}`);
+}
+/** The three columns a standing Awokin is directly on:
+ *  the nearest three of the tile's own columns to its
+ *  stored standing point, measured in world space. The
+ *  client never names the footprint. */
+function standingFootprint(tile: any, placement: any): { i: number; j: number }[] {
+  const q = placement.posQ == null ? tile.q : Number(placement.posQ);
+  const r = placement.posR == null ? tile.r : Number(placement.posR);
+  const si = COLUMN_LATTICE_STEP * q, sj = COLUMN_LATTICE_STEP * r;
+  const sx = si + sj / 2, sy = (Math.sqrt(3) / 2) * sj;
+  return COLUMN_OWNED_OFFSETS
+    .map((o) => {
+      const i = COLUMN_LATTICE_STEP * tile.q + o.di;
+      const j = COLUMN_LATTICE_STEP * tile.r + o.dj;
+      const x = i + j / 2, y = (Math.sqrt(3) / 2) * j;
+      return { i, j, d: (x - sx) ** 2 + (y - sy) ** 2 };
+    })
+    .sort((a, b) => a.d - b.d || a.i - b.i || a.j - b.j)
+    .slice(0, 3)
+    .map(({ i, j }) => ({ i, j }));
+}
+
+function emptyRiseBank(): RiseBank { return { root: 0, tide: 0, sky: 0, stone: 0 }; }
+function riseBankReady(bank: RiseBank): boolean {
+  return RISE_BANK_ELEMENTS.every((el) => bank[el] >= RISE_PER_ELEMENT_POINTS);
+}
+function riseBankOf(tile: any): RiseBank {
+  const bank = emptyRiseBank();
+  if (tile.cursed || buildUnderway(tile)) return bank;
+  if (tile.riseBank != null && tile.riseBank !== "") {
+    try {
+      const raw = JSON.parse(tile.riseBank as string);
+      for (const el of RISE_BANK_ELEMENTS)
+        bank[el] = Math.min(RISE_PER_ELEMENT_POINTS, Math.max(0, Number(raw?.[el]) || 0));
+    } catch { /* a torn bank reads as empty rather than inventing points */ }
+  }
+  return bank;
+}
+async function persistRiseBank(tile: any, bank: RiseBank): Promise<void> {
+  tile.riseBank = JSON.stringify({
+    root: roundMix(bank.root), tide: roundMix(bank.tide),
+    sky: roundMix(bank.sky), stone: roundMix(bank.stone),
+  });
+  await db.update(schema.territoryTiles).set({ riseBank: tile.riseBank } as any)
+    .where(eq(schema.territoryTiles.id, tile.id));
+}
+
+type ColumnState = { i: number; j: number; offset: number; bank: RiseBank; ready: boolean; mark: "raise" | "mine" | null; markOrder: number | null };
+// Lower was renamed Mine (Nigel, 2026-12-10 14:45); rows
+// written before the rename read as mine, writes say mine.
+const readMark = (v: unknown): "raise" | "mine" | null => v === "raise" ? "raise" : v === "mine" || v === "lower" ? "mine" : null;
+function columnStateOf(ownerKey: string, tileId: number, colI: number, colJ: number): ColumnState {
+  const row = sqlite.prepare(`SELECT offset_cubes AS offset, bank_root AS root, bank_tide AS tide,
+      bank_sky AS sky, bank_stone AS stone, terraform_mark AS mark, terraform_order AS markOrder FROM territory_column_state
+    WHERE owner_key = ? AND tile_id = ? AND col_i = ? AND col_j = ?`)
+    .get(ownerKey, tileId, colI, colJ) as any;
+  const bank = emptyRiseBank();
+  if (row) for (const el of RISE_BANK_ELEMENTS)
+    bank[el] = Math.min(RISE_PER_ELEMENT_POINTS, Math.max(0, Number(row[el]) || 0));
+  return { i: colI, j: colJ, offset: row?.offset ?? 0, bank, ready: riseBankReady(bank), mark: readMark(row?.mark), markOrder: row?.markOrder ?? null };
+}
+function persistColumnState(ownerKey: string, tileId: number, state: ColumnState): void {
+  sqlite.prepare(`INSERT INTO territory_column_state
+      (owner_key, tile_id, col_i, col_j, offset_cubes, bank_root, bank_tide, bank_sky, bank_stone, terraform_mark, terraform_order)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT (owner_key, tile_id, col_i, col_j) DO UPDATE SET
+      offset_cubes = excluded.offset_cubes, bank_root = excluded.bank_root,
+      bank_tide = excluded.bank_tide, bank_sky = excluded.bank_sky, bank_stone = excluded.bank_stone,
+      terraform_mark = excluded.terraform_mark, terraform_order = excluded.terraform_order`)
+    .run(ownerKey, tileId, state.i, state.j, state.offset,
+      roundMix(state.bank.root), roundMix(state.bank.tide), roundMix(state.bank.sky), roundMix(state.bank.stone), state.mark, state.markOrder);
+  state.ready = riseBankReady(state.bank);
+}
+function columnStatesByTile(ownerKey: string): Map<number, ColumnState[]> {
+  const rows = sqlite.prepare(`SELECT tile_id AS tileId, col_i AS i, col_j AS j, offset_cubes AS offset,
+      bank_root AS root, bank_tide AS tide, bank_sky AS sky, bank_stone AS stone, terraform_mark AS mark, terraform_order AS markOrder
+    FROM territory_column_state WHERE owner_key = ? ORDER BY col_i, col_j`).all(ownerKey) as any[];
+  const byTile = new Map<number, ColumnState[]>();
+  for (const row of rows) {
+    const bank = emptyRiseBank();
+    for (const el of RISE_BANK_ELEMENTS)
+      bank[el] = Math.min(RISE_PER_ELEMENT_POINTS, Math.max(0, Number(row[el]) || 0));
+    const list = byTile.get(row.tileId) ?? [];
+    list.push({ i: row.i, j: row.j, offset: row.offset, bank, ready: riseBankReady(bank), mark: readMark(row.mark), markOrder: row.markOrder ?? null });
+    byTile.set(row.tileId, list);
+  }
+  return byTile;
+}
+
+/** One door for every column act: claimed Tender, own land,
+ *  standing reach, and Nigel's complete-hex law
+ *  (2026-12-10: only complete hexes can be affected by
+ *  attunement). Cursed and baked ground keep their standing
+ *  refusals. */
+async function columnTileFor(ctx: ActionContext | undefined, tileId: number) {
+  if (!ctx?.tender) throw Object.assign(new Error("Claim your secret code first."), { status: 403 });
+  const ownerKey = landKeyFor(ctx);
+  const stand = ctx?.room
+    ? { tileId: ctx.room.seatTileId ?? null }
+    : sqlite.prepare("SELECT tender_tile_id AS tileId FROM tender_progress WHERE owner_key = ?").get(ownerKey) as any;
+  if (!stand?.tileId) badRequest("You stand nowhere on your land — step onto the ground you would attune.");
+  const standRows = await db.select().from(schema.territoryTiles)
+    .where(and(eq(schema.territoryTiles.id, Number(stand.tileId)), eq(schema.territoryTiles.ownerKey, ownerKey))).limit(1);
+  const standTile = standRows[0] as any;
+  if (!standTile) badRequest("The ground beneath you is not yours to attune.");
+  const rows = await db.select().from(schema.territoryTiles)
+    .where(and(eq(schema.territoryTiles.id, tileId), eq(schema.territoryTiles.ownerKey, ownerKey))).limit(1);
+  const tile = rows[0] as any;
+  if (!tile) badRequest("That hex is not yours to attune.");
+  if (tile.id !== standTile.id) {
+    const reach = 1 + attuneReachFor(actorKeyFor(ctx));
+    if (hexDistTiles(standTile, tile) > reach)
+      badRequest(`That ground lies beyond your attuning reach — Attune touches your own hex and its ring${reach > 1 ? `, and ${reach - 1} ring${reach > 2 ? "s" : ""} more by your skill` : ""}. Step closer, and attune again.`);
+  }
+  if (tile.cursed) badRequest("That ground is still cursed — attunement rests only on purified land. Win it first, and the ground will turn.");
+  if (buildUnderway(tile)) badRequest("That hex is not complete — only complete hexes can be affected by attunement.");
+  if ((tile as any).baked) badRequest("That ground is baked sealed — the kiln shut its ledger, and no attunement pours into it.");
+  return { ownerKey, tile };
+}
+
 /** THE LIFT GATE — FULL ATTUNEMENT (Nigel, 2026-11-12,
  *  restating his ten-cap law of 2026-10-26): "make sure that
  *  the terrain system only allows tiles to raise that have a
@@ -14941,6 +15105,10 @@ export const handlers = {
     // stack's power (points / 10), and height as the stack's total
     // trays (Z). All tray math is the server's; the client renders
     // what it is told. Enemy reach reads these fields next.
+    // COLUMN-GRAIN ATTUNEMENT, gathered once for the loop
+    // below (Amendment 24): the land's shaped columns, by
+    // tile — the difference list the voxel generator reads.
+    const columnMap = columnStatesByTile(ownerKey);
     for (const t of tiles) {
       const sealed = (t as any).sealedTrays ?? 0;
       const grow = (t as any).growPoints ?? 0;
@@ -14976,6 +15144,37 @@ export const handlers = {
           sky: roundMix(ledger.sky), stone: roundMix(ledger.stone),
           tide: roundMix(ledger.tide), root: roundMix(ledger.root),
         };
+      }
+      // COLUMN-GRAIN ATTUNEMENT, served (Amendment 24): the
+      // tile's shaped columns ride the tile — lattice
+      // address, rise above its crown in cubes, and the
+      // column's growing fill — and so does its rise bank
+      // (Amendment 21). Cursed ground holds neither: its
+      // difference rows and its stored bank are struck
+      // here, on read, in the same spirit as the tray-stack
+      // cleaning above — the curse takes the shaping with
+      // everything else, and nothing resurfaces if the
+      // ground is won back.
+      if (t.cursed) {
+        if (columnMap.has((t as any).id)) {
+          sqlite.prepare("DELETE FROM territory_column_state WHERE owner_key = ? AND tile_id = ?")
+            .run(ownerKey, (t as any).id);
+          columnMap.delete((t as any).id);
+        }
+        if ((t as any).riseBank != null) {
+          sqlite.prepare("UPDATE territory_tiles SET rise_bank = NULL WHERE id = ?").run((t as any).id);
+        }
+        (t as any).columns = null;
+        (t as any).riseBank = emptyRiseBank();
+      } else if (buildUnderway(t as any)) {
+        // Only complete hexes can be affected by attunement
+        // (Nigel, 2026-12-10): an unfinished hex serves no
+        // shaped or ready column and no rise bank.
+        (t as any).columns = null;
+        (t as any).riseBank = emptyRiseBank();
+      } else {
+        (t as any).columns = columnMap.get((t as any).id) ?? null;
+        (t as any).riseBank = riseBankOf(t as any);
       }
     }
     const workings = (sqlite.prepare("SELECT id, spell_key AS spellKey, engine, kind, hue, tile_id AS tileId, edge_key AS edgeKey, q, r, dir, nums, hp, stops, charges, pour, max_hp AS maxHp FROM territory_workings WHERE owner_key = ? ORDER BY id")
@@ -15589,6 +15788,254 @@ export const handlers = {
       growPoints: tile.growPoints ?? 0, sealedTrays: tile.sealedTrays ?? 0, turned,
       working: workingName, laid,
       pool: await aspectPoolFor(actorKeyFor(ctx), element),
+    };
+  },
+
+  /* ── ATTUNE AT COLUMN GRAIN (Amendments 24, 25 and 28)
+   * The tap names a column, but the server derives the act:
+   * a fielded Awokin of the Tender's must be standing on
+   * that complete hex, the tapped column must be one of the
+   * three columns directly under it, and only those three
+   * take the attunement. Keeper reading, flagged: each of
+   * the three takes the act's full laid points, capped at
+   * 10 in the element, so the patch the Awokin stands on
+   * readies together; if none can take the element, the
+   * pool point is not spent. Fire imbues the tile and adds
+   * nothing to any rise bank. Nothing raises here. */
+  async attuneColumn(args: unknown, ctx?: ActionContext) {
+    const parsed = z.object({
+      element: z.enum(["root", "tide", "sky", "stone", "fire"]),
+      tileId: z.number().int().positive(),
+      colI: z.number().int(),
+      colJ: z.number().int(),
+    }).safeParse(args);
+    if (!parsed.success) badRequest("Name an element, a hex of your land, and one of its tiny columns to attune.");
+    const { element, tileId, colI, colJ } = parsed.data;
+    const { ownerKey, tile } = await columnTileFor(ctx, tileId);
+    if (!columnOwnedByTile(tile, colI, colJ))
+      badRequest("That column is not part of that hex — attune a column the hex itself holds.");
+    const now = Date.now();
+    const placements = await db.select().from(schema.fieldPlacements)
+      .where(and(eq(schema.fieldPlacements.ownerKey, ownerKey), eq(schema.fieldPlacements.tileId, tile.id))) as any[];
+    const standing = placements.filter((pl) =>
+      (pl.actorKey == null || pl.actorKey === actorKeyFor(ctx)) &&
+      !pl.patrolPath && !(pl.marchPath && Number(pl.marchEnds ?? 0) > now));
+    const found = standing
+      .map((pl) => ({ pl, footprint: standingFootprint(tile, pl) }))
+      .find((x) => x.footprint.some((c) => c.i === colI && c.j === colJ));
+    if (!found)
+      badRequest("No Awokin of yours is standing on those columns — attunement touches only the columns directly under an Awokin.");
+    const states = found.footprint.map((c) => columnStateOf(ownerKey, tile.id, c.i, c.j));
+    if (element !== "fire" && states.every((c) => c.bank[element] >= RISE_PER_ELEMENT_POINTS))
+      badRequest("Those columns already hold all of that element they can — your point is not spent.");
+    const attuneProgress = await getTenderProgress(actorKeyFor(ctx));
+    const laidPoints = pourLaidFor(attuneProgress.classKey, null, 1) * (1 + fxSum(ownerKey, "attunementRate"));
+    const spent = await spendAttunement(actorKeyFor(ctx), element, 1);
+    if (!spent.ok) badRequest(`Attuning the ground costs 1 ${element} point — your ${element} pool holds ${Math.floor(spent.held)}.`);
+    let imbuedFire = Math.max(0, Number((tile as any).imbuedFire) || 0);
+    if (element === "fire") {
+      imbuedFire += laidPoints;
+      (tile as any).imbuedFire = imbuedFire;
+      await db.update(schema.territoryTiles).set({ imbuedFire } as any)
+        .where(eq(schema.territoryTiles.id, tile.id));
+    } else {
+      for (const state of states) {
+        state.bank[element] = Math.min(RISE_PER_ELEMENT_POINTS, roundMix(state.bank[element] + laidPoints));
+        persistColumnState(ownerKey, tile.id, state);
+      }
+    }
+    return {
+      ok: true as const, tileId: tile.id, colI, colJ,
+      element: tile.element as string, attuneElement: element as string,
+      footprint: states, riseBank: riseBankOf(tile),
+      imbuedFire: Math.round(imbuedFire * 100) / 100,
+      sealedTrays: tile.sealedTrays ?? 0, height: trayStackHeight(tile),
+      laid: laidPoints,
+      pool: await aspectPoolFor(actorKeyFor(ctx), element),
+    };
+  },
+
+  /** Raise one ready column by one hex cube. The Tender's
+   *  choice is the only road up; its 40 are spent. */
+  async raiseColumn(args: unknown, ctx?: ActionContext) {
+    const parsed = z.object({ tileId: z.number().int().positive(), colI: z.number().int(), colJ: z.number().int() }).safeParse(args);
+    if (!parsed.success) badRequest("Name a ready column to raise.");
+    const { tileId, colI, colJ } = parsed.data;
+    const { ownerKey, tile } = await columnTileFor(ctx, tileId);
+    if (!columnOwnedByTile(tile, colI, colJ)) badRequest("That column is not part of that hex.");
+    const state = columnStateOf(ownerKey, tile.id, colI, colJ);
+    if (!state.ready) badRequest("That column is not ready — a rise takes 10 each of Root, Air, Tide and Rock.");
+    state.offset += COLUMN_RISE_CUBES;
+    state.bank = emptyRiseBank();
+    persistColumnState(ownerKey, tile.id, state);
+    return { ok: true as const, tileId: tile.id, column: state, riseBank: riseBankOf(tile) };
+  },
+
+  /** Bank a ready column's attunement into the whole tile,
+   *  in sets of 1 point each of Root, Air, Tide and Rock
+   *  (Nigel, 2026-12-10: banked columns lift the whole
+   *  tile). Only sets the tile bank can still take move;
+   *  the rest stay on the column. The tile does not rise. */
+  async bankColumnAttunement(args: unknown, ctx?: ActionContext) {
+    const parsed = z.object({ tileId: z.number().int().positive(), colI: z.number().int(), colJ: z.number().int() }).safeParse(args);
+    if (!parsed.success) badRequest("Name a ready column to bank.");
+    const { tileId, colI, colJ } = parsed.data;
+    const { ownerKey, tile } = await columnTileFor(ctx, tileId);
+    if (!columnOwnedByTile(tile, colI, colJ)) badRequest("That column is not part of that hex.");
+    const state = columnStateOf(ownerKey, tile.id, colI, colJ);
+    if (!state.ready) badRequest("That column is not ready — banking takes its full 10 each of Root, Air, Tide and Rock.");
+    const bank = riseBankOf(tile);
+    const sets = Math.min(
+      ...RISE_BANK_ELEMENTS.map((el) => Math.floor(state.bank[el])),
+      ...RISE_BANK_ELEMENTS.map((el) => Math.floor(RISE_PER_ELEMENT_POINTS - bank[el])),
+    );
+    if (sets <= 0) badRequest("The hex's bank is already full — raise the hex first.");
+    for (const el of RISE_BANK_ELEMENTS) {
+      state.bank[el] = roundMix(state.bank[el] - sets);
+      bank[el] = roundMix(bank[el] + sets);
+    }
+    persistColumnState(ownerKey, tile.id, state);
+    await persistRiseBank(tile, bank);
+    return { ok: true as const, tileId: tile.id, column: state, riseBank: bank, sets, tileReady: riseBankReady(bank) };
+  },
+
+  /** Raise a ready hex whole. Its bank returns to zero, its
+   *  element does not change, and no column row is touched,
+   *  so every offset rides up unchanged. At the tray cap the
+   *  bank is kept, never spent into nothing. */
+  async raiseHexFromBank(args: unknown, ctx?: ActionContext) {
+    const parsed = z.object({ tileId: z.number().int().positive() }).safeParse(args);
+    if (!parsed.success) badRequest("Name a ready hex to raise.");
+    const { tile } = await columnTileFor(ctx, parsed.data.tileId);
+    const bank = riseBankOf(tile);
+    if (!riseBankReady(bank)) badRequest("That hex is not ready — its bank takes 10 each of Root, Air, Tide and Rock.");
+    if ((tile.sealedTrays ?? 0) >= TRAY_CAP) badRequest("That hex already stands at the tray cap — its bank is kept.");
+    tile.sealedTrays = (tile.sealedTrays ?? 0) + 1;
+    await persistTray(tile);
+    const empty = emptyRiseBank();
+    await persistRiseBank(tile, empty);
+    return {
+      ok: true as const, tileId: tile.id, element: tile.element as string,
+      riseBank: empty, sealedTrays: tile.sealedTrays, height: trayStackHeight(tile),
+    };
+  },
+
+  /* ── TERRAFORM (Nigel, 2026-12-10) ───────────────────────
+   * HEX = 1 block, COLUMN = all its hex blocks, TERRITORY
+   * = the full collection of columns, full and ready for
+   * attunement. The Tender's hand lifts the surface hex of
+   * one column and places it on another: matter is carried,
+   * never conjured or deleted, so the two offsets move by
+   * exactly one in opposite directions. Raise / Mine marks
+   * are standing work stored per column for the passive
+   * lives (step 4) — this build does not fake Awokin
+   * carrying; simultaneous marks feed each other when the
+   * Awokin work them. Keeper-set, named for Nigel's play:
+   * the hand price and the offset bounds below. Marking is
+   * an order and costs nothing; the work spends energy. */
+  async terraformMoveHex(args: unknown, ctx?: ActionContext) {
+    const TERRAFORM_HAND_ENERGY = 2; // Keeper-set price per hex moved by hand
+    const TERRAFORM_MIN_OFFSET = -2; // Keeper-set: how far below the crown a column may be dug
+    // NO HEIGHT CAP (Nigel, 2026-12-10 15:06): the old Keeper
+    // stacking bound (+12) is struck — a column may rise as
+    // high as matter and erosion allow.
+    const parsed = z.object({
+      fromTileId: z.number().int().positive(), fromI: z.number().int(), fromJ: z.number().int(),
+      toTileId: z.number().int().positive(), toI: z.number().int(), toJ: z.number().int(),
+    }).safeParse(args);
+    if (!parsed.success) badRequest("Name the column to lift a hex from, and the column to place it on.");
+    if (!ctx?.tender) throw Object.assign(new Error("Claim your secret code first."), { status: 403 });
+    const { fromTileId, fromI, fromJ, toTileId, toI, toJ } = parsed.data;
+    if (fromTileId === toTileId && fromI === toI && fromJ === toJ)
+      badRequest("That hex already stands there — choose another column to place it on.");
+    const ownerKey = landKeyFor(ctx);
+    const tileOf = async (tileId: number) => {
+      const rows = await db.select().from(schema.territoryTiles)
+        .where(and(eq(schema.territoryTiles.id, tileId), eq(schema.territoryTiles.ownerKey, ownerKey))).limit(1);
+      const tile = rows[0] as any;
+      if (!tile) badRequest("That ground is not yours to terraform.");
+      if (tile.cursed) badRequest("That ground is still cursed — win it first, and then it can be shaped.");
+      if (buildUnderway(tile)) badRequest("That territory is not complete — it must stand full before its columns are worked.");
+      if ((tile as any).baked) badRequest("That ground is baked sealed — the kiln shut it, and no hex lifts from it.");
+      return tile;
+    };
+    const fromTile = await tileOf(fromTileId);
+    const toTile = await tileOf(toTileId);
+    if (!columnOwnedByTile(fromTile, fromI, fromJ)) badRequest("That column is not part of that territory.");
+    if (!columnOwnedByTile(toTile, toI, toJ)) badRequest("That column is not part of that territory.");
+    const from = columnStateOf(ownerKey, fromTile.id, fromI, fromJ);
+    const to = columnStateOf(ownerKey, toTile.id, toI, toJ);
+    if (from.offset - 1 < TERRAFORM_MIN_OFFSET)
+      badRequest("That column is dug as deep as the hand may dig — lift from higher ground.");
+    const purse = actorKeyFor(ctx);
+    if (!(await spendEnergy(purse, TERRAFORM_HAND_ENERGY)))
+      badRequest(`Moving a hex by hand costs ${TERRAFORM_HAND_ENERGY} energy — your pool holds ${Math.floor(await getEnergyFor(purse))}.`);
+    from.offset -= 1;
+    to.offset += 1;
+    persistColumnState(ownerKey, fromTile.id, from);
+    persistColumnState(ownerKey, toTile.id, to);
+    return {
+      ok: true as const, energySpent: TERRAFORM_HAND_ENERGY,
+      energy: await getEnergyFor(purse),
+      from: { tileId: fromTile.id, column: from }, to: { tileId: toTile.id, column: to },
+    };
+  },
+
+  /** Mark the lassoed columns Raise or Mine (or clear the
+   *  mark): standing work for the Awokin, stored server-side
+   *  per column. The shape may hold pieces of several
+   *  territories (Nigel, 2026-12-10 14:44). The work order
+   *  is centre-out: each column's rank by distance from the
+   *  middle of the drawn shape (0 = the middle, worked
+   *  first), so a large Raise grows a peak and a large Mine
+   *  digs a lake basin in the shape drawn. "lower" is
+   *  accepted as the old name of Mine and stored as mine. */
+  async terraformMark(args: unknown, ctx?: ActionContext) {
+    const parsed = z.object({
+      mark: z.enum(["raise", "mine", "lower"]).nullable(),
+      columns: z.array(z.object({
+        tileId: z.number().int().positive(), i: z.number().int(), j: z.number().int(),
+      })).min(1).max(2400),
+    }).safeParse(args);
+    if (!parsed.success) badRequest("Choose columns, then say Raise or Mine.");
+    if (!ctx?.tender) throw Object.assign(new Error("Claim your secret code first."), { status: 403 });
+    const mark = parsed.data.mark === "lower" ? "mine" : parsed.data.mark;
+    const ownerKey = landKeyFor(ctx);
+    const columns = [...new Map(parsed.data.columns.map((c) => [`${c.tileId}:${c.i}:${c.j}`, c])).values()];
+    const tileIds = [...new Set(columns.map((c) => c.tileId))];
+    const tiles = new Map<number, any>();
+    for (const tileId of tileIds) {
+      const rows = await db.select().from(schema.territoryTiles)
+        .where(and(eq(schema.territoryTiles.id, tileId), eq(schema.territoryTiles.ownerKey, ownerKey))).limit(1);
+      const tile = rows[0] as any;
+      if (!tile) badRequest("Some of that ground is not yours to terraform — nothing was marked.");
+      if (tile.cursed) badRequest("Some of that ground is still cursed — nothing was marked. Win it first.");
+      if (buildUnderway(tile)) badRequest("That territory is not complete — nothing was marked. It must stand full first.");
+      if ((tile as any).baked) badRequest("Some of that ground is baked sealed — nothing was marked.");
+      tiles.set(tileId, tile);
+    }
+    for (const c of columns)
+      if (!columnOwnedByTile(tiles.get(c.tileId), c.i, c.j))
+        badRequest("A chosen column is not part of its territory — nothing was marked.");
+    // Centre-out order from the middle of the shape, in the
+    // lattice's own world measure (x = i + j/2, y = √3/2·j).
+    const wx = (c: { i: number; j: number }) => c.i + c.j / 2;
+    const wy = (c: { i: number; j: number }) => (Math.sqrt(3) / 2) * c.j;
+    const cx = columns.reduce((a, c) => a + wx(c), 0) / columns.length;
+    const cy = columns.reduce((a, c) => a + wy(c), 0) / columns.length;
+    const ordered = [...columns].sort((a, b) =>
+      ((wx(a) - cx) ** 2 + (wy(a) - cy) ** 2) - ((wx(b) - cx) ** 2 + (wy(b) - cy) ** 2)
+      || a.i - b.i || a.j - b.j || a.tileId - b.tileId);
+    ordered.forEach((c, rank) => {
+      const state = columnStateOf(ownerKey, c.tileId, c.i, c.j);
+      state.mark = mark;
+      state.markOrder = mark === null ? null : rank;
+      persistColumnState(ownerKey, c.tileId, state);
+    });
+    return {
+      ok: true as const, mark, marked: columns.length,
+      centre: mark === null ? null : ordered[0],
+      territories: tileIds.length,
     };
   },
 

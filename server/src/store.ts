@@ -544,6 +544,45 @@ if (!tileCols.some((col) => col.name === "attune_anchor_at")) {
 if (!tileCols.some((col) => col.name === "mix_points")) {
   sqlite.exec(`ALTER TABLE territory_tiles ADD COLUMN mix_points TEXT`);
 }
+// THE RISE BANK (Amendments 24 + 25; 2026-12-10): JSON
+// Root/Tide/Air/Rock sets banked from ready columns. NULL =
+// never banked; the column itself is the whole migration.
+if (!tileCols.some((col) => col.name === "rise_bank")) {
+  sqlite.exec(`ALTER TABLE territory_tiles ADD COLUMN rise_bank TEXT`);
+}
+// COLUMN-GRAIN ATTUNEMENT (Amendments 24, 25 and 28): one
+// row per shaped tiny column, its offset and four-element
+// bank. Born empty. The column additions below keep the
+// migration idempotent if an earlier scratch shape exists;
+// no existing row is rewritten or lost.
+sqlite.exec(`CREATE TABLE IF NOT EXISTS territory_column_state (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  owner_key TEXT NOT NULL,
+  tile_id INTEGER NOT NULL,
+  col_i INTEGER NOT NULL,
+  col_j INTEGER NOT NULL,
+  offset_cubes INTEGER NOT NULL DEFAULT 0,
+  bank_root REAL NOT NULL DEFAULT 0,
+  bank_tide REAL NOT NULL DEFAULT 0,
+  bank_sky REAL NOT NULL DEFAULT 0,
+  bank_stone REAL NOT NULL DEFAULT 0,
+  UNIQUE (owner_key, tile_id, col_i, col_j)
+)`);
+{
+  const columnCols = sqlite.prepare(`PRAGMA table_info(territory_column_state)`).all() as { name: string }[];
+  for (const name of ["bank_root", "bank_tide", "bank_sky", "bank_stone"]) {
+    if (!columnCols.some((col) => col.name === name)) {
+      sqlite.exec(`ALTER TABLE territory_column_state ADD COLUMN ${name} REAL NOT NULL DEFAULT 0`);
+    }
+  }
+  if (!columnCols.some((col) => col.name === "terraform_mark")) {
+    sqlite.exec(`ALTER TABLE territory_column_state ADD COLUMN terraform_mark TEXT`);
+  }
+  if (!columnCols.some((col) => col.name === "terraform_order")) {
+    sqlite.exec(`ALTER TABLE territory_column_state ADD COLUMN terraform_order INTEGER`);
+  }
+}
+sqlite.exec(`CREATE INDEX IF NOT EXISTS idx_territory_column_state_owner ON territory_column_state (owner_key);`);
 // THE BUILDING SYSTEM (Nigel, 2026-10-19): the creation stages on
 // territory tiles — the tile's plane (z), the stage now filling,
 // its fill, the branch chosen at the sky/tide fork, the fire

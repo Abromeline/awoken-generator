@@ -15,7 +15,7 @@
 // warning: the study island's ~220k triangles scale naively
 // to ~12M on a real land). The land is built in CHUNKS, each
 // chunk drawn at the grain its distance from the camera's
-// eye earns — full 91-column grain near, seven broad prisms
+// eye earns — full fine-column grain near, seven broad prisms
 // mid-field, one prism per hex far — and the chunks build a
 // few at a time across frames so the first frame never waits
 // for the whole island. The window handle (window.__v08)
@@ -69,12 +69,12 @@
 // first (the seat once fed the resolver the wrong shape
 // and silently fell back to the bundled stills forever).
 
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import type { Awakened, DarkGrowth, EnemyArtMap, FieldPlacement, HomelandStrike, MoonShroom, RuneStanding, Shrub, TerritoryTile } from "./api";
 import {
-  generateLand, seatTopAt, tileDeal, hash3, mulberry32, rubbleCubesAt,
-  LATTICE_S, PATCH_RADIUS, LAND_FLOOR, type GenColumn, type GenLand, type GenTile, type Skin,
+  generateLand, seatTopAt, tileDeal, hash3, mulberry32, rubbleCubesAt, HEX_HEIGHT, hexZ,
+  LATTICE_S, PATCH_RADIUS, type GenColumn, type GenLand, type GenTile, type Skin,
 } from "./voxelGen";
 import { loadImage } from "./wakeShared";
 import { TENDER_CLASSES, tenderPose, type TenderClassId } from "./tenderArt";
@@ -125,6 +125,14 @@ function hashStr(s: string): number {
   return h >>> 0;
 }
 const PRISM_R = LATTICE_S / Math.sqrt(3);
+/* World-size measures from the 11-across land. The finer
+   column division must not shrink the far silhouette,
+   the tap mesh, the bastion body, held peaks or shards:
+   those keep their exact old world sizes, named here. */
+const OLD_LATTICE_S = (1.15 * 7) / 11;
+const OLD_PRISM_R = OLD_LATTICE_S / Math.sqrt(3);
+const TILE_PRISM_R = OLD_PRISM_R * 5.9;
+const MID_PRISM_R = PRISM_R * 5 * (3.05 / 3); // same slight overlap at the new 5-step anchors
 const CORNERS: [number, number][] = [];
 for (let k = 0; k < 6; k++) {
   const th = (Math.PI / 180) * (30 + 60 * k);
@@ -164,14 +172,19 @@ class Bucket {
 // 60+60k degrees, and the lattice dirs land on the same six
 // bearings) — the culling table
 const SIDE_DIRS = [[0, 1], [-1, 1], [-1, 0], [0, -1], [1, -1], [1, 0]] as const;
-function addPrism(topB: Bucket, sideB: Bucket, cx: number, cy: number, z: number, rad: number, span: number, sideMask = 0b111111, top = true, bottom = true) {
+function addPrism(topB: Bucket, sideB: Bucket, cx: number, cy: number, z: number, rad: number, span: number, sideMask = 0b111111, top = true, bottom = true, layerH = HEX_HEIGHT) {
+  // z counts hex layers; the world top face stands at z·layerH
+  // and the foot one layer below — a terrain hex is one EDGE
+  // tall (Nigel, 2026-12-10); bastion/held-peak prisms keep
+  // their old world layer by passing layerH = 1.
+  const zw = z * layerH, zb = (z - 1) * layerH;
   const uOff = hash3(cx * 3.1, cy * 2.3, z) * 3.0, vOff = hash3(cx * 1.7, cy * 4.1, z) * 3.0;
   if (top) {
-    const cen = topB.vert(cx, cy, z, 0, 0, 1, cx / span + uOff, cy / span + vOff, 1, 1, 1);
+    const cen = topB.vert(cx, cy, zw, 0, 0, 1, cx / span + uOff, cy / span + vOff, 1, 1, 1);
     const ring: number[] = [];
     for (let k = 0; k < 6; k++) {
       const px = cx + CORNERS[k][0] * rad, py = cy + CORNERS[k][1] * rad;
-      ring.push(topB.vert(px, py, z, 0, 0, 1, px / span + uOff, py / span + vOff, 1, 1, 1));
+      ring.push(topB.vert(px, py, zw, 0, 0, 1, px / span + uOff, py / span + vOff, 1, 1, 1));
     }
     for (let k = 0; k < 6; k++) topB.tri(cen, ring[k], ring[(k + 1) % 6]);
   }
@@ -182,58 +195,71 @@ function addPrism(topB: Bucket, sideB: Bucket, cx: number, cy: number, z: number
     const ax = cx + CORNERS[k][0] * rad, ay = cy + CORNERS[k][1] * rad;
     const bx = cx + CORNERS[k2][0] * rad, by = cy + CORNERS[k2][1] * rad;
     const mx = (ax + bx) / 2 - cx, my = (ay + by) / 2 - cy, ml = Math.hypot(mx, my) || 1;
-    const nx = mx / ml, ny = my / ml, f = shadeF[k];
-    const u1 = (ax + ay) / span + uOff, u2 = (bx + by) / span + uOff, vT = z / span, vB = (z - 1) / span;
-    const a1 = sideB.vert(ax, ay, z, nx, ny, 0, u1, vT, f, f, f);
-    const b1 = sideB.vert(bx, by, z, nx, ny, 0, u2, vT, f, f, f);
-    const b0 = sideB.vert(bx, by, z - 1, nx, ny, 0, u2, vB, f * 0.82, f * 0.82, f * 0.82);
-    const a0 = sideB.vert(ax, ay, z - 1, nx, ny, 0, u1, vB, f * 0.82, f * 0.82, f * 0.82);
+    const nx = mx / ml, ny = my / ml;
+    // individual hex layers READ (Nigel, 2026-12-10): each
+    // cube layer carries its own slight tint and a dark seam
+    // at its foot, so a column is a stack of hexes, never one
+    // continuous prism
+    const f = shadeF[k] * (0.92 + 0.16 * hash3(cx * 5.3, cy * 3.9, z * 1.7));
+    const u1 = (ax + ay) / span + uOff, u2 = (bx + by) / span + uOff, vT = zw / span, vB = zb / span;
+    const a1 = sideB.vert(ax, ay, zw, nx, ny, 0, u1, vT, f, f, f);
+    const b1 = sideB.vert(bx, by, zw, nx, ny, 0, u2, vT, f, f, f);
+    const b0 = sideB.vert(bx, by, zb, nx, ny, 0, u2, vB, f * 0.5, f * 0.5, f * 0.5);
+    const a0 = sideB.vert(ax, ay, zb, nx, ny, 0, u1, vB, f * 0.5, f * 0.5, f * 0.5);
     sideB.quad(a1, b1, b0, a0);
   }
   if (bottom) {
-    const cenB = sideB.vert(cx, cy, z - 1, 0, 0, -1, cx / span + uOff, cy / span + vOff, 0.7, 0.7, 0.7);
+    const cenB = sideB.vert(cx, cy, zb, 0, 0, -1, cx / span + uOff, cy / span + vOff, 0.7, 0.7, 0.7);
     const ringB: number[] = [];
     for (let k = 0; k < 6; k++) {
       const px = cx + CORNERS[k][0] * rad, py = cy + CORNERS[k][1] * rad;
-      ringB.push(sideB.vert(px, py, z - 1, 0, 0, -1, px / span + uOff, py / span + vOff, 0.7, 0.7, 0.7));
+      ringB.push(sideB.vert(px, py, zb, 0, 0, -1, px / span + uOff, py / span + vOff, 0.7, 0.7, 0.7));
     }
     for (let k = 0; k < 6; k++) sideB.tri(cenB, ringB[(k + 1) % 6], ringB[k]);
   }
 }
 
-/** A prism stretched over a whole height in one step — the
- *  mid and far grains: top face, long sides, bottom face,
- *  twenty triangles however tall the ground stands. */
-function addStretchedPrism(b: Bucket, cx: number, cy: number, zTop: number, zBot: number, rad: number, span: number, topTint: [number, number, number], sideTint: [number, number, number]) {
-  const uOff = hash3(cx * 3.1, cy * 2.3, zTop) * 3.0, vOff = hash3(cx * 1.7, cy * 4.1, zTop) * 3.0;
-  const [tr, tg, tb] = topTint, [sr, sg, sb] = sideTint;
-  const cen = b.vert(cx, cy, zTop, 0, 0, 1, cx / span + uOff, cy / span + vOff, tr, tg, tb);
-  const ring: number[] = [];
-  for (let k = 0; k < 6; k++) {
-    const px = cx + CORNERS[k][0] * rad, py = cy + CORNERS[k][1] * rad;
-    ring.push(b.vert(px, py, zTop, 0, 0, 1, px / span + uOff, py / span + vOff, tr, tg, tb));
-  }
-  for (let k = 0; k < 6; k++) b.tri(cen, ring[k], ring[(k + 1) % 6]);
+/** A prism drawn hex layer by hex layer — the mid and far
+ *  grains under the approved underside: the silhouette keeps
+ *  the taper's mean depth, and every layer reads with its
+ *  own tint and dark foot seam, as at the near grain.
+ *  zBot is the bottom FACE; layers stand zBot+1 … zTop. */
+function addLayeredPrism(b: Bucket, cx: number, cy: number, zTop: number, zBot: number, rad: number, span: number, topTint: [number, number, number], sideTint: [number, number, number]) {
   const shadeF = [0.94, 0.86, 0.99, 0.94, 0.86, 0.99];
-  for (let k = 0; k < 6; k++) {
-    const k2 = (k + 1) % 6;
-    const ax = cx + CORNERS[k][0] * rad, ay = cy + CORNERS[k][1] * rad;
-    const bx = cx + CORNERS[k2][0] * rad, by = cy + CORNERS[k2][1] * rad;
-    const mx = (ax + bx) / 2 - cx, my = (ay + by) / 2 - cy, ml = Math.hypot(mx, my) || 1;
-    const f = shadeF[k];
-    const a1 = b.vert(ax, ay, zTop, mx / ml, my / ml, 0, (ax + ay) / span + uOff, zTop / span, sr * f, sg * f, sb * f);
-    const b1 = b.vert(bx, by, zTop, mx / ml, my / ml, 0, (bx + by) / span + uOff, zTop / span, sr * f, sg * f, sb * f);
-    const b0 = b.vert(bx, by, zBot, mx / ml, my / ml, 0, (bx + by) / span + uOff, zBot / span, sr * f * 0.7, sg * f * 0.7, sb * f * 0.7);
-    const a0 = b.vert(ax, ay, zBot, mx / ml, my / ml, 0, (ax + ay) / span + uOff, zBot / span, sr * f * 0.7, sg * f * 0.7, sb * f * 0.7);
-    b.quad(a1, b1, b0, a0);
+  for (let z = zTop; z > zBot; z--) {
+    const uOff = hash3(cx * 3.1, cy * 2.3, z) * 3.0, vOff = hash3(cx * 1.7, cy * 4.1, z) * 3.0;
+    if (z === zTop) {
+      const cen = b.vert(cx, cy, hexZ(z), 0, 0, 1, cx / span + uOff, cy / span + vOff, topTint[0], topTint[1], topTint[2]);
+      const ring: number[] = [];
+      for (let k = 0; k < 6; k++) {
+        const px = cx + CORNERS[k][0] * rad, py = cy + CORNERS[k][1] * rad;
+        ring.push(b.vert(px, py, hexZ(z), 0, 0, 1, px / span + uOff, py / span + vOff, topTint[0], topTint[1], topTint[2]));
+      }
+      for (let k = 0; k < 6; k++) b.tri(cen, ring[k], ring[(k + 1) % 6]);
+    }
+    const layerTint = 0.92 + 0.16 * hash3(cx * 5.3, cy * 3.9, z * 1.7);
+    for (let k = 0; k < 6; k++) {
+      const k2 = (k + 1) % 6;
+      const ax = cx + CORNERS[k][0] * rad, ay = cy + CORNERS[k][1] * rad;
+      const bx = cx + CORNERS[k2][0] * rad, by = cy + CORNERS[k2][1] * rad;
+      const mx = (ax + bx) / 2 - cx, my = (ay + by) / 2 - cy, ml = Math.hypot(mx, my) || 1;
+      const f = shadeF[k] * layerTint;
+      const a1 = b.vert(ax, ay, hexZ(z), mx / ml, my / ml, 0, (ax + ay) / span + uOff, hexZ(z) / span, sideTint[0] * f, sideTint[1] * f, sideTint[2] * f);
+      const b1 = b.vert(bx, by, hexZ(z), mx / ml, my / ml, 0, (bx + by) / span + uOff, hexZ(z) / span, sideTint[0] * f, sideTint[1] * f, sideTint[2] * f);
+      const b0 = b.vert(bx, by, hexZ(z - 1), mx / ml, my / ml, 0, (bx + by) / span + uOff, hexZ(z - 1) / span, sideTint[0] * f * 0.5, sideTint[1] * f * 0.5, sideTint[2] * f * 0.5);
+      const a0 = b.vert(ax, ay, hexZ(z - 1), mx / ml, my / ml, 0, (ax + ay) / span + uOff, hexZ(z - 1) / span, sideTint[0] * f * 0.5, sideTint[1] * f * 0.5, sideTint[2] * f * 0.5);
+      b.quad(a1, b1, b0, a0);
+    }
+    if (z === zBot + 1) {
+      const cenB = b.vert(cx, cy, hexZ(zBot), 0, 0, -1, cx / span + uOff, cy / span + vOff, sideTint[0] * 0.55, sideTint[1] * 0.55, sideTint[2] * 0.55);
+      const ringB: number[] = [];
+      for (let k = 0; k < 6; k++) {
+        const px = cx + CORNERS[k][0] * rad, py = cy + CORNERS[k][1] * rad;
+        ringB.push(b.vert(px, py, hexZ(zBot), 0, 0, -1, px / span + uOff, py / span + vOff, sideTint[0] * 0.55, sideTint[1] * 0.55, sideTint[2] * 0.55));
+      }
+      for (let k = 0; k < 6; k++) b.tri(cenB, ringB[(k + 1) % 6], ringB[k]);
+    }
   }
-  const cenB = b.vert(cx, cy, zBot, 0, 0, -1, cx / span + uOff, cy / span + vOff, sr * 0.55, sg * 0.55, sb * 0.55);
-  const ringB: number[] = [];
-  for (let k = 0; k < 6; k++) {
-    const px = cx + CORNERS[k][0] * rad, py = cy + CORNERS[k][1] * rad;
-    ringB.push(b.vert(px, py, zBot, 0, 0, -1, px / span + uOff, py / span + vOff, sr * 0.55, sg * 0.55, sb * 0.55));
-  }
-  for (let k = 0; k < 6; k++) b.tri(cenB, ringB[(k + 1) % 6], ringB[k]);
 }
 
 /* ── geometry merge (the studies' helper) ───────────────── */
@@ -498,11 +524,42 @@ export interface VoxelLand3DProps {
    *  main thread, and the priming's callbacks queued behind
    *  the very load the curtain covered). */
   onLandStanding?: () => void;
-  onFigureTap: (tile: TerritoryTile, clientX: number, clientY: number) => void;
+  /** The tap point rides along (fractional axial + the tapped
+   *  tiny column, when the ground point names one of the tile's
+   *  own) for Attune at column grain (Amendment 24). */
+  onFigureTap: (tile: TerritoryTile, clientX: number, clientY: number, tap?: { q: number; r: number; colI?: number; colJ?: number }, awakenedId?: number) => void;
+  /** THE 3D MOUSE LAW (Nigel, 2026-12-10): the choosing and
+   *  the armed March, read down from Territory so this face
+   *  can draw the band, the line with its blips and the gold
+   *  rings — and the raw gestures, spoken back up. Territory
+   *  keeps every reckoning (the wheel, the march verbs, the
+   *  refusals); this face only names what the hand did. */
+  selectedIds?: number[];
+  pendingMarchIds?: number[] | null;
+  onBandSelect?: (ids: number[], clientX: number, clientY: number) => void;
+  onRightClickGround?: (clientX: number, clientY: number, axial: { q: number; r: number }) => void;
+  onMarchLine?: (a: { q: number; r: number }, b: { q: number; r: number }) => void;
+  /** TERRAFORM (Nigel, 2026-12-10): while the mode stands,
+   *  the left hand / finger chooses COLUMNS (hex = 1 block,
+   *  column = all its hex blocks): a tap names one column
+   *  with its Shift/Ctrl modifiers, and a drag FREE-DRAWS A
+   *  LASSO round the hex tops (14:44 — no square; organic
+   *  shapes, pieces of several territories at once).
+   *  Territory keeps the selection and every reckoning;
+   *  marks ride the tiles' served columns and are drawn
+   *  here. Touch: in the mode a one-finger drag draws the
+   *  lasso (two fingers still pinch/pan); out of the mode
+   *  panning is untouched. Keeper reading, flagged. */
+  terraformMode?: boolean;
+  terraformSelection?: string[];
+  onTerraformTap?: (tile: TerritoryTile, tap: { q: number; r: number; colI?: number; colJ?: number }, mods: { shift: boolean; ctrl: boolean }) => void;
+  onTerraformLasso?: (cols: { tileId: number; i: number; j: number }[], mods: { shift: boolean; ctrl: boolean }) => void;
+  /** The compass's road to this camera (Territory's buttons). */
+  cameraCtlRef?: { current: ((act: string) => void) | null };
   /** A tap on the Tender's own tile — his wheel blooms at
    *  the point, as it does at home. */
-  onTenderTap: (tile: TerritoryTile, clientX: number, clientY: number) => void;
-  onTileTap: (tile: TerritoryTile, pt: { q: number; r: number }) => void;
+  onTenderTap: (tile: TerritoryTile, clientX: number, clientY: number, tap?: { q: number; r: number; colI?: number; colJ?: number }) => void;
+  onTileTap: (tile: TerritoryTile, pt: { q: number; r: number; colI?: number; colJ?: number }) => void;
   onEmptyTap: () => void;
 }
 
@@ -568,6 +625,8 @@ interface Runtime {
    *  is flown once, never re-flown on the next snapshot. */
   flownPeaks: Set<number>;
   glides: Map<string, Glide>;
+  ringGroup: THREE.Group;
+  rings: Map<number, THREE.Mesh>;
   flights: Flight[];
   glowLights: THREE.PointLight[];
   /** The beacon's own light: one dedicated PointLight in
@@ -654,7 +713,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
   enemyArtRef.current = enemyArtMap;
 
   const terrainSig = useMemo(() => props.tiles.map((t) =>
-    `${t.id}:${t.q},${t.r}:${t.cursed}:${t.height ?? ""}:${t.rubbleHeight ?? 0}:${t.element}:${t.building ?? ""}:${t.mix ? `${Math.round(t.mix.sky)}/${Math.round(t.mix.stone)}/${Math.round(t.mix.tide)}/${Math.round(t.mix.root)}` : ""}:${t.attuneElement ?? ""}${t.attunePoints ?? ""}`,
+    `${t.id}:${t.q},${t.r}:${t.cursed}:${t.height ?? ""}:${t.rubbleHeight ?? 0}:${t.element}:${t.building ?? ""}:${t.mix ? `${Math.round(t.mix.sky)}/${Math.round(t.mix.stone)}/${Math.round(t.mix.tide)}/${Math.round(t.mix.root)}` : ""}:${t.attuneElement ?? ""}${t.attunePoints ?? ""}:${t.columns ? t.columns.map((c) => `${c.i},${c.j}+${c.offset}`).join(",") : ""}`,
   ).join("|") + `#${props.darkGrowth.root?.tileId ?? ""}:${props.darkGrowth.tendrils.map((x) => x.tileId).join(",")}` + `#${props.buildings.map((b) => `${b.tileId}:${b.buildingType}`).join(",")}`, [props.tiles, props.darkGrowth, props.buildings]);
   const figureSig = useMemo(() => [
     props.placements.map((p) => `${p.awakenedId}@${p.posQ ?? ""},${p.posR ?? ""}:${p.tileId}`).join("|"),
@@ -1200,6 +1259,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
 
     const worldGroup = new THREE.Group(); scene.add(worldGroup);
     const figureGroup = new THREE.Group(); scene.add(figureGroup);
+    const ringGroup = new THREE.Group(); scene.add(ringGroup);
     const stillGroup = new THREE.Group(); scene.add(stillGroup);
     const flightGroup = new THREE.Group(); scene.add(flightGroup);
     const rockGroup = new THREE.Group(); scene.add(rockGroup);
@@ -1231,7 +1291,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     const rt: Runtime = {
       renderer, scene, camera, worldGroup, figureGroup, stillGroup, flightGroup, rockGroup,
       peaks: new Map(), flownPeaks: new Set(),
-      glides: new Map(), flights: [], glowLights: [], beaconLight, glowMat, glowBarkMat,
+      glides: new Map(), ringGroup, rings: new Map(), flights: [], glowLights: [], beaconLight, glowMat, glowBarkMat,
       shroomLights: [], shroomStemMat, shroomCapMat,
       shardTex: shardTexture(), hemi, keyLight: key, rain: null,
       tileKeys: null, strikesInit: false, lastStrikeId: 0, lastWeaponAt: 0,
@@ -1270,6 +1330,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
       const now = performance.now();
       const dt = Math.min(0.1, (now - lastT) / 1000); lastT = now;
       advanceGlides(rt, dt);
+      syncSelectionRings(rt);
       advanceFlights(rt, dt);
       advancePeaks(rt, dt);
       advanceRain(rt, dt);
@@ -1327,6 +1388,11 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
       detail: () => getDetailLevel(),
       setDetail: (level: string) => {
         if (level === "near" || level === "far" || level === "full") setDetailLevel(level);
+      },
+      camera: () => ({ goal: { ...rt.goal }, cam: { ...rt.cam } }),
+      projectFigure: (id: number) => {
+        const g = rt.glides.get(`aw:${id}`); if (!g) return null;
+        return { feet: projectWorld(rt, host, g.spr.position), mid: projectWorld(rt, host, g.spr.position.clone().add(new THREE.Vector3(0, 0, 4.2))) };
       },
       tapAt: (q: number, r: number) => {
         const p = projectAxial(rt, host, q, r);
@@ -1507,20 +1573,87 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     applyMood(rt, props.mood?.mood ?? null);
   }, [props.mood]);
 
-  /* ── gestures: orbit / pan / pinch / tap ── */
+  /* ── THE 3D MOUSE LAW (Nigel, 2026-12-10) ────────────────
+     The same hands as awokin.gg's flat face, seated here.
+     The root of their absence: the band, the company wheel,
+     the right-click march and the right-drag line all lived
+     in the SVG this seat does not render, and this canvas
+     swallowed every pointer event — left-drag orbited,
+     right-drag panned, only a tap reached the game.
+     Now, by the button law (Nigel, 2026-10-23) with the one
+     3D turn he approved: the LEFT hand chooses (a click
+     taps, a drag draws the band), the MIDDLE hand orbits
+     the camera (on the flat face it pans; here WASD, the
+     arrows and the compass move the view), and the RIGHT
+     hand only ever clicks or, with a March armed, draws the
+     line with its blips. A finger keeps the Table's shape:
+     a drag beginning on one of my own Awokin draws the
+     band, a drag from empty ground moves the camera, and
+     two fingers pinch and pan as they always have here.
+     Thresholds are the flat face's own: the band at 9px,
+     a right press moved past 6px spent. Shift and Ctrl are
+     left unclaimed on purpose — they are the Terraform
+     build's editing selection (Nigel, 2026-12-10), and
+     nothing here may stand in their road. */
   const pointers = useRef(new Map<number, { x: number; y: number }>());
-  const gesture = useRef<{ downX: number; downY: number; downT: number; moved: boolean; panning: boolean; pinchD: number } | null>(null);
+  const gesture = useRef<{
+    kind: "band" | "orbit" | "right" | "line" | "pinch";
+    downX: number; downY: number; moved: boolean; active: boolean;
+    shift: boolean; ctrl: boolean;
+    pinchD: number; lineA: { q: number; r: number } | null;
+    /** the free-drawn lasso's path, host points (Terraform) */
+    path: { x: number; y: number }[];
+  } | null>(null);
+  const [overlay, setOverlay] = useState<
+    | { kind: "band"; x0: number; y0: number; x1: number; y1: number }
+    | { kind: "lasso"; pts: { x: number; y: number }[] }
+    | { kind: "line"; x0: number; y0: number; x1: number; y1: number; n: number }
+    | null>(null);
+
+  const hostPoint = (clientX: number, clientY: number) => {
+    const rect = hostRef.current?.getBoundingClientRect();
+    return { x: clientX - (rect?.left ?? 0), y: clientY - (rect?.top ?? 0) };
+  };
 
   const onPointerDown = (e: React.PointerEvent) => {
     e.stopPropagation();
     (e.target as HTMLElement).setPointerCapture?.(e.pointerId);
     pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    if (pointers.current.size === 1) {
-      gesture.current = { downX: e.clientX, downY: e.clientY, downT: performance.now(), moved: false, panning: e.button === 2 || e.shiftKey, pinchD: 0 };
-    } else if (pointers.current.size === 2) {
+    const rt = rtRef.current;
+    if (pointers.current.size === 2) {
       const [a, b] = [...pointers.current.values()];
-      gesture.current = { downX: e.clientX, downY: e.clientY, downT: performance.now(), moved: true, panning: false, pinchD: Math.hypot(a.x - b.x, a.y - b.y) };
+      gesture.current = { kind: "pinch", downX: e.clientX, downY: e.clientY, moved: true, active: false, pinchD: Math.hypot(a.x - b.x, a.y - b.y), lineA: null, shift: false, ctrl: false, path: [] };
+      setOverlay(null);
+      return;
     }
+    if (pointers.current.size !== 1) return;
+    const base = { downX: e.clientX, downY: e.clientY, moved: false, active: false, pinchD: 0, lineA: null as { q: number; r: number } | null, shift: e.shiftKey, ctrl: e.ctrlKey || e.metaKey, path: [] as { x: number; y: number }[] };
+    if (e.pointerType === "mouse") {
+      if (e.button === 1) {
+        e.preventDefault(); // a middle press must not wake the browser's autoscroll
+        gesture.current = { ...base, kind: "orbit" };
+      } else if (e.button === 2) {
+        // With a March armed the right-drag is the line; the
+        // armed order is the gate, as on every ground.
+        if (propsRef.current.pendingMarchIds?.length && rt && hostRef.current) {
+          const hp = hostPoint(e.clientX, e.clientY);
+          gesture.current = { ...base, kind: "line", lineA: groundAxial(rt, hostRef.current, hp.x, hp.y) };
+        } else {
+          gesture.current = { ...base, kind: "right" };
+        }
+      } else if (e.button === 0) {
+        gesture.current = { ...base, kind: "band" };
+      } else {
+        gesture.current = { ...base, kind: "right", moved: true }; // back/forward buttons: spent
+      }
+      return;
+    }
+    // A finger or pencil: a drag beginning on one of my own
+    // Awokin chooses the company; from anywhere else it moves
+    // the camera, so choosing never steals ordinary looking.
+    const hp = hostPoint(e.clientX, e.clientY);
+    const onAwokin = !!propsRef.current.terraformMode || !!(rt && hostRef.current && pickFigureKey(rt, hostRef.current, hp.x, hp.y)?.startsWith("aw:"));
+    gesture.current = { ...base, kind: onAwokin ? "band" : "orbit" };
   };
   const onPointerMove = (e: React.PointerEvent) => {
     e.stopPropagation();
@@ -1529,8 +1662,8 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     const gst = gesture.current; if (!gst || !prev) return;
     const dx = e.clientX - prev.x, dy = e.clientY - prev.y;
-    if (Math.hypot(e.clientX - gst.downX, e.clientY - gst.downY) > 7) gst.moved = true;
-    if (pointers.current.size === 2) {
+    const dist = Math.hypot(e.clientX - gst.downX, e.clientY - gst.downY);
+    if (gst.kind === "pinch" && pointers.current.size === 2) {
       const [a, b] = [...pointers.current.values()];
       const d = Math.hypot(a.x - b.x, a.y - b.y);
       if (gst.pinchD > 0 && d > 0) rt.goal.radius = clamp(rt.goal.radius * (gst.pinchD / d), 14, 420);
@@ -1538,24 +1671,108 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
       panBy(rt, dx / 2, dy / 2);
       return;
     }
+    if (gst.kind === "band") {
+      if (!gst.active && dist < 9) return;
+      gst.active = true; gst.moved = true;
+      const a = hostPoint(gst.downX, gst.downY), b = hostPoint(e.clientX, e.clientY);
+      if (propsRef.current.terraformMode) {
+        // the lasso: the hand's own path, closed on release
+        if (!gst.path.length) gst.path.push(a);
+        const last = gst.path[gst.path.length - 1];
+        if (Math.hypot(b.x - last.x, b.y - last.y) >= 4) gst.path.push(b);
+        setOverlay({ kind: "lasso", pts: [...gst.path] });
+      } else {
+        setOverlay({ kind: "band", x0: a.x, y0: a.y, x1: b.x, y1: b.y });
+      }
+      return;
+    }
+    if (gst.kind === "line") {
+      if (dist > 6) gst.moved = true;
+      if (!gst.moved) return;
+      const a = hostPoint(gst.downX, gst.downY), b = hostPoint(e.clientX, e.clientY);
+      setOverlay({ kind: "line", x0: a.x, y0: a.y, x1: b.x, y1: b.y, n: propsRef.current.pendingMarchIds?.length ?? 1 });
+      return;
+    }
+    if (gst.kind === "right") { if (dist > 6) gst.moved = true; return; }
+    // orbit
+    if (dist > 3) gst.moved = true;
     if (!gst.moved) return;
-    if (gst.panning) { panBy(rt, dx, dy); return; }
     rt.goal.az -= dx * 0.0052;
-    rt.goal.el = clamp(rt.goal.el + dy * 0.0042, 0.14, 1.38);
+    rt.goal.el = clamp(rt.goal.el + dy * 0.0042, -0.42, 1.38); // below the horizon too: the one-edge land's underside must be viewable (Nigel, 2026-12-10)
   };
-  const endPointer = (e: React.PointerEvent) => {
+  const endPointer = (e: React.PointerEvent, cancelled = false) => {
     e.stopPropagation();
     const rt = rtRef.current;
-    const wasTap = gesture.current && !gesture.current.moved && performance.now() - gesture.current.downT < 600 && pointers.current.size === 1;
+    const gst = gesture.current;
+    const wasSingle = pointers.current.size === 1;
     pointers.current.delete(e.pointerId);
-    if (pointers.current.size === 0) {
-      if (wasTap && rt && hostRef.current) {
-        const rect = hostRef.current.getBoundingClientRect();
-        dispatchTap(rt, hostRef.current, e.clientX - rect.left, e.clientY - rect.top);
+    if (pointers.current.size > 0) return;
+    gesture.current = null;
+    setOverlay(null);
+    if (!cancelled && wasSingle && gst && rt && hostRef.current) {
+      const host = hostRef.current;
+      const hp = hostPoint(e.clientX, e.clientY);
+      const p = propsRef.current;
+      if (gst.kind === "band" && gst.active) {
+        // The wardens inside the band are chosen, where they
+        // are DRAWN standing (the glide's own place): feet or
+        // mid-body inside the box, so a box drawn round the
+        // figures gathers them even when its lower edge cuts
+        // above their feet.
+        const a = hostPoint(gst.downX, gst.downY);
+        const x0 = Math.min(a.x, hp.x), x1 = Math.max(a.x, hp.x);
+        const y0 = Math.min(a.y, hp.y), y1 = Math.max(a.y, hp.y);
+        const inside = (pt: { x: number; y: number } | null) => !!pt && pt.x >= x0 && pt.x <= x1 && pt.y >= y0 && pt.y <= y1;
+        const ids: number[] = [];
+        for (const pl of p.placements) {
+          const g = rt.glides.get(`aw:${pl.awakenedId}`);
+          if (!g) continue;
+          if (inside(projectWorld(rt, host, g.spr.position)) ||
+              inside(projectWorld(rt, host, g.spr.position.clone().add(new THREE.Vector3(0, 0, 4.2))))) ids.push(pl.awakenedId);
+        }
+        (window as unknown as Record<string, unknown>).__v08LastBand = { ids, at: Date.now() };
+        if (p.terraformMode && rt.land) {
+          // the lasso closes itself: every column whose top
+          // stands inside the drawn shape is chosen, across
+          // territories; cursed and still-building ground is
+          // left out of the shape, as the band left it.
+          const pts = [...gst.path, hp];
+          const inShape = (pt: { x: number; y: number } | null) => {
+            if (!pt || pts.length < 3) return false;
+            let hit = false;
+            for (let a = 0, b = pts.length - 1; a < pts.length; b = a++) {
+              const pa = pts[a], pb = pts[b];
+              if ((pa.y > pt.y) !== (pb.y > pt.y) &&
+                  pt.x < ((pb.x - pa.x) * (pt.y - pa.y)) / (pb.y - pa.y) + pa.x) hit = !hit;
+            }
+            return hit;
+          };
+          const cols: { tileId: number; i: number; j: number }[] = [];
+          const tileById = new Map(p.tiles.map((t) => [t.id, t]));
+          for (const c of rt.land.columns.values()) {
+            const t = tileById.get(c.tileId);
+            if (!t || t.cursed || (t.buildStage ?? 0) >= 1 && (t.buildStage ?? 0) <= 4) continue;
+            if (inShape(projectWorld(rt, host, new THREE.Vector3(c.x, c.y, hexZ(c.top))))) cols.push({ tileId: c.tileId, i: c.i, j: c.j });
+          }
+          (window as unknown as Record<string, unknown>).__v08LastTerraformLasso = { cols, pts: pts.length, at: Date.now() };
+          p.onTerraformLasso?.(cols, { shift: gst.shift, ctrl: gst.ctrl });
+        } else {
+          p.onBandSelect?.(ids, e.clientX, e.clientY);
+        }
+      } else if (gst.kind === "band" || (gst.kind === "orbit" && e.pointerType !== "mouse" && !gst.moved)) {
+        // an unmoved left click, or a finger's tap, is a tap
+        dispatchTap(rt, host, hp.x, hp.y, { shift: gst.shift, ctrl: gst.ctrl });
+      } else if (gst.kind === "line" && gst.moved && gst.lineA) {
+        const b = groundAxial(rt, host, hp.x, hp.y);
+        if (b) p.onMarchLine?.(gst.lineA, b);
+      } else if (gst.kind === "right" && !gst.moved) {
+        const axial = groundAxial(rt, host, hp.x, hp.y);
+        if (axial) p.onRightClickGround?.(e.clientX, e.clientY, axial);
       }
-      gesture.current = null;
-      if (rt) scheduleTierCheck(rt);
+      // a moved right press is simply spent, as at home; an
+      // unmoved line press leaves the March armed
     }
+    if (rt) scheduleTierCheck(rt);
   };
   useEffect(() => {
     const host = hostRef.current; if (!host) return;
@@ -1569,6 +1786,62 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     return () => host.removeEventListener("wheel", wheel);
   }, []);
 
+  /* WASD and the arrows move the VIEW in this seat (Nigel,
+     2026-12-10), ground-relative to where the camera looks;
+     Territory sets the Tender's own stride keys down while
+     this face stands, so the one hand never does two things.
+     The compass speaks through cameraCtlRef to the same
+     camera. */
+  useEffect(() => {
+    const held = new Set<string>();
+    const KEYS = new Set(["w", "a", "s", "d", "arrowup", "arrowdown", "arrowleft", "arrowright"]);
+    const isText = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      return !!t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable);
+    };
+    const down = (e: KeyboardEvent) => {
+      const k = e.key.toLowerCase();
+      if (!KEYS.has(k) || e.ctrlKey || e.metaKey || e.altKey || isText(e)) return;
+      e.preventDefault();
+      held.add(k);
+    };
+    const up = (e: KeyboardEvent) => held.delete(e.key.toLowerCase());
+    const blur = () => held.clear();
+    const iv = window.setInterval(() => {
+      const rt = rtRef.current;
+      if (!rt || !held.size) return;
+      const right = (held.has("d") || held.has("arrowright") ? 1 : 0) - (held.has("a") || held.has("arrowleft") ? 1 : 0);
+      const fwd = (held.has("w") || held.has("arrowup") ? 1 : 0) - (held.has("s") || held.has("arrowdown") ? 1 : 0);
+      if (right || fwd) { moveView(rt, right, fwd, rt.goal.radius * 0.025); scheduleTierCheck(rt); }
+    }, 50);
+    window.addEventListener("keydown", down);
+    window.addEventListener("keyup", up);
+    window.addEventListener("blur", blur);
+    return () => {
+      window.clearInterval(iv);
+      window.removeEventListener("keydown", down);
+      window.removeEventListener("keyup", up);
+      window.removeEventListener("blur", blur);
+    };
+  }, []);
+  if (props.cameraCtlRef) {
+    props.cameraCtlRef.current = (act: string) => {
+      const rt = rtRef.current; if (!rt) return;
+      const step = rt.goal.radius * 0.22;
+      if (act === "north") moveView(rt, 0, 1, step);
+      else if (act === "south") moveView(rt, 0, -1, step);
+      else if (act === "east") moveView(rt, 1, 0, step);
+      else if (act === "west") moveView(rt, -1, 0, step);
+      else if (act === "zoom-in") rt.goal.radius = clamp(rt.goal.radius / 1.25, 14, 420);
+      else if (act === "zoom-out") rt.goal.radius = clamp(rt.goal.radius * 1.25, 14, 420);
+      else if (act === "find") {
+        const g = rt.glides.get("tender");
+        if (g) { rt.goal.tx = g.spr.position.x; rt.goal.ty = g.spr.position.y; }
+      }
+      scheduleTierCheck(rt);
+    };
+  }
+
   return (
     <div
       ref={hostRef}
@@ -1577,10 +1850,37 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={endPointer}
-      onPointerCancel={endPointer}
+      onPointerCancel={(e) => endPointer(e, true)}
       onClick={(e) => e.stopPropagation()}
       onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); }}
-    />
+    >
+      {overlay && (
+        <svg className={overlay.kind === "band" ? "voxel-band" : overlay.kind === "lasso" ? "voxel-lasso" : "voxel-march-line"}
+          style={{ position: "absolute", inset: 0, width: "100%", height: "100%", pointerEvents: "none", zIndex: 2 }}>
+          {overlay.kind === "band" ? (
+            <rect x={Math.min(overlay.x0, overlay.x1)} y={Math.min(overlay.y0, overlay.y1)}
+              width={Math.abs(overlay.x1 - overlay.x0)} height={Math.abs(overlay.y1 - overlay.y0)}
+              fill="rgba(255,215,0,0.10)" stroke="#ffd700" strokeWidth={1.5} strokeDasharray="5 4" />
+          ) : overlay.kind === "lasso" ? (
+            <polygon points={overlay.pts.map((pt) => `${pt.x},${pt.y}`).join(" ")}
+              fill="rgba(255,215,0,0.14)" stroke="#ffd700" strokeWidth={2.5} strokeDasharray="7 4" strokeLinejoin="round" />
+          ) : (
+            <>
+              <line x1={overlay.x0} y1={overlay.y0} x2={overlay.x1} y2={overlay.y1}
+                stroke="rgba(255,215,0,0.9)" strokeWidth={2} strokeDasharray="6 4" />
+              {(overlay.n <= 1 ? [{ x: overlay.x1, y: overlay.y1 }]
+                : Array.from({ length: overlay.n }, (_, i) => ({
+                    x: overlay.x0 + (overlay.x1 - overlay.x0) * (i / (overlay.n - 1)),
+                    y: overlay.y0 + (overlay.y1 - overlay.y0) * (i / (overlay.n - 1)),
+                  }))).map((bl, i) => (
+                <circle key={i} className="voxel-blip" cx={bl.x} cy={bl.y} r={5}
+                  fill="#ffd700" stroke="rgba(20,16,4,0.85)" strokeWidth={1.2} />
+              ))}
+            </>
+          )}
+        </svg>
+      )}
+    </div>
   );
 }
 
@@ -1593,6 +1893,132 @@ function panBy(rt: Runtime, dx: number, dy: number) {
   rt.goal.tx += (-sin * dx + cos * dy * Math.sin(rt.goal.el)) * scale * -1;
   rt.goal.ty += (cos * dx + sin * dy * Math.sin(rt.goal.el)) * scale * -1;
   rt.goal.tx = clamp(rt.goal.tx, -400, 400); rt.goal.ty = clamp(rt.goal.ty, -400, 400);
+}
+
+/** Move the view over the ground, relative to where the
+ *  camera looks: right and forward in the screen's own
+ *  directions, whatever the azimuth. */
+function moveView(rt: Runtime, right: number, fwd: number, step: number) {
+  const az = rt.goal.az;
+  const fx = -Math.cos(az), fy = -Math.sin(az); // forward, away from the camera
+  const rx = -Math.sin(az), ry = Math.cos(az);  // screen-right on the ground
+  const n = Math.hypot(right, fwd) || 1;
+  rt.goal.tx = clamp(rt.goal.tx + ((rx * right + fx * fwd) / n) * step, -400, 400);
+  rt.goal.ty = clamp(rt.goal.ty + ((ry * right + fy * fwd) / n) * step, -400, 400);
+}
+
+function projectWorld(rt: Runtime, host: HTMLElement, pos: THREE.Vector3): { x: number; y: number } | null {
+  const v = pos.clone().project(rt.camera);
+  if (v.z > 1 || v.z < -1) return null;
+  const rect = host.getBoundingClientRect();
+  return { x: ((v.x + 1) / 2) * rect.width, y: ((1 - v.y) / 2) * rect.height };
+}
+
+function rayAt(rt: Runtime, host: HTMLElement, px: number, py: number): THREE.Raycaster {
+  const rect = host.getBoundingClientRect();
+  const ray = new THREE.Raycaster();
+  ray.setFromCamera(new THREE.Vector2((px / rect.width) * 2 - 1, -((py / rect.height) * 2 - 1)), rt.camera);
+  return ray;
+}
+
+/** The ground point under a screen point, in fractional
+ *  axial: the land's own hit-mesh first, and where the ray
+ *  meets no tile (the sky, the deep between isles) the
+ *  ground plane itself — on the flat face a click on empty
+ *  sky still names the nearest hex, and the march verbs
+ *  reckon that nearness in Territory, not here. */
+function groundAxial(rt: Runtime, host: HTMLElement, px: number, py: number): { q: number; r: number } | null {
+  if (!rt.land) return null;
+  const ray = rayAt(rt, host, px, py);
+  if (rt.hitMesh) {
+    const hits = ray.intersectObject(rt.hitMesh, false);
+    if (hits.length) return worldToAxialLocal(hits[0].point.x, hits[0].point.y);
+  }
+  const pt = new THREE.Vector3();
+  if (!ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 0, 1), 0), pt)) return null;
+  return worldToAxialLocal(pt.x, pt.y);
+}
+
+function pickFigureKey(rt: Runtime, host: HTMLElement, px: number, py: number): string | null {
+  const hits = rayAt(rt, host, px, py).intersectObjects(rt.figureGroup.children, false);
+  for (const h of hits) {
+    const key = (h.object as THREE.Sprite).userData.glideKey as string | undefined;
+    if (key) return key;
+  }
+  return null;
+}
+
+/** The choosing, drawn: a gold ring at each chosen Awokin's
+ *  feet (the flat face's gold, #ffd700), riding the glide
+ *  so a marching company keeps its rings on the road. */
+function syncSelectionRings(rt: Runtime) {
+  const want = new Set(_propsRef?.current.selectedIds ?? []);
+  for (const [id, mesh] of rt.rings) {
+    if (!want.has(id)) { rt.ringGroup.remove(mesh); mesh.geometry.dispose(); (mesh.material as THREE.Material).dispose(); rt.rings.delete(id); }
+  }
+  for (const id of want) {
+    const g = rt.glides.get(`aw:${id}`);
+    if (!g) continue;
+    let mesh = rt.rings.get(id);
+    if (!mesh) {
+      mesh = new THREE.Mesh(
+        new THREE.RingGeometry(1.7, 2.05, 40),
+        new THREE.MeshBasicMaterial({ color: 0xffd700, transparent: true, opacity: 0.95, side: THREE.DoubleSide, depthTest: false }),
+      );
+      mesh.renderOrder = 6;
+      rt.rings.set(id, mesh);
+      rt.ringGroup.add(mesh);
+    }
+    mesh.position.set(g.spr.position.x, g.spr.position.y, g.spr.position.z + 0.18);
+  }
+  syncTerraformMarkers(rt);
+}
+
+/** Chosen columns gold, Raise ground green, Mine ground
+ *  ember — bold rings on the column tops,
+ *  readable at ordinary camera distance (the first rings
+ *  were faint, named 2026-12-10). The middle of a shape
+ *  (work rank 0, where the peak or lake begins) wears a
+ *  wider white-hearted ring. Rebuilt when the served
+ *  marks or the selection change; capped for the iPad. */
+let _tfMarkerSig = "";
+function syncTerraformMarkers(rt: Runtime) {
+  const p = _propsRef?.current;
+  if (!p || !rt.land) return;
+  const sel = new Set(p.terraformSelection ?? []);
+  const marks: { key: string; kind: string; order: number | null }[] = [];
+  for (const t of p.tiles) for (const c of t.columns ?? [])
+    if (c.mark) marks.push({ key: `${t.id}:${c.i}:${c.j}`, kind: c.mark, order: c.markOrder ?? null });
+  const sig = [...sel].sort().join(",") + "|" + marks.map((m) => m.key + m.kind + (m.order ?? "")).sort().join(",");
+  if (sig === _tfMarkerSig) return;
+  _tfMarkerSig = sig;
+  for (const child of [...rt.ringGroup.children]) {
+    if ((child as THREE.Mesh).userData.terraform) {
+      rt.ringGroup.remove(child);
+      (child as THREE.Mesh).geometry.dispose();
+      ((child as THREE.Mesh).material as THREE.Material).dispose();
+    }
+  }
+  const add = (key: string, color: number, inner: number, outer: number, lift: number) => {
+    const [, i, j] = key.split(":").map(Number);
+    const c = rt.land!.columns.get(`${i},${j}`);
+    if (!c) return;
+    const mesh = new THREE.Mesh(
+      new THREE.RingGeometry(inner, outer, 6),
+      new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 1, side: THREE.DoubleSide, depthTest: false }),
+    );
+    mesh.rotation.z = Math.PI / 6;
+    mesh.renderOrder = 7;
+    mesh.userData.terraform = true;
+    mesh.position.set(c.x, c.y, hexZ(c.top) + lift);
+    rt.ringGroup.add(mesh);
+  };
+  for (const m of marks.slice(0, 1200)) {
+    const centre = m.order === 0;
+    add(m.key, m.kind === "raise" ? 0x51ff7a : 0xff7a33,
+      centre ? 0.14 : 0.09, centre ? 0.34 : 0.22, 0.3);
+  }
+  for (const key of [...sel].slice(0, 1200)) add(key, 0xffd700, 0.23, 0.31, 0.46);
 }
 
 function tierFor(rt: Runtime, cx: number, cy: number): number {
@@ -1677,20 +2103,21 @@ function buildChunk(rt: Runtime, job: { key: string; tiles: GenTile[]; tier: num
       const skin: Skin = t.cursed ? "scree" : isDark ? "darkgrowth" : t.building ? "pad"
         : t.element === "root" ? "grass" : t.element === "stone" ? "rock" : t.element === "sky" ? "skyrock" : t.element === "tide" ? "wetrock" : t.element === "fire" ? "clay" : "dirt";
       const def = MATTER[skin];
-      // rooted at the tile's own underside (Amendment 27):
-      // the far prism once rooted at the one flat floor;
-      // it now stands at the mean of its tile's dealt
-      // column bottoms, so the far silhouette carries the
-      // taper's stepped profile in average — the heart of
-      // an island hangs lower than its rim at this grain
-      // too. A stretched prism costs twenty triangles
-      // however deep it stands, so the root is free; and
-      // the mean root never hangs an air band over a lower
-      // neighbour, as Push 124's law requires.
-      const rootZ = gt.columns.length
-        ? Math.round(gt.columns.reduce((s, c) => s + c.bottom, 0) / gt.columns.length)
-        : LAND_FLOOR;
-      addStretchedPrism(bucketFor(skin), gt.cx, gt.cy, t.cursed ? rubbleCubesAt(t, 0) : gt.crown + rubbleCubesAt(t, 0), rootZ, PRISM_R * 5.9, def.span, [1, 1, 1], [0.8, 0.8, 0.8]);
+      // rooted at the tile's own underside under the
+      // APPROVED form: the far prism stands at the mean of
+      // its tile's dealt column bottom faces, drawn hex
+      // layer by hex layer so the layers read at this grain
+      // too, and never hangs an air band over a lower drawn
+      // neighbour (Push 124's law) — a tall cliff extends
+      // the root to the neighbour's crown.
+      const farTop = t.cursed ? rubbleCubesAt(t, 0) : gt.crown + rubbleCubesAt(t, 0);
+      const neighbourMin = Math.min(...land.tiles
+        .filter((g) => g.columns.length && Math.abs(g.tile.q - t.q) + Math.abs(g.tile.r - t.r) + Math.abs((g.tile.q - t.q) + (g.tile.r - t.r)) === 2)
+        .map((g) => g.crown), Infinity);
+      const rootZ = Math.min(
+        gt.columns.length ? Math.round(gt.columns.reduce((s, c) => s + (c.bottom - 1), 0) / gt.columns.length) : farTop - 2,
+        neighbourMin, farTop - 2);
+      addLayeredPrism(bucketFor(skin), gt.cx, gt.cy, farTop, rootZ, TILE_PRISM_R, def.span, [1, 1, 1], [0.8, 0.8, 0.8]);
       continue;
     }
     if (job.tier === TIER_MID) {
@@ -1728,11 +2155,13 @@ function buildChunk(rt: Runtime, job: { key: string; tiles: GenTile[]; tier: num
       }
       // grass tufts on the living skin (near grain only)
       if (!t.cursed && !t.building && (drawCol.skin === "grass" || drawCol.skin === "dirt")) {
-        const density = t.element === "root" ? 0.5 : t.element === "neutral" ? 0.3 : 0.12;
+        // Per-column density scaled by column area, so the
+        // finer grain carries the same grass over the same land.
+        const density = (t.element === "root" ? 0.5 : t.element === "neutral" ? 0.3 : 0.12) * (121 / 289);
         if (hash3(col.x * 11, col.y * 13, 77) < density && tuftXforms.length < 3000) {
           tuftXforms.push({
             x: col.x + (hash3(col.x, col.y, 61) - 0.5) * 0.4, y: col.y + (hash3(col.y, col.x, 62) - 0.5) * 0.4,
-            z: col.top, s: 0.8 + hash3(col.x, col.y, 63) * 0.55, rot: hash3(col.x, col.y, 64) * Math.PI * 2,
+            z: hexZ(col.top), s: 0.8 + hash3(col.x, col.y, 63) * 0.55, rot: hash3(col.x, col.y, 64) * Math.PI * 2,
             hue: hash3(col.x, col.y, 65),
           });
         }
@@ -1744,7 +2173,7 @@ function buildChunk(rt: Runtime, job: { key: string; tiles: GenTile[]; tier: num
     // in the figure pass (they ride their own signature).
     if (!t.cursed && !t.building && (t.element === "root" || t.element === "neutral") && tileDeal(t, 77) < 0.09) {
       const cc = gt.columns.reduce((best, c) => (Math.abs(c.dist) < Math.abs(best.dist) ? c : best), gt.columns[0]);
-      if (cc) growTree(cc.x, cc.y, cc.top, `v08-tree-${t.id}`, 2.6, 0.3, 4, 1.05, treeOut);
+      if (cc) growTree(cc.x, cc.y, hexZ(cc.top), `v08-tree-${t.id}`, 2.6, 0.3, 4, 1.05, treeOut);
     }
   }
 
@@ -1778,45 +2207,49 @@ function buildChunk(rt: Runtime, job: { key: string; tiles: GenTile[]; tier: num
 /** The mid grain: seven broad prisms per hex, each stretched
  *  over the columns it covers, topped at their average. */
 function buildMidTile(land: GenLand, gt: GenTile, isDark: boolean, bucketFor: (s: Skin) => Bucket, waterBucket: Bucket) {
-  const offs = [[0, 0], [3, 0], [3, -3], [0, -3], [-3, 0], [-3, 3], [0, 3]] as const;
+  // The old anchors stood 3 steps out at 11 across; 5 steps
+  // at 17 across is their nearest world seat.
+  const offs = [[0, 0], [5, 0], [5, -5], [0, -5], [-5, 0], [-5, 5], [0, 5]] as const;
   // the tile's centre column, to anchor lattice offsets
   const centre = gt.columns.reduce((best, c) => (c.dist < best.dist ? c : best), gt.columns[0]);
   for (const [oi, oj] of offs) {
     const anchor = land.columns.get(`${centre.i + oi},${centre.j + oj}`) ?? centre;
-    const covered = gt.columns.filter((c) => Math.max(Math.abs(c.i - anchor.i), Math.abs(c.j - anchor.j), Math.abs((c.i - anchor.i) + (c.j - anchor.j))) <= 2);
+    const covered = gt.columns.filter((c) => Math.max(Math.abs(c.i - anchor.i), Math.abs(c.j - anchor.j), Math.abs((c.i - anchor.i) + (c.j - anchor.j))) <= 3);
     const list = covered.length ? covered : [anchor];
     const top = Math.round(list.reduce((s, c) => s + c.top, 0) / list.length);
-    // the covered columns' dealt bottoms, averaged (the
-    // taper, Amendment 27): a mid prism roots at the mean
-    // depth of the ground it covers, so the underside's
-    // stepping reads at this grain too — the centre prism
-    // of a tile stands over its deepest columns and roots
-    // deepest, the rim prisms root at their shallower
-    // ground, and no prism hangs an air band over a lower
-    // neighbour (Push 124's law, asserted by the taper
-    // census on the emitted spans)
-    const bottom = Math.round(list.reduce((s, c) => s + c.bottom, 0) / list.length);
+    // the covered columns' dealt bottom faces, averaged
+    // (the approved underside): a mid prism roots at the
+    // mean depth of the ground it covers, drawn hex layer
+    // by hex layer, and never hangs an air band over a
+    // lower drawn neighbour tile (Push 124's law)
+    const neighbourMin = Math.min(...land.tiles
+      .filter((g) => g.columns.length && Math.abs(g.tile.q - gt.tile.q) + Math.abs(g.tile.r - gt.tile.r) + Math.abs((g.tile.q - gt.tile.q) + (g.tile.r - gt.tile.r)) === 2)
+      .map((g) => g.crown), Infinity);
+    const bottom = Math.min(
+      Math.round(list.reduce((s, c) => s + (c.bottom - 1), 0) / list.length),
+      neighbourMin, top - 2);
     const skinCount = new Map<Skin, number>();
     for (const c of list) skinCount.set(c.skin, (skinCount.get(c.skin) ?? 0) + 1);
     let skin: Skin = "rock", bestN = -1;
     for (const [s, n] of skinCount) if (n > bestN) { bestN = n; skin = s; }
     if (isDark) skin = "darkgrowth";
     const def = MATTER[skin];
-    addStretchedPrism(bucketFor(skin), anchor.x, anchor.y, top, bottom, PRISM_R * 3.05, def.span, [1, 1, 1], [0.82, 0.82, 0.82]);
+    addLayeredPrism(bucketFor(skin), anchor.x, anchor.y, top, bottom, MID_PRISM_R, def.span, [1, 1, 1], [0.82, 0.82, 0.82]);
   }
   if (gt.waterTop !== null) {
     // one broad sheet over the basin, at the mid grain
-    addWaterPrism(waterBucket, gt.cx, gt.cy, gt.waterTop, gt.crown - 1, PRISM_R * 5.9);
+    addWaterPrism(waterBucket, gt.cx, gt.cy, gt.waterTop, gt.crown - 1, TILE_PRISM_R);
   }
 }
 
 function addWaterPrism(bucket: Bucket, cx: number, cy: number, zTop: number, zBot: number, rad = PRISM_R * 0.99) {
   const uvScale = 3.0;
-  const cen = bucket.vert(cx, cy, zTop, 0, 0, 1, cx / uvScale, cy / uvScale, 1, 1, 1);
+  const zTw = hexZ(zTop), zBw = hexZ(zBot); // counted in hexes
+  const cen = bucket.vert(cx, cy, zTw, 0, 0, 1, cx / uvScale, cy / uvScale, 1, 1, 1);
   const ring: number[] = [];
   for (let k = 0; k < 6; k++) {
     const px = cx + CORNERS[k][0] * rad, py = cy + CORNERS[k][1] * rad;
-    ring.push(bucket.vert(px, py, zTop, 0, 0, 1, px / uvScale, py / uvScale, 1, 1, 1));
+    ring.push(bucket.vert(px, py, zTw, 0, 0, 1, px / uvScale, py / uvScale, 1, 1, 1));
   }
   for (let k = 0; k < 6; k++) bucket.tri(cen, ring[k], ring[(k + 1) % 6]);
   for (let k = 0; k < 6; k++) {
@@ -1824,10 +2257,10 @@ function addWaterPrism(bucket: Bucket, cx: number, cy: number, zTop: number, zBo
     const ax = cx + CORNERS[k][0] * rad, ay = cy + CORNERS[k][1] * rad;
     const bx = cx + CORNERS[k2][0] * rad, by = cy + CORNERS[k2][1] * rad;
     const mx = (ax + bx) / 2 - cx, my = (ay + by) / 2 - cy, ml = Math.hypot(mx, my) || 1;
-    const a1 = bucket.vert(ax, ay, zTop, mx / ml, my / ml, 0, ax / uvScale, zTop * 0.55, 0.75, 0.85, 0.95);
-    const b1 = bucket.vert(bx, by, zTop, mx / ml, my / ml, 0, bx / uvScale, zTop * 0.55, 0.75, 0.85, 0.95);
-    const b0 = bucket.vert(bx, by, zBot, mx / ml, my / ml, 0, bx / uvScale, zBot * 0.55, 0.4, 0.55, 0.7);
-    const a0 = bucket.vert(ax, ay, zBot, mx / ml, my / ml, 0, ax / uvScale, zBot * 0.55, 0.4, 0.55, 0.7);
+    const a1 = bucket.vert(ax, ay, zTw, mx / ml, my / ml, 0, ax / uvScale, zTw * 0.55, 0.75, 0.85, 0.95);
+    const b1 = bucket.vert(bx, by, zTw, mx / ml, my / ml, 0, bx / uvScale, zTw * 0.55, 0.75, 0.85, 0.95);
+    const b0 = bucket.vert(bx, by, zBw, mx / ml, my / ml, 0, bx / uvScale, zBw * 0.55, 0.4, 0.55, 0.7);
+    const a0 = bucket.vert(ax, ay, zBw, mx / ml, my / ml, 0, ax / uvScale, zBw * 0.55, 0.4, 0.55, 0.7);
     bucket.quad(a1, b1, b0, a0);
   }
 }
@@ -1851,7 +2284,7 @@ function buildHitMesh(rt: Runtime, land: GenLand): THREE.Mesh {
   const positions: number[] = [], tileAttr: number[] = [], idx: number[] = [];
   let v = 0;
   for (const gt of land.tiles) {
-    const zTop = gt.crown + 0.6, zBot = gt.crown - 5, rad = PRISM_R * 5.9;
+    const zTop = hexZ(Math.max(gt.crown, ...gt.columns.map((c) => c.top))) + 0.6, zBot = hexZ(gt.crown - 5), rad = TILE_PRISM_R;
     const ring: number[] = [];
     for (let k = 0; k < 6; k++) {
       positions.push(gt.cx + CORNERS[k][0] * rad, gt.cy + CORNERS[k][1] * rad, zTop);
@@ -1897,7 +2330,7 @@ function buildHitMesh(rt: Runtime, land: GenLand): THREE.Mesh {
  *  nearer meeting wins: a figure in front of the ground
  *  it occludes is the thing that was clicked, exactly as
  *  a click on its figure is at home. */
-function dispatchTap(rt: Runtime, host: HTMLElement, px: number, py: number): boolean {
+function dispatchTap(rt: Runtime, host: HTMLElement, px: number, py: number, mods: { shift: boolean; ctrl: boolean } = { shift: false, ctrl: false }): boolean {
   if (!rt.hitMesh || !rt.land) return false;
   const rect = host.getBoundingClientRect();
   const ndc = new THREE.Vector2((px / rect.width) * 2 - 1, -((py / rect.height) * 2 - 1));
@@ -1911,6 +2344,12 @@ function dispatchTap(rt: Runtime, host: HTMLElement, px: number, py: number): bo
   // the figures themselves, nearest first; a figure hit
   // that stands nearer than the ground hit is the click's
   // true object
+  const standingTap = (gt: GenTile, q: number, r: number) => {
+    const wpt = axialWorld(q, r);
+    const col = gt.columns.reduce<GenColumn | undefined>((best, c) =>
+      !best || (c.x - wpt.x) ** 2 + (c.y - wpt.y) ** 2 < (best.x - wpt.x) ** 2 + (best.y - wpt.y) ** 2 ? c : best, undefined);
+    return col ? { q, r, colI: col.i, colJ: col.j } : { q, r };
+  };
   const figHits = ray.intersectObjects(rt.figureGroup.children, false);
   const groundDist = hits.length ? hits[0].distance : Infinity;
   for (const fh of figHits) {
@@ -1919,11 +2358,11 @@ function dispatchTap(rt: Runtime, host: HTMLElement, px: number, py: number): bo
     if (!key) continue;
     if (key === "tender" && p.tenderStand) {
       const gt = rt.land.byTileId.get(p.tenderStand.tileId);
-      if (gt) { w.__v08LastTap = { tileId: gt.tile.id, figure: "tender", at: Date.now() }; p.onTenderTap(gt.tile, clientX, clientY); return true; }
+      if (gt) { w.__v08LastTap = { tileId: gt.tile.id, figure: "tender", at: Date.now() }; p.onTenderTap(gt.tile, clientX, clientY, standingTap(gt, gt.tile.q, gt.tile.r)); return true; }
     } else if (key.startsWith("aw:")) {
       const pl = p.placements.find((x) => x.awakenedId === Number(key.slice(3)));
       const gt = pl ? rt.land.byTileId.get(pl.tileId) : undefined;
-      if (gt) { w.__v08LastTap = { tileId: gt.tile.id, figure: key, at: Date.now() }; p.onFigureTap(gt.tile, clientX, clientY); return true; }
+      if (gt && pl) { w.__v08LastTap = { tileId: gt.tile.id, figure: key, at: Date.now() }; p.onFigureTap(gt.tile, clientX, clientY, standingTap(gt, pl.posQ ?? gt.tile.q, pl.posR ?? gt.tile.r), pl.awakenedId); return true; }
     } else if (key.startsWith("wd:")) {
       const wd = p.wanderers.find((x) => x.id === Number(key.slice(3)));
       const gt = wd ? rt.land.byTileId.get(wd.tileId) : undefined;
@@ -1939,16 +2378,40 @@ function dispatchTap(rt: Runtime, host: HTMLElement, px: number, py: number): bo
   // fractional axial from the hit point, in tile units
   const inv = worldToAxialLocal(hit.point.x, hit.point.y);
   const frac = { q: inv.q, r: inv.r };
-  w.__v08LastTap = { tileId: gt.tile.id, q: frac.q, r: frac.r, at: Date.now() };
+  // THE TAPPED COLUMN (Amendment 24, Nigel, 2026-12-06):
+  // the tap's ground point also names a tiny column — the
+  // lattice point nearest the point, when the generated
+  // land holds that column and it is the tapped tile's own.
+  // The columns tile the plane edge to edge, so the nearest
+  // centre is the column under the tap. The seat's Attune
+  // aims at this column; every other flow reads the tile
+  // exactly as it always did. A point the land holds no
+  // column for names no column, and the tap stays a tile
+  // tap, whole. Axial rounding alone can name the wrong
+  // centre at a junction, so the nearby real columns are
+  // measured in world space and the nearest own column wins.
+  const tapLj = hit.point.y / (LATTICE_S * (Math.sqrt(3) / 2));
+  const tapLi = hit.point.x / LATTICE_S - tapLj / 2;
+  let tappedCol: GenColumn | undefined;
+  let tappedD = Infinity;
+  for (let di = -1; di <= 1; di++) for (let dj = -1; dj <= 1; dj++) {
+    const c = rt.land.columns.get(`${Math.round(tapLi) + di},${Math.round(tapLj) + dj}`);
+    if (!c || c.tileId !== gt.tile.id) continue;
+    const d = (c.x - hit.point.x) ** 2 + (c.y - hit.point.y) ** 2;
+    if (d < tappedD) { tappedD = d; tappedCol = c; }
+  }
+  const tap: { q: number; r: number; colI?: number; colJ?: number } = tappedCol ? { ...frac, colI: tappedCol.i, colJ: tappedCol.j } : frac;
+  w.__v08LastTap = { tileId: gt.tile.id, q: frac.q, r: frac.r, colI: tap.colI, colJ: tap.colJ, at: Date.now() };
+  if (p.terraformMode) { p.onTerraformTap?.(gt.tile, tap, mods); return true; }
   // a tap on a fielded Awokin's ground is a tap on the
   // Awokin (its wheel opens, as a click on its figure opens
   // it at home); a tap on the Tender's ground is a tap on
   // the Tender. Territory's own routing decides what an
   // armed order does with either — the view only names
   // whose ground was touched, and where on the screen.
-  if (p.placements.some((pl) => pl.tileId === gt.tile.id)) { p.onFigureTap(gt.tile, clientX, clientY); return true; }
-  if (p.tenderStand && p.tenderStand.tileId === gt.tile.id) { p.onTenderTap(gt.tile, clientX, clientY); return true; }
-  p.onTileTap(gt.tile, frac);
+  if (p.placements.some((pl) => pl.tileId === gt.tile.id)) { p.onFigureTap(gt.tile, clientX, clientY, tap); return true; }
+  if (p.tenderStand && p.tenderStand.tileId === gt.tile.id) { p.onTenderTap(gt.tile, clientX, clientY, tap); return true; }
+  p.onTileTap(gt.tile, tap);
   return true;
 }
 function worldToAxialLocal(x: number, y: number): { q: number; r: number } {
@@ -1963,7 +2426,7 @@ function projectAxial(rt: Runtime, host: HTMLElement, q: number, r: number): { x
   const i = step * q, j = step * r;
   const wx = LATTICE_S * (i + j / 2), wy = LATTICE_S * (Math.sqrt(3) / 2) * j;
   const gt = rt.land.tiles.find((t) => t.tile.q === Math.round(q) && t.tile.r === Math.round(r));
-  const wz = (gt ? gt.crown : 0) + 0.6;
+  const wz = hexZ(gt ? gt.crown : 0) + 0.6;
   const v = new THREE.Vector3(wx, wy, wz).project(rt.camera);
   if (v.z > 1) return null;
   const rect = host.getBoundingClientRect();
@@ -2205,7 +2668,7 @@ function updateStills(rt: Runtime, p: VoxelLand3DProps, loader: THREE.TextureLoa
       const fighting = p.lighthouseLit || served >= 2;
       const faint = !fighting && served >= 1;
       if (fighting || faint) {
-        rt.beaconLight.position.set(gtFirst.cx, gtFirst.cy, gtFirst.crown + 6);
+        rt.beaconLight.position.set(gtFirst.cx, gtFirst.cy, hexZ(gtFirst.crown) + 6);
         rt.beaconLight.intensity = fighting ? 300 : 70;
         rt.beaconLight.distance = fighting ? 36 : 20;
       } else {
@@ -2227,7 +2690,7 @@ function updateStills(rt: Runtime, p: VoxelLand3DProps, loader: THREE.TextureLoa
     if (!t.building) continue;
     if (t.building === "bastion") {
       const sd = seedByTile.get(t.id);
-      const form = buildBastionForm(gt.cx, gt.cy, gt.crown - 0.1, `bastion-${t.id}`, sd ? bastionGathered(sd) : 20, rt.glowMat);
+      const form = buildBastionForm(gt.cx, gt.cy, hexZ(gt.crown) - 0.1, `bastion-${t.id}`, sd ? bastionGathered(sd) : 20, rt.glowMat);
       rt.stillGroup.add(form.mesh); addGlowLight(form.heart.x, form.heart.y, form.heart.z, 240, 30);
       continue;
     }
@@ -2235,7 +2698,7 @@ function updateStills(rt: Runtime, p: VoxelLand3DProps, loader: THREE.TextureLoa
     if (!url) continue;
     const h = t.building === "watchtower" ? 11 : t.building === "hall-of-champions" ? 9.5 : 7.6;
     const spr = makeSprite(h, 0.9);
-    spr.position.set(gt.cx, gt.cy, gt.crown - 0.1);
+    spr.position.set(gt.cx, gt.cy, hexZ(gt.crown) - 0.1);
     rt.stillGroup.add(spr);
     loader.load(url, (tex) => { tex.colorSpace = THREE.SRGBColorSpace; dressSprite(spr, tex, h); });
   }
@@ -2249,19 +2712,19 @@ function updateStills(rt: Runtime, p: VoxelLand3DProps, loader: THREE.TextureLoa
     if (!gt) continue;
     if (sd.stage === "sapling") {
       const out: TreeOut = { bark: [], leaf: [] };
-      growTree(gt.cx, gt.cy, gt.crown - 0.1, `v08-glowtree-${sd.tileId}`, 3.4, 0.34, 3, 1, out, true);
+      growTree(gt.cx, gt.cy, hexZ(gt.crown) - 0.1, `v08-glowtree-${sd.tileId}`, 3.4, 0.34, 3, 1, out, true);
       if (out.bark.length) rt.stillGroup.add(new THREE.Mesh(mergeGeoms(out.bark), rt.glowBarkMat));
-      addGlowLight(gt.cx, gt.cy, gt.crown + 5.5, 170, 24);
+      addGlowLight(gt.cx, gt.cy, hexZ(gt.crown) + 5.5, 170, 24);
       continue;
     }
     if (sd.stage === "beacon" || sd.stage === "bastion") {
       if (gt.tile.building === "bastion") continue; // the building's own form stands above
-      const form = buildBastionForm(gt.cx, gt.cy, gt.crown - 0.1, `bastion-${sd.tileId}`, bastionGathered(sd), rt.glowMat);
+      const form = buildBastionForm(gt.cx, gt.cy, hexZ(gt.crown) - 0.1, `bastion-${sd.tileId}`, bastionGathered(sd), rt.glowMat);
       rt.stillGroup.add(form.mesh); addGlowLight(form.heart.x, form.heart.y, form.heart.z, 240, 30);
       continue;
     }
     const spr = makeSprite(7, 0.8);
-    spr.position.set(gt.cx, gt.cy, gt.crown - 0.1);
+    spr.position.set(gt.cx, gt.cy, hexZ(gt.crown) - 0.1);
     rt.stillGroup.add(spr);
     loader.load(seedBeaconArt, (tex) => { tex.colorSpace = THREE.SRGBColorSpace; dressSprite(spr, tex, 7); });
   }
@@ -2288,7 +2751,7 @@ function updateStills(rt: Runtime, p: VoxelLand3DProps, loader: THREE.TextureLoa
     const cc = centreTop(gt);
     const h = 0.8 + sh.growth * 1.7;
     const spr = makeSprite(h, 0.9);
-    spr.position.set(cc.x, cc.y, cc.top - 0.05);
+    spr.position.set(cc.x, cc.y, hexZ(cc.top) - 0.05);
     rt.stillGroup.add(spr);
     loader.load(shrubArt, (tex) => { tex.colorSpace = THREE.SRGBColorSpace; dressSprite(spr, tex, h); });
   }
@@ -2298,10 +2761,10 @@ function updateStills(rt: Runtime, p: VoxelLand3DProps, loader: THREE.TextureLoa
     if (!gt) continue;
     const cc = centreTop(gt);
     const s = 0.35 + ms.growth * 0.85;
-    growShroom(cc.x, cc.y, cc.top, s, hash3(cc.x, cc.y, 5) * Math.PI * 2, shroomStems, shroomCaps);
-    if (ms.growth > 0.4) growShroom(cc.x + 0.55, cc.y + 0.3, cc.top, s * 0.68, hash3(cc.y, cc.x, 6) * Math.PI * 2, shroomStems, shroomCaps);
-    if (ms.growth > 0.7) growShroom(cc.x - 0.42, cc.y + 0.5, cc.top, s * 0.55, hash3(cc.x, cc.y, 7) * Math.PI * 2, shroomStems, shroomCaps);
-    addShroomLight(cc.x, cc.y, cc.top + 1.7 * s);
+    growShroom(cc.x, cc.y, hexZ(cc.top), s, hash3(cc.x, cc.y, 5) * Math.PI * 2, shroomStems, shroomCaps);
+    if (ms.growth > 0.4) growShroom(cc.x + 0.55, cc.y + 0.3, hexZ(cc.top), s * 0.68, hash3(cc.y, cc.x, 6) * Math.PI * 2, shroomStems, shroomCaps);
+    if (ms.growth > 0.7) growShroom(cc.x - 0.42, cc.y + 0.5, hexZ(cc.top), s * 0.55, hash3(cc.x, cc.y, 7) * Math.PI * 2, shroomStems, shroomCaps);
+    addShroomLight(cc.x, cc.y, hexZ(cc.top) + 1.7 * s);
   }
   if (shroomStems.length) {
     rt.stillGroup.add(new THREE.Mesh(mergeGeoms(shroomStems), rt.shroomStemMat));
@@ -2312,7 +2775,7 @@ function updateStills(rt: Runtime, p: VoxelLand3DProps, loader: THREE.TextureLoa
     if (!gt) continue;
     const h = 2 + rn.progress * 6;
     const geo = new THREE.CylinderGeometry(0.42, 0.55, h, 6);
-    geo.rotateX(Math.PI / 2); geo.translate(gt.cx, gt.cy, gt.crown + h / 2);
+    geo.rotateX(Math.PI / 2); geo.translate(gt.cx, gt.cy, hexZ(gt.crown) + h / 2);
     const mat = new THREE.MeshStandardMaterial({ color: new THREE.Color(0.9, 0.95, 1.05), emissive: new THREE.Color(0x2a5a72), emissiveIntensity: rn.complete ? 0.9 : 0.35, roughness: 0.6 });
     rt.stillGroup.add(new THREE.Mesh(geo, mat));
   }
@@ -2537,14 +3000,14 @@ function growCrown(buckets: Record<CrownBucketName, Bucket>, cx: number, cy: num
     const az = k / nLimb * Math.PI * 2 + srng() * 0.7, tilt = 0.95 + srng() * 0.35, off = 0.35 + srng() * 0.45;
     const dir = new THREE.Vector3(Math.cos(az) * Math.sin(tilt), Math.sin(az) * Math.sin(tilt), Math.cos(tilt)).normalize();
     makeEl("L" + k, 0, null, new THREE.Vector3(cx + Math.cos(az) * off, cy + Math.sin(az) * off, baseZ + 9.2 + srng() * 1.1),
-      dir, 3 + srng() * 22, 2.6 + srng() * 1.0, PRISM_R * (0.46 + srng() * 0.10), 0);
+      dir, 3 + srng() * 22, 2.6 + srng() * 1.0, OLD_PRISM_R * (0.46 + srng() * 0.10), 0);
   }
   let vi = 0;
   for (const t of veinTops) {
     const out = Math.atan2(t.y - cy, t.x - cx), tilt = 0.5 + srng() * 0.3;
     const dir = new THREE.Vector3(Math.cos(out) * Math.sin(tilt), Math.sin(out) * Math.sin(tilt), Math.cos(tilt)).normalize();
     makeEl("V" + (vi++), 0, null, new THREE.Vector3(t.x, t.y, t.z - 0.1),
-      dir, 6 + srng() * 22, 1.2 + srng() * 0.5, PRISM_R * 0.30, 0);
+      dir, 6 + srng() * 22, 1.2 + srng() * 0.5, OLD_PRISM_R * 0.30, 0);
   }
   // ---- render the scheduled tree at growth G ----
   let buds = 0, twigs = 0, branches = 0, crownPieces = 0, reach = 0;
@@ -2631,11 +3094,11 @@ function growCrown(buckets: Record<CrownBucketName, Bucket>, cx: number, cy: num
 function buildBastionForm(cx: number, cy: number, baseZ: number, seedKey: string, gathered: number, mat: THREE.Material): { mesh: THREE.Object3D; heart: { x: number; y: number; z: number }; crown: CrownStats } {
   const bucket = new Bucket();
   const rng = mulberry32(hashStr(seedKey));
-  const rad = PRISM_R;
-  const colAt = (i: number, j: number) => ({ x: cx + LATTICE_S * (i + j / 2), y: cy + LATTICE_S * (Math.sqrt(3) / 2) * j });
+  const rad = OLD_PRISM_R;
+  const colAt = (i: number, j: number) => ({ x: cx + OLD_LATTICE_S * (i + j / 2), y: cy + OLD_LATTICE_S * (Math.sqrt(3) / 2) * j });
   const stack = (i: number, j: number, h: number, rScale = 1) => {
     const c = colAt(i, j);
-    for (let z = 0; z < h; z++) addPrism(bucket, bucket, c.x, c.y, baseZ + z, rad * rScale, 3);
+    for (let z = 0; z < h; z++) addPrism(bucket, bucket, c.x, c.y, baseZ + z, rad * rScale, 3, 0b111111, true, true, 1);
   };
   // the body: nineteen columns, five across, stepping inward
   // (the ring-1 tops are remembered as they stand — the
@@ -2652,8 +3115,8 @@ function buildBastionForm(cx: number, cy: number, baseZ: number, seedKey: string
   // to a point, up through where the crown will sprawl
   const cc = colAt(0, 0);
   let sz = baseZ + 10;
-  for (const rs of [1, 0.78, 0.55, 0.34]) { addPrism(bucket, bucket, cc.x, cc.y, sz, rad * rs, 3); sz += 1; }
-  addPrism(bucket, bucket, cc.x, cc.y, sz, rad * 0.16, 3);
+  for (const rs of [1, 0.78, 0.55, 0.34]) { addPrism(bucket, bucket, cc.x, cc.y, sz, rad * rs, 3, 0b111111, true, true, 1); sz += 1; }
+  addPrism(bucket, bucket, cc.x, cc.y, sz, rad * 0.16, 3, 0b111111, true, true, 1);
   const topZ = sz + 1;
   // the crown: the study's bud-born construction, grown by
   // the gathered meter through the event model's growth
@@ -2805,7 +3268,7 @@ function noteStrikes(rt: Runtime, p: VoxelLand3DProps) {
     const tenderG = rt.glides.get("tender");
     if (!gt || !tenderG) continue;
     const from = axialWorld(tenderG.curQ, tenderG.curR);
-    spawnFlight(rt, from.x, from.y, seatTopAt(land, tenderG.curQ, tenderG.curR) + 4.2, gt.cx, gt.cy, gt.crown + 2.4, "#ffd98a", 1);
+    spawnFlight(rt, from.x, from.y, seatTopAt(land, tenderG.curQ, tenderG.curR) + 4.2, gt.cx, gt.cy, hexZ(gt.crown) + 2.4, "#ffd98a", 1);
   }
 }
 
@@ -2826,10 +3289,10 @@ function buildRockMesh(rt: Runtime, hexWorths: number): THREE.Group {
   const group = new THREE.Group();
   const top = new Bucket(); const side = new Bucket();
   const levels = Math.max(1, hexWorths);
-  const per = 2; // cubes per tray-level, the land's own grain (CUBES_PER_LEVEL)
+  const per = 1; // ONE LEVEL = ONE HEX (Nigel, 2026-12-10): a held peak of N hex-worths stands N hexes tall
   for (let lv = 0; lv < levels * per; lv++) {
     const shrink = 1 - (lv / (levels * per)) * 0.45;
-    addPrism(top, side, 0, 0, lv - (levels * per) / 2, PRISM_R * 2.6 * shrink, 1, 0b111111, true, lv === 0);
+    addPrism(top, side, 0, 0, lv - (levels * per) / 2, OLD_PRISM_R * 2.6 * shrink, 1, 0b111111, true, lv === 0, 1);
   }
   const tm = top.build(rt.mats.rock); if (tm) group.add(tm);
   const sm = side.build(rt.mats.rockFace); if (sm) group.add(sm);
@@ -2890,7 +3353,7 @@ function shatterPeak(rt: Runtime, peak: PeakAnim) {
   const rng = mulberry32(peak.hexWorths * 131 + Math.floor(px * 7 + py * 13));
   for (let i = 0; i < count; i++) {
     const b = new Bucket();
-    addPrism(b, b, 0, 0, 0, PRISM_R * (0.5 + rng() * 0.7), 1, 0b111111, true, true);
+    addPrism(b, b, 0, 0, 0, OLD_PRISM_R * (0.5 + rng() * 0.7), 1, 0b111111, true, true, 1);
     const mesh = b.build(rt.mats.scree);
     if (!mesh) continue;
     mesh.position.set(px, py, pz);

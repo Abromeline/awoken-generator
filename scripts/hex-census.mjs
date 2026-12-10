@@ -9,7 +9,7 @@
 // a mis-drawn hex fails the build itself.
 //
 // What it does: lifts the prism head (PRISM_R and the corner
-// table), the geometry bucket, addPrism, addStretchedPrism,
+// table), the geometry bucket, addPrism, addLayeredPrism,
 // the near tier's own seat/radius lines, buildMidTile and
 // addWaterPrism VERBATIM out of this tree's
 // client/src/VoxelLand3D.tsx, runs them over lands from the
@@ -74,13 +74,13 @@ try {
     const sideDirs = lift(fileText, "const SIDE_DIRS", "function addPrism", "side dirs")
       .replace(/[\s\S]*?(const SIDE_DIRS)/, "$1");
     const bucket = lift(fileText, "class Bucket", "/** One unit prism", "bucket");
-    const addPrism = lift(fileText, "function addPrism", "/** A prism stretched", "addPrism");
-    const stretched = lift(fileText, "function addStretchedPrism", "/* ── geometry merge", "stretched");
+    const addPrism = lift(fileText, "function addPrism", "/** A prism drawn hex layer", "addPrism");
+    const stretched = lift(fileText, "function addLayeredPrism", "/* ── geometry merge", "layered");
     const seatSpan = lift(fileText, "const drawCol", "for (let z = col.bottom", "seat span");
     const midTile = lift(fileText, "function buildMidTile", "function addWaterPrism", "mid tile");
     const water = lift(fileText, "function addWaterPrism", "/* props access", "water");
     return `
-import { hash3, LATTICE_S } from "./voxelGen.mjs";
+import { hash3, LATTICE_S, HEX_HEIGHT, hexZ } from "./voxelGen.mjs";
 ${prismHead}
 ${matter}
 ${sideDirs}
@@ -93,7 +93,7 @@ ${seatSpan}
   return { cx, cy, rad };
 }
 ${midTile}
-export { seatOf, addPrism, addStretchedPrism, buildMidTile, Bucket, PRISM_R, MATTER };
+export { seatOf, addPrism, addLayeredPrism, buildMidTile, Bucket, PRISM_R, TILE_PRISM_R, MID_PRISM_R, MATTER };
 `;
   }
 
@@ -218,8 +218,11 @@ export { seatOf, addPrism, addStretchedPrism, buildMidTile, Bucket, PRISM_R, MAT
   function measureNear(mod, land, label) {
     const { seatOf, addPrism, Bucket, PRISM_R } = mod;
     const emitted = new Map(); // "i,j" -> {c, ring, seat}
+    let duplicates = 0, badCounts = 0;
     for (const gt of land.tiles) {
+      if (!gt.tile.cursed && gt.columns.length !== 289) badCounts++;
       for (const col of gt.columns) {
+        if (emitted.has(`${col.i},${col.j}`)) duplicates++;
         const { cx, cy, rad } = seatOf(col, false, () => 0);
         const topB = new Bucket(), sideB = new Bucket();
         addPrism(topB, sideB, cx, cy, col.top, rad, 3.0, 0, true, false);
@@ -260,7 +263,7 @@ export { seatOf, addPrism, addStretchedPrism, buildMidTile, Bucket, PRISM_R, MAT
     console.log(`${label}: ${emitted.size} columns emitted (PRISM_R = S/√3 = ${PRISM_R})`);
     console.log(`  neighbour pairs ${pairs}: edge-to-edge ${shared}, overlapping ${overlap} (worst ${worstOverlap.toFixed(4)} wu), void ${voidPairs} (worst gap ${worstGap === -Infinity ? "—" : worstGap.toFixed(4)} wu), mean gap ${(gapSum / pairs).toFixed(4)} wu`);
     console.log(`  triple junctions ${triples}: corner covered ${triples - uncovered}, corner standing in a void ${uncovered} (worst void reach ${worstVoid.toFixed(4)} wu)`);
-    return { cols: emitted.size, pairs, shared, overlap, voidPairs, worstGap, worstOverlap, triples, uncovered, worstVoid };
+    return { cols: emitted.size, duplicates, badCounts, pairs, shared, overlap, voidPairs, worstGap, worstOverlap, triples, uncovered, worstVoid };
   }
 
   /* ── MID: the game's own buildMidTile, one fresh bucket per
@@ -275,14 +278,14 @@ export { seatOf, addPrism, addStretchedPrism, buildMidTile, Bucket, PRISM_R, MAT
       buildMidTile(land, gt, false, bucketFor, new Bucket());
       for (const b of mine) if (b.v >= 7) prisms.push({ tile: gt.tile.id, q: gt.tile.q, r: gt.tile.r, ...ringOf(b) });
     }
-    // within a tile, the anchors stand 3 lattice steps apart;
+    // within a tile, the anchors stand 5 lattice steps apart;
     // only those pairs are neighbours at this grain
     let within = 0, withinShared = 0, withinOverlap = 0, withinVoid = 0, withinWorstGap = 0, withinWorstOverlap = 0;
     for (let a = 0; a < prisms.length; a++) for (let b = a + 1; b < prisms.length; b++) {
       const A = prisms[a], B = prisms[b];
       if (A.tile !== B.tile) continue;
       const { dist, gap } = faceGap(A, B);
-      if (dist > 3.5 * S) continue;
+      if (dist > 5.5 * S) continue;
       within++;
       if (Math.abs(gap) < 1e-9) withinShared++; else if (gap < 0) { withinOverlap++; withinWorstOverlap = Math.max(withinWorstOverlap, -gap); }
       else { withinVoid++; withinWorstGap = Math.max(withinWorstGap, gap); }
@@ -295,7 +298,7 @@ export { seatOf, addPrism, addStretchedPrism, buildMidTile, Bucket, PRISM_R, MAT
       const A = prisms[a], B = prisms[b];
       if (A.tile === B.tile || hexDist(A.q - B.q, A.r - B.r) !== 1) continue;
       const { dist } = faceGap(A, B);
-      if (dist > 5.5 * S) continue;
+      if (dist > 8.5 * S) continue;
       const key = `${Math.min(A.tile, B.tile)}|${Math.max(A.tile, B.tile)}`;
       const pd = polyDist(A.ring, B.ring);
       if (!trench.has(key) || pd < trench.get(key)) trench.set(key, pd);
@@ -304,20 +307,20 @@ export { seatOf, addPrism, addStretchedPrism, buildMidTile, Bucket, PRISM_R, MAT
     for (const pd of trench.values()) {
       if (pd > 1e-9) { openTrenches++; trenchMin = Math.min(trenchMin, pd); trenchMax = Math.max(trenchMax, pd); }
     }
-    console.log(`${label}: ${prisms.length} mid prisms over ${land.tiles.length} tiles (radius PRISM_R × 3.05; exact tiling at the anchors' 3-step spacing would be PRISM_R × 3)`);
+    console.log(`${label}: ${prisms.length} mid prisms over ${land.tiles.length} tiles (same slight overlap; anchors 5 fine steps apart)`);
     console.log(`  within a tile: ${within} neighbour pairs — edge-to-edge ${withinShared}, overlapping ${withinOverlap} (worst ${withinWorstOverlap.toFixed(4)} wu), void ${withinVoid} (worst ${withinWorstGap.toFixed(4)} wu)`);
     console.log(`  across tile borders: ${trench.size} tile adjacencies — trench open on ${openTrenches} (narrowest ${openTrenches ? trenchMin.toFixed(4) : "—"} wu, widest ${openTrenches ? trenchMax.toFixed(4) : "—"} wu), closed on ${trench.size - openTrenches}`);
     return { prisms: prisms.length, within, withinOverlap, adjacencies: trench.size, openTrenches, trenchMax };
   }
 
-  /* ── FAR: the game's own far line — one stretched prism per
+  /* ── FAR: the game's own far line — one layered prism per
         tile at the tile's centre ── */
   function measureFar(mod, land, label) {
-    const { addStretchedPrism, Bucket, PRISM_R } = mod;
+    const { addLayeredPrism, Bucket, PRISM_R, TILE_PRISM_R } = mod;
     const prisms = [];
     for (const gt of land.tiles) {
       const b = new Bucket();
-      addStretchedPrism(b, gt.cx, gt.cy, gt.crown, gt.crown - (4 + Math.round(gt.crown / 3)), PRISM_R * 5.9, 3.0, [1, 1, 1], [0.8, 0.8, 0.8]);
+      addLayeredPrism(b, gt.cx, gt.cy, gt.crown, gt.crown - (4 + Math.round(gt.crown / 3)), TILE_PRISM_R, 3.0, [1, 1, 1], [0.8, 0.8, 0.8]);
       prisms.push({ tile: gt.tile.id, q: gt.tile.q, r: gt.tile.r, ...ringOf(b) });
     }
     let pairs = 0, shared = 0, overlap = 0, voidPairs = 0, worstGap = 0;
@@ -328,7 +331,7 @@ export { seatOf, addPrism, addStretchedPrism, buildMidTile, Bucket, PRISM_R, MAT
       const { gap } = faceGap(A, B);
       if (Math.abs(gap) < 1e-9) shared++; else if (gap < 0) overlap++; else { voidPairs++; worstGap = Math.max(worstGap, gap); }
     }
-    console.log(`${label}: ${prisms.length} far prisms (radius PRISM_R × 5.9 = ${(PRISM_R * 5.9).toFixed(4)} wu; exact tiling at the tile spacing would be PRISM_R × 11 = ${(PRISM_R * 11).toFixed(4)} wu)`);
+    console.log(`${label}: ${prisms.length} far prisms (old world radius ${TILE_PRISM_R.toFixed(4)} wu; exact tiling at the tile spacing would be PRISM_R × 17 = ${(PRISM_R * 17).toFixed(4)} wu)`);
     console.log(`  neighbouring tiles: ${pairs} pairs — edge-to-edge ${shared}, overlapping ${overlap}, standing apart ${voidPairs} (face-to-face gap ${worstGap.toFixed(4)} wu)`);
     return { pairs, shared, voidPairs, worstGap };
   }
@@ -345,6 +348,8 @@ export { seatOf, addPrism, addStretchedPrism, buildMidTile, Bucket, PRISM_R, MAT
 
   const failures = [];
   for (const [label, res] of [["NEAR · probe island", nProbe], ["NEAR · Nigel-shaped land", nFull]]) {
+    if (res.duplicates) failures.push(`${label}: ${res.duplicates} lattice points emitted more than once`);
+    if (res.badCounts) failures.push(`${label}: ${res.badCounts} clean tiles do not own exactly 289 columns`);
     if (res.pairs === 0) failures.push(`${label}: no neighbour pairs measured — the gate measured nothing`);
     if (res.shared !== res.pairs) {
       failures.push(`${label}: ${res.pairs - res.shared} of ${res.pairs} neighbour pairs do NOT share a full edge ` +

@@ -80,13 +80,13 @@ ${lift(fileText, "const PRISM_R", "/* ── merged-geometry buckets", "prism he
 ${lift(fileText, "const MATTER", "function hashStr", "matter")}
 ${lift(fileText, "const SIDE_DIRS", "function addPrism", "side dirs").replace(/[\s\S]*?(const SIDE_DIRS)/, "$1")}
 ${lift(fileText, "class Bucket", "/** One unit prism", "bucket")}
-${lift(fileText, "function addPrism", "/** A prism stretched", "addPrism")}
-${lift(fileText, "function addStretchedPrism", "/* ── geometry merge", "stretched")}
+${lift(fileText, "function addPrism", "/** A prism drawn hex layer", "addPrism")}
+${lift(fileText, "function addLayeredPrism", "/* ── geometry merge", "stretched")}
 function seatOf(col: any, isDark: boolean, colSlope: (c: any) => number) {
 ${lift(fileText, "const drawCol", "for (let z = col.bottom", "seat span")}
   return { cx, cy, rad };
 }
-export { seatOf, addPrism, addStretchedPrism, Bucket, PRISM_R };
+export { seatOf, addPrism, addLayeredPrism, Bucket, PRISM_R, TILE_PRISM_R };
 `;
 writeFileSync(join(scratch, "voxelGen.ts"), readFileSync(genPath, "utf8"));
 execFileSync(esbuild, [join(scratch, "voxelGen.ts"), "--bundle", "--format=esm", `--outfile=${join(scratch, "voxelGen.mjs")}`], { stdio: "pipe" });
@@ -131,7 +131,7 @@ const nigelTiles = full.map((t) => {
       goes to the side the determinant of the neighbour's
       direction with the offset favours — the same rule from
       every tile, so exactly one tile claims it ──────────── */
-const STEP = 2 * 5 + 1; // centre spacing in lattice steps (PATCH_RADIUS 5)
+const STEP = 2 * 8 + 1; // centre spacing in lattice steps (PATCH_RADIUS 8)
 const AXIAL_DIRS = [[1, 0], [1, -1], [0, -1], [-1, 0], [-1, 1], [0, 1]];
 function oracleOwns(di, dj) {
   const d0 = hexDist(di, dj);
@@ -298,17 +298,17 @@ const n = measure(gen.generateLand(nigelTiles), nigelTiles, "NIGEL-SHAPED LAND (
 /* ── FAR tier orientation: one prism per tile, its corners
       from the emitted ring ─────────────────────────────── */
 {
-  const { addStretchedPrism, Bucket } = harness;
+  const { addLayeredPrism, Bucket } = harness;
   const islandTiles = [];
   { let id = 1; for (let q = -2; q <= 2; q++) for (let r = -2; r <= 2; r++) { if (hexDist(q, r) > 2) continue; islandTiles.push(tileRow(id++, q, r, false, 5)); } }
   const land = gen.generateLand(islandTiles);
   const gt = land.tiles[0];
   const b = new Bucket();
-  addStretchedPrism(b, gt.cx, gt.cy, gt.crown, gt.crown - (4 + Math.round(gt.crown / 3)), harness.PRISM_R * 5.9, 3.0, [1, 1, 1], [0.8, 0.8, 0.8]);
+  addLayeredPrism(b, gt.cx, gt.cy, gt.crown, gt.crown - (4 + Math.round(gt.crown / 3)), harness.TILE_PRISM_R, 3.0, [1, 1, 1], [0.8, 0.8, 0.8]);
   const { c, ring } = ringOf(b);
   const corners = ring.map(([x, y]) => Math.round(bearing(x - c[0], y - c[1]) * 10) / 10).sort((a, b) => a - b);
   console.log(`── FAR TIER ──`);
-  console.log(`  one prism per tile (radius PRISM_R × 5.9); its emitted corners stand at ${corners.join("°, ")}° — flat sides facing the 0°+60k° neighbour bearings`);
+  console.log(`  one prism per tile (old world radius); its emitted corners stand at ${corners.join("°, ")}° — flat sides facing the 0°+60k° neighbour bearings`);
 }
 
 const fixed = p.dupPoints === 0 && n.dupPoints === 0 && p.cellMissing === 0 && n.cellMissing === 0

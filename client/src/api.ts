@@ -216,6 +216,11 @@ export interface TerritoryTile {
    *  all zeros; an untouched ledger stands all zeros too, and the
    *  hex then draws its tray face as it always did. */
   mix?: { sky: number; stone: number; tide: number; root: number } | null;
+  /** Stored tiny columns: offset, four-element bank and
+   *  server-reckoned readiness. Absent/null = born level. */
+  columns?: { i: number; j: number; offset: number; bank: { root: number; tide: number; sky: number; stone: number }; ready: boolean; mark?: "raise" | "mine" | null; markOrder?: number | null }[] | null;
+  /** Whole-tile rise bank, Root/Tide/Air/Rock only. */
+  riseBank?: { root: number; tide: number; sky: number; stone: number } | null;
   /** Terraforming trays (Nigel, 2026-10-15): the hex's stack as the
    *  server settles it — sealed trays, the growing tray's points,
    *  the TOP tray's stage (what the tile renders) and HP, and the
@@ -1335,6 +1340,25 @@ export const api = {
     post<{ ok: true; tileId: number; buildStage: number; buildPoints: number; buildBranch: string | null; buildFinish: string | null; baked: number; lowered: number; z: number; element: string; wanted: string | null; pool: number; terrainBank: number; maxEnergy: number }>("pourBuild", args),
   attuneTile: (args: { element: string; tileId?: number }) =>
     post<{ ok: true; tileId: number; element: string; attuneElement: string | null; attunePoints: number; growPoints: number; sealedTrays: number; turned: boolean; working: string | null; pool: number }>("attuneTile", args),
+  /** Attune the three columns directly under a standing
+   *  Awokin; the server derives the footprint. */
+  attuneColumn: (args: { element: string; tileId: number; colI: number; colJ: number }) =>
+    post<{ ok: true; tileId: number; colI: number; colJ: number; element: string; attuneElement: string; footprint: { i: number; j: number; offset: number; bank: { root: number; tide: number; sky: number; stone: number }; ready: boolean }[]; riseBank: { root: number; tide: number; sky: number; stone: number }; imbuedFire: number; sealedTrays: number; height: number; laid: number; pool: number }>("attuneColumn", args),
+  raiseColumn: (args: { tileId: number; colI: number; colJ: number }) =>
+    post<{ ok: true; tileId: number; column: { i: number; j: number; offset: number; ready: boolean } }>("raiseColumn", args),
+  bankColumnAttunement: (args: { tileId: number; colI: number; colJ: number }) =>
+    post<{ ok: true; tileId: number; sets: number; tileReady: boolean; riseBank: { root: number; tide: number; sky: number; stone: number } }>("bankColumnAttunement", args),
+  raiseHexFromBank: (args: { tileId: number }) =>
+    post<{ ok: true; tileId: number; element: string; sealedTrays: number; height: number }>("raiseHexFromBank", args),
+  /** Terraform by hand: lift the surface hex of one column
+   *  and place it on another. Spends energy; matter moves. */
+  terraformMoveHex: (args: { fromTileId: number; fromI: number; fromJ: number; toTileId: number; toI: number; toJ: number }) =>
+    post<{ ok: true; energySpent: number; energy: number }>("terraformMoveHex", args),
+  /** Mark the lassoed columns Raise or Mine: standing work
+   *  for the Awokin, stored server-side with its centre-out
+   *  order (rank 0 = the middle of the shape). */
+  terraformMark: (args: { mark: "raise" | "mine" | null; columns: { tileId: number; i: number; j: number }[] }) =>
+    post<{ ok: true; mark: "raise" | "mine" | null; marked: number; centre: { tileId: number; i: number; j: number } | null; territories: number }>("terraformMark", args),
   setPlacementFollow: (args: { placementId: number; follow: boolean }) =>
     post<{ ok: true; follow: boolean }>("setPlacementFollow", args),
   recallMarch: (args: { awakenedId: number }) =>

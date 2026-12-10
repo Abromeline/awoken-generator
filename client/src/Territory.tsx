@@ -1287,7 +1287,7 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
   // (the under-feet readout, the cursed tiles' ♥/🌵) and live
   // here now. The last tap names what stands; an empty-map tap
   // dismisses it with the choosing, as selections already close.
-  const [orbInfo, setOrbInfo] = useState<{ kind: "tile"; tileId: number } | { kind: "awoken"; awakenedId: number } | null>(null);
+  const [orbInfo, setOrbInfo] = useState<{ kind: "tile"; tileId: number; colI?: number; colJ?: number } | { kind: "awoken"; awakenedId: number } | null>(null);
   const [wgTileId, setWgTileId] = useState<number | null>(null); // War-Grounds fine-edit panel: the tile under the warden's hand
   // The marching layer (War-Ground, Nigel 2026-10-16): patrol roads
   // are data; positions are derived. Setting state + the march clock.
@@ -1335,6 +1335,54 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
   const bandRectRef = useRef<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
   const completeBandRef = useRef<(clientX: number, clientY: number) => void>(() => {});
   const bandClosedAt = useRef(0);
+  // THE 3D MOUSE LAW (Nigel, 2026-12-10): the voxel seat's
+  // camera, spoken to by the compass below.
+  const camera3dCtlRef = useRef<((act: string) => void) | null>(null);
+  // TERRAFORM (Nigel, 2026-12-10): hex = 1 block, column =
+  // all its hex blocks, territory = the full collection of
+  // columns ready for attunement. The mode's selection is
+  // columns by "tileId:i:j"; a lifted hex waits for its
+  // placing tap. Shift adds, Ctrl toggles, plain is fresh.
+  const [terraformMode, setTerraformMode] = useState(false);
+  const [tfSelection, setTfSelection] = useState<string[]>([]);
+  const [tfHeld, setTfHeld] = useState<string | null>(null);
+  const tfApplySelection = (keys: string[], mods: { shift: boolean; ctrl: boolean }) => {
+    setTfSelection((prev) => {
+      if (mods.ctrl) {
+        const next = new Set(prev);
+        for (const k of keys) { if (next.has(k)) next.delete(k); else next.add(k); }
+        return [...next];
+      }
+      if (mods.shift) return [...new Set([...prev, ...keys])];
+      return [...new Set(keys)];
+    });
+  };
+  const tfParse = (key: string) => { const [tileId, i, j] = key.split(":").map(Number); return { tileId, i, j }; };
+  const tfMark = async (mark: "raise" | "mine" | null) => {
+    if (!tfSelection.length) { showHexNotice("Choose columns first — draw a lasso round them, Shift adds, Ctrl toggles."); return; }
+    try {
+      const r = await api.terraformMark({ mark, columns: tfSelection.map(tfParse) });
+      await refreshTerritory();
+      showHexNotice(mark === null ? `The mark is lifted from ${r.marked} columns.`
+        : mark === "raise" ? `${r.marked} columns marked Raise — the Awokin will bring blocks here, from the middle out, and a peak will grow in your shape.`
+        : `${r.marked} columns marked Mine — the Awokin will dig here, from the middle out, and carry the blocks to your Raise ground.`);
+    } catch (e) { showHexNotice(refusalText(e, "The mark would not take.")); }
+  };
+  const tfTap = async (t: { id: number }, tap: { colI?: number; colJ?: number }, mods: { shift: boolean; ctrl: boolean }) => {
+    if (tap.colI == null || tap.colJ == null) { showHexNotice("Tap a column of the land to choose it."); return; }
+    const key = `${t.id}:${tap.colI}:${tap.colJ}`;
+    if (tfHeld && !mods.shift && !mods.ctrl && key !== tfHeld) {
+      const from = tfParse(tfHeld); const to = tfParse(key);
+      try {
+        const r = await api.terraformMoveHex({ fromTileId: from.tileId, fromI: from.i, fromJ: from.j, toTileId: to.tileId, toI: to.i, toJ: to.j });
+        setTfHeld(null); setTfSelection([key]);
+        await refreshTerritory();
+        showHexNotice(`The hex is placed — ${r.energySpent} energy spent, ${Math.floor(r.energy)} left.`);
+      } catch (e) { showHexNotice(refusalText(e, "The hex would not move.")); }
+      return;
+    }
+    tfApplySelection([key], mods);
+  };
   const panDragRef = useRef<{ cx: number; cy: number; panX: number; panY: number; moved: boolean } | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
   const svgPoint = (clientX: number, clientY: number): { x: number; y: number } | null => {
@@ -2818,9 +2866,31 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
   // sticky — tap on to lay on — and only the pool's dry
   // refusal sets it down unasked, as a cast run ends on
   // the purse's refusal.
-  const handleAttuneTap = async (tile: { id: number }, elementOverride?: string) => {
+  const handleAttuneTap = async (tile: { id: number }, elementOverride?: string, pt?: { colI?: number; colJ?: number } | null) => {
     const element = elementOverride ?? attuneElement;
     if (!element) return;
+    // ATTUNE AT COLUMN GRAIN (Amendment 24): when the tap
+    // names a tiny column inside the hex — the 3D seat's
+    // taps do; the flat face's never do — the same armed
+    // Attune lands on that column through the column door:
+    // the server finds the three columns directly under a
+    // standing Awokin. Same button, same cost,
+    // same pool; only the grain is finer.
+    if (pt && pt.colI != null && pt.colJ != null) {
+      try {
+        const res = await api.attuneColumn({ element, tileId: tile.id, colI: pt.colI, colJ: pt.colJ });
+        await refreshTerritory();
+        await fetchBuildPools();
+        if (element === "fire") showHexNotice("Fire is imbued into the land — it does not count toward a rise.");
+        else if (res.footprint.some((c) => c.ready)) showHexNotice("The columns under the Awokin are ready — select one to raise it or bank its attunement.");
+        else showHexNotice("Attunement rests on the three columns directly under the Awokin.");
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "The attuning was refused.";
+        showHexNotice(msg);
+        if (/pool holds 0/.test(msg)) setAttuneElement(null);
+      }
+      return;
+    }
     try {
       const res = await api.attuneTile({ element, tileId: tile.id });
       await refreshTerritory();
@@ -3091,6 +3161,11 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
       }
       const k = e.key.toLowerCase();
       if (!MOVE_KEYS.has(k)) return;
+      // In the 3D seat WASD and the arrows move the VIEW
+      // (Nigel, 2026-12-10) — the voxel face keeps that hand,
+      // and the body's stride sets it down here so the one
+      // key never walks and pans at once.
+      if (face3d) return;
       if (isTextTarget(e) || tenderInputBlockedRef.current || !tenderStandRef.current) return;
       e.preventDefault();
       tenderKeysRef.current.add(k);
@@ -4888,15 +4963,23 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
     return true;
   };
 
-  const handleHexTap = async (tile: { id: number; cursed: number | boolean }, pt?: { q: number; r: number } | null) => {
+  const readyColumnAt = (tile: any, tap?: { colI?: number; colJ?: number } | null) =>
+    tap?.colI != null && tap?.colJ != null
+      ? (tile.columns ?? []).find((c: any) => c.i === tap.colI && c.j === tap.colJ && c.ready)
+      : undefined;
+
+  const handleHexTap = async (tile: { id: number; cursed: number | boolean }, pt?: { q: number; r: number; colI?: number; colJ?: number } | null) => {
     if (bandJustClosed()) return; // a drag just ended here — it was a choosing, not a tap
     // Every hex tap names its tile over the energy orb (Nigel,
     // 2026-11-12): the tile card stands there with the hex's
     // attunement — and, for cursed ground, its curse health and
     // thorns. The armed flows below keep their taps exactly as
     // they stood; the card is information added, never a step.
-    setOrbInfo({ kind: "tile", tileId: tile.id });
-    if (attuneElement) { void handleAttuneTap(tile); return; }
+    setOrbInfo({ kind: "tile", tileId: tile.id, colI: pt?.colI, colJ: pt?.colJ });
+    // The 3D seat's tap point may name the tiny column under
+    // the tap — the attune pour then lands at column grain
+    // (Amendment 24); the flat face's taps name none.
+    if (attuneElement) { void handleAttuneTap(tile, undefined, pt); return; }
     if (castMode && castSpellKey) {
       // THE SHADE UNDER THE TAP (target profiles, Nigel
       // 2026-10-24): a ground tap whose point names a dark
@@ -9172,7 +9255,7 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
             <button className="abtn small" onClick={() => unhouse.mutate(room.roomIndex)}>Leave room</button>
             {championId === resident.id
               ? <span className="quiet" style={{ alignSelf: "center" }}>Your champion — represents you in the Confluence.</span>
-              : <button className="abtn small" disabled={makeChampion.isPending} onClick={() => makeChampion.mutate(resident.id)} title="Crown this Awokin as your champion">⭐ Make Champion</button>}
+              : <button className="abtn small" style={{color:"#221a08",background:"#ffd700"}} disabled={makeChampion.isPending} onClick={() => makeChampion.mutate(resident.id)} title="Crown this Awokin as your champion">⭐ Make Champion</button>}
           </div>
           {feedNote && <div className={`hall-feed-note ${feedNote.tone}`}>{feedNote.text}</div>}
         </div>
@@ -9350,6 +9433,49 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
     window.addEventListener("pointercancel", cancel);
     return () => { window.removeEventListener("pointerup", up); window.removeEventListener("pointercancel", cancel); };
   }, []);
+
+  // ── THE 3D MOUSE LAW'S DOORS (Nigel, 2026-12-10) ───────
+  // The voxel face names raw gestures; every reckoning stays
+  // here, the flat face's own. A 3D ground point is spoken
+  // into the flat face's measure through screenToAxial's
+  // exact inverse, so orderRightClickMarch and fireLineMarch
+  // run UNCHANGED — the same crowd, the same fallbacks, the
+  // same refusals in plain words, on either face.
+  const axialSvgPoint = (a: { q: number; r: number }) => {
+    const { px, py } = isoOffset(a.q, a.r, HEX_BASE_SIZE * zoom);
+    return { x: 250 + px + pan.x, y: 170 + py + pan.y };
+  };
+  const completeBand3d = (ids: number[], clientX: number, clientY: number) => {
+    bandClosedAt.current = Date.now();
+    // An empty band changes nothing, exactly as at home.
+    if (ids.length === 1) {
+      setSelectedGroup([]);
+      setSelectedAwoken(ids[0]);
+      setOrdersWheel({ ids: [ids[0]], x: clientX, y: clientY });
+    } else if (ids.length > 1) {
+      setSelectedAwoken(null);
+      setSelectedGroup(ids);
+      setOrdersWheel({ ids, x: clientX, y: clientY });
+    }
+  };
+  const rightClick3d = (clientX: number, clientY: number, axial: { q: number; r: number }) => {
+    // The click law whole: a readied working is cancelled
+    // first; else the chosen march at once; else the Tender's
+    // wheel where the hand rests (client measure in this seat).
+    if (!tenderStandRef.current) return;
+    if (castMode) { endMapCastRunRef.current(); return; }
+    if (tenderInputBlockedRef.current) return;
+    const chosenIds = selectedAwoken !== null ? [selectedAwoken] : selectedGroup;
+    if (chosenIds.length > 0 && orderRightClickMarch(chosenIds, axialSvgPoint(axial))) return;
+    setTenderRadial({ x: clientX, y: clientY });
+  };
+  const marchLine3d = (a: { q: number; r: number }, b: { q: number; r: number }) => {
+    if (!pendingMarch) return;
+    const ids = pendingMarch.ids;
+    setPendingMarch(null);
+    setSelectedGroup([]);
+    void fireLineMarch(ids, axialSvgPoint(a), axialSvgPoint(b));
+  };
 
   // ── THE TERRAIN CURTAIN (Nigel, 2026-12-05) ─────────────
   // "create a loading screen for awokin that shows my little
@@ -10177,7 +10303,17 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
               strikes={servedStrikes}
               weaponStrikes={servedWeaponStrikes}
               onLandStanding={() => setSeatLandReady(true)}
-              onFigureTap={(t, cx, cy) => {
+              selectedIds={selectedAwoken !== null ? [selectedAwoken] : selectedGroup}
+              pendingMarchIds={pendingMarch?.ids ?? null}
+              onBandSelect={completeBand3d}
+              onRightClickGround={rightClick3d}
+              onMarchLine={marchLine3d}
+              terraformMode={terraformMode}
+              terraformSelection={tfSelection}
+              onTerraformTap={(t, tap, mods) => { void tfTap(t, tap, mods); }}
+              onTerraformLasso={(cols, mods) => tfApplySelection(cols.map((c) => `${c.tileId}:${c.i}:${c.j}`), mods)}
+              cameraCtlRef={camera3dCtlRef}
+              onFigureTap={(t, cx, cy, tap, awakenedId) => {
                 // A tap on a fielded Awokin's ground is a tap
                 // on the Awokin. An armed order takes the tap
                 // through the land's own door, as the tile's
@@ -10187,8 +10323,15 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
                 // orders wheel at the tap — the game's own
                 // wheel, in the game's own shape (Nigel,
                 // 2026-12-05: all current UI, wheels and all).
-                if (purifyTargeting || moveTargeting || patrolSettingFor !== null || pendingMarch || islandMarchFor !== null || moonShroomFor !== null || runeFor !== null || shrubFor !== null || cutFor !== null || peakThrowFor !== null) { void handleHexTap(t); return; }
-                const pl = placements.find((p) => p.tileId === t.id);
+                // Attune armed rides the tap point through, so
+                // the pour can land on the tapped tiny column
+                // (Amendment 24), as every armed order here does.
+                if (attuneElement || purifyTargeting || moveTargeting || patrolSettingFor !== null || pendingMarch || islandMarchFor !== null || moonShroomFor !== null || runeFor !== null || shrubFor !== null || cutFor !== null || peakThrowFor !== null) { void handleHexTap(t, tap); return; }
+                if (readyColumnAt(t, tap)) { void handleHexTap(t, tap); return; }
+                // The figure actually clicked, when the ray named
+                // one — never merely the first on its tile.
+                const pl = (awakenedId != null ? placements.find((p) => p.awakenedId === awakenedId) : undefined)
+                  ?? placements.find((p) => p.tileId === t.id);
                 if (!pl) { void handleHexTap(t); return; }
                 setSelectedAwoken(pl.awakenedId);
                 setOrbInfo({ kind: "awoken", awakenedId: pl.awakenedId });
@@ -10197,13 +10340,14 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
                 setMoveTargeting(false);
                 setOrdersWheel({ ids: [pl.awakenedId], x: cx, y: cy });
               }}
-              onTenderTap={(t, cx, cy) => {
+              onTenderTap={(t, cx, cy, tap) => {
                 // A tap on the Tender's own ground is a tap on
                 // the Tender: an armed order takes it through
                 // the land's door; otherwise his wheel — the
                 // zodiac wheel, with its branches — blooms
                 // where he was touched.
-                if (purifyTargeting || moveTargeting || patrolSettingFor !== null || pendingMarch || islandMarchFor !== null || moonShroomFor !== null || runeFor !== null || shrubFor !== null || cutFor !== null || peakThrowFor !== null) { void handleHexTap(t); return; }
+                if (attuneElement || purifyTargeting || moveTargeting || patrolSettingFor !== null || pendingMarch || islandMarchFor !== null || moonShroomFor !== null || runeFor !== null || shrubFor !== null || cutFor !== null || peakThrowFor !== null) { void handleHexTap(t, tap); return; }
+                if (readyColumnAt(t, tap)) { void handleHexTap(t, tap); return; }
                 setTenderRadial({ x: cx, y: cy });
               }}
               onTileTap={(t, pt) => { void handleHexTap(t, pt); }}
@@ -10886,6 +11030,38 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
                   <div className="orb-info-row"><span>Thorns</span><span>{curse.thorns}</span></div>
                 </div>
               )}
+              {(() => {
+                const complete = !t.cursed && !t.baked && !((t.buildStage ?? 0) >= 1 && (t.buildStage ?? 0) <= 4);
+                if (!complete) return null;
+                const col = orbInfo.colI != null && orbInfo.colJ != null
+                  ? (t.columns ?? []).find((c) => c.i === orbInfo.colI && c.j === orbInfo.colJ && c.ready)
+                  : undefined;
+                const bank = t.riseBank;
+                const tileReady = !!bank && [bank.root, bank.tide, bank.sky, bank.stone].every((n) => n >= 10);
+                if (!col && !tileReady) return null;
+                return (
+                  <div className="orb-info-more">
+                    {col && (<>
+                      <div className="orb-info-row"><span>Column</span><span>ready</span></div>
+                      <button type="button" className="abtn gold" onClick={() => { void (async () => {
+                        try { await api.raiseColumn({ tileId: t.id, colI: col.i, colJ: col.j }); await refreshTerritory(); showHexNotice("The column rises one hex cube."); }
+                        catch (err) { showHexNotice(err instanceof Error ? err.message : "The rise was refused."); }
+                      })(); }}>Raise column</button>
+                      <button type="button" className="abtn gold" onClick={() => { void (async () => {
+                        try { const r = await api.bankColumnAttunement({ tileId: t.id, colI: col.i, colJ: col.j }); await refreshTerritory(); showHexNotice(r.tileReady ? "The attunement is banked — the whole hex is ready." : "The attunement is banked into the whole hex."); }
+                        catch (err) { showHexNotice(err instanceof Error ? err.message : "The banking was refused."); }
+                      })(); }}>Bank attunement</button>
+                    </>)}
+                    {tileReady && (<>
+                      <div className="orb-info-row"><span>Hex</span><span>ready</span></div>
+                      <button type="button" className="abtn gold" onClick={() => { void (async () => {
+                        try { await api.raiseHexFromBank({ tileId: t.id }); await refreshTerritory(); showHexNotice("The whole hex rises, carrying every column with it."); }
+                        catch (err) { showHexNotice(err instanceof Error ? err.message : "The rise was refused."); }
+                      })(); }}>Raise hex</button>
+                    </>)}
+                  </div>
+                );
+              })()}
               {/* PURIFY (Nigel, 2026-11-15): while a purify
                   runs on this tile, the card names it and the
                   Awoken holding it — a living readout, the
@@ -11120,16 +11296,46 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
           </div>
         )}
       </div>
+      {face3d && (
+        <div style={{ position: "absolute", left: 12, top: 64, zIndex: 95, display: "flex", flexDirection: "column", gap: 6, alignItems: "flex-start" }}>
+          <button className="abtn small" aria-pressed={terraformMode}
+            style={terraformMode ? { background: "#6b5410", color: "#ffeebb" } : undefined}
+            onClick={() => { setTerraformMode((v) => !v); setTfHeld(null); if (terraformMode) setTfSelection([]); }}>
+            ⛏ Terraform
+          </button>
+          {terraformMode && (
+            <div style={{ background: "rgba(12,10,24,0.88)", border: "1px solid #b89b5e", borderRadius: 10, padding: 8, color: "#ffeebb", maxWidth: 240 }}>
+              <div style={{ fontSize: 13, marginBottom: 6 }}>
+                {tfHeld ? "Hex lifted — tap a column to place it (2 energy)."
+                  : `${tfSelection.length} column${tfSelection.length === 1 ? "" : "s"} chosen. Draw a lasso round the hex tops; Shift adds, Ctrl toggles.`}
+              </div>
+              <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                <button className="abtn small" style={{color:"#0d2b12",background:"#7de08f"}} onClick={() => void tfMark("raise")}>▲ Raise</button>
+                <button className="abtn small" style={{color:"#2b1206",background:"#ff9a55"}} onClick={() => void tfMark("mine")}>⛏ Mine</button>
+                <button className="abtn small" style={{color:"#221a08",background:"#e8dcc0"}} onClick={() => void tfMark(null)}>Clear mark</button>
+                <button className="abtn small" style={{color:"#221a08",background:"#ffd700"}} disabled={tfSelection.length !== 1 && !tfHeld}
+                  onClick={() => {
+                    if (tfHeld) { setTfHeld(null); return; }
+                    if (tfSelection.length !== 1) { showHexNotice("Choose one column to lift its top hex."); return; }
+                    setTfHeld(tfSelection[0]);
+                  }}>
+                  {tfHeld ? "Set it back" : "Lift top hex"}
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
       <div className="nav-compass">
-        <button className="compass-btn north" onClick={() => setPan(p => ({ ...p, y: p.y + 40 }))} aria-label="Pan up">▲</button>
-        <button className="compass-btn west" onClick={() => setPan(p => ({ ...p, x: p.x + 40 }))} aria-label="Pan left">◀</button>
-        <button className="compass-btn east" onClick={() => setPan(p => ({ ...p, x: p.x - 40 }))} aria-label="Pan right">▶</button>
-        <button className="compass-btn south" onClick={() => setPan(p => ({ ...p, y: p.y - 40 }))} aria-label="Pan down">▼</button>
-        <button className="compass-btn zoom-in" onClick={() => setZoom(z => Math.min(z + 0.2, 3))} aria-label="Zoom in">＋</button>
-        <button className="compass-btn zoom-out" onClick={() => setZoom(z => Math.max(z - 0.2, 0.3))} aria-label="Zoom out">－</button>
+        <button className="compass-btn north" onClick={() => face3d ? camera3dCtlRef.current?.("north") : setPan(p => ({ ...p, y: p.y + 40 }))} aria-label="Pan up">▲</button>
+        <button className="compass-btn west" onClick={() => face3d ? camera3dCtlRef.current?.("west") : setPan(p => ({ ...p, x: p.x + 40 }))} aria-label="Pan left">◀</button>
+        <button className="compass-btn east" onClick={() => face3d ? camera3dCtlRef.current?.("east") : setPan(p => ({ ...p, x: p.x - 40 }))} aria-label="Pan right">▶</button>
+        <button className="compass-btn south" onClick={() => face3d ? camera3dCtlRef.current?.("south") : setPan(p => ({ ...p, y: p.y - 40 }))} aria-label="Pan down">▼</button>
+        <button className="compass-btn zoom-in" onClick={() => face3d ? camera3dCtlRef.current?.("zoom-in") : setZoom(z => Math.min(z + 0.2, 3))} aria-label="Zoom in">＋</button>
+        <button className="compass-btn zoom-out" onClick={() => face3d ? camera3dCtlRef.current?.("zoom-out") : setZoom(z => Math.max(z - 0.2, 0.3))} aria-label="Zoom out">－</button>
         {tenderStand && (
           <button className="compass-btn find-tender" aria-label="Find my Tender"
-            onClick={() => { findMyTender(); pingRoadNav("find", roadQueryClient); }}>🧭</button>
+            onClick={() => { if (face3d) camera3dCtlRef.current?.("find"); else findMyTender(); pingRoadNav("find", roadQueryClient); }}>🧭</button>
         )}
         <button className="compass-btn" onClick={() => {
           if (!tracksRef.current.length) {

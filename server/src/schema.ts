@@ -619,6 +619,11 @@ export const territoryTiles = sqliteTable("territory_tiles", {
   // OUT of the terrain ledger: no Fire texture exists in his sheet,
   // and Fire's place on terrain is an open pencil.
   mixPoints: text("mix_points"),
+  // THE RISE BANK (Amendments 24 + 25; bank fate answered
+  // 2026-12-10): JSON Root/Tide/Air/Rock sets banked from
+  // ready columns toward the whole tile's 40. Fire never
+  // counts. Full means ready, not risen. NULL = zero.
+  riseBank: text("rise_bank"),
   // The day-long quest clock (Nigel, 2026-10-16): when the standing
   // company's press was last settled on this tile. The press accrues
   // by the hour while the company stands (see the settle in
@@ -694,6 +699,33 @@ export const territoryTiles = sqliteTable("territory_tiles", {
   // is taken; the count only grows, by fire attunes at the
   // attuneTile door.
   imbuedFire: real("imbued_fire").notNull().default(0),
+});
+
+// COLUMN-GRAIN ATTUNEMENT (Amendments 24, 25 and 28): one
+// row per shaped tiny column on the 17-across lattice.
+// offset_cubes is its stored rise above the tile crown; the
+// four bank lines hold Root, Tide, Air and Rock toward 10
+// each. Fire has no line. No rows = born level. Only complete
+// hexes may be affected; cursed rows are struck on read.
+export const territoryColumnState = sqliteTable("territory_column_state", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  ownerKey: text("owner_key").notNull(),
+  tileId: integer("tile_id").notNull(),
+  colI: integer("col_i").notNull(),
+  colJ: integer("col_j").notNull(),
+  offsetCubes: integer("offset_cubes").notNull().default(0),
+  bankRoot: real("bank_root").notNull().default(0),
+  bankTide: real("bank_tide").notNull().default(0),
+  bankSky: real("bank_sky").notNull().default(0),
+  bankStone: real("bank_stone").notNull().default(0),
+  // TERRAFORM MARKS (Nigel, 2026-12-10): standing Raise /
+  // Mine work on this column, stored for the Awokin jobs
+  // of the passive lives. NULL = unmarked. terraform_order
+  // is the centre-out work rank within its drawn shape
+  // (0 = the middle, worked first; Nigel, 2026-12-10
+  // 14:44 — peaks and lakes form from the middle out).
+  terraformMark: text("terraform_mark"),
+  terraformOrder: integer("terraform_order"),
 });
 
 // Terrain stage art (Nigel, 2026-10-15): the creator's uploaded faces for
