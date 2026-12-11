@@ -748,6 +748,24 @@ export const territoryColumnState = sqliteTable("territory_column_state", {
   placerAwakenedId: integer("placer_awakened_id"),
 });
 
+// BRICK ENTITIES (Nigel, 2026-12-10 21:32): each brick an
+// individual entity, dug/carried/placed as the same row.
+export const brickEntities = sqliteTable("brick_entities", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  ownerKey: text("owner_key").notNull(),
+  tileId: integer("tile_id"),
+  colI: integer("col_i"), colJ: integer("col_j"),
+  level: integer("level").notNull().default(0),
+  side: text("side").notNull().default("top"),
+  element: text("element").notNull().default("neutral"),
+  placerPower: real("placer_power"),
+  placerAwakenedId: integer("placer_awakened_id"),
+  state: text("state").notNull().default("placed"),
+  carrierPlacementId: integer("carrier_placement_id"),
+  createdAt: integer("created_at").notNull().default(0),
+  updatedAt: integer("updated_at").notNull().default(0),
+});
+
 // PASSIVE LIVES (step 4 core, Nigel 2026-12-10): one row
 // per fielded Awokin living in the 3D seat — its intent,
 // phase, the one hex it may be carrying, source/target
@@ -781,6 +799,7 @@ export const passiveLives = sqliteTable("passive_lives", {
   // or a dark_matter id, so the carried thing is the stored
   // row itself, never a client claim.
   jobRef: integer("job_ref"),
+  carriedBrickId: integer("carried_brick_id"),
 });
 
 // DARK MATTER (Nigel, 2026-12-10 10:08/10:10): bits fall

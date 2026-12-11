@@ -3997,8 +3997,27 @@ function darkGround(room: Room, count: number): string[] {
   if (!cursed.length) return [];
   const rim = Math.max(...cursed.map(t => ringOf(t.id)));
   const ringTiles = cursed.filter(t => ringOf(t.id) === rim);
-  ringTiles.sort(() => Math.random() - 0.5);
-  return ringTiles.slice(0, count).map(t => t.id);
+  // SPAWN SPREAD (Nigel, 2026-12-10: "all enemies are
+  // spawning from the same spot every time"): the old
+  // comparator shuffle was biased toward the stored order,
+  // so deals kept landing on the same arc. Picks are now
+  // spaced around the whole ring by bearing, from a random
+  // starting bearing — a deal arrives from all around the
+  // curse's edge, distinct free tiles while the ring holds
+  // them (darkOn already barred occupied ground above).
+  const bearing = (id: string) => { const c = tileCoordOf(id); return c ? Math.atan2((Math.sqrt(3) / 2) * c.r, c.q + c.r / 2) : 0; };
+  const byBearing = [...ringTiles].sort((a, b) => bearing(a.id) - bearing(b.id));
+  const want = Math.min(count, byBearing.length);
+  const start = Math.floor(Math.random() * byBearing.length);
+  const picks: string[] = [];
+  const used = new Set<string>();
+  for (let i = 0; i < want; i++) {
+    let idx = (start + Math.floor((i * byBearing.length) / want)) % byBearing.length;
+    while (used.has(byBearing[idx].id)) idx = (idx + 1) % byBearing.length;
+    used.add(byBearing[idx].id);
+    picks.push(byBearing[idx].id);
+  }
+  return picks;
 }
 
 /** Stand dealt dark on the field: as many of the struck
@@ -4102,8 +4121,15 @@ function purifyDefenderBirthTile(room: Room, target: MapTile): MapTile | null {
     && !darkOn(room, t.id)
     && !(guarded && axialDist(t.id, SEED_TILE) <= 1)
     && (spawnLight.get(t.id) ?? LIGHT_DARK) !== LIGHT_FIGHTING);
-  cands.sort((a, b) => axialDist(a.id, target.id) - axialDist(b.id, target.id) || (a.id < b.id ? -1 : 1));
-  return cands[0] ?? null;
+  if (!cands.length) return null;
+  // SPAWN SPREAD (2026-12-10): not the single nearest tile
+  // every birth — that one tile was the same spot, birth
+  // after birth. Random on the near ground around the
+  // purifying tile, within two hexes of the nearest legal
+  // distance, inside the standing range and bars.
+  const nearest = Math.min(...cands.map(t => axialDist(t.id, target.id)));
+  const nearGround = cands.filter(t => axialDist(t.id, target.id) <= nearest + 2);
+  return nearGround[Math.floor(Math.random() * nearGround.length)] ?? null;
 }
 
 /** PURIFY — THE DEFENCE, SERVED FIRST (Nigel, 2026-11-15

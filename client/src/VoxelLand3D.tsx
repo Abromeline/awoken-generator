@@ -596,6 +596,9 @@ interface Glide {
    *  (under the island on the dive/under/rise legs), and
    *  the one hex it carries, drawn beside it. */
   lifeZ: number | null;
+  /** the stored road itself, reckoned per frame — never a
+   *  target chased between ticks (the stutter, 2026-12-10) */
+  lifeRoad: { fromQ: number; fromR: number; fromZ: number; toQ: number; toR: number; toZ: number; startedAt: number; endsAt: number } | null;
   carriedMesh: THREE.Mesh | null;
 }
 interface Flight {
@@ -734,7 +737,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     props.wanderers.map((w) => `${w.id}@${w.posQ},${w.posR}:${w.buriedUntil ?? 0}`).join("|"),
     props.tenderStand ? `${props.tenderStand.tileId}:${props.tenderStand.classKey}` : "",
     props.seeds.map((s) => `${s.tileId}:${s.stage}`).join("|"),
-    (props.passiveLives ?? []).map((l) => `${l.placementId}:${l.intent}:${l.carried}`).join("|"),
+    (props.passiveLives ?? []).map((l) => `${l.placementId}:${l.intent}:${l.phase}:${l.carried}:${l.carriedBrickId ?? ""}:${l.startedAt}:${l.endsAt}:${l.fromQ.toFixed(2)},${l.fromR.toFixed(2)},${l.fromZ.toFixed(2)}>${l.toQ.toFixed(2)},${l.toR.toFixed(2)},${l.toZ.toFixed(2)}`).join("|"),
     (props.darkMatter ?? []).map((d) => `${d.id}:${d.state}:${d.bits}:${d.q.toFixed(1)},${d.r.toFixed(1)}`).join("|"),
     (props.lootWaiting ?? []).map((l) => `${l.id}:${l.state}`).join("|"),
   ].join("#"), [props.placements, props.wanderers, props.tenderStand, props.seeds, props.passiveLives, props.darkMatter, props.lootWaiting]);
@@ -2581,7 +2584,7 @@ function updateFigures(rt: Runtime, p: VoxelLand3DProps, enemyArt: EnemyArtMap |
       // ray happens to meet behind it (Nigel, 2026-12-06)
       spr.userData.glideKey = key;
       rt.figureGroup.add(spr);
-      g = { spr, kind: "", faceUrl: "", curQ: q, curR: r, tgtQ: q, tgtR: r, speed, climb, dispZ: null, floater, buriedUntil: 0, lifeZ: null, carriedMesh: null };
+      g = { spr, kind: "", faceUrl: "", curQ: q, curR: r, tgtQ: q, tgtR: r, speed, climb, dispZ: null, floater, buriedUntil: 0, lifeZ: null, lifeRoad: null, carriedMesh: null };
       rt.glides.set(key, g);
       dress(spr);
     } else {
@@ -2616,31 +2619,34 @@ function updateFigures(rt: Runtime, p: VoxelLand3DProps, enemyArt: EnemyArtMap |
     if (life) {
       const span = Math.max(1, life.endsAt - life.startedAt);
       const t = Math.min(1, Math.max(0, (Date.now() - life.startedAt) / span));
-      const ease = t * t * (3 - 2 * t);
-      q = life.fromQ + (life.toQ - life.fromQ) * ease;
-      r = life.fromR + (life.toR - life.fromR) * ease;
-      lifeZ = hexZ(life.fromZ + (life.toZ - life.fromZ) * ease);
-      speed = 2.6; // keep up with the stored road between ticks
+      q = life.fromQ + (life.toQ - life.fromQ) * t;
+      r = life.fromR + (life.toR - life.fromR) * t;
+      lifeZ = hexZ(life.fromZ + (life.toZ - life.fromZ) * t);
     }
     const g = upsert(`aw:${pl.awakenedId}`, q, r, AWOKIN_FIGURE_H, speed, 0, true, (spr) => {
       if (aw) void composeFigureTexture(aw, p.assets).then((tex) => dressSprite(spr, tex, AWOKIN_FIGURE_H));
     });
     g.lifeZ = lifeZ;
+    g.lifeRoad = life ? { fromQ: life.fromQ, fromR: life.fromR, fromZ: life.fromZ,
+      toQ: life.toQ, toR: life.toR, toZ: life.toZ, startedAt: life.startedAt, endsAt: life.endsAt } : null;
+    if (life) { g.curQ = q; g.curR = r; g.tgtQ = q; g.tgtR = r; }
     // The one carried hex, drawn at the figure's side: a hex
     // prism at the lattice's own measure (corners 30°+60k°,
     // radius S/√3, one edge tall).
     if (life && life.carried > 0) {
       if (!g.carriedMesh) {
-        const geo = new THREE.CylinderGeometry(LATTICE_S / Math.sqrt(3), LATTICE_S / Math.sqrt(3), HEX_HEIGHT, 6, 1);
+        const geo = new THREE.CylinderGeometry(LATTICE_S * 1.9, LATTICE_S * 1.9, HEX_HEIGHT * 3.2, 6, 1);
         geo.rotateX(Math.PI / 2);
         geo.rotateZ(Math.PI / 6);
-        const mat = new THREE.MeshStandardMaterial({ color: 0x9a7b52, roughness: 0.9 });
+        const mat = new THREE.MeshStandardMaterial({ color: 0xc79a5b, roughness: 0.55,
+          emissive: 0xffb84d, emissiveIntensity: 0.85 });
         mat.color.set(life.intent === "dark" ? 0x2a1a3a : life.intent === "loot" ? 0xd9a83c : 0x9a7b52);
         g.carriedMesh = new THREE.Mesh(geo, mat);
         rt.figureGroup.add(g.carriedMesh);
       }
-      (g.carriedMesh.material as THREE.MeshStandardMaterial).color.set(
-        life.intent === "dark" ? 0x2a1a3a : life.intent === "loot" ? 0xd9a83c : 0x9a7b52);
+      const cm = g.carriedMesh.material as THREE.MeshStandardMaterial;
+      cm.color.set(life.intent === "dark" ? 0x4a2a6a : life.intent === "loot" ? 0xd9a83c : 0xc79a5b);
+      cm.emissive.set(life.intent === "dark" ? 0x8a5aff : 0xffb84d);
       g.carriedMesh.visible = true;
     } else if (g.carriedMesh) g.carriedMesh.visible = false;
   }
@@ -3275,6 +3281,15 @@ function advanceGlides(rt: Runtime, dt: number) {
         faceTexture(url, (tex) => { if (spr.parent) dressSprite(spr, tex, INVADER_FIGURE_H); });
       }
     }
+    if (g.lifeRoad) {
+      const road = g.lifeRoad;
+      const span = Math.max(1, road.endsAt - road.startedAt);
+      const t = Math.min(1, Math.max(0, (Date.now() - road.startedAt) / span));
+      g.curQ = road.fromQ + (road.toQ - road.fromQ) * t;
+      g.curR = road.fromR + (road.toR - road.fromR) * t;
+      g.lifeZ = hexZ(road.fromZ + (road.toZ - road.fromZ) * t);
+      g.tgtQ = g.curQ; g.tgtR = g.curR;
+    }
     const dx = g.tgtQ - g.curQ, dy = g.tgtR - g.curR;
     const dist = Math.hypot(dx, dy);
     if (dist > 0.0001) {
@@ -3309,7 +3324,7 @@ function advanceGlides(rt: Runtime, dt: number) {
       g.spr.position.set(w.x, w.y, g.dispZ);
     }
     if (g.carriedMesh && g.carriedMesh.visible)
-      g.carriedMesh.position.set(g.spr.position.x + LATTICE_S * 0.9, g.spr.position.y, g.spr.position.z + AWOKIN_FIGURE_H * 0.42);
+      { const cm = g.carriedMesh; cm.position.set(g.spr.position.x + LATTICE_S * 1.6, g.spr.position.y, g.spr.position.z + AWOKIN_FIGURE_H * 0.5 + Math.sin(Date.now() / 420) * 0.08); cm.rotation.z = Date.now() / 1600; }
   }
 }
 
@@ -3633,6 +3648,7 @@ function readStats(rt: Runtime) {
     drawCalls: info.calls,
     projectiles: rt.flights.length,
     glides: rt.glides.size,
+    carriedBricksVisible: [...rt.glides.values()].filter((g) => g.carriedMesh?.visible).length,
     glideList: [...rt.glides.entries()].map(([k, g]) => ({ k, cur: [Math.round(g.curQ * 100) / 100, Math.round(g.curR * 100) / 100], tgt: [g.tgtQ, g.tgtR] })),
     tufts,
     chunks: rt.chunks.size,

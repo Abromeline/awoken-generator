@@ -1064,7 +1064,7 @@ export interface FoundingView {
 }
 export interface PassiveLife {
   placementId: number; awakenedId: number; name: string;
-  intent: string; phase: string; carried: number;
+  intent: string; phase: string; carried: number; carriedBrickId?: number | null;
   standing: number; element: string; note: string | null;
   fromQ: number; fromR: number; fromZ: number;
   toQ: number; toR: number; toZ: number;
@@ -1388,7 +1388,7 @@ export const api = {
    *  (fractional axial + z in hexes; z below the crown is
    *  under the island) are stored server-side. */
   passiveLivesTick: () =>
-    post<{ ok: true; energy: number; maxEnergy: number; lakeBonus: number; changed: boolean; events: string[]; lives: PassiveLife[]; darkMatter: DarkMatterView[]; loot: LootView[]; founding: FoundingView[] }>("passiveLivesTick", {}),
+    post<{ ok: true; energy: number; maxEnergy: number; lakeBonus: number; changed: boolean; events: string[]; lives: PassiveLife[]; darkMatter: DarkMatterView[]; loot: LootView[]; founding: FoundingView[]; bricks?: { total: number; placed: number; carried: number; founding: number } }>("passiveLivesTick", {}),
   setPlacementFollow: (args: { placementId: number; follow: boolean }) =>
     post<{ ok: true; follow: boolean }>("setPlacementFollow", args),
   recallMarch: (args: { awakenedId: number }) =>
