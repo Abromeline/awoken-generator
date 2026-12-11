@@ -2789,7 +2789,7 @@ function updateFigures(rt: Runtime, p: VoxelLand3DProps, enemyArt: EnemyArtMap |
       }, 1);
     } else {
       upsertRemainder(`dark:${d.id}`, d.q, d.r, d.z, () =>
-        new THREE.Mesh(new THREE.IcosahedronGeometry(0.32, 0),
+        new THREE.Mesh(new THREE.IcosahedronGeometry(0.22, 0),
           new THREE.MeshStandardMaterial({ color: 0x241631, roughness: 0.5, emissive: 0x12081f })),
         0.7 + Math.min(2.4, d.bits * 0.09));
     }
