@@ -1055,6 +1055,9 @@ export interface IncursionsView {
 }
 export interface DarkMatterView {
   id: number; bits: number; state: string; q: number; r: number; z: number;
+  angle?: number; radius?: number; updatedAt?: number; fallEndsAt?: number;
+  fromQ?: number; fromR?: number; centreQ?: number; centreR?: number;
+  orbitSpeed?: number; orbitRing?: number;
 }
 export interface LootView {
   id: number; kind: string; qty: number; name: string; q: number; r: number; state: string;
@@ -1064,7 +1067,7 @@ export interface FoundingView {
 }
 export interface PassiveLife {
   placementId: number; awakenedId: number; name: string;
-  intent: string; phase: string; carried: number; carriedBrickId?: number | null;
+  intent: string; phase: string; carried: number; carriedBrickId?: number | null; carriedBrickElement?: string | null;
   standing: number; element: string; note: string | null;
   fromQ: number; fromR: number; fromZ: number;
   toQ: number; toR: number; toZ: number;
