@@ -581,7 +581,36 @@ sqlite.exec(`CREATE TABLE IF NOT EXISTS territory_column_state (
   if (!columnCols.some((col) => col.name === "terraform_order")) {
     sqlite.exec(`ALTER TABLE territory_column_state ADD COLUMN terraform_order INTEGER`);
   }
+  // PASSIVE LIVES: stored thickness + placer standing.
+  // Legacy raised columns already wore their bottom by
+  // derivation, so backfill bottom_offset from the top.
+  if (!columnCols.some((col) => col.name === "bottom_offset")) {
+    sqlite.exec(`ALTER TABLE territory_column_state ADD COLUMN bottom_offset INTEGER NOT NULL DEFAULT 0`);
+    sqlite.exec(`UPDATE territory_column_state SET bottom_offset = MAX(offset_cubes, 0)`);
+  }
+  if (!columnCols.some((col) => col.name === "placer_power")) {
+    sqlite.exec(`ALTER TABLE territory_column_state ADD COLUMN placer_power REAL`);
+  }
+  if (!columnCols.some((col) => col.name === "placer_awakened_id")) {
+    sqlite.exec(`ALTER TABLE territory_column_state ADD COLUMN placer_awakened_id INTEGER`);
+  }
 }
+sqlite.exec(`CREATE TABLE IF NOT EXISTS passive_lives (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  owner_key TEXT NOT NULL,
+  placement_id INTEGER NOT NULL,
+  awakened_id INTEGER NOT NULL,
+  intent TEXT NOT NULL DEFAULT 'wander',
+  phase TEXT NOT NULL DEFAULT 'wander',
+  carried INTEGER NOT NULL DEFAULT 0,
+  source_tile_id INTEGER, source_i INTEGER, source_j INTEGER,
+  target_tile_id INTEGER, target_i INTEGER, target_j INTEGER,
+  from_q REAL NOT NULL DEFAULT 0, from_r REAL NOT NULL DEFAULT 0, from_z REAL NOT NULL DEFAULT 0,
+  to_q REAL NOT NULL DEFAULT 0, to_r REAL NOT NULL DEFAULT 0, to_z REAL NOT NULL DEFAULT 0,
+  started_at INTEGER NOT NULL DEFAULT 0, ends_at INTEGER NOT NULL DEFAULT 0,
+  note TEXT,
+  UNIQUE (owner_key, placement_id)
+)`);
 sqlite.exec(`CREATE INDEX IF NOT EXISTS idx_territory_column_state_owner ON territory_column_state (owner_key);`);
 // THE BUILDING SYSTEM (Nigel, 2026-10-19): the creation stages on
 // territory tiles — the tile's plane (z), the stage now filling,

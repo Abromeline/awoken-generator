@@ -519,7 +519,13 @@ export function generateLand(tiles: TerritoryTile[]): GenLand {
     // column stands at the crown — the list is attunement's
     // stored work, never a dealing of this generator's.
     const shaped = new Map<string, number>();
-    if (t.columns) for (const c of t.columns) shaped.set(`${c.i},${c.j}`, c.offset);
+    const shapedBottom = new Map<string, number>();
+    if (t.columns) for (const c of t.columns) {
+      shaped.set(`${c.i},${c.j}`, c.offset);
+      // PASSIVE LIVES: thickness is stored, not derived —
+      // the bottom hex an Awokin flew underneath to place.
+      if (typeof c.bottom === "number") shapedBottom.set(`${c.i},${c.j}`, c.bottom);
+    }
     const island = islandOf.get(t.id) ?? { centre, maxDist: TAPER_RINGS };
     // Neighbour crowns, by direction — the water layer's
     // read: a basin is a TILE-LEVEL low (its crown no higher
@@ -566,7 +572,7 @@ export function generateLand(tiles: TerritoryTile[]): GenLand {
       // surface. No column is narrowed or shaped: a full hex
       // prism, flat-bottomed, longer or shorter than its
       // neighbour; the shell rule skips buried stretches.
-      const raise = Math.max(0, offset) + rubble;
+      const raise = (shapedBottom.get(`${i},${j}`) ?? Math.max(0, offset)) + rubble;
       const taperDepth = taperDepthCubes(
         hexDist(i - island.centre.i, j - island.centre.j), island.maxDist);
       const bottom = Math.min(crown - taperDepth + 1 - raise, top - 1);

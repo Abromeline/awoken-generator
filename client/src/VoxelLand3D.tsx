@@ -71,7 +71,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
-import type { Awakened, DarkGrowth, EnemyArtMap, FieldPlacement, HomelandStrike, MoonShroom, RuneStanding, Shrub, TerritoryTile } from "./api";
+import type { Awakened, DarkGrowth, EnemyArtMap, FieldPlacement, HomelandStrike, MoonShroom, RuneStanding, Shrub, TerritoryTile, PassiveLife } from "./api";
 import {
   generateLand, seatTopAt, tileDeal, hash3, mulberry32, rubbleCubesAt, HEX_HEIGHT, hexZ,
   LATTICE_S, PATCH_RADIUS, type GenColumn, type GenLand, type GenTile, type Skin,
@@ -478,6 +478,10 @@ export interface VoxelLand3DProps {
    *  face's own stage functions, which read them. */
   buildings: { tileId: number; buildingType: string; status?: string; readyAt?: string | null; lastHarvestAt?: string | null; growHours?: number }[];
   placements: FieldPlacement[];
+  /** PASSIVE LIVES (step 4): server-stored roads the Awokin
+   *  are travelling at their own whim — drawn, never decided
+   *  here. z is in hexes; below the crown is under the island. */
+  passiveLives?: PassiveLife[];
   tenderItems: Awakened[];
   assets: { sourceId: string; name: string; imageUrl: string; category: string }[];
   moonShrooms: MoonShroom[];
@@ -584,6 +588,11 @@ interface Glide {
    *  under a thrown peak's rubble until this moment — the
    *  figure sinks into the ground and does not travel. */
   buriedUntil: number;
+  /** passive lives: world z the figure is travelling at
+   *  (under the island on the dive/under/rise legs), and
+   *  the one hex it carries, drawn beside it. */
+  lifeZ: number | null;
+  carriedMesh: THREE.Mesh | null;
 }
 interface Flight {
   spr: THREE.Sprite;
@@ -2564,7 +2573,7 @@ function updateFigures(rt: Runtime, p: VoxelLand3DProps, enemyArt: EnemyArtMap |
       // ray happens to meet behind it (Nigel, 2026-12-06)
       spr.userData.glideKey = key;
       rt.figureGroup.add(spr);
-      g = { spr, kind: "", faceUrl: "", curQ: q, curR: r, tgtQ: q, tgtR: r, speed, climb, dispZ: null, floater, buriedUntil: 0 };
+      g = { spr, kind: "", faceUrl: "", curQ: q, curR: r, tgtQ: q, tgtR: r, speed, climb, dispZ: null, floater, buriedUntil: 0, lifeZ: null, carriedMesh: null };
       rt.glides.set(key, g);
       dress(spr);
     } else {
@@ -2576,22 +2585,53 @@ function updateFigures(rt: Runtime, p: VoxelLand3DProps, enemyArt: EnemyArtMap |
     const w = axialWorld(g.curQ, g.curR);
     const surf = seatTopAt(land, g.curQ, g.curR);
     if (g.dispZ === null) g.dispZ = surf;
-    g.spr.position.set(w.x, w.y, (floater ? surf + FIGURE_HOVER : g.dispZ));
+    g.spr.position.set(w.x, w.y, g.lifeZ !== null ? g.lifeZ : (floater ? surf + FIGURE_HOVER : g.dispZ));
     return g;
   };
   // the fielded Awokin, front-facing, floating on their ground
+  const lifeByPlacement = new Map((p.passiveLives ?? []).map((l) => [l.placementId, l]));
   for (const pl of p.placements) {
     const aw = byId.get(pl.awakenedId);
     const gt = land.byTileId.get(pl.tileId);
-    const q = pl.posQ ?? gt?.tile.q ?? 0;
-    const r = pl.posR ?? gt?.tile.r ?? 0;
+    let q = pl.posQ ?? gt?.tile.q ?? 0;
+    let r = pl.posR ?? gt?.tile.r ?? 0;
     const el = aspectElementOf(aw);
     // air floats fastest (the float law); every Awokin's pace
     // is its own, and no slope anywhere in this travel gates it
-    const speed = el === "sky" ? 3.2 : 1.7;
-    upsert(`aw:${pl.awakenedId}`, q, r, AWOKIN_FIGURE_H, speed, 0, true, (spr) => {
+    let speed = el === "sky" ? 3.2 : 1.7;
+    // PASSIVE LIVES: the server's stored road, interpolated
+    // on the same clock the server reckons it by. The figure
+    // remains selectable and orderable exactly as before —
+    // whim moves it, the Tender's orders still land.
+    const life = lifeByPlacement.get(pl.id);
+    let lifeZ: number | null = null;
+    if (life) {
+      const span = Math.max(1, life.endsAt - life.startedAt);
+      const t = Math.min(1, Math.max(0, (Date.now() - life.startedAt) / span));
+      const ease = t * t * (3 - 2 * t);
+      q = life.fromQ + (life.toQ - life.fromQ) * ease;
+      r = life.fromR + (life.toR - life.fromR) * ease;
+      lifeZ = hexZ(life.fromZ + (life.toZ - life.fromZ) * ease);
+      speed = 2.6; // keep up with the stored road between ticks
+    }
+    const g = upsert(`aw:${pl.awakenedId}`, q, r, AWOKIN_FIGURE_H, speed, 0, true, (spr) => {
       if (aw) void composeFigureTexture(aw, p.assets).then((tex) => dressSprite(spr, tex, AWOKIN_FIGURE_H));
     });
+    g.lifeZ = lifeZ;
+    // The one carried hex, drawn at the figure's side: a hex
+    // prism at the lattice's own measure (corners 30°+60k°,
+    // radius S/√3, one edge tall).
+    if (life && life.carried > 0) {
+      if (!g.carriedMesh) {
+        const geo = new THREE.CylinderGeometry(LATTICE_S / Math.sqrt(3), LATTICE_S / Math.sqrt(3), HEX_HEIGHT, 6, 1);
+        geo.rotateX(Math.PI / 2);
+        geo.rotateZ(Math.PI / 6);
+        const mat = new THREE.MeshStandardMaterial({ color: 0x9a7b52, roughness: 0.9 });
+        g.carriedMesh = new THREE.Mesh(geo, mat);
+        rt.figureGroup.add(g.carriedMesh);
+      }
+      g.carriedMesh.visible = true;
+    } else if (g.carriedMesh) g.carriedMesh.visible = false;
   }
   // the Tender's own figure
   if (p.tenderStand) {
@@ -2628,7 +2668,7 @@ function updateFigures(rt: Runtime, p: VoxelLand3DProps, enemyArt: EnemyArtMap |
     }
   }
   for (const [key, g] of rt.glides) {
-    if (!seen.has(key)) { rt.figureGroup.remove(g.spr); (g.spr.material as THREE.Material).dispose(); rt.glides.delete(key); }
+    if (!seen.has(key)) { rt.figureGroup.remove(g.spr); (g.spr.material as THREE.Material).dispose(); if (g.carriedMesh) { rt.figureGroup.remove(g.carriedMesh); g.carriedMesh.geometry.dispose(); (g.carriedMesh.material as THREE.Material).dispose(); } rt.glides.delete(key); }
   }
 }
 
@@ -3190,7 +3230,13 @@ function advanceGlides(rt: Runtime, dt: number) {
     }
     const w = axialWorld(g.curQ, g.curR);
     const surf = seatTopAt(land, g.curQ, g.curR);
-    if (g.floater) {
+    if (g.lifeZ !== null) {
+      // passive lives: the stored road's height — under the
+      // island on the dive, under and rise legs, so the
+      // lower block is seen placed from underneath.
+      g.spr.position.set(w.x, w.y, g.lifeZ);
+      g.dispZ = g.lifeZ;
+    } else if (g.floater) {
       g.spr.position.set(w.x, w.y, surf + FIGURE_HOVER);
       g.dispZ = surf;
     } else {
@@ -3209,6 +3255,8 @@ function advanceGlides(rt: Runtime, dt: number) {
       g.dispZ += Math.max(-maxStep, Math.min(maxStep, dz));
       g.spr.position.set(w.x, w.y, g.dispZ);
     }
+    if (g.carriedMesh && g.carriedMesh.visible)
+      g.carriedMesh.position.set(g.spr.position.x + LATTICE_S * 0.9, g.spr.position.y, g.spr.position.z + AWOKIN_FIGURE_H * 0.42);
   }
 }
 

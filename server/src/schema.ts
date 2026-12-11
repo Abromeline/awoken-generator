@@ -726,6 +726,47 @@ export const territoryColumnState = sqliteTable("territory_column_state", {
   // 14:44 — peaks and lakes form from the middle out).
   terraformMark: text("terraform_mark"),
   terraformOrder: integer("terraform_order"),
+  // PASSIVE LIVES (Nigel, 2026-12-10): thickness is stored,
+  // not derived from the top alone. bottom_offset is the
+  // extra hexes placed UNDER this column by a hand that
+  // flew underneath (+1 top requires +1 bottom, two blocks
+  // carried one at a time). placer_* is the standing of
+  // the last hand that placed a hex here: weaker Awokin
+  // tend to leave stronger work alone.
+  bottomOffset: integer("bottom_offset").notNull().default(0),
+  placerPower: real("placer_power"),
+  placerAwakenedId: integer("placer_awakened_id"),
+});
+
+// PASSIVE LIVES (step 4 core, Nigel 2026-12-10): one row
+// per fielded Awokin living in the 3D seat — its intent,
+// phase, the one hex it may be carrying, source/target
+// columns and the road it is travelling (fractional axial
+// + z in hexes; z<0 is under the island). Server authority:
+// the client only draws this record.
+export const passiveLives = sqliteTable("passive_lives", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  ownerKey: text("owner_key").notNull(),
+  placementId: integer("placement_id").notNull(),
+  awakenedId: integer("awakened_id").notNull(),
+  intent: text("intent").notNull().default("wander"),
+  phase: text("phase").notNull().default("wander"),
+  carried: integer("carried").notNull().default(0),
+  sourceTileId: integer("source_tile_id"),
+  sourceI: integer("source_i"),
+  sourceJ: integer("source_j"),
+  targetTileId: integer("target_tile_id"),
+  targetI: integer("target_i"),
+  targetJ: integer("target_j"),
+  fromQ: real("from_q").notNull().default(0),
+  fromR: real("from_r").notNull().default(0),
+  fromZ: real("from_z").notNull().default(0),
+  toQ: real("to_q").notNull().default(0),
+  toR: real("to_r").notNull().default(0),
+  toZ: real("to_z").notNull().default(0),
+  startedAt: integer("started_at").notNull().default(0),
+  endsAt: integer("ends_at").notNull().default(0),
+  note: text("note"),
 });
 
 // Terrain stage art (Nigel, 2026-10-15): the creator's uploaded faces for

@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, lazy, Suspense, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { api, type Awakened, type TerritoryTile, type FieldPlacement, type IslandMarchView, type BrickStandView, type LevitationView, type PeakFlightView } from "./api";
+import { api, type Awakened, type TerritoryTile, type FieldPlacement, type IslandMarchView, type BrickStandView, type LevitationView, type PeakFlightView, type PassiveLife } from "./api";
 import { useTerrainArt, terrainImgFor, stageForTile, TERRAIN_LAYER_ORDER, TERRAIN_LAYER_ART, mixLayerOpacity, mixStands, blendedMixFace, cliffSide, floatGroupBody, onMixLayersReady, primeMixLayers, mixLayersReady, type TileMix } from "./terrainArt";
 import { triangleFaceFor, squareFaceFor, affineFor, wallSeatFor, FLOOR_FRAME_W, FLOOR_FRAME_H } from "./buildingFaces";
 import { PiecesMenu, isWallKind, type PieceTool, type WallKind } from "./PiecesMenu";
@@ -600,6 +600,8 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
     ?? null;
   const [selectedBuilding, setSelectedBuilding] = useState<any>(null);
   const [showBuildingMenu, setShowBuildingMenu] = useState(false);
+  // PASSIVE LIVES (step 4): the server-stored roads, 3D only.
+  const [passiveLives, setPassiveLives] = useState<PassiveLife[]>([]);
   const [demoMode, setDemoMode] = useState(false);
   // THE HOMELAND'S LESSONS (the tutorial redo, Nigel
   // 2026-10-23 23:23 + 23:33 + the shape law 23:37): the old
@@ -2667,6 +2669,40 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
     if (loopSeq !== undefined && readLoopSeqRef.current !== loopSeq) return;
     applyWorldSnapshot(snap);
   };
+
+  // PASSIVE LIVES (step 4, Nigel 2026-12-10): in the 3D seat
+  // the Awokin walk and work at their own whim from the
+  // moment of entry. The tick is server authority; this
+  // seat only asks, draws the stored roads, and refreshes
+  // the land when work lands so marks, thickness and the
+  // pool visibly answer. The flat face never ticks it.
+  useEffect(() => {
+    if (!face3d) return;
+    let alive = true;
+    let busy = false;
+    let lastRefresh = 0;
+    const tick = async () => {
+      if (busy) return;
+      busy = true;
+      try {
+        const r = await api.passiveLivesTick();
+        if (!alive) return;
+        setPassiveLives(r.lives);
+        setEnergy(r.energy);
+        const erosion = r.events.find((e) => e.startsWith("Erosion"));
+        if (erosion) showHexNotice(erosion);
+        if (r.changed && Date.now() - lastRefresh > 4000) {
+          lastRefresh = Date.now();
+          void refreshTerritory();
+        }
+      } catch { /* the next beat asks again */ }
+      busy = false;
+    };
+    void tick();
+    const iv = window.setInterval(() => { void tick(); }, 1200);
+    return () => { alive = false; window.clearInterval(iv); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [face3d]);
 
   // ── THE READ LOOP (the Token Strip, Nigel 2026-10-23) ───
   // The living battle settles only inside getTerritory reads
@@ -10287,6 +10323,7 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
               tiles={tiles}
               buildings={buildings}
               placements={placements}
+              passiveLives={passiveLives}
               tenderItems={tenderItems}
               assets={assets}
               moonShrooms={moonShrooms}
@@ -11476,6 +11513,10 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
           disabled while the retired mirror battle ran; the
           living battle shuts nothing — the Token Strip,
           2026-10-23.) */}
+      {/* NO OLD BUILD SYSTEM IN 3D (Nigel, 2026-12-08): the
+          castle/BuildingMenu road does not stand in the 3D
+          seat. The flat homeland keeps it whole. */}
+      {!face3d && (
       <button
         className={`castle-toggle ${showBuildingMenu ? "open" : ""}`}
         onClick={() => { setShowBuildingMenu(v => !v); }}
@@ -11483,6 +11524,7 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
       >
         <svg viewBox="0 0 32 32"><path d="M7 26 V13 L10.5 13 V9 H14 V13 H18 V9 H21.5 V13 L25 13 V26 Z"/><path d="M13.5 26 V21 C13.5 18.8 18.5 18.8 18.5 21 V26"/><path d="M16 9 V5"/><path d="M16 5 L20 6.2 L16 7.4"/></svg>
       </button>
+      )}
 
       {/* War-Grounds button — the fine-edit panel from the map screen
           itself (Nigel, 2026-10-16): one tap opens the panel on the
@@ -11524,7 +11566,7 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
           is the first-touch lessons now (homelandLessons.ts),
           and no walkthrough dump stands over this ground
           again. */}
-      {showBuildingMenu && (
+      {!face3d && showBuildingMenu && (
         <div className="building-side-panel">
           <button
             className={`abtn small demo-toggle ${demoMode ? "active" : ""}`}

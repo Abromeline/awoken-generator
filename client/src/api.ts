@@ -218,7 +218,7 @@ export interface TerritoryTile {
   mix?: { sky: number; stone: number; tide: number; root: number } | null;
   /** Stored tiny columns: offset, four-element bank and
    *  server-reckoned readiness. Absent/null = born level. */
-  columns?: { i: number; j: number; offset: number; bank: { root: number; tide: number; sky: number; stone: number }; ready: boolean; mark?: "raise" | "mine" | null; markOrder?: number | null }[] | null;
+  columns?: { i: number; j: number; offset: number; bank: { root: number; tide: number; sky: number; stone: number }; ready: boolean; mark?: "raise" | "mine" | null; markOrder?: number | null; bottom?: number; placerPower?: number | null; placerAwakenedId?: number | null }[] | null;
   /** Whole-tile rise bank, Root/Tide/Air/Rock only. */
   riseBank?: { root: number; tide: number; sky: number; stone: number } | null;
   /** Terraforming trays (Nigel, 2026-10-15): the hex's stack as the
@@ -1047,6 +1047,15 @@ export interface IncursionsView {
   eye: number; eyeFull: boolean; breakUntil: number; totalSpent: number;
   columns: IncursionColumn[];
 }
+export interface PassiveLife {
+  placementId: number; awakenedId: number; name: string;
+  intent: string; phase: string; carried: number;
+  standing: number; element: string; note: string | null;
+  fromQ: number; fromR: number; fromZ: number;
+  toQ: number; toR: number; toZ: number;
+  startedAt: number; endsAt: number;
+}
+
 export const api = {
   getStudio: () => post<Studio>("getStudio", {}),
   getTableBindCode: () => post<{ ok: true; code: string; expiresAt: string }>("getTableBindCode", {}),
@@ -1359,6 +1368,12 @@ export const api = {
    *  order (rank 0 = the middle of the shape). */
   terraformMark: (args: { mark: "raise" | "mine" | null; columns: { tileId: number; i: number; j: number }[] }) =>
     post<{ ok: true; mark: "raise" | "mine" | null; marked: number; centre: { tileId: number; i: number; j: number } | null; territories: number }>("terraformMark", args),
+  /** PASSIVE LIVES (step 4): the 3D seat's tick. Server
+   *  authority — intent, the one carried hex, and the road
+   *  (fractional axial + z in hexes; z below the crown is
+   *  under the island) are stored server-side. */
+  passiveLivesTick: () =>
+    post<{ ok: true; energy: number; changed: boolean; events: string[]; lives: PassiveLife[] }>("passiveLivesTick", {}),
   setPlacementFollow: (args: { placementId: number; follow: boolean }) =>
     post<{ ok: true; follow: boolean }>("setPlacementFollow", args),
   recallMarch: (args: { awakenedId: number }) =>
