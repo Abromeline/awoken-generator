@@ -6,6 +6,7 @@ import { handlers, reconcileXpRecurve, reconcileStatEvery3, type ActionContext, 
 import { convertInventedStacks } from "./drops.js";
 import { stripeConfig, createCheckoutSession, createBetaCheckoutSession, createPortalSession, stripeWebhookHandler } from "./stripe.js";
 import { betaFreeState, betaOwned, claimBetaFreeSeat, redeemBetaCode, setBetaFreeAccess, tenderFromPlayCookie, PLAY_COOKIE } from "./beta.js";
+import { listMpTenders, reportMpMatch, startMpMatch, startUnrankedMpMatch } from "./mp.js";
 import { BETA_PRICE_CENTS, BETA_PLAY_DIR, formatUsd } from "./config.js";
 import {
   claimFreeWake, claimWelcome, getWelcomeStatus, reconstituteWelcome, seedWelcome, visitorIdFromHeader, welcomeIdentity,
@@ -434,6 +435,48 @@ app.post("/api/beta/enter", async (req, res) => {
   res.setHeader("Set-Cookie",
     `${PLAY_COOKIE}=${token}; Path=/play; HttpOnly; SameSite=Lax; Max-Age=${30 * 24 * 3600}${secure ? "; Secure" : ""}`);
   res.json({ url: "/play/" });
+});
+
+// MULTIPLAYER, BUILD 1 (Nigel, ruled 2026-11-27): ranked bouts
+// against another Tender's real team, fought anytime. The door
+// hangs on the Tender's own session exactly as the roster door
+// does — the game sends its x-tender-token — and the ranked
+// list stands only for Tenders who bought in.
+app.get("/api/mp/tenders", async (req, res) => {
+  try {
+    const tender = await tenderFromToken(tenderTokenFromHeader(req.headers["x-tender-token"]));
+    if (!tender) { res.status(403).json({ error: "Become a Tender first — ranked is Tenders playing Tenders." }); return; }
+    res.json(await listMpTenders(tender.id));
+  } catch (error) { sendError(res, error); }
+});
+app.post("/api/mp/start", async (req, res) => {
+  try {
+    const tender = await tenderFromToken(tenderTokenFromHeader(req.headers["x-tender-token"]));
+    if (!tender) { res.status(403).json({ error: "Become a Tender first — ranked is Tenders playing Tenders." }); return; }
+    const defenderId = Number((req.body as { defender_id?: unknown } | null)?.defender_id);
+    res.json(await startMpMatch(tender, defenderId));
+  } catch (error) { sendError(res, error); }
+});
+app.post("/api/mp/start-unranked", async (req, res) => {
+  try {
+    const tender = await tenderFromToken(tenderTokenFromHeader(req.headers["x-tender-token"]));
+    if (!tender) { res.status(403).json({ error: "Become a Tender first — ranked is Tenders playing Tenders." }); return; }
+    const companyName = (req.body as { company_name?: unknown } | null)?.company_name;
+    res.json(await startUnrankedMpMatch(tender, typeof companyName === "string" ? companyName : ""));
+  } catch (error) { sendError(res, error); }
+});
+app.post("/api/mp/report", async (req, res) => {
+  try {
+    const tender = await tenderFromToken(tenderTokenFromHeader(req.headers["x-tender-token"]));
+    if (!tender) { res.status(403).json({ error: "Become a Tender first — ranked is Tenders playing Tenders." }); return; }
+    const body = (req.body ?? {}) as { match_id?: unknown; token?: unknown; result?: unknown };
+    res.json(await reportMpMatch(
+      tender,
+      Number(body.match_id),
+      typeof body.token === "string" ? body.token : "",
+      typeof body.result === "string" ? body.result : "",
+    ));
+  } catch (error) { sendError(res, error); }
 });
 
 // The buyers' play door itself, mounted before the static bundle so

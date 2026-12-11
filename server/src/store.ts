@@ -79,6 +79,19 @@ CREATE TABLE IF NOT EXISTS beta_codes (
   redeemed_at INTEGER,
   created_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS mp_matches (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  challenger_id INTEGER NOT NULL,
+  defender_id INTEGER,
+  opponent_name TEXT,
+  mode TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  token TEXT NOT NULL UNIQUE,
+  status TEXT NOT NULL,
+  winner_id INTEGER,
+  created_at INTEGER NOT NULL,
+  finished_at INTEGER
+);
 CREATE TABLE IF NOT EXISTS visitors (
   visitor_id TEXT PRIMARY KEY NOT NULL,
   created_at INTEGER NOT NULL,
