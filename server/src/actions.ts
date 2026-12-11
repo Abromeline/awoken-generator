@@ -4758,10 +4758,7 @@ function digBrick(ownerKey: string, tile: any, c: ColumnState, carrierPlacementI
   let row = sqlite.prepare(`SELECT id FROM brick_entities WHERE owner_key=? AND tile_id=? AND col_i=? AND col_j=?
     AND state='placed' AND side IN ('top','founding') ORDER BY level DESC LIMIT 1`)
     .get(ownerKey, tile.id, c.i, c.j) as any;
-  if (!row) {
-    const id = insertBrick(ownerKey, tile.id, c.i, c.j, top, "top", tile.element ?? "neutral");
-    row = { id };
-  }
+  if (!row) return 0; // no surface brick entity, no dig — never conjured
   sqlite.prepare(`UPDATE brick_entities SET state='carried', carrier_placement_id=?, updated_at=? WHERE id=?`)
     .run(carrierPlacementId, brickNow(), row.id);
   // the brick below becomes the new surface, identity kept;
@@ -4769,10 +4766,9 @@ function digBrick(ownerKey: string, tile: any, c: ColumnState, carrierPlacementI
   sqlite.prepare(`UPDATE brick_entities SET side='top', updated_at=? WHERE id=(
     SELECT id FROM brick_entities WHERE owner_key=? AND tile_id=? AND col_i=? AND col_j=? AND state='placed' AND side='side'
     ORDER BY level DESC LIMIT 1)`).run(brickNow(), ownerKey, tile.id, c.i, c.j);
-  const low = sqlite.prepare(`SELECT MIN(level) AS m FROM brick_entities WHERE owner_key=? AND tile_id=? AND col_i=? AND col_j=? AND state='placed' AND side IN ('top','side')`)
-    .get(ownerKey, tile.id, c.i, c.j) as any;
-  if (low?.m !== null && low?.m !== undefined)
-    insertBrick(ownerKey, tile.id, c.i, c.j, low.m - 1, "side", tile.element ?? "neutral");
+  // No replacement brick is inserted: the column visibly
+  // loses exactly the brick now in hand (count conserved).
+  void top;
   return row.id as number;
 }
 /** Growth lays BRICKS on individual columns, lowest first,
@@ -4809,6 +4805,10 @@ function layGrowthBricks(ownerKey: string, tile: any, count: number, element: st
 function placeBrick(brickId: number | null | undefined, tile: any, i: number, j: number,
     level: number, side: string, placerPower: number, placerId: number, element?: string) {
   if (!brickId) return;
+  if (side === "top")
+    sqlite.prepare(`UPDATE brick_entities SET side='side', updated_at=? WHERE owner_key=?
+      AND tile_id=? AND col_i=? AND col_j=? AND state='placed' AND side='top' AND id<>?`)
+      .run(brickNow(), (sqlite.prepare("SELECT owner_key FROM brick_entities WHERE id=?").get(brickId) as any)?.owner_key, tile.id, i, j, brickId);
   sqlite.prepare(`UPDATE brick_entities SET tile_id=?, col_i=?, col_j=?, level=?, side=?,
     state=?, carrier_placement_id=NULL, placer_power=?, placer_awakened_id=?,
     element=COALESCE(?, element), updated_at=? WHERE id=?`)
@@ -4881,7 +4881,7 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
         .where(inArray(schema.awakened.id, [...new Set(free.map((p) => p.awakenedId))])) ) as any[]
     : [];
   const awById = new Map(awRows.map((a) => [a.id, a]));
-  type Worker = { p: any; aw: any; standing: number; element: string; life: LifeRow };
+  type Worker = { p: any; aw: any; standing: number; element: string; life: LifeRow; paceSpeed: number; wanderSpeed: number };
   const workers: Worker[] = [];
   for (const p of free) {
     const aw = awById.get(p.awakenedId);
@@ -4904,7 +4904,18 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
         started_at: now, ends_at: now, note: null, job_ref: null,
       };
     }
-    workers.push({ p, aw, standing, element, life });
+    // Element buffs (Nigel 2026-12-10 23:50): passive roads
+    // obey the MARCH SPEED LAW — element ladder averaged
+    // over parts, level lumber — scaled so pure Rock at
+    // level 1 keeps Push 137's work pace; Sky fastest.
+    const paceTotal = Object.values(sums).reduce((a, b) => a + b, 0);
+    const paceSec = paceTotal > 0
+      ? Object.entries(sums).reduce((a, [el, n]) => a + n * (MARCH_SECONDS_PER_HEX[el] ?? 3), 0) / paceTotal
+      : MARCH_SECONDS_PER_HEX.neutral;
+    const lumber = Math.sqrt(Math.pow(1.0848077, Math.max(1, awokenLevelOf(aw.experience ?? 0)) - 1));
+    const paceSpeed = PASSIVE.workSpeed * MARCH_SECONDS_PER_HEX.stone / (paceSec * lumber);
+    workers.push({ p, aw, standing, element, life, paceSpeed,
+      wanderSpeed: paceSpeed * PASSIVE.wanderSpeed / PASSIVE.workSpeed });
   }
   // Hierarchy: strongest hands choose first, centre-out.
   workers.sort((a, b) => b.standing - a.standing || a.p.id - b.p.id);
@@ -4969,10 +4980,10 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     return { q: centroid.q + (dq / d) * reach, r: centroid.r + (dr / d) * reach };
   };
   const underZ = (tile: any, c: ColumnState) => crownHexesOf(tile) - 7 - c.bottom;
-  const leg = (w: Worker, phase: string, to: { q: number; r: number; z: number }, speed = PASSIVE.workSpeed) => {
+  const leg = (w: Worker, phase: string, to: { q: number; r: number; z: number }, speed = w.paceSpeed) => {
     const from = lifePosAt(w.life, now);
     const dist = Math.hypot(to.q - from.q, to.r - from.r) + Math.abs(to.z - from.z) / 17;
-    const ms = Math.min(60000, Math.max(2000, (dist / speed) * 1000)); // cap no longer truncates long legs into a hurry
+    const ms = Math.min(60000, Math.max(500, (dist / speed) * 1000)); // cap no longer truncates long legs into a hurry
     w.life.phase = phase;
     w.life.from_q = from.q; w.life.from_r = from.r; w.life.from_z = from.z;
     w.life.to_q = to.q; w.life.to_r = to.r; w.life.to_z = to.z;
@@ -5266,7 +5277,7 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     const q = (t?.q ?? 0) + (Math.random() - 0.5) * 0.9;
     const r = (t?.r ?? 0) + (Math.random() - 0.5) * 0.9;
     const z = (t ? crownHexesOf(t) : 1) + (w.element === "sky" ? 7 : 2.5);
-    leg(w, "wander", { q, r, z }, w.element === "sky" ? PASSIVE.airSpeed : PASSIVE.wanderSpeed);
+    leg(w, "wander", { q, r, z }, w.wanderSpeed);
   };
 
   const chooseNext = async (w: Worker): Promise<void> => {
@@ -5321,7 +5332,7 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
         w.life.source_tile_id = w.life.target_tile_id = null;
         w.life.note = `${w.aw.name} of Air flies out for the coalesced dark hex.`;
         events.push(w.life.note);
-        leg(w, "toDark", { q: pos.q, r: pos.r, z: pos.z }, PASSIVE.airSpeed);
+        leg(w, "toDark", { q: pos.q, r: pos.r, z: pos.z });
         return;
       }
     }
@@ -5420,7 +5431,7 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
         w.life.note = `${w.aw.name} of Air sets the floating island drifting.`;
         events.push(w.life.note);
         leg(w, "toIsland", { q: cand.anchor.q, r: cand.anchor.r,
-          z: crownHexesOf(cand.anchor) + (cand.anchor.z ?? 0) + 3 }, PASSIVE.airSpeed);
+          z: crownHexesOf(cand.anchor) + (cand.anchor.z ?? 0) + 3 });
         return;
       }
     }
@@ -5652,7 +5663,7 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
         events.push(`${w.aw.name} takes the neutral hex from its orbit.`);
         const founding = foundingTiles()[0];
         const home = founding ?? mainIsland[0] ?? { q: mainCentre.q, r: mainCentre.r };
-        leg(w, "toDarkHome", { q: home.q, r: home.r, z: 3 }, PASSIVE.airSpeed);
+        leg(w, "toDarkHome", { q: home.q, r: home.r, z: 3 });
         return;
       }
       case "toDarkHome": {
@@ -5734,7 +5745,10 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     darkMatter: (sqlite.prepare("SELECT * FROM dark_matter WHERE owner_key=? ORDER BY id")
       .all(ownerKey) as DarkRow[]).map((r) => {
         const pos = darkPosAt(r, mainCentre, Date.now());
-        return { id: r.id, bits: r.bits, state: r.state, q: pos.q, r: pos.r, z: pos.z };
+        return { id: r.id, bits: r.bits, state: r.state, q: pos.q, r: pos.r, z: pos.z,
+          angle: r.angle, radius: r.radius, updatedAt: r.updated_at, fallEndsAt: r.fall_ends_at,
+          fromQ: r.from_q, fromR: r.from_r, centreQ: mainCentre.q, centreR: mainCentre.r,
+          orbitSpeed: PASSIVE.darkOrbitSpeed, orbitRing: PASSIVE.darkOrbitRing };
       }),
     loot: lootRows.map((r) => ({ id: r.id, kind: r.kind, qty: Number(r.qty),
       name: r.kind === "item" ? itemDisplayName(r.item_key ?? "") : r.kind,
@@ -5749,6 +5763,7 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     lives: workers.map((w) => ({
       placementId: w.p.id, awakenedId: w.aw.id, name: w.aw.name,
       intent: w.life.intent, phase: w.life.phase, carried: w.life.carried, carriedBrickId: w.life.carried_brick_id ?? null,
+      carriedBrickElement: w.life.carried_brick_id ? ((sqlite.prepare("SELECT element FROM brick_entities WHERE id=?").get(w.life.carried_brick_id) as any)?.element ?? null) : null,
       standing: w.standing, element: w.element, note: w.life.note,
       fromQ: w.life.from_q, fromR: w.life.from_r, fromZ: w.life.from_z,
       toQ: w.life.to_q, toR: w.life.to_r, toZ: w.life.to_z,

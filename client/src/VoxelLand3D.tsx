@@ -599,7 +599,8 @@ interface Glide {
   /** the stored road itself, reckoned per frame — never a
    *  target chased between ticks (the stutter, 2026-12-10) */
   lifeRoad: { fromQ: number; fromR: number; fromZ: number; toQ: number; toR: number; toZ: number; startedAt: number; endsAt: number } | null;
-  carriedMesh: THREE.Mesh | null;
+  carriedMesh: THREE.Group | null;
+  carriedSkin: string;
 }
 interface Flight {
   spr: THREE.Sprite;
@@ -730,7 +731,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
   enemyArtRef.current = enemyArtMap;
 
   const terrainSig = useMemo(() => props.tiles.map((t) =>
-    `${t.id}:${t.q},${t.r}:${t.cursed}:${t.height ?? ""}:${t.rubbleHeight ?? 0}:${t.element}:${t.building ?? ""}:${t.founding ?? 0}:${t.waterLevel ?? 0}:${t.z ?? 0}:${t.mix ? `${Math.round(t.mix.sky)}/${Math.round(t.mix.stone)}/${Math.round(t.mix.tide)}/${Math.round(t.mix.root)}` : ""}:${t.attuneElement ?? ""}${t.attunePoints ?? ""}:${t.columns ? t.columns.map((c) => `${c.i},${c.j}+${c.offset}`).join(",") : ""}`,
+    `${t.id}:${t.q},${t.r}:${t.cursed}:${t.height ?? ""}:${t.rubbleHeight ?? 0}:${t.element}:${t.building ?? ""}:${t.founding ?? 0}:${t.waterLevel ?? 0}:${t.z ?? 0}:${t.mix ? `${Math.round(t.mix.sky)}/${Math.round(t.mix.stone)}/${Math.round(t.mix.tide)}/${Math.round(t.mix.root)}` : ""}:${t.attuneElement ?? ""}${t.attunePoints ?? ""}:${t.columns ? t.columns.map((c) => `${c.i},${c.j}+${c.offset}/${c.bottom ?? 0}`).join(",") : ""}`,
   ).join("|") + `#${props.darkGrowth.root?.tileId ?? ""}:${props.darkGrowth.tendrils.map((x) => x.tileId).join(",")}` + `#${props.buildings.map((b) => `${b.tileId}:${b.buildingType}`).join(",")}`, [props.tiles, props.darkGrowth, props.buildings]);
   const figureSig = useMemo(() => [
     props.placements.map((p) => `${p.awakenedId}@${p.posQ ?? ""},${p.posR ?? ""}:${p.tileId}`).join("|"),
@@ -912,6 +913,8 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
         uniform int uDetailOctaves;
         uniform float uStarAmt;
         uniform float uGalaxyAmt;
+        uniform float uWarpAmt;
+        uniform float uWarpSeed;
         uniform vec3 uDeep;
         uniform vec3 uDark;
         uniform vec3 uBody;
@@ -1046,6 +1049,29 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
           }
           return g;
         }
+
+        // GRAVITY WELLS (Nigel 2026-12-10 23:55): several
+        // slow-moving well centres on the sphere pull the
+        // sample direction toward them, each layer at its
+        // own depth/rate — distant galaxies pulled hardest,
+        // near stars least, nebula between. Pure direction
+        // space, seamless by construction.
+        vec3 wellPull(vec3 dir, float rate) {
+          vec3 pull = vec3(0.0);
+          for (int i = 0; i < 5; i++) {
+            float fi = float(i) + 1.0 + uWarpSeed * 7.0;
+            float t = uTime * rate * (0.010 + 0.004 * fi);
+            vec3 well = normalize(vec3(
+              sin(t * 0.9 + fi * 2.39), sin(t * 0.7 + fi * 4.11), cos(t * 0.8 + fi * 1.73)));
+            float ca = clamp(dot(dir, well), -1.0, 1.0);
+            float fall = exp(-(1.0 - ca) * 6.0);
+            pull += (well - dir * ca) * fall * (0.5 + 0.5 * sin(fi * 3.7));
+          }
+          return pull;
+        }
+        vec3 warpDir(vec3 dir, vec3 pull, float amt) {
+          return normalize(dir + pull * amt * uWarpAmt);
+        }
         void main() {
           vec3 dir = normalize(vDir);
           // the slow inner drift: the sample domain turns a
@@ -1053,7 +1079,8 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
           // along itself, so the field evolves as it turns
           float ang = uTime * 0.0035;
           float ca = cos(ang), sa = sin(ang);
-          vec3 dom = dir;
+          vec3 pull = wellPull(dir, 1.0);
+          vec3 dom = warpDir(dir, pull, 0.055);
           dom = vec3(ca * dom.x - sa * dom.y, sa * dom.x + ca * dom.y, dom.z);
           vec3 q = dom * uScale + uOffset + uTime * vec3(0.00035, -0.00022, 0.00028);
           float body = fbm(q, uOctaves);
@@ -1126,7 +1153,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
           // they shine through where the cloud runs thin and
           // are veiled where it runs thick
           float cover = smoothstep(0.10, 0.72, d);
-          col += galaxyField(dom) * (1.0 - 0.68 * cover) * (1.0 - 0.90 * wBlk) * uGalaxyAmt;
+          col += galaxyField(warpDir(dom, wellPull(dom, 0.6), 0.10)) * (1.0 - 0.68 * cover) * (1.0 - 0.90 * wBlk) * uGalaxyAmt;
           // and the black ABSORBS: a dark nebula is a
           // silhouette, not a blend — at a black country's
           // heart even a bright cloud behind it is drunk
@@ -1134,6 +1161,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
           // in as the weight falls at the borders
           col *= (1.0 - wBlk * 0.86);
           col *= uLift;
+          col += vec3(0.010, 0.018, 0.012); // brightness floor: dark invaders stay readable
           // STARS, A WHOLE LOT MORE (Nigel, 2026-12-09):
           // three depths of procedural stars in front of the
           // clouds — a dense faint field, a middling drift,
@@ -1142,9 +1170,9 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
           // brightest cores burn behind them
           float cluster = 0.55 + 0.90 * fbm(dom * 2.3 + uOffset * 0.7 + vec3(2.2, 5.5, 9.9), 2);
           vec3 stars = vec3(0.0);
-          stars += starLayer(dom, 128.0, 0.60, 0.21, 0.42, cluster);
-          stars += starLayer(dom, 62.0, 0.76, 0.27, 0.85, cluster);
-          stars += starLayer(dom, 29.0, 0.90, 0.36, 1.50, cluster);
+          stars += starLayer(warpDir(dom, pull, 0.030), 128.0, 0.60, 0.21, 0.42, cluster);
+          stars += starLayer(warpDir(dom, pull, 0.050), 62.0, 0.76, 0.27, 0.85, cluster);
+          stars += starLayer(warpDir(dom, pull, 0.075), 29.0, 0.90, 0.36, 1.50, cluster);
           col += stars * uStarAmt * (1.0 - 0.45 * core) * (1.0 - 0.80 * wBlk);
           // a grain of dither, so the dark gradients never
           // band into steps
@@ -1155,7 +1183,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
           #include <colorspace_fragment>
         }
       `;
-      const skyUniforms = (lift: [number, number, number], scale: number, offset: [number, number, number], opacity: number, densityAlpha: number, octaves: number, detailOctaves: number, starAmt: number, galaxyAmt: number) => ({
+      const skyUniforms = (lift: [number, number, number], scale: number, offset: [number, number, number], opacity: number, densityAlpha: number, octaves: number, detailOctaves: number, starAmt: number, galaxyAmt: number, warpAmt = 1, warpSeed = 0) => ({
         uTime: { value: 0 },
         uScale: { value: scale },
         uOffset: { value: new THREE.Vector3(...offset) },
@@ -1166,6 +1194,8 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
         uDetailOctaves: { value: detailOctaves },
         uStarAmt: { value: starAmt },
         uGalaxyAmt: { value: galaxyAmt },
+        uWarpAmt: { value: warpAmt },
+        uWarpSeed: { value: warpSeed },
         uDeep: { value: skyRGB(19, 36, 22) },
         uDark: { value: skyRGB(24, 62, 28) },
         uBody: { value: skyRGB(32, 88, 52) },
@@ -1204,7 +1234,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
       });
       const backdropMat = new THREE.ShaderMaterial({
         vertexShader: SKY_VERT, fragmentShader: SKY_FRAG,
-        uniforms: skyUniforms([1.55, 1.65, 1.45], 2.35, [0.0, 0.0, 0.0], 1.0, 0.0, 5, 3, 1.0, 1.0),
+        uniforms: skyUniforms([1.55, 1.65, 1.45], 2.35, [0.0, 0.0, 0.0], 1.0, 0.0, 5, 3, 1.0, 1.0, 1.0, 0),
         side: THREE.BackSide, depthWrite: false, fog: false,
       });
       const backdrop = new THREE.Mesh(new THREE.SphereGeometry(880, 40, 24), backdropMat);
@@ -1215,7 +1245,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
 
       const washMat = new THREE.ShaderMaterial({
         vertexShader: SKY_VERT, fragmentShader: SKY_FRAG,
-        uniforms: skyUniforms([1.10, 1.22, 1.08], 4.6, [3.1, 7.7, 1.9], 0.45, 1.0, 3, 3, 0.30, 0.0),
+        uniforms: skyUniforms([1.10, 1.22, 1.08], 4.6, [3.1, 7.7, 1.9], 0.45, 1.0, 3, 3, 0.30, 0.0, 0.55, 3),
         side: THREE.BackSide, depthWrite: false, fog: false, transparent: true,
       });
       const wash = new THREE.Mesh(new THREE.SphereGeometry(845, 40, 24), washMat);
@@ -1350,6 +1380,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
       const now = performance.now();
       const dt = Math.min(0.1, (now - lastT) / 1000); lastT = now;
       advanceGlides(rt, dt);
+      advanceRemainder(rt);
       syncSelectionRings(rt);
       advanceFlights(rt, dt);
       advancePeaks(rt, dt);
@@ -2569,6 +2600,49 @@ const AWOKIN_FIGURE_H = 4.2;
 const TENDER_FIGURE_H = 3.8;
 const INVADER_FIGURE_H = 6.8;
 
+
+/** Dark matter orbits SMOOTHLY (Nigel 2026-12-10 23:53):
+ *  per-frame reckoning from the stored orbit parameters
+ *  (angle, radius, epoch, centre) with the server's own
+ *  formula — never a jump at the 1.2s tick. Radius drifts
+ *  to the settled ring, falls ease into orbit, and a
+ *  coalesced clump's growth eases instead of popping. */
+function advanceRemainder(rt: Runtime) {
+  const now = Date.now();
+  for (const m of rt.remainderMeshes.values()) {
+    const d = m.userData.orbit as import("./api").DarkMatterView | undefined;
+    if (!d || d.angle === undefined || d.radius === undefined) continue;
+    const centreQ = d.centreQ ?? 0, centreR = d.centreR ?? 0;
+    const orbitAt = (tMs: number) => {
+      const epoch = Math.max(d.updatedAt ?? tMs, d.fallEndsAt ?? 0);
+      const dtS = Math.max(0, (tMs - epoch) / 1000);
+      const radius = (d.orbitRing ?? 4.2) + (d.radius! - (d.orbitRing ?? 4.2)) * Math.exp(-0.03 * dtS);
+      const angle = d.angle! + ((d.orbitSpeed ?? 0.55) / Math.max(1, d.radius!)) * dtS;
+      const wx = Math.cos(angle) * radius, wy = Math.sin(angle) * radius;
+      const r = centreR + wy / (Math.sqrt(3) / 2);
+      const q = centreQ + wx - (r - centreR) / 2;
+      return { q, r };
+    };
+    let q: number, r: number, z = d.z;
+    if (d.state === "falling" && d.fallEndsAt && now < d.fallEndsAt) {
+      const t = Math.min(1, Math.max(0, 1 - (d.fallEndsAt - now) / 4000));
+      const e = t * t * (3 - 2 * t);
+      const entry = orbitAt(d.fallEndsAt);
+      q = (d.fromQ ?? d.q) + (entry.q - (d.fromQ ?? d.q)) * e;
+      r = (d.fromR ?? d.r) + (entry.r - (d.fromR ?? d.r)) * e;
+      z = d.z + (1 - e) * 2;
+    } else {
+      ({ q, r } = orbitAt(now));
+    }
+    const w = axialWorld(q, r);
+    m.position.set(w.x, w.y, hexZ(z));
+    // coalescence growth eases toward the served scale
+    const target = d.state === "hex" ? 1 : 0.7 + Math.min(2.4, d.bits * 0.09);
+    const cur = m.scale.x || target;
+    m.scale.setScalar(cur + (target - cur) * 0.08);
+  }
+}
+
 function updateFigures(rt: Runtime, p: VoxelLand3DProps, enemyArt: EnemyArtMap | null | undefined) {
   const land = rt.land; if (!land) return;
   const byId = new Map(p.tenderItems.map((a) => [a.id, a]));
@@ -2584,7 +2658,7 @@ function updateFigures(rt: Runtime, p: VoxelLand3DProps, enemyArt: EnemyArtMap |
       // ray happens to meet behind it (Nigel, 2026-12-06)
       spr.userData.glideKey = key;
       rt.figureGroup.add(spr);
-      g = { spr, kind: "", faceUrl: "", curQ: q, curR: r, tgtQ: q, tgtR: r, speed, climb, dispZ: null, floater, buriedUntil: 0, lifeZ: null, lifeRoad: null, carriedMesh: null };
+      g = { spr, kind: "", faceUrl: "", curQ: q, curR: r, tgtQ: q, tgtR: r, speed, climb, dispZ: null, floater, buriedUntil: 0, lifeZ: null, lifeRoad: null, carriedMesh: null, carriedSkin: "" };
       rt.glides.set(key, g);
       dress(spr);
     } else {
@@ -2630,23 +2704,27 @@ function updateFigures(rt: Runtime, p: VoxelLand3DProps, enemyArt: EnemyArtMap |
     g.lifeRoad = life ? { fromQ: life.fromQ, fromR: life.fromR, fromZ: life.fromZ,
       toQ: life.toQ, toR: life.toR, toZ: life.toZ, startedAt: life.startedAt, endsAt: life.endsAt } : null;
     if (life) { g.curQ = q; g.curR = r; g.tgtQ = q; g.tgtR = r; }
-    // The one carried hex, drawn at the figure's side: a hex
-    // prism at the lattice's own measure (corners 30°+60k°,
-    // radius S/√3, one edge tall).
+    // The carried brick is the MAP brick itself (Nigel,
+    // 2026-12-10 23:47: no pale spinning stand-in): same
+    // lattice radius, one edge tall, corners 30°+60k°,
+    // the source element's own skin/material as the column
+    // it was dug from, grass wearing dirt sides. No spin,
+    // no bob, no glow, no enlargement — held at the hands.
     if (life && life.carried > 0) {
-      if (!g.carriedMesh) {
-        const geo = new THREE.CylinderGeometry(LATTICE_S * 1.9, LATTICE_S * 1.9, HEX_HEIGHT * 3.2, 6, 1);
-        geo.rotateX(Math.PI / 2);
-        geo.rotateZ(Math.PI / 6);
-        const mat = new THREE.MeshStandardMaterial({ color: 0xc79a5b, roughness: 0.55,
-          emissive: 0xffb84d, emissiveIntensity: 0.85 });
-        mat.color.set(life.intent === "dark" ? 0x2a1a3a : life.intent === "loot" ? 0xd9a83c : 0x9a7b52);
-        g.carriedMesh = new THREE.Mesh(geo, mat);
-        rt.figureGroup.add(g.carriedMesh);
+      const el = life.carriedBrickElement ?? (life.intent === "dark" ? "neutral" : null);
+      const skin: Skin = life.intent === "loot" && !life.carriedBrickId ? "pad"
+        : el === "root" ? "grass" : el === "stone" ? "rock" : el === "sky" ? "skyrock"
+        : el === "tide" ? "wetrock" : el === "fire" ? "clay" : "dirt";
+      if (!g.carriedMesh || g.carriedSkin !== skin) {
+        if (g.carriedMesh) { rt.figureGroup.remove(g.carriedMesh); disposeGroup(g.carriedMesh); }
+        const topB = new Bucket(), sideB = new Bucket();
+        addPrism(topB, skin === "grass" ? sideB : topB, 0, 0, 1, PRISM_R, MATTER[skin].span);
+        const grp = new THREE.Group();
+        const tm = topB.build(rt.mats[skin]); if (tm) grp.add(tm);
+        if (skin === "grass") { const sm = sideB.build(rt.mats.dirt); if (sm) grp.add(sm); }
+        g.carriedMesh = grp; g.carriedSkin = skin;
+        rt.figureGroup.add(grp);
       }
-      const cm = g.carriedMesh.material as THREE.MeshStandardMaterial;
-      cm.color.set(life.intent === "dark" ? 0x4a2a6a : life.intent === "loot" ? 0xd9a83c : 0xc79a5b);
-      cm.emissive.set(life.intent === "dark" ? 0x8a5aff : 0xffb84d);
       g.carriedMesh.visible = true;
     } else if (g.carriedMesh) g.carriedMesh.visible = false;
   }
@@ -2685,7 +2763,7 @@ function updateFigures(rt: Runtime, p: VoxelLand3DProps, enemyArt: EnemyArtMap |
     }
   }
   for (const [key, g] of rt.glides) {
-    if (!seen.has(key)) { rt.figureGroup.remove(g.spr); (g.spr.material as THREE.Material).dispose(); if (g.carriedMesh) { rt.figureGroup.remove(g.carriedMesh); g.carriedMesh.geometry.dispose(); (g.carriedMesh.material as THREE.Material).dispose(); } rt.glides.delete(key); }
+    if (!seen.has(key)) { rt.figureGroup.remove(g.spr); (g.spr.material as THREE.Material).dispose(); if (g.carriedMesh) { rt.figureGroup.remove(g.carriedMesh); disposeGroup(g.carriedMesh); } rt.glides.delete(key); }
   }
   // REMAINDER bodies: dark bits/clumps in orbit (a coalesced
   // hex drawn as one neutral hex prism) and loot lying
@@ -2699,17 +2777,16 @@ function updateFigures(rt: Runtime, p: VoxelLand3DProps, enemyArt: EnemyArtMap |
     const w = axialWorld(q, r);
     m.position.set(w.x, w.y, hexZ(zHexes));
     m.scale.setScalar(scale);
-    m.rotation.z = Date.now() / 1400;
+    m.rotation.z = 0;
   };
   for (const d of p.darkMatter ?? []) {
     if (d.state === "claimed") continue;
     if (d.state === "hex") {
       upsertRemainder(`dark:${d.id}`, d.q, d.r, d.z, () => {
-        const geo = new THREE.CylinderGeometry(LATTICE_S / Math.sqrt(3), LATTICE_S / Math.sqrt(3), HEX_HEIGHT, 6, 1);
-        geo.rotateX(Math.PI / 2); geo.rotateZ(Math.PI / 6);
-        return new THREE.Mesh(geo, new THREE.MeshStandardMaterial(
-          { color: 0x3a2a4a, roughness: 0.6, emissive: 0x1a0f2a }));
-      }, 2.2);
+        const b = new Bucket();
+        addPrism(b, b, 0, 0, 1, PRISM_R, MATTER.dirt.span);
+        return b.build(rt.mats.dirt) as THREE.Mesh;
+      }, 1);
     } else {
       upsertRemainder(`dark:${d.id}`, d.q, d.r, d.z, () =>
         new THREE.Mesh(new THREE.IcosahedronGeometry(0.32, 0),
@@ -2717,6 +2794,7 @@ function updateFigures(rt: Runtime, p: VoxelLand3DProps, enemyArt: EnemyArtMap |
         0.7 + Math.min(2.4, d.bits * 0.09));
     }
   }
+  for (const d of p.darkMatter ?? []) if (d.state !== "claimed") { const m = rt.remainderMeshes.get(`dark:${d.id}`); if (m) m.userData.orbit = d; }
   for (const l of p.lootWaiting ?? []) {
     if (l.state !== "waiting") continue;
     upsertRemainder(`loot:${l.id}`, l.q, l.r, 2.2, () =>
@@ -3324,7 +3402,7 @@ function advanceGlides(rt: Runtime, dt: number) {
       g.spr.position.set(w.x, w.y, g.dispZ);
     }
     if (g.carriedMesh && g.carriedMesh.visible)
-      { const cm = g.carriedMesh; cm.position.set(g.spr.position.x + LATTICE_S * 1.6, g.spr.position.y, g.spr.position.z + AWOKIN_FIGURE_H * 0.5 + Math.sin(Date.now() / 420) * 0.08); cm.rotation.z = Date.now() / 1600; }
+      { const cm = g.carriedMesh; cm.position.set(g.spr.position.x, g.spr.position.y - PRISM_R * 1.4, g.spr.position.z + AWOKIN_FIGURE_H * 0.38); cm.rotation.set(0, 0, 0); }
   }
 }
 
@@ -3649,6 +3727,13 @@ function readStats(rt: Runtime) {
     projectiles: rt.flights.length,
     glides: rt.glides.size,
     carriedBricksVisible: [...rt.glides.values()].filter((g) => g.carriedMesh?.visible).length,
+    carriedBrickMeasure: [...rt.glides.values()].filter((g) => g.carriedMesh?.visible).map((g) => {
+      const box = new THREE.Box3().setFromObject(g.carriedMesh!);
+      const size = box.getSize(new THREE.Vector3());
+      return { skin: g.carriedSkin, w: Math.round(size.x * 1000) / 1000, d: Math.round(size.y * 1000) / 1000,
+        h: Math.round(size.z * 1000) / 1000, rotZ: g.carriedMesh!.rotation.z,
+        prismR: Math.round(PRISM_R * 1000) / 1000, hexH: Math.round(HEX_HEIGHT * 1000) / 1000 };
+    }),
     glideList: [...rt.glides.entries()].map(([k, g]) => ({ k, cur: [Math.round(g.curQ * 100) / 100, Math.round(g.curR * 100) / 100], tgt: [g.tgtQ, g.tgtR] })),
     tufts,
     chunks: rt.chunks.size,
