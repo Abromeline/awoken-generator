@@ -2825,6 +2825,9 @@ export async function settleTilePress(ownerKey: string, tile: any, nowMs: number
       // speak the stage's element; at stage 3's fork, tide
       // or sky crowns the branch by standing there. Fire's
       // finish by presence is always the BAKE.
+      // A founding territory still building takes no
+      // attunement at all (Nigel, 2026-12-10 10:13).
+      if ((tile as any).founding) continue;
       if (buildUnderway(tile)) {
         if (dom.el && dom.pts > 0) {
           if (buildStageOf(tile) === 4 && !tile.buildFinish) tile.buildFinish = "bake";
@@ -3868,6 +3871,32 @@ async function settlePackDrops(ownerKey: string, drops: FellDrop[]): Promise<{ r
   return { rested, dealt };
 }
 
+/** LOOT RETRIEVAL (Nigel, 2026-12-10 10:08): loot never
+ *  just goes to the Tender. On the solo homeland road a
+ *  fell's take lies where it fell as loot_retrievals rows;
+ *  an Awokin retrieves each piece, returns to the island
+ *  and tosses it to the Tender, and only then does it join
+ *  the inventory/purse/pools (passiveLivesTick). A room's
+ *  round-robin dealing stands untouched (flagged: dealt
+ *  shares still land with their seat at once), and the
+ *  Table's roads are untouched (parity flag, loud). */
+async function landFellTake(ownerKey: string, drops: FellDrop[], at: { q: number; r: number } | null):
+  Promise<{ rested: FellDrop[]; dealt: DealtShare[]; waiting: FellDrop[] }> {
+  const info = roomPackForLand(ownerKey);
+  if (info && info.mode === "roundrobin") {
+    const r = await settlePackDrops(ownerKey, drops);
+    return { ...r, waiting: [] };
+  }
+  const now = Date.now();
+  for (const d of drops) {
+    sqlite.prepare(`INSERT INTO loot_retrievals
+      (owner_key, kind, item_key, element, qty, q, r, state, created_at)
+      VALUES (?,?,?,?,?,?,?, 'waiting', ?)`)
+      .run(ownerKey, d.kind, d.itemKey ?? null, d.element ?? null, d.qty, at?.q ?? 0, at?.r ?? 0, now);
+  }
+  return { rested: [], dealt: [], waiting: drops };
+}
+
 /** THE DRIP AS A DROP (the loot table fix, Nigel, ruled
  *  2026-10-25 18:46): on the homeland's own fell roads
  *  the drizzle no longer settles silently into the
@@ -3888,13 +3917,13 @@ export async function payDripAsDrop(ownerKey: string, groundElement?: string | n
   // like every lot that falls on the land: in a round
   // robin room it is dealt to the seat whose turn
   // stands, and that seat is told under their own key.
-  const { dealt } = await settlePackDrops(ownerKey, [drop]);
+  // Loot retrieval law: the drizzle lies where it fell
+  // until an Awokin tosses it home (round-robin rooms
+  // still deal at once, flagged in landFellTake).
+  const { dealt } = await landFellTake(ownerKey, [drop], fx ?? null);
   for (const share of dealt) {
     sqlite.prepare("INSERT INTO drop_notices (owner_key, line, seen, created_at) VALUES (?, ?, 0, ?)")
       .run(share.seatKey, `A drizzle of ${element} attunement settles on you — dealt by the Pack's turn.`, Date.now());
-  }
-  if (fx && Number.isFinite(fx.q) && Number.isFinite(fx.r)) {
-    recordDropEvent(ownerKey, { at: Date.now(), fromQ: fx.q, fromR: fx.r, drops: [drop] });
   }
 }
 
@@ -4461,7 +4490,7 @@ function riseBankReady(bank: RiseBank): boolean {
 }
 function riseBankOf(tile: any): RiseBank {
   const bank = emptyRiseBank();
-  if (tile.cursed || buildUnderway(tile)) return bank;
+  if (tile.cursed || buildUnderway(tile) || tile.founding) return bank;
   if (tile.riseBank != null && tile.riseBank !== "") {
     try {
       const raw = JSON.parse(tile.riseBank as string);
@@ -4480,35 +4509,44 @@ async function persistRiseBank(tile: any, bank: RiseBank): Promise<void> {
     .where(eq(schema.territoryTiles.id, tile.id));
 }
 
-type ColumnState = { i: number; j: number; offset: number; bank: RiseBank; ready: boolean; mark: "raise" | "mine" | null; markOrder: number | null };
+// bottom: stored thickness under the column (+1 top
+// requires +1 bottom). placer*: standing of the last
+// hand that placed a hex here — weaker Awokin tend to
+// leave stronger work alone (Nigel, 2026-12-10).
+type ColumnState = { i: number; j: number; offset: number; bank: RiseBank; ready: boolean; mark: "raise" | "mine" | null; markOrder: number | null; bottom: number; placerPower: number | null; placerAwakenedId: number | null };
 // Lower was renamed Mine (Nigel, 2026-12-10 14:45); rows
 // written before the rename read as mine, writes say mine.
 const readMark = (v: unknown): "raise" | "mine" | null => v === "raise" ? "raise" : v === "mine" || v === "lower" ? "mine" : null;
 function columnStateOf(ownerKey: string, tileId: number, colI: number, colJ: number): ColumnState {
   const row = sqlite.prepare(`SELECT offset_cubes AS offset, bank_root AS root, bank_tide AS tide,
-      bank_sky AS sky, bank_stone AS stone, terraform_mark AS mark, terraform_order AS markOrder FROM territory_column_state
+      bank_sky AS sky, bank_stone AS stone, terraform_mark AS mark, terraform_order AS markOrder,
+      bottom_offset AS bottom, placer_power AS placerPower, placer_awakened_id AS placerAwakenedId FROM territory_column_state
     WHERE owner_key = ? AND tile_id = ? AND col_i = ? AND col_j = ?`)
     .get(ownerKey, tileId, colI, colJ) as any;
   const bank = emptyRiseBank();
   if (row) for (const el of RISE_BANK_ELEMENTS)
     bank[el] = Math.min(RISE_PER_ELEMENT_POINTS, Math.max(0, Number(row[el]) || 0));
-  return { i: colI, j: colJ, offset: row?.offset ?? 0, bank, ready: riseBankReady(bank), mark: readMark(row?.mark), markOrder: row?.markOrder ?? null };
+  return { i: colI, j: colJ, offset: row?.offset ?? 0, bank, ready: riseBankReady(bank), mark: readMark(row?.mark), markOrder: row?.markOrder ?? null, bottom: row?.bottom ?? 0, placerPower: row?.placerPower ?? null, placerAwakenedId: row?.placerAwakenedId ?? null };
 }
 function persistColumnState(ownerKey: string, tileId: number, state: ColumnState): void {
   sqlite.prepare(`INSERT INTO territory_column_state
-      (owner_key, tile_id, col_i, col_j, offset_cubes, bank_root, bank_tide, bank_sky, bank_stone, terraform_mark, terraform_order)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      (owner_key, tile_id, col_i, col_j, offset_cubes, bank_root, bank_tide, bank_sky, bank_stone, terraform_mark, terraform_order, bottom_offset, placer_power, placer_awakened_id)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT (owner_key, tile_id, col_i, col_j) DO UPDATE SET
       offset_cubes = excluded.offset_cubes, bank_root = excluded.bank_root,
       bank_tide = excluded.bank_tide, bank_sky = excluded.bank_sky, bank_stone = excluded.bank_stone,
-      terraform_mark = excluded.terraform_mark, terraform_order = excluded.terraform_order`)
+      terraform_mark = excluded.terraform_mark, terraform_order = excluded.terraform_order,
+      bottom_offset = excluded.bottom_offset, placer_power = excluded.placer_power,
+      placer_awakened_id = excluded.placer_awakened_id`)
     .run(ownerKey, tileId, state.i, state.j, state.offset,
-      roundMix(state.bank.root), roundMix(state.bank.tide), roundMix(state.bank.sky), roundMix(state.bank.stone), state.mark, state.markOrder);
+      roundMix(state.bank.root), roundMix(state.bank.tide), roundMix(state.bank.sky), roundMix(state.bank.stone), state.mark, state.markOrder,
+      state.bottom ?? 0, state.placerPower ?? null, state.placerAwakenedId ?? null);
   state.ready = riseBankReady(state.bank);
 }
 function columnStatesByTile(ownerKey: string): Map<number, ColumnState[]> {
   const rows = sqlite.prepare(`SELECT tile_id AS tileId, col_i AS i, col_j AS j, offset_cubes AS offset,
-      bank_root AS root, bank_tide AS tide, bank_sky AS sky, bank_stone AS stone, terraform_mark AS mark, terraform_order AS markOrder
+      bank_root AS root, bank_tide AS tide, bank_sky AS sky, bank_stone AS stone, terraform_mark AS mark, terraform_order AS markOrder,
+      bottom_offset AS bottom, placer_power AS placerPower, placer_awakened_id AS placerAwakenedId
     FROM territory_column_state WHERE owner_key = ? ORDER BY col_i, col_j`).all(ownerKey) as any[];
   const byTile = new Map<number, ColumnState[]>();
   for (const row of rows) {
@@ -4516,10 +4554,1021 @@ function columnStatesByTile(ownerKey: string): Map<number, ColumnState[]> {
     for (const el of RISE_BANK_ELEMENTS)
       bank[el] = Math.min(RISE_PER_ELEMENT_POINTS, Math.max(0, Number(row[el]) || 0));
     const list = byTile.get(row.tileId) ?? [];
-    list.push({ i: row.i, j: row.j, offset: row.offset, bank, ready: riseBankReady(bank), mark: readMark(row.mark), markOrder: row.markOrder ?? null });
+    list.push({ i: row.i, j: row.j, offset: row.offset, bank, ready: riseBankReady(bank), mark: readMark(row.mark), markOrder: row.markOrder ?? null, bottom: row.bottom ?? 0, placerPower: row.placerPower ?? null, placerAwakenedId: row.placerAwakenedId ?? null });
     byTile.set(row.tileId, list);
   }
   return byTile;
+}
+
+
+/* ── PASSIVE AWOKIN LIVES (step 4 core, Nigel 2026-12-10) ──
+ * On entering the 3D seat the Awokin walk and work at their
+ * own whim; the Tender tailors (marks Raise/Mine, orders,
+ * selects) rather than steering every step. Wandering is
+ * free; work spends energy like an ordered act and eases
+ * off to wandering when the pool is spent — the pool is the
+ * Tender's throttle. An Awokin carries ONE hex at a time.
+ * Mine feeds Raise: one block on top requires one block
+ * underneath, and the lower block is placed by flying
+ * UNDER the island, never from the top. Surface blocks
+ * only. Hierarchy: the strongest hands take the centre-out
+ * work first, and a weaker hand tends to leave a stronger
+ * placer's hex alone (placer standing is stored per
+ * column). Erosion: a stack standing more than three hexes
+ * above every neighbour is unsupported — its top slides to
+ * the lowest neighbouring column, widening the base.
+ * Bastion ground (0,0) never erodes. No height cap.
+ *
+ * Keeper-set prices/paces, ONE place, flagged for Nigel's
+ * play: a two-block carry job, a one-block mine job, an
+ * element whim, the dig bound, travel speeds. Standing
+ * (hierarchy) is read as element-sum total + stories — a
+ * Keeper reading, named in the build report.
+ *
+ * THE REMAINDER (built on this core, Nigel 2026-12-10):
+ * Root founding new territory at base level (289 base
+ * columns; incomplete takes no attunement), Tide lakes
+ * held only by a rim and raising the pool, Air moving
+ * floating islands by the island-march law, dark matter
+ * orbiting/coalescing (30 bits = 1 neutral hex) with Air
+ * retrieval, and loot retrieved and tossed to the Tender
+ * before it joins the inventory. TABLE PARITY FLAG: the
+ * Table's own fell/loot roads (table.ts) do NOT yet drop
+ * dark matter or wait for retrieval — homeland only, loud.
+ * 2D FLAG: loot/dark rows are shared homeland state; the
+ * flat face does not tick retrieval, so loot waits for an
+ * Awokin in the 3D seat (or a room's round-robin dealing,
+ * which stands untouched). */
+const PASSIVE = {
+  carryJobEnergy: 2,   // Keeper-set: two hexes carried, one at a time
+  mineJobEnergy: 1,    // Keeper-set: one hex dug and placed underneath
+  whimEnergy: 1,       // Keeper-set: one element whim worked
+  minOffset: -2,       // Keeper-set dig bound, as the hand's
+  workSpeed: 0.34,     // tiles per second under orders of whim
+  wanderSpeed: 0.11,   // tiles per second, free
+  airSpeed: 0.62,      // Air floats fastest (the float law)
+  erosionOver: 3,      // Nigel: stacks over three unsupported fall
+  // ── remainder prices/paces, Keeper-set, ONE place ──
+  foundingJobEnergy: 2,   // dig one surface hex, carry it, found a column
+  lootJobEnergy: 1,       // retrieve one loot piece and toss it home
+  darkJobEnergy: 2,       // Air flies out for a coalesced hex, brings it home
+  islandWhimEnergyPerTile: 3, // Air sets a floating island drifting, per tile
+  lakeWaterPerRain: 0.25, // hexes of standing water per Tide rain
+  lakeCapHexes: 2,        // deepest a lake stands, rim permitting
+  lakePoolPerHex: 4,      // +max energy per hex of standing water, all lakes
+  lakePoolCap: 20,        // most the lakes together raise the pool
+  darkBitsPerKind: { fray: 2, hollow: 3, unraveler: 5, tangle: 8 } as Record<string, number>,
+  darkBitsPerHex: 30,     // Nigel: 30 bits = 1 neutral hex, never a column
+  darkOrbitRing: 4.2,     // tiles from the main island's heart, settled ring
+  darkOrbitSpeed: 0.55,   // radians/sec at radius 1 (slower farther out)
+  darkCoalesceDist: 0.55, // tiles: closer than this, gravity joins clumps
+  darkFallMs: 4000,       // bits lie where they fell, then take orbit
+};
+type LifeRow = {
+  id: number; owner_key: string; placement_id: number; awakened_id: number;
+  intent: string; phase: string; carried: number;
+  source_tile_id: number | null; source_i: number | null; source_j: number | null;
+  target_tile_id: number | null; target_i: number | null; target_j: number | null;
+  from_q: number; from_r: number; from_z: number;
+  to_q: number; to_r: number; to_z: number;
+  started_at: number; ends_at: number; note: string | null; job_ref: number | null;
+};
+const lifePosAt = (l: LifeRow, now: number) => {
+  const span = Math.max(1, l.ends_at - l.started_at);
+  const t = Math.min(1, Math.max(0, (now - l.started_at) / span));
+  const ease = t * t * (3 - 2 * t);
+  return {
+    q: l.from_q + (l.to_q - l.from_q) * ease,
+    r: l.from_r + (l.to_r - l.from_r) * ease,
+    z: l.from_z + (l.to_z - l.from_z) * ease,
+  };
+};
+function saveLife(l: LifeRow) {
+  sqlite.prepare(`INSERT INTO passive_lives
+    (owner_key, placement_id, awakened_id, intent, phase, carried,
+     source_tile_id, source_i, source_j, target_tile_id, target_i, target_j,
+     from_q, from_r, from_z, to_q, to_r, to_z, started_at, ends_at, note, job_ref)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+    ON CONFLICT (owner_key, placement_id) DO UPDATE SET
+     awakened_id=excluded.awakened_id, intent=excluded.intent, phase=excluded.phase,
+     carried=excluded.carried, source_tile_id=excluded.source_tile_id,
+     source_i=excluded.source_i, source_j=excluded.source_j,
+     target_tile_id=excluded.target_tile_id, target_i=excluded.target_i, target_j=excluded.target_j,
+     from_q=excluded.from_q, from_r=excluded.from_r, from_z=excluded.from_z,
+     to_q=excluded.to_q, to_r=excluded.to_r, to_z=excluded.to_z,
+     started_at=excluded.started_at, ends_at=excluded.ends_at, note=excluded.note, job_ref=excluded.job_ref`)
+    .run(l.owner_key, l.placement_id, l.awakened_id, l.intent, l.phase, l.carried,
+      l.source_tile_id, l.source_i, l.source_j, l.target_tile_id, l.target_i, l.target_j,
+      l.from_q, l.from_r, l.from_z, l.to_q, l.to_r, l.to_z, l.started_at, l.ends_at, l.note, l.job_ref ?? null);
+}
+const crownHexesOf = (tile: any) => Math.max(0, Math.min(6, trayStackHeight(tile)));
+const colPoint = (tile: any, i: number, j: number) => ({
+  q: i / COLUMN_LATTICE_STEP, r: j / COLUMN_LATTICE_STEP,
+});
+/** A territory still building (Root founding / dark hex):
+ *  incomplete collection, no attunement (Nigel 10:13). */
+const foundingIncomplete = (tile: any) => !!(tile as any)?.founding;
+/** Standing lake water raises the pool: +lakePoolPerHex
+ *  max energy per hex of water over all lakes, capped —
+ *  Keeper-set in PASSIVE, flagged for Nigel. Shared pool:
+ *  the flat face reads the same raised cap. */
+function lakePoolBonus(ownerKey: string): number {
+  try {
+    const row = sqlite.prepare(
+      "SELECT COALESCE(SUM(water_level),0) AS w FROM territory_tiles WHERE owner_key=? AND founding=0 AND cursed=0")
+      .get(ownerKey) as any;
+    return Math.min(PASSIVE.lakePoolCap, Math.floor((Number(row?.w) || 0) * PASSIVE.lakePoolPerHex));
+  } catch { return 0; }
+}
+type DarkRow = { id: number; bits: number; state: string; angle: number; radius: number;
+  z_hexes: number; from_q: number; from_r: number; fall_ends_at: number; updated_at: number };
+/** Dark bits fall where the enemy died (Nigel 10:08), lie
+ *  there a breath, then take orbit round the main land. */
+function dropDarkMatter(ownerKey: string, kind: string, fx?: { q: number; r: number } | null) {
+  if (!fx || !Number.isFinite(fx.q) || !Number.isFinite(fx.r)) return;
+  const bits = PASSIVE.darkBitsPerKind[kind] ?? 1;
+  const tiles = sqlite.prepare(
+    "SELECT q, r FROM territory_tiles WHERE owner_key=? AND cursed=0 AND founding=0").all(ownerKey) as any[];
+  const cq = tiles.length ? tiles.reduce((a, t) => a + t.q, 0) / tiles.length : 0;
+  const cr = tiles.length ? tiles.reduce((a, t) => a + t.r, 0) / tiles.length : 0;
+  const wx = (fx.q - cq) + (fx.r - cr) / 2, wy = (Math.sqrt(3) / 2) * (fx.r - cr);
+  const radius = Math.min(7, Math.max(2.5, Math.hypot(wx, wy) || PASSIVE.darkOrbitRing));
+  const now = Date.now();
+  sqlite.prepare(`INSERT INTO dark_matter
+    (owner_key, bits, state, angle, radius, z_hexes, from_q, from_r, fall_ends_at, updated_at, created_at)
+    VALUES (?,?, 'falling', ?, ?, 6, ?, ?, ?, ?, ?)`)
+    .run(ownerKey, bits, Math.atan2(wy, wx), radius, fx.q, fx.r, now + PASSIVE.darkFallMs, now, now);
+}
+/** A clump's place now: where it fell while falling, else
+ *  its stored orbit reckoned to this moment. */
+function darkPosAt(row: DarkRow, centre: { q: number; r: number }, now: number) {
+  if (row.state === "falling" && now < row.fall_ends_at)
+    return { q: row.from_q, r: row.from_r, z: 6, angle: row.angle };
+  const angle = row.angle + (PASSIVE.darkOrbitSpeed / Math.max(1, row.radius)) *
+    Math.max(0, (now - Math.max(row.updated_at, row.fall_ends_at)) / 1000);
+  const wx = Math.cos(angle) * row.radius, wy = Math.sin(angle) * row.radius;
+  const r = centre.r + wy / (Math.sqrt(3) / 2);
+  const q = centre.q + wx - (r - centre.r) / 2;
+  return { q, r, z: row.z_hexes, angle };
+}
+
+async function passiveLivesTick(ownerKey: string, purse: string) {
+  const now = Date.now();
+  const events: string[] = [];
+  let changed = false;
+  const tiles = (await db.select().from(schema.territoryTiles)
+    .where(eq(schema.territoryTiles.ownerKey, ownerKey))) as any[];
+  const tileById = new Map(tiles.map((t) => [t.id, t]));
+  const clean = tiles.filter((t) => !t.cursed && !buildUnderway(t) && !t.baked && !foundingIncomplete(t));
+  const cleanById = new Map(clean.map((t) => [t.id, t]));
+  const placements = (await db.select().from(schema.fieldPlacements)
+    .where(eq(schema.fieldPlacements.ownerKey, ownerKey))) as any[];
+  // Ordered hands keep their orders: marching, patrolling,
+  // following and binding Awokin are not taken by whim.
+  const free = placements.filter((p) => !p.marchPath && !p.patrolPath && !p.follow && p.stance !== "binding");
+  const awRows = free.length
+    ? (await db.select().from(schema.awakened)
+        .where(inArray(schema.awakened.id, [...new Set(free.map((p) => p.awakenedId))])) ) as any[]
+    : [];
+  const awById = new Map(awRows.map((a) => [a.id, a]));
+  type Worker = { p: any; aw: any; standing: number; element: string; life: LifeRow };
+  const workers: Worker[] = [];
+  for (const p of free) {
+    const aw = awById.get(p.awakenedId);
+    if (!aw) continue;
+    const sums = await elementSumsOf(aw);
+    const standing = Object.values(sums).reduce((a, b) => a + b, 0) + (aw.storyCount ?? 0);
+    const element = Object.entries(sums).sort((a, b) => b[1] - a[1])[0]?.[0] ?? "root";
+    let life = sqlite.prepare(`SELECT * FROM passive_lives WHERE owner_key=? AND placement_id=?`)
+      .get(ownerKey, p.id) as LifeRow | undefined;
+    if (!life || life.awakened_id !== p.awakenedId) {
+      const home = tileById.get(p.tileId);
+      const q = p.posQ ?? home?.q ?? 0, r = p.posR ?? home?.r ?? 0;
+      const z = (home ? crownHexesOf(home) : 1) + 2;
+      life = {
+        id: 0, owner_key: ownerKey, placement_id: p.id, awakened_id: p.awakenedId,
+        intent: "wander", phase: "wander", carried: 0,
+        source_tile_id: null, source_i: null, source_j: null,
+        target_tile_id: null, target_i: null, target_j: null,
+        from_q: q, from_r: r, from_z: z, to_q: q, to_r: r, to_z: z,
+        started_at: now, ends_at: now, note: null, job_ref: null,
+      };
+    }
+    workers.push({ p, aw, standing, element, life });
+  }
+  // Hierarchy: strongest hands choose first, centre-out.
+  workers.sort((a, b) => b.standing - a.standing || a.p.id - b.p.id);
+  const colsByTile = columnStatesByTile(ownerKey);
+  const colOf = (tileId: number, i: number, j: number): ColumnState => {
+    const list = colsByTile.get(tileId) ?? [];
+    let c = list.find((x) => x.i === i && x.j === j);
+    if (!c) {
+      c = columnStateOf(ownerKey, tileId, i, j);
+      list.push(c); colsByTile.set(tileId, list);
+    }
+    return c;
+  };
+  const persist = (tileId: number, c: ColumnState) => { persistColumnState(ownerKey, tileId, c); changed = true; };
+  const topOf = (tile: any, i: number, j: number) =>
+    crownHexesOf(tile) + (colsByTile.get(tile.id)?.find((c) => c.i === i && c.j === j)?.offset ?? 0);
+  const ownerTileOfColumn = (i: number, j: number) =>
+    clean.find((t) => columnOwnedByTile(t, i, j)) ?? null;
+
+  const erode = () => {
+    for (let guard = 0; guard < 24; guard++) {
+      let fell = false;
+      for (const tile of clean) {
+        if (tile.q === 0 && tile.r === 0) continue; // bastions never erode
+        for (const c of colsByTile.get(tile.id) ?? []) {
+          const top = crownHexesOf(tile) + c.offset;
+          let highestNeighbour = -Infinity, lowest: { tile: any; i: number; j: number; top: number } | null = null;
+          for (const [di, dj] of COLUMN_AXIAL_DIRS) {
+            const nt = ownerTileOfColumn(c.i + di, c.j + dj);
+            if (!nt) continue;
+            const ntTop = topOf(nt, c.i + di, c.j + dj);
+            highestNeighbour = Math.max(highestNeighbour, ntTop);
+            if (!lowest || ntTop < lowest.top) lowest = { tile: nt, i: c.i + di, j: c.j + dj, top: ntTop };
+          }
+          if (!lowest || highestNeighbour === -Infinity) continue;
+          if (top - highestNeighbour > PASSIVE.erosionOver) {
+            const dest = colOf(lowest.tile.id, lowest.i, lowest.j);
+            c.offset -= 1; dest.offset += 1;
+            dest.bottom = Math.max(dest.bottom, Math.max(dest.offset, 0));
+            dest.placerPower = c.placerPower; dest.placerAwakenedId = c.placerAwakenedId;
+            persist(tile.id, c); persist(lowest.tile.id, dest);
+            events.push(`Erosion: an unsupported stack over three high shed its top sideways, widening its base.`);
+            fell = true;
+          }
+        }
+      }
+      if (!fell) break;
+    }
+  };
+
+  const centroid = clean.length
+    ? { q: clean.reduce((a, t) => a + t.q, 0) / clean.length, r: clean.reduce((a, t) => a + t.r, 0) / clean.length }
+    : { q: 0, r: 0 };
+  const rimPoint = (from: { q: number; r: number }) => {
+    const dq = from.q - centroid.q, dr = from.r - centroid.r;
+    const d = Math.hypot(dq, dr) || 1;
+    const reach = Math.max(1.6, d + 1.4);
+    return { q: centroid.q + (dq / d) * reach, r: centroid.r + (dr / d) * reach };
+  };
+  const underZ = (tile: any, c: ColumnState) => crownHexesOf(tile) - 7 - c.bottom;
+  const leg = (w: Worker, phase: string, to: { q: number; r: number; z: number }, speed = PASSIVE.workSpeed) => {
+    const from = lifePosAt(w.life, now);
+    const dist = Math.hypot(to.q - from.q, to.r - from.r) + Math.abs(to.z - from.z) / 17;
+    const ms = Math.min(14000, Math.max(1400, (dist / speed) * 1000));
+    w.life.phase = phase;
+    w.life.from_q = from.q; w.life.from_r = from.r; w.life.from_z = from.z;
+    w.life.to_q = to.q; w.life.to_r = to.r; w.life.to_z = to.z;
+    w.life.started_at = now; w.life.ends_at = now + ms;
+  };
+  const claimed = (kind: "source" | "target", tileId: number, i: number, j: number, self: Worker) =>
+    workers.some((o) => o !== self && o.life.intent !== "wander" && o.life.phase !== "wander" &&
+      (kind === "source"
+        ? o.life.source_tile_id === tileId && o.life.source_i === i && o.life.source_j === j
+        : o.life.target_tile_id === tileId && o.life.target_i === i && o.life.target_j === j));
+  const marks = (mark: "raise" | "mine") => {
+    const out: { tile: any; c: ColumnState }[] = [];
+    for (const tile of clean)
+      for (const c of colsByTile.get(tile.id) ?? [])
+        if (c.mark === mark) out.push({ tile, c });
+    return out.sort((a, b) => (a.c.markOrder ?? 0) - (b.c.markOrder ?? 0));
+  };
+  const mayTouch = (w: Worker, c: ColumnState) =>
+    c.placerPower === null || c.placerPower <= w.standing;
+
+  /* ── REMAINDER helpers (Nigel, 2026-12-10) ── */
+  // The main island: largest connected clean ground — dark
+  // matter orbits it, Air brings hexes home to it.
+  const mainIsland = (() => {
+    const ground = clean.filter((t) => (t.z ?? 0) < FLOAT_MIN_Z);
+    const byCoord = new Map(ground.map((t) => [`${t.q},${t.r}`, t]));
+    const seen = new Set<number>(); let best: any[] = [];
+    for (const t of ground) {
+      if (seen.has(t.id)) continue;
+      const comp: any[] = []; const stack = [t]; seen.add(t.id);
+      while (stack.length) {
+        const m = stack.pop()!; comp.push(m);
+        for (const [dq, dr] of COLUMN_AXIAL_DIRS) {
+          const n = byCoord.get(`${m.q + dq},${m.r + dr}`);
+          if (n && !seen.has(n.id)) { seen.add(n.id); stack.push(n); }
+        }
+      }
+      if (comp.length > best.length) best = comp;
+    }
+    return best;
+  })();
+  const mainCentre = mainIsland.length
+    ? { q: mainIsland.reduce((a, t) => a + t.q, 0) / mainIsland.length,
+        r: mainIsland.reduce((a, t) => a + t.r, 0) / mainIsland.length }
+    : centroid;
+  const foundingTiles = () => tiles.filter((t) => foundingIncomplete(t) && !t.cursed);
+  const placedCount = (tile: any) => (sqlite.prepare(
+    "SELECT COUNT(*) AS n FROM territory_column_state WHERE owner_key=? AND tile_id=?")
+    .get(ownerKey, tile.id) as any).n as number;
+  const FOUNDING_TOTAL = COLUMN_OWNED_OFFSETS.length; // 289 base columns
+  const unplacedColumn = (tile: any, self?: Worker) => {
+    // DB rows only: in-memory column defaults (colOf) are
+    // not placed hexes, or the last column reads as founded
+    // and Root loops digging for a spot that stands empty.
+    const placed = new Set<string>();
+    const dbPlaced = sqlite.prepare(
+      "SELECT col_i AS i, col_j AS j FROM territory_column_state WHERE owner_key=? AND tile_id=?")
+      .all(ownerKey, tile.id) as any[];
+    for (const r of dbPlaced) placed.add(`${r.i},${r.j}`);
+    const centreI = COLUMN_LATTICE_STEP * tile.q, centreJ = COLUMN_LATTICE_STEP * tile.r;
+    // centre-out: the new territory grows as a disc from its heart
+    return [...COLUMN_OWNED_OFFSETS]
+      .sort((a, b) => columnHexDist(a.di, a.dj) - columnHexDist(b.di, b.dj) || a.di - b.di || a.dj - b.dj)
+      .map((o) => ({ i: centreI + o.di, j: centreJ + o.dj }))
+      .find((c) => !placed.has(`${c.i},${c.j}`) &&
+        !(self && claimed("target", tile.id, c.i, c.j, self))) ?? null;
+  };
+  const completeFoundingIfFull = (tile: any): boolean => {
+    if (!foundingIncomplete(tile) || placedCount(tile) < FOUNDING_TOTAL) return false;
+    sqlite.prepare("UPDATE territory_tiles SET founding=0, sprigs=CASE WHEN element='root' THEN MAX(sprigs,60) ELSE sprigs END WHERE id=?")
+      .run(tile.id);
+    tile.founding = 0;
+    if (!cleanById.has(tile.id)) { clean.push(tile); cleanById.set(tile.id, tile); }
+    changed = true;
+    events.push(`A new ${tile.element} territory stands complete — its full collection of columns is ready for attunement.`);
+    return true;
+  };
+  const foundingSiteCandidate = () => {
+    const occupied = new Set(tiles.filter((t) => (t.z ?? 0) === 0).map((t) => `${t.q},${t.r}`));
+    const cands = new Map<string, { q: number; r: number; score: number }>();
+    for (const t of mainIsland) {
+      for (const [dq, dr] of COLUMN_AXIAL_DIRS) {
+        const q = t.q + dq, r = t.r + dr, key = `${q},${r}`;
+        if (occupied.has(key)) continue;
+        const cur = cands.get(key) ?? { q, r, score: 0 };
+        cur.score += 2 + (t.element === "root" ? 1 : 0); // spread from Root ground first
+        cands.set(key, cur);
+      }
+    }
+    return [...cands.values()].sort((a, b) => b.score - a.score ||
+      (Math.abs(a.q - mainCentre.q) + Math.abs(a.r - mainCentre.r)) -
+      (Math.abs(b.q - mainCentre.q) + Math.abs(b.r - mainCentre.r)))[0] ?? null;
+  };
+  const startFounding = (element: "root" | "neutral") => {
+    const site = foundingSiteCandidate();
+    if (!site) return null;
+    const mix = element === "root"
+      ? JSON.stringify({ sky: 0, stone: 0, tide: 0, root: 10 }) // starts with Root attunement
+      : JSON.stringify({ sky: 0, stone: 0, tide: 0, root: 0 });
+    const info: any = sqlite.prepare(`INSERT INTO territory_tiles
+      (owner_key, q, r, element, cursed, spark, building, created_at, sealed_trays, height, founding, mix_points, sprigs)
+      VALUES (?,?,?, ?, 0, 0, NULL, ?, 0, 1, 1, ?, 0)`)
+      .run(ownerKey, site.q, site.r, element, now, mix);
+    const tile: any = { id: Number(info.lastInsertRowid), ownerKey, q: site.q, r: site.r,
+      element, cursed: 0, sealedTrays: 0, height: 1, founding: 1, waterLevel: 0, z: 0, baked: 0, buildStage: 0 };
+    tiles.push(tile); tileById.set(tile.id, tile);
+    changed = true;
+    events.push(element === "root"
+      ? `Root founds new territory at base level beside the main island — column by column, it takes no attunement until complete.`
+      : `A neutral hex starts a new territory beside the main island — incomplete, it takes no attunement.`);
+    return tile;
+  };
+  const placeFoundingHex = (w: Worker, tile: any): boolean => {
+    const spot = unplacedColumn(tile, w);
+    if (!spot) { completeFoundingIfFull(tile); return false; }
+    const c = colOf(tile.id, spot.i, spot.j);
+    c.offset = 0; c.bottom = 0;
+    c.placerPower = w.standing; c.placerAwakenedId = w.aw.id;
+    persist(tile.id, c);
+    const n = placedCount(tile);
+    if (n % 50 === 0 || n >= FOUNDING_TOTAL)
+      events.push(`The founding territory stands at ${n} of ${FOUNDING_TOTAL} columns.`);
+    completeFoundingIfFull(tile);
+    return true;
+  };
+  // Lakes: water collects only where contained — every
+  // neighbour standing, rim at least one hex over the
+  // basin crown. Cap is the rim's height (and the Keeper cap).
+  const basinOf = (tile: any) => {
+    const ns = COLUMN_AXIAL_DIRS.map(([dq, dr]) =>
+      clean.find((t) => t.q === tile.q + dq && t.r === tile.r + dr && (t.z ?? 0) === 0));
+    if (ns.some((n) => !n)) return null;
+    const rim = Math.min(...ns.map((n) => crownHexesOf(n))) - crownHexesOf(tile);
+    if (rim < 1) return null;
+    return { rim, cap: Math.min(PASSIVE.lakeCapHexes, rim) };
+  };
+  const drainLakes = () => {
+    for (const t of clean) {
+      const water = Number(t.waterLevel) || 0;
+      if (water <= 0) continue;
+      const cap = basinOf(t)?.cap ?? 0;
+      if (water > cap) {
+        sqlite.prepare("UPDATE territory_tiles SET water_level=? WHERE id=?").run(cap, t.id);
+        t.waterLevel = cap; changed = true;
+        events.push(cap > 0
+          ? "The lake's rim broke — water ran down to what the rim still holds."
+          : "The lake's rim broke — the water flowed away, uncontained.");
+      }
+    }
+  };
+  // Dark matter settle: fall -> orbit, gravity draws the
+  // ring in, close clumps coalesce, 30 bits = one hex.
+  const settleDarkMatter = (): DarkRow[] => {
+    let rows = sqlite.prepare("SELECT * FROM dark_matter WHERE owner_key=? ORDER BY id")
+      .all(ownerKey) as DarkRow[];
+    for (const row of rows) {
+      if (row.state === "falling" && now >= row.fall_ends_at) {
+        sqlite.prepare("UPDATE dark_matter SET state='orbit', updated_at=? WHERE id=?").run(now, row.id);
+        row.state = "orbit"; row.updated_at = now;
+        events.push("Dark matter takes orbit round the main territory.");
+      }
+      if (row.state === "orbit" || row.state === "hex") {
+        const pos = darkPosAt(row, mainCentre, now);
+        const dt = Math.max(0, (now - row.updated_at) / 1000);
+        const radius = row.radius + (PASSIVE.darkOrbitRing - row.radius) * Math.min(1, dt * 0.03);
+        sqlite.prepare("UPDATE dark_matter SET angle=?, radius=?, updated_at=? WHERE id=?")
+          .run(pos.angle, radius, now, row.id);
+        row.angle = pos.angle; row.radius = radius; row.updated_at = now;
+      }
+    }
+    // coalesce by encounters in orbit
+    let merged = true;
+    while (merged) {
+      merged = false;
+      const orbiting = rows.filter((r) => r.state === "orbit");
+      outer: for (let a = 0; a < orbiting.length; a++) {
+        for (let b = a + 1; b < orbiting.length; b++) {
+          const pa = darkPosAt(orbiting[a], mainCentre, now);
+          const pb = darkPosAt(orbiting[b], mainCentre, now);
+          if (Math.hypot(pa.q - pb.q, pa.r - pb.r) < PASSIVE.darkCoalesceDist) {
+            const keep = orbiting[a].bits >= orbiting[b].bits ? orbiting[a] : orbiting[b];
+            const gone = keep === orbiting[a] ? orbiting[b] : orbiting[a];
+            keep.bits += gone.bits;
+            sqlite.prepare("UPDATE dark_matter SET bits=? WHERE id=?").run(keep.bits, keep.id);
+            sqlite.prepare("DELETE FROM dark_matter WHERE id=?").run(gone.id);
+            rows = rows.filter((r) => r.id !== gone.id);
+            events.push(`Dark matter coalesces in orbit — a clump of ${keep.bits} bits.`);
+            merged = true;
+            break outer;
+          }
+        }
+      }
+    }
+    for (const row of rows) {
+      if (row.state === "orbit" && row.bits >= PASSIVE.darkBitsPerHex) {
+        const rest = row.bits - PASSIVE.darkBitsPerHex;
+        sqlite.prepare("UPDATE dark_matter SET bits=?, state='hex' WHERE id=?")
+          .run(PASSIVE.darkBitsPerHex, row.id);
+        row.bits = PASSIVE.darkBitsPerHex; row.state = "hex";
+        if (rest > 0) {
+          const info: any = sqlite.prepare(`INSERT INTO dark_matter
+            (owner_key, bits, state, angle, radius, z_hexes, from_q, from_r, fall_ends_at, updated_at, created_at)
+            VALUES (?,?, 'orbit', ?, ?, ?, ?, ?, 0, ?, ?)`)
+            .run(ownerKey, rest, row.angle + 0.4, row.radius, row.z_hexes, row.from_q, row.from_r, now, now);
+          rows.push({ ...row, id: Number(info.lastInsertRowid), bits: rest, state: "orbit", angle: row.angle + 0.4 });
+        }
+        events.push("Thirty dark bits coalesce into one neutral hex — an Air Awokin can bring it home.");
+        changed = true;
+      }
+    }
+    return rows;
+  };
+  const tenderPoint = () => {
+    const stand = sqlite.prepare("SELECT tender_tile_id AS tileId FROM tender_progress WHERE owner_key=?")
+      .get(ownerKey) as any;
+    const t = stand?.tileId ? tileById.get(Number(stand.tileId)) : null;
+    return t ? { q: t.q, r: t.r, z: crownHexesOf(t) + 2.5 } : { ...mainCentre, z: 3 };
+  };
+  const landLootWithTender = async (row: any): Promise<string> => {
+    const drop: FellDrop = { kind: row.kind, itemKey: row.item_key ?? undefined,
+      element: row.element ?? undefined, qty: Number(row.qty) };
+    if (drop.kind === "item" && drop.itemKey) {
+      const { landed, left } = addToInventory(purse, drop.itemKey, drop.qty);
+      if (left > 0) landHomelandPack(ownerKey, [{ ...drop, qty: left }]);
+      return landed > 0
+        ? `${itemDisplayName(drop.itemKey)} joins your inventory.`
+        : `Your inventory cannot carry the ${itemDisplayName(drop.itemKey)} — it rests in your Pack.`;
+    }
+    if (drop.kind === "energy") {
+      const max = await calculateMaxEnergy(purse);
+      const cur = await getEnergyFor(purse);
+      const lands = Math.max(0, Math.min(drop.qty, max - cur));
+      if (lands > 0) await gainEnergy(purse, lands, max);
+      if (drop.qty - lands > 0) landHomelandPack(ownerKey, [{ ...drop, qty: drop.qty - lands }]);
+      return lands > 0 ? `${lands} energy joins your pool.` : "Your pool stands full — the energy rests in your Pack.";
+    }
+    await addAspectPoints(purse, (drop.element ?? "root") as AttunementElement, drop.qty);
+    return `A drizzle of ${drop.element} attunement joins your pools.`;
+  };
+  // Floating islands Air may set drifting: the ordered
+  // island-march law's own gates (level past 3, Air in the
+  // parts, whole shape lands on ground, bastion ring and
+  // other floaters clear, no building aboard).
+  const islandCandidate = (w: Worker) => {
+    if (Math.max(1, awokenLevelOf(w.aw.experience ?? 0)) <= 3) return null;
+    const marching = islandMarchRows(ownerKey);
+    const groundKeys = new Set(tiles.filter((t) => (t.z ?? 0) === 0).map((t) => `${t.q},${t.r}`));
+    const locked = bastionLockKeys(ownerKey, tiles as any[]);
+    const pieces = loadBuildPieces(ownerKey);
+    const floaters = tiles.filter((t) => !t.cursed && tileFloats(t) && !foundingIncomplete(t));
+    const seenGroups = new Set<number>();
+    for (const f of floaters) {
+      const group = islandGroupOf(tiles as any[], f);
+      if (!group.length || seenGroups.has(group[0].id)) continue;
+      group.forEach((g: any) => seenGroups.add(g.id));
+      if (marching.some((r) => group.some((g: any) => r.tileIds.includes(g.id)))) continue;
+      const memberKeys = new Set(group.map((g: any) => `${g.q},${g.r}`));
+      if (pieces.some((pc: any) => group.some((g: any) => pieceTopZ(pc, tiles as any[]) === (g.z ?? 0)) &&
+        footprintHexes(pc.footprint).some((h: any) => memberKeys.has(`${h.q},${h.r}`)))) continue;
+      const otherFloaters = new Set(floaters.filter((t) => !group.some((g: any) => g.id === t.id))
+        .map((t) => `${t.q},${t.r}`));
+      const dirs = [...COLUMN_AXIAL_DIRS].sort(() =>
+        Math.sin(now / 60000 + group[0].id) - 0.5);
+      for (const [dq, dr] of dirs) {
+        const ok = group.every((g: any) => {
+          const key = `${g.q + dq},${g.r + dr}`;
+          return groundKeys.has(key) && !locked.has(key) && !otherFloaters.has(key);
+        });
+        if (ok) return { group, dq, dr, anchor: group[0] };
+      }
+    }
+    return null;
+  };
+
+  const chooseWander = (w: Worker, note: string | null) => {
+    // A charge set down waits again: loot back to waiting,
+    // a claimed dark hex back to orbit-ready.
+    if (w.life.intent === "loot" && w.life.job_ref)
+      sqlite.prepare("UPDATE loot_retrievals SET state='waiting' WHERE id=? AND state='carried'").run(w.life.job_ref);
+    if (w.life.intent === "dark" && w.life.job_ref)
+      sqlite.prepare("UPDATE dark_matter SET state='hex' WHERE id=? AND state='claimed'").run(w.life.job_ref);
+    w.life.intent = "wander"; w.life.carried = 0; w.life.job_ref = null;
+    w.life.source_tile_id = w.life.target_tile_id = null;
+    w.life.note = note;
+    const home = tileById.get(w.p.tileId);
+    const pool = clean.length ? clean : tiles;
+    const t = pool[Math.floor(Math.random() * pool.length)] ?? home;
+    const q = (t?.q ?? 0) + (Math.random() - 0.5) * 0.9;
+    const r = (t?.r ?? 0) + (Math.random() - 0.5) * 0.9;
+    const z = (t ? crownHexesOf(t) : 1) + (w.element === "sky" ? 7 : 2.5);
+    leg(w, "wander", { q, r, z }, w.element === "sky" ? PASSIVE.airSpeed : PASSIVE.wanderSpeed);
+  };
+
+  const chooseNext = async (w: Worker): Promise<void> => {
+    const raiseMarks = marks("raise").filter((m) => !claimed("target", m.tile.id, m.c.i, m.c.j, w));
+    const mineMarks = marks("mine").filter((m) =>
+      !claimed("source", m.tile.id, m.c.i, m.c.j, w) && mayTouch(w, m.c) && m.c.offset > PASSIVE.minOffset);
+    // Mine feeds Raise, centre-out, strongest hands first.
+    if (raiseMarks.length && mineMarks.length) {
+      if (await spendEnergy(purse, PASSIVE.carryJobEnergy)) {
+        const src = mineMarks[0], tgt = raiseMarks[0];
+        w.life.intent = "raise"; w.life.carried = 0;
+        w.life.source_tile_id = src.tile.id; w.life.source_i = src.c.i; w.life.source_j = src.c.j;
+        w.life.target_tile_id = tgt.tile.id; w.life.target_i = tgt.c.i; w.life.target_j = tgt.c.j;
+        w.life.note = `${w.aw.name} carries mined hexes to the Raise, one at a time — bottom first, underneath.`;
+        events.push(w.life.note);
+        const pt = colPoint(src.tile, src.c.i, src.c.j);
+        leg(w, "toMine", { ...pt, z: topOf(src.tile, src.c.i, src.c.j) + 2 });
+        return;
+      }
+      chooseWander(w, "The pool is spent — work eases off to wandering.");
+      return;
+    }
+    if (mineMarks.length) {
+      if (await spendEnergy(purse, PASSIVE.mineJobEnergy)) {
+        const src = mineMarks[0];
+        w.life.intent = "mine"; w.life.carried = 0;
+        w.life.source_tile_id = src.tile.id; w.life.source_i = src.c.i; w.life.source_j = src.c.j;
+        w.life.target_tile_id = src.tile.id; w.life.target_i = src.c.i; w.life.target_j = src.c.j;
+        w.life.note = `${w.aw.name} mines the marked hex and places it underneath, deepening the basin.`;
+        events.push(w.life.note);
+        const pt = colPoint(src.tile, src.c.i, src.c.j);
+        leg(w, "toMine", { ...pt, z: topOf(src.tile, src.c.i, src.c.j) + 2 });
+        return;
+      }
+      chooseWander(w, "The pool is spent — work eases off to wandering.");
+      return;
+    }
+    // ── REMAINDER standing work, before whims ──
+    const jobClaimed = (intent: string, id: number) =>
+      workers.some((o) => o !== w && o.life.intent === intent && o.life.job_ref === id);
+    // Air retrieves a coalesced dark hex first — its own work.
+    if (w.element === "sky") {
+      const hex = (sqlite.prepare(
+        "SELECT * FROM dark_matter WHERE owner_key=? AND state='hex' ORDER BY id").all(ownerKey) as DarkRow[])
+        .find((r) => !jobClaimed("dark", r.id));
+      if (hex) {
+        if (!(await spendEnergy(purse, PASSIVE.darkJobEnergy))) {
+          chooseWander(w, "The pool is spent — the dark hex keeps its orbit."); return;
+        }
+        const pos = darkPosAt(hex, mainCentre, now);
+        w.life.intent = "dark"; w.life.carried = 0; w.life.job_ref = hex.id;
+        w.life.source_tile_id = w.life.target_tile_id = null;
+        w.life.note = `${w.aw.name} of Air flies out for the coalesced dark hex.`;
+        events.push(w.life.note);
+        leg(w, "toDark", { q: pos.q, r: pos.r, z: pos.z }, PASSIVE.airSpeed);
+        return;
+      }
+    }
+    // Loot lies where it fell until retrieved and tossed.
+    {
+      const loot = (sqlite.prepare(
+        "SELECT * FROM loot_retrievals WHERE owner_key=? AND state='waiting' ORDER BY id").all(ownerKey) as any[])
+        .find((r) => !jobClaimed("loot", r.id));
+      if (loot) {
+        if (!(await spendEnergy(purse, PASSIVE.lootJobEnergy))) {
+          chooseWander(w, "The pool is spent — the loot lies where it fell."); return;
+        }
+        w.life.intent = "loot"; w.life.carried = 0; w.life.job_ref = loot.id;
+        w.life.source_tile_id = w.life.target_tile_id = null;
+        w.life.note = `${w.aw.name} goes out to retrieve the loot where it fell.`;
+        events.push(w.life.note);
+        leg(w, "toLoot", { q: loot.q, r: loot.r, z: 3 });
+        return;
+      }
+    }
+    // Root founding: spread the territory out at base level.
+    if (w.element === "root") {
+      const site = foundingTiles().find((t) => unplacedColumn(t, w)) ??
+        (foundingSiteCandidate() ? "new" as const : null);
+      if (site) {
+        const home = cleanById.get(w.p.tileId) ?? clean[0];
+        const stored: { tile: any; c: ColumnState }[] = [];
+        for (const tile of clean)
+          for (const c of colsByTile.get(tile.id) ?? [])
+            if (c.offset > PASSIVE.minOffset && mayTouch(w, c) && !claimed("source", tile.id, c.i, c.j, w))
+              stored.push({ tile, c });
+        stored.sort((a, b) => a.c.offset - b.c.offset);
+        let src = stored[0] ?? null;
+        if (!src && home) {
+          // an unshaped surface column of home ground, edge first
+          const edge = [...COLUMN_OWNED_OFFSETS]
+            .sort((a, b) => columnHexDist(b.di, b.dj) - columnHexDist(a.di, a.dj))
+            .map((o) => ({ i: COLUMN_LATTICE_STEP * home.q + o.di, j: COLUMN_LATTICE_STEP * home.r + o.dj }))
+            .find((c) => !claimed("source", home.id, c.i, c.j, w) &&
+              (colsByTile.get(home.id) ?? []).every((x) => x.i !== c.i || x.j !== c.j));
+          if (edge) src = { tile: home, c: colOf(home.id, edge.i, edge.j) };
+        }
+        if (src) {
+          if (!(await spendEnergy(purse, PASSIVE.foundingJobEnergy))) {
+            chooseWander(w, "The pool is spent — the founding waits."); return;
+          }
+          const founding = site === "new" ? startFounding("root") : site;
+          if (founding) {
+            w.life.intent = "founding"; w.life.carried = 0; w.life.job_ref = null;
+            w.life.source_tile_id = src.tile.id; w.life.source_i = src.c.i; w.life.source_j = src.c.j;
+            w.life.target_tile_id = founding.id;
+            const spot = unplacedColumn(founding, w);
+            w.life.target_i = spot?.i ?? COLUMN_LATTICE_STEP * founding.q;
+            w.life.target_j = spot?.j ?? COLUMN_LATTICE_STEP * founding.r;
+            w.life.note = `${w.aw.name} of Root carries a hex out to found new territory at base level.`;
+            events.push(w.life.note);
+            const pt = colPoint(src.tile, src.c.i, src.c.j);
+            leg(w, "toMine", { ...pt, z: topOf(src.tile, src.c.i, src.c.j) + 2 });
+            return;
+          }
+        }
+      }
+    }
+    // Tide lakes: rain where a rim contains the water.
+    if (w.element === "tide") {
+      const basinTile = clean.find((t) => {
+        const b = basinOf(t);
+        return b && (Number(t.waterLevel) || 0) < b.cap;
+      });
+      if (basinTile) {
+        if (!(await spendEnergy(purse, PASSIVE.whimEnergy))) {
+          chooseWander(w, "The pool is spent — the rain waits."); return;
+        }
+        w.life.intent = "rain"; w.life.carried = 0; w.life.job_ref = null;
+        w.life.source_tile_id = null; w.life.target_tile_id = basinTile.id;
+        w.life.target_i = COLUMN_LATTICE_STEP * basinTile.q;
+        w.life.target_j = COLUMN_LATTICE_STEP * basinTile.r;
+        w.life.note = `${w.aw.name} of Tide rains into the rimmed basin — standing water raises the pool.`;
+        events.push(w.life.note);
+        leg(w, "toWhim", { q: basinTile.q, r: basinTile.r, z: crownHexesOf(basinTile) + 3 });
+        return;
+      }
+    }
+    // Air moves floating islands (the island-march law).
+    if (w.element === "sky" && Math.random() < 0.6) {
+      const cand = islandCandidate(w);
+      if (cand) {
+        const cost = PASSIVE.islandWhimEnergyPerTile * cand.group.length;
+        if (!(await spendEnergy(purse, cost))) {
+          chooseWander(w, "The pool is spent — the island keeps its place."); return;
+        }
+        w.life.intent = "island"; w.life.carried = 0; w.life.job_ref = null;
+        w.life.source_tile_id = cand.anchor.id;
+        w.life.target_tile_id = cand.anchor.id;
+        w.life.target_i = cand.dq; w.life.target_j = cand.dr;
+        w.life.note = `${w.aw.name} of Air sets the floating island drifting.`;
+        events.push(w.life.note);
+        leg(w, "toIsland", { q: cand.anchor.q, r: cand.anchor.r,
+          z: crownHexesOf(cand.anchor) + (cand.anchor.z ?? 0) + 3 }, PASSIVE.airSpeed);
+        return;
+      }
+    }
+    // Element whims.
+    if (w.element === "sky" || Math.random() > 0.3) { // whim pacing: mostly wandering, work in bursts (standing remainder work above is not gated)
+      chooseWander(w, raiseMarks.length
+        ? "Raise waits — no mined matter feeds it, and none is conjured."
+        : null);
+      return;
+    }
+    if (!(await spendEnergy(purse, PASSIVE.whimEnergy))) {
+      chooseWander(w, "The pool is spent — work eases off to wandering.");
+      return;
+    }
+    const home = cleanById.get(w.p.tileId) ?? clean[0];
+    if (!home) { chooseWander(w, null); return; }
+    if (w.element === "stone") {
+      // Rock builds mountains from real matter: dig a low
+      // surface hex of its own ground, carry it under then
+      // onto the highest column it may touch.
+      const cols = (colsByTile.get(home.id) ?? []).filter((c) => mayTouch(w, c));
+      const src = [...cols].filter((c) => c.offset > PASSIVE.minOffset && !claimed("source", home.id, c.i, c.j, w))
+        .sort((a, b) => a.offset - b.offset)[0];
+      const tgt = [...cols].filter((c) => c !== src && !claimed("target", home.id, c.i, c.j, w))
+        .sort((a, b) => b.offset - a.offset)[0];
+      if (src && tgt) {
+        w.life.intent = "mountain"; w.life.carried = 0;
+        w.life.source_tile_id = home.id; w.life.source_i = src.i; w.life.source_j = src.j;
+        w.life.target_tile_id = home.id; w.life.target_i = tgt.i; w.life.target_j = tgt.j;
+        w.life.note = `${w.aw.name} of Rock raises a mountain, one carried hex at a time.`;
+        events.push(w.life.note);
+        const pt = colPoint(home, src.i, src.j);
+        leg(w, "toMine", { ...pt, z: topOf(home, src.i, src.j) + 2 });
+        return;
+      }
+    }
+    // Root plants, Tide rains in a rimmed basin, Fire imbues.
+    let tile = home;
+    if (w.element === "root") tile = clean.find((t) => t.element === "root") ?? home;
+    if (w.element === "tide") {
+      const basin = clean.find((t) => {
+        const ns = COLUMN_AXIAL_DIRS.map(([dq, dr]) => tiles.find((x) => x.q === t.q + dq && x.r === t.r + dr))
+          .filter(Boolean) as any[];
+        return ns.length > 0 && ns.every((n) => crownHexesOf(n) >= crownHexesOf(t))
+          && ns.some((n) => crownHexesOf(n) >= crownHexesOf(t) + 1);
+      });
+      tile = basin ?? clean.find((t) => t.element === "tide") ?? home;
+    }
+    w.life.intent = w.element === "root" ? "plant" : w.element === "tide" ? "rain" : "imbue";
+    w.life.carried = 0;
+    w.life.source_tile_id = null;
+    w.life.target_tile_id = tile.id;
+    w.life.target_i = COLUMN_LATTICE_STEP * tile.q;
+    w.life.target_j = COLUMN_LATTICE_STEP * tile.r;
+    w.life.note = w.life.intent === "plant"
+      ? `${w.aw.name} of Root tends the fields and plants.`
+      : w.life.intent === "rain"
+        ? `${w.aw.name} of Tide rains where the rim lets water gather.`
+        : `${w.aw.name} of Fire imbues the land — warmth, baking, easier floating.`;
+    events.push(w.life.note);
+    leg(w, "toWhim", { q: tile.q, r: tile.r, z: crownHexesOf(tile) + 2.5 });
+  };
+
+  const completeLeg = async (w: Worker): Promise<void> => {
+    const l = w.life;
+    const srcTile = l.source_tile_id ? cleanById.get(l.source_tile_id) : undefined;
+    const tgtTile = l.target_tile_id ? (cleanById.get(l.target_tile_id) ?? tileById.get(l.target_tile_id)) : undefined;
+    const src = srcTile && l.source_i !== null ? colOf(srcTile.id, l.source_i, l.source_j!) : null;
+    const tgt = tgtTile && l.target_i !== null ? colOf(tgtTile.id, l.target_i, l.target_j!) : null;
+    switch (l.phase) {
+      case "toMine": case "toMine2": {
+        if (!srcTile || !src || src.offset <= PASSIVE.minOffset || !mayTouch(w, src)) {
+          l.carried = 0; await chooseNext(w); return;
+        }
+        src.offset -= 1; // surface hex only, carried one at a time
+        if (l.phase === "toMine2" && src.mark === "mine") { src.mark = null; src.markOrder = null; }
+        if (l.intent === "mine" && src.mark === "mine") { src.mark = null; src.markOrder = null; }
+        persist(srcTile.id, src);
+        l.carried = 1;
+        events.push(`${w.aw.name} lifts one hex and carries it.`);
+        if (l.intent === "founding" && tgtTile) {
+          const pt = colPoint(tgtTile, l.target_i ?? COLUMN_LATTICE_STEP * tgtTile.q,
+            l.target_j ?? COLUMN_LATTICE_STEP * tgtTile.r);
+          leg(w, "toFound", { ...pt, z: 2.5 });
+        } else if (l.phase === "toMine") {
+          // Dive off the rim first, then fly UNDER the island.
+          const pos = lifePosAt(l, now);
+          const rim = rimPoint(pos);
+          leg(w, "dive", { ...rim, z: tgtTile && tgt ? underZ(tgtTile, tgt) : -6 });
+        } else if (tgtTile && tgt) {
+          const pt = colPoint(tgtTile, tgt.i, tgt.j);
+          leg(w, "toTop", { ...pt, z: topOf(tgtTile, tgt.i, tgt.j) + 2 });
+        } else await chooseNext(w);
+        return;
+      }
+      case "dive": {
+        if (tgtTile && tgt) {
+          const pt = colPoint(tgtTile, tgt.i, tgt.j);
+          leg(w, "toUnder", { ...pt, z: underZ(tgtTile, tgt) });
+        } else await chooseNext(w);
+        return;
+      }
+      case "toUnder": {
+        if (!tgtTile || !tgt || l.carried !== 1) { l.carried = 0; await chooseNext(w); return; }
+        tgt.bottom += 1; // the lower block, placed from underneath
+        tgt.placerPower = w.standing; tgt.placerAwakenedId = w.aw.id;
+        persist(tgtTile.id, tgt);
+        l.carried = 0;
+        events.push(`${w.aw.name} places the lower hex underneath — the island thickens.`);
+        if (l.intent === "mine") { await chooseNext(w); return; }
+        const pos = lifePosAt(l, now);
+        const rim = rimPoint(pos);
+        leg(w, "rise", { ...rim, z: underZ(tgtTile, tgt) });
+        return;
+      }
+      case "rise": {
+        if (srcTile && src) {
+          const pt = colPoint(srcTile, src.i, src.j);
+          leg(w, "toMine2", { ...pt, z: topOf(srcTile, src.i, src.j) + 2 });
+        } else await chooseNext(w);
+        return;
+      }
+      case "toTop": {
+        if (!tgtTile || !tgt || l.carried !== 1) { l.carried = 0; await chooseNext(w); return; }
+        tgt.offset += 1; // +top only ever after +bottom
+        tgt.placerPower = w.standing; tgt.placerAwakenedId = w.aw.id;
+        if (l.intent === "raise" && tgt.mark === "raise") { tgt.mark = null; tgt.markOrder = null; }
+        persist(tgtTile.id, tgt);
+        l.carried = 0;
+        events.push(`${w.aw.name} sets the hex on top. Raise grows centre-out.`);
+        erode();
+        await chooseNext(w);
+        return;
+      }
+      case "toWhim": {
+        if (tgtTile && tgt) {
+          if (l.intent === "plant") {
+            const sprigs = Math.min(60, (Number(tgtTile.sprigs) || 0) + 2);
+            sqlite.prepare(`UPDATE territory_tiles SET sprigs=? WHERE id=?`).run(sprigs, tgtTile.id);
+            tgtTile.sprigs = sprigs; changed = true;
+            events.push(`Sprigs thicken where ${w.aw.name} tended.`);
+          } else if (l.intent === "rain") {
+            const basin = basinOf(tgtTile);
+            const water = Number(tgtTile.waterLevel) || 0;
+            if (basin && water < basin.cap) {
+              const next = Math.min(basin.cap, Math.round((water + PASSIVE.lakeWaterPerRain) * 100) / 100);
+              sqlite.prepare("UPDATE territory_tiles SET water_level=? WHERE id=?").run(next, tgtTile.id);
+              tgtTile.waterLevel = next; changed = true;
+              events.push(`Rain gathers in the rimmed basin — the lake stands ${next} hexes deep and raises the pool.`);
+            } else {
+              tgt.bank.tide = Math.min(RISE_PER_ELEMENT_POINTS, tgt.bank.tide + 2);
+              persist(tgtTile.id, tgt);
+              events.push(basin
+                ? `The lake stands at its rim — rain lays Tide attunement instead.`
+                : `Rain lays Tide attunement; uncontained water flows away and no lake stands.`);
+            }
+          } else if (l.intent === "imbue") {
+            const imbued = Math.min(40, (Number(tgtTile.imbuedFire) || 0) + 2);
+            sqlite.prepare(`UPDATE territory_tiles SET imbued_fire=? WHERE id=?`).run(imbued, tgtTile.id);
+            tgtTile.imbuedFire = imbued; changed = true;
+            events.push(`The land drinks fire — warmth and baking deepen.`);
+          }
+        }
+        chooseWander(w, null);
+        return;
+      }
+      case "toFound": {
+        // tgtTile is founding (not in cleanById) — read it whole
+        const founding = l.target_tile_id ? tileById.get(l.target_tile_id) : undefined;
+        if (!founding || l.carried !== 1) { l.carried = 0; await chooseNext(w); return; }
+        if (placeFoundingHex(w, founding))
+          events.push(`${w.aw.name} sets a base hex — the new territory grows column by column.`);
+        l.carried = 0;
+        await chooseNext(w);
+        return;
+      }
+      case "toLoot": {
+        const row = l.job_ref ? sqlite.prepare(
+          "SELECT * FROM loot_retrievals WHERE id=? AND owner_key=?").get(l.job_ref, ownerKey) as any : null;
+        if (!row || row.state !== "waiting") { l.carried = 0; l.job_ref = null; await chooseNext(w); return; }
+        sqlite.prepare("UPDATE loot_retrievals SET state='carried' WHERE id=?").run(row.id);
+        l.carried = 1;
+        events.push(`${w.aw.name} picks up the loot and turns for the island.`);
+        leg(w, "toTender", tenderPoint());
+        return;
+      }
+      case "toTender": {
+        const row = l.job_ref ? sqlite.prepare(
+          "SELECT * FROM loot_retrievals WHERE id=? AND owner_key=?").get(l.job_ref, ownerKey) as any : null;
+        if (!row) { l.carried = 0; l.job_ref = null; await chooseNext(w); return; }
+        const landed = await landLootWithTender(row);
+        sqlite.prepare("DELETE FROM loot_retrievals WHERE id=?").run(row.id);
+        l.carried = 0; l.job_ref = null; changed = true;
+        events.push(`${w.aw.name} tosses the loot to the Tender. ${landed}`);
+        await chooseNext(w);
+        return;
+      }
+      case "toDark": {
+        const row = l.job_ref ? sqlite.prepare(
+          "SELECT * FROM dark_matter WHERE id=? AND owner_key=?").get(l.job_ref, ownerKey) as DarkRow | undefined : undefined;
+        if (!row || row.state !== "hex") { l.carried = 0; l.job_ref = null; await chooseNext(w); return; }
+        sqlite.prepare("UPDATE dark_matter SET state='claimed' WHERE id=?").run(row.id);
+        l.carried = 1;
+        events.push(`${w.aw.name} takes the neutral hex from its orbit.`);
+        const founding = foundingTiles()[0];
+        const home = founding ?? mainIsland[0] ?? { q: mainCentre.q, r: mainCentre.r };
+        leg(w, "toDarkHome", { q: home.q, r: home.r, z: 3 }, PASSIVE.airSpeed);
+        return;
+      }
+      case "toDarkHome": {
+        const row = l.job_ref ? sqlite.prepare(
+          "SELECT * FROM dark_matter WHERE id=? AND owner_key=?").get(l.job_ref, ownerKey) as any : null;
+        if (!row || l.carried !== 1) { l.carried = 0; l.job_ref = null; await chooseNext(w); return; }
+        // one neutral hex into a new or incomplete column of
+        // the biggest/main island's founding ground — never
+        // a full column, never conjured onto complete land
+        let founding = foundingTiles().find((t) => unplacedColumn(t, w)) ?? startFounding("neutral");
+        if (!founding) {
+          sqlite.prepare("UPDATE dark_matter SET state='hex' WHERE id=?").run(row.id);
+          l.carried = 0; l.job_ref = null;
+          chooseWander(w, "No ground beside the main island takes the dark hex — it keeps its orbit.");
+          return;
+        }
+        placeFoundingHex(w, founding);
+        sqlite.prepare("DELETE FROM dark_matter WHERE id=?").run(row.id);
+        l.carried = 0; l.job_ref = null;
+        events.push(`${w.aw.name} brings the dark hex home to the main island's founding ground.`);
+        await chooseNext(w);
+        return;
+      }
+      case "toIsland": {
+        const anchor = l.source_tile_id ? tileById.get(l.source_tile_id) : undefined;
+        const dq = l.target_i ?? 0, dr = l.target_j ?? 0;
+        if (anchor && tileFloats(anchor) && !anchor.cursed &&
+            !islandMarchRows(ownerKey).some((r) => r.tileIds.includes(anchor.id))) {
+          const group = islandGroupOf(tiles as any[], anchor);
+          const level = Math.max(1, awokenLevelOf(w.aw.experience ?? 0));
+          const sums = await elementSumsOf(w.aw);
+          const minutes = islandMinutesPerHex(group.length, level, sums.sky ?? 1);
+          const road = [{ q: anchor.q, r: anchor.r }, { q: anchor.q + dq, r: anchor.r + dr }];
+          sqlite.prepare(`INSERT INTO island_marches
+            (owner_key, awakened_id, tile_ids, road, anchor_q, anchor_r, dest_q, dest_r, minutes_per_hex, since, ends, created_at)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`)
+            .run(ownerKey, w.aw.id, JSON.stringify(group.map((g: any) => g.id)),
+              JSON.stringify(road), anchor.q, anchor.r, anchor.q + dq, anchor.r + dr,
+              minutes, now, now + Math.round(minutes * 60000), now);
+          changed = true;
+          events.push(`The floating island drifts one hex at Air's whim — ${minutes} minutes the crossing.`);
+        }
+        chooseWander(w, null);
+        return;
+      }
+      default:
+        await chooseNext(w);
+    }
+  };
+
+  erode();
+  drainLakes();
+  const darkRows = settleDarkMatter();
+  for (const t of foundingTiles()) completeFoundingIfFull(t);
+  // Island marches settle here too (the 3D seat's beat), so
+  // an Air-whim drift lands even between territory reads.
+  for (const row of islandMarchRows(ownerKey)) {
+    if (now >= row.ends && row.tileIds.length && row.road.length >= 2) {
+      shiftIslandGroup(ownerKey, row.tileIds, row.destQ - row.anchorQ, row.destR - row.anchorR);
+      sqlite.prepare("DELETE FROM island_marches WHERE id=?").run(row.id);
+      changed = true;
+      events.push("The floating island settles on its new hexes.");
+    }
+  }
+  for (const w of workers) {
+    if (now >= w.life.ends_at) await completeLeg(w);
+    saveLife(w.life);
+  }
+  void darkRows;
+  const lootRows = sqlite.prepare(
+    "SELECT * FROM loot_retrievals WHERE owner_key=? ORDER BY id").all(ownerKey) as any[];
+  return {
+    ok: true as const,
+    energy: await getEnergyFor(purse),
+    maxEnergy: await calculateMaxEnergy(purse),
+    lakeBonus: lakePoolBonus(ownerKey),
+    changed,
+    events: [...new Set(events)].slice(0, 8),
+    darkMatter: (sqlite.prepare("SELECT * FROM dark_matter WHERE owner_key=? ORDER BY id")
+      .all(ownerKey) as DarkRow[]).map((r) => {
+        const pos = darkPosAt(r, mainCentre, Date.now());
+        return { id: r.id, bits: r.bits, state: r.state, q: pos.q, r: pos.r, z: pos.z };
+      }),
+    loot: lootRows.map((r) => ({ id: r.id, kind: r.kind, qty: Number(r.qty),
+      name: r.kind === "item" ? itemDisplayName(r.item_key ?? "") : r.kind,
+      q: r.q, r: r.r, state: r.state })),
+    founding: foundingTiles().map((t) => ({ tileId: t.id, q: t.q, r: t.r,
+      element: t.element, placed: placedCount(t), total: FOUNDING_TOTAL })),
+
+    lives: workers.map((w) => ({
+      placementId: w.p.id, awakenedId: w.aw.id, name: w.aw.name,
+      intent: w.life.intent, phase: w.life.phase, carried: w.life.carried,
+      standing: w.standing, element: w.element, note: w.life.note,
+      fromQ: w.life.from_q, fromR: w.life.from_r, fromZ: w.life.from_z,
+      toQ: w.life.to_q, toR: w.life.to_r, toZ: w.life.to_z,
+      startedAt: w.life.started_at, endsAt: w.life.ends_at,
+    })),
+  };
 }
 
 /** One door for every column act: claimed Tender, own land,
@@ -4549,6 +5598,7 @@ async function columnTileFor(ctx: ActionContext | undefined, tileId: number) {
   }
   if (tile.cursed) badRequest("That ground is still cursed — attunement rests only on purified land. Win it first, and the ground will turn.");
   if (buildUnderway(tile)) badRequest("That hex is not complete — only complete hexes can be affected by attunement.");
+  if (foundingIncomplete(tile)) badRequest("That territory is still building — an incomplete collection of columns takes no attunement until it stands full.");
   if ((tile as any).baked) badRequest("That ground is baked sealed — the kiln shut its ledger, and no attunement pours into it.");
   return { ownerKey, tile };
 }
@@ -6464,6 +7514,10 @@ export async function calculateMaxEnergy(ownerKey: string): Promise<number> {
   // unless the territory falls: nothing nibbles the bank, and a
   // created tile lost to the curse takes back only its own gift.
   max += await terrainBankFor(ownerKey);
+  // Standing lake water raises the pool (Nigel, 2026-12-10:
+  // Tide makes lakes, and standing water raises the energy
+  // pool) — Keeper-priced/capped in PASSIVE, one place.
+  max += lakePoolBonus(ownerKey);
   return max;
 }
 
@@ -9283,7 +10337,11 @@ async function creditBattleKill(ownerKey: string, kind: string, groundElement: s
       // what the round robin deals is spoken under each
       // dealt seat's own key, so the seat it fell to
       // hears of it on their own read.
-      const { rested, dealt } = await settlePackDrops(ownerKey, drops);
+      const { rested, dealt, waiting } = await landFellTake(ownerKey, drops, fx ?? null);
+      if (waiting.length) {
+        sqlite.prepare("INSERT INTO drop_notices (owner_key, line, seen, created_at) VALUES (?, ?, 0, ?)")
+          .run(ownerKey, `The felled ${kindName} leaves behind: ${describeDrops(waiting)} — lying where it fell. An Awokin will retrieve it and toss it to you.`, Date.now());
+      }
       if (rested.length) {
         sqlite.prepare("INSERT INTO drop_notices (owner_key, line, seen, created_at) VALUES (?, ?, 0, ?)")
           .run(ownerKey, `The felled ${kindName} leaves behind: ${describeDrops(rested)} — gathered in your Pack.`, Date.now());
@@ -9292,9 +10350,11 @@ async function creditBattleKill(ownerKey: string, kind: string, groundElement: s
         sqlite.prepare("INSERT INTO drop_notices (owner_key, line, seen, created_at) VALUES (?, ?, 0, ?)")
           .run(share.seatKey, `The felled ${kindName} leaves behind: ${describeDrops([share.drop])} — dealt to you by the Pack's turn.`, Date.now());
       }
-      if (fx && Number.isFinite(fx.q) && Number.isFinite(fx.r)) {
-        recordDropEvent(ownerKey, { at: Date.now(), fromQ: fx.q, fromR: fx.r, drops });
-      }
+      // Dark matter bits fall where the enemy died and take
+      // orbit (Nigel 10:08/10:10). The old spring-and-fly to
+      // the Tender is struck on this road: nothing flies to
+      // her hand any more — an Awokin carries it.
+      dropDarkMatter(ownerKey, kind, fx ?? null);
     }
   } catch (e) { console.error("[drops] fell drop failed:", e); }
   if (killerXpWeights) {
@@ -15630,6 +16690,7 @@ export const handlers = {
     }
     if (tile.cursed) badRequest("That ground is still cursed — attunement rests only on purified land. Win it first, and the ground will turn.");
     if (buildUnderway(tile)) badRequest("A work is rising on that ground — its pours are the builder's, ten at a time. Attune it when it stands finished, or stand elsewhere.");
+    if (foundingIncomplete(tile)) badRequest("That territory is still building — it takes no attunement until its full collection of columns stands complete.");
     if ((tile as any).baked) badRequest("That ground is baked sealed — the kiln shut its ledger, and no attunement pours into it.");
     // Fire stands OUT of the terrain ledger (Nigel, 2026-10-25:
     // no Fire texture exists in his sheet, and the ledger
@@ -15955,7 +17016,7 @@ export const handlers = {
       const tile = rows[0] as any;
       if (!tile) badRequest("That ground is not yours to terraform.");
       if (tile.cursed) badRequest("That ground is still cursed — win it first, and then it can be shaped.");
-      if (buildUnderway(tile)) badRequest("That territory is not complete — it must stand full before its columns are worked.");
+      if (buildUnderway(tile) || foundingIncomplete(tile)) badRequest("That territory is not complete — it must stand full before its columns are worked.");
       if ((tile as any).baked) badRequest("That ground is baked sealed — the kiln shut it, and no hex lifts from it.");
       return tile;
     };
@@ -15972,6 +17033,13 @@ export const handlers = {
       badRequest(`Moving a hex by hand costs ${TERRAFORM_HAND_ENERGY} energy — your pool holds ${Math.floor(await getEnergyFor(purse))}.`);
     from.offset -= 1;
     to.offset += 1;
+    // One block on top, one underneath (Nigel, 2026-12-10):
+    // the destination's stored thickness grows with its top.
+    // The Tender's own hand outranks every Awokin placer, so
+    // weaker hands will tend to leave this hex alone.
+    to.bottom = Math.max(to.bottom, Math.max(to.offset, 0));
+    to.placerPower = 9999;
+    to.placerAwakenedId = null;
     persistColumnState(ownerKey, fromTile.id, from);
     persistColumnState(ownerKey, toTile.id, to);
     return {
@@ -16010,7 +17078,7 @@ export const handlers = {
       const tile = rows[0] as any;
       if (!tile) badRequest("Some of that ground is not yours to terraform — nothing was marked.");
       if (tile.cursed) badRequest("Some of that ground is still cursed — nothing was marked. Win it first.");
-      if (buildUnderway(tile)) badRequest("That territory is not complete — nothing was marked. It must stand full first.");
+      if (buildUnderway(tile) || foundingIncomplete(tile)) badRequest("That territory is not complete — nothing was marked. It must stand full first.");
       if ((tile as any).baked) badRequest("Some of that ground is baked sealed — nothing was marked.");
       tiles.set(tileId, tile);
     }
@@ -16037,6 +17105,15 @@ export const handlers = {
       centre: mark === null ? null : ordered[0],
       territories: tileIds.length,
     };
+  },
+
+  /** PASSIVE LIVES tick (step 4): called only by the 3D
+   *  seat while it stands open. Server authority — intent,
+   *  carried hex, placer standing and the road travelled
+   *  are stored; the client only draws the record. */
+  async passiveLivesTick(_args: unknown, ctx?: ActionContext) {
+    if (!ctx?.tender) throw Object.assign(new Error("Claim your secret code first."), { status: 403 });
+    return passiveLivesTick(landKeyFor(ctx), actorKeyFor(ctx));
   },
 
   /** Follow the Tender (the homeland twin of the Table's order):
@@ -23131,7 +24208,11 @@ function planeDistanceToPurified(tiles: any[]): Map<string, number> {
 async function payDarkTake(ownerKey: string, lineLead: string, drops: FellDrop[], tile: { q: number; r: number } | null): Promise<void> {
   try {
     if (!drops.length) return;
-    const { rested, dealt } = await settlePackDrops(ownerKey, drops);
+    const { rested, dealt, waiting } = await landFellTake(ownerKey, drops, tile);
+    if (waiting.length) {
+      sqlite.prepare("INSERT INTO drop_notices (owner_key, line, seen, created_at) VALUES (?, ?, 0, ?)")
+        .run(ownerKey, `${lineLead} leaves behind: ${describeDrops(waiting)} — lying where it fell. An Awokin will retrieve it and toss it to you.`, Date.now());
+    }
     if (rested.length) {
       sqlite.prepare("INSERT INTO drop_notices (owner_key, line, seen, created_at) VALUES (?, ?, 0, ?)")
         .run(ownerKey, `${lineLead} leaves behind: ${describeDrops(rested)} — gathered in your Pack.`, Date.now());
@@ -23140,9 +24221,7 @@ async function payDarkTake(ownerKey: string, lineLead: string, drops: FellDrop[]
       sqlite.prepare("INSERT INTO drop_notices (owner_key, line, seen, created_at) VALUES (?, ?, 0, ?)")
         .run(share.seatKey, `${lineLead} leaves behind: ${describeDrops([share.drop])} — dealt to you by the Pack's turn.`, Date.now());
     }
-    if (tile && Number.isFinite(tile.q) && Number.isFinite(tile.r)) {
-      recordDropEvent(ownerKey, { at: Date.now(), fromQ: tile.q, fromR: tile.r, drops });
-    }
+    // No spring-and-fly to the Tender (loot retrieval law).
   } catch (e) { console.error("[dark-growth] take failed:", e); }
 }
 
