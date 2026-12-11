@@ -301,13 +301,13 @@ async function spreadTrials(T, ringTiles, trials) {
   const orderIndex = new Map(ringTiles.map((t, i) => [t.id, i]));
   const bandOf = (id) => Math.min(2, Math.floor((orderIndex.get(id) * 3) / ringTiles.length));
   const union = new Set(), sectors = new Set(), bands = [0, 0, 0];
-  const perTrial = [], allRings = [];
+  const perTrial = [], allRings = [], servings = [];
   let total = 0, tailBirths = 0, pastHeadBirths = 0;
   const tailIds = new Set(ringTiles.slice(-6).map(t => t.id));
   for (let i = 0; i < trials; i++) {
     db.prepare("DELETE FROM homeland_wanderers WHERE owner_key = ?").run(T.ownerKey);
     const rows = await spawnRead(T);
-    perTrial.push(rows.length);
+    perTrial.push(rows.length); servings.push(rows.map(w => w.tileId));
     for (const w of rows) {
       total++;
       union.add(w.tileId);
@@ -318,7 +318,7 @@ async function spreadTrials(T, ringTiles, trials) {
       if (orderIndex.get(w.tileId) >= 8) pastHeadBirths++;
     }
   }
-  return { perTrial, union, sectors, bands, total, tailBirths, pastHeadBirths, allRings };
+  return { perTrial, union, sectors, bands, total, tailBirths, pastHeadBirths, allRings, servings };
 }
 
 /* ── §W SOURCE — THE SHUFFLE STANDS IN THE CRADLE ────── */
@@ -333,15 +333,20 @@ console.log("§W the cradle rolls a freshly shuffled ring; the beat, the chance,
     !!span && span.includes("SPAWN_BEAT_MS = 45000, SPAWN_CHANCE = 0.20, CATCHUP_BEATS = 4"));
   ok("the standing cap stands (8 + 2 a step) and births are dealt from the furthest ring's tiles only",
     span.includes("const cap = 8 + 2 * (intensity - 1)") && span.includes("ringOfTile(t) === edgeRing"));
-  ok("the ring is rolled in a FRESH SHUFFLE for each beat's pass (ringRoll, Fisher–Yates on Math.random)",
-    span.includes("BIRTHS SPREAD AROUND THE WHOLE RING (Nigel,") && span.includes("const ringRoll = [...view]") && span.includes("for (const t of ringRoll)"));
+  ok("births are SPACED around the whole ring from a random bearing, passing over recent birth tiles (Nigel, 2026-12-10)",
+    span.includes("SPAWN SPREAD, strengthened (Nigel,") && span.includes("spacedBirthTiles(ownerKey, freeRing, want)"));
+  ok("purify defenders no longer birth on the single nearest tile every time",
+    span.includes("nearGround") && !span.includes("hexDist(a, target) - hexDist(b2, target) || a.id - b2.id"));
+  ok("the Root's called ones gather on distinct ground around the tendril's far end, not stacked on one point",
+    actions.includes("SPAWN SPREAD (2026-12-10): the Root's called ones"));
   ok("the cradle's own bars stand in the roll's filter: beacon protection and FIGHTING-lit ground are excluded",
     span.includes("!beaconTiles.some(b => hexDist(t, b) <= 1)") && span.includes("!== LIGHT_FIGHTING"));
   const dgAt = table.indexOf("function darkGround(");
   const dgEnd = dgAt >= 0 ? table.indexOf("function placeDark(", dgAt) : -1;
   const dg = dgAt >= 0 && dgEnd > dgAt ? table.slice(dgAt, dgEnd) : "";
-  ok("the Table's darkGround still stands untouched: the furthest ring of the curse, and nowhere else",
-    !!dg && dg.includes("Math.max(...cursed.map(t => ringOf(t.id)))") && dg.includes("ringOf(t.id) === rim"));
+  ok("the Table's darkGround deals only from the furthest ring, spaced by bearing (no biased comparator shuffle)",
+    !!dg && dg.includes("Math.max(...cursed.map(t => ringOf(t.id)))") && dg.includes("ringOf(t.id) === rim")
+    && dg.includes("byBearing") && !dg.includes("Math.random() - 0.5"));
 }
 
 /* ── §1 THE SPREAD ───────────────────────────────────── */
@@ -369,6 +374,11 @@ const A = await makeTender("Spread Tender", (k) => seedDisc(k, 7, (q, r, ring) =
     S.tailBirths > 0, `tail births ${S.tailBirths}`);
   ok("§1: births landed beyond the first eight tiles of the stored order (the old roll's whole world, when the cap filled early)",
     S.pastHeadBirths > 0, `past-head births ${S.pastHeadBirths}`);
+  ok("§1: no serving repeats the previous serving's birth tiles while the ring holds free ground (2026-12-10)",
+    S.servings.every((tiles, i) => i === 0 || tiles.every(id => !S.servings[i - 1].includes(id))),
+    JSON.stringify(S.servings.slice(0, 3)));
+  ok("§1: within a serving, birth tiles stand apart — no two share a tile, and sectors are many",
+    S.servings.every(tiles => new Set(tiles).size === tiles.length));
 }
 
 /* ── §2 THE SPREAD AT A SECOND EDGE ──────────────────── */

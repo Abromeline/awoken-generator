@@ -609,6 +609,50 @@ export const LIGHT_BURN_TICK_S = 1;
 // it is light to see the fight by, and nothing more.
 export const STRIKE_FLASH_MS = 5000;
 const strikeFlashes = new Map<string, Map<string, number>>();
+
+/** SPAWN SPREAD (Nigel, 2026-12-10: "all enemies are spawning
+ *  from the same spot every time"): the last birth tiles per
+ *  land, remembered so a fresh birth never repeats a recent
+ *  birth tile while the ring holds free ground. In memory
+ *  only — a restart forgets it, as it forgets strike flashes;
+ *  the ring law itself never depends on it. */
+const recentBirthTiles = new Map<string, number[]>();
+function rememberBirthTile(ownerKey: string, tileId: number): void {
+  const list = recentBirthTiles.get(ownerKey) ?? [];
+  list.push(tileId);
+  recentBirthTiles.set(ownerKey, list.slice(-24));
+}
+/** Pick `want` tiles spaced around their ring: ordered by
+ *  bearing from the heart, a random starting bearing, then
+ *  evenly spaced picks — births arrive from all around,
+ *  never clustered on one arc. Recent birth tiles are
+ *  passed over while enough other free ground stands. */
+function spacedBirthTiles(ownerKey: string, free: any[], want: number): any[] {
+  if (want <= 0 || !free.length) return [];
+  const recent = new Set(recentBirthTiles.get(ownerKey) ?? []);
+  let pool = free.filter(t => !recent.has(t.id));
+  if (pool.length < want) pool = free;
+  const byBearing = [...pool].sort((a, b) =>
+    Math.atan2((Math.sqrt(3) / 2) * a.r, a.q + a.r / 2) - Math.atan2((Math.sqrt(3) / 2) * b.r, b.q + b.r / 2));
+  const start = Math.floor(Math.random() * byBearing.length);
+  const picks: any[] = [];
+  const used = new Set<number>();
+  for (let i = 0; i < want; i++) {
+    let idx = (start + Math.floor((i * byBearing.length) / want)) % byBearing.length;
+    while (used.has(byBearing[idx].id)) idx = (idx + 1) % byBearing.length;
+    used.add(byBearing[idx].id);
+    picks.push(byBearing[idx]);
+  }
+  return picks;
+}
+function shuffled<T>(list: T[]): T[] {
+  const out = [...list];
+  for (let i = out.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    const swap = out[i]; out[i] = out[j]; out[j] = swap;
+  }
+  return out;
+}
 function flashStruckHex(ownerKey: string, q: number, r: number): void {
   let m = strikeFlashes.get(ownerKey);
   if (!m) { m = new Map(); strikeFlashes.set(ownerKey, m); }
@@ -7054,9 +7098,9 @@ async function spawnFirstSeedRising(ownerKey: string, tiles: any[]): Promise<voi
   const seedTile = byId.get(seed.tile_id);
   if (!seedTile) return;
   const wave = ev.waves_cleared + 1;
-  const hosts = [seedTile,
+  const hosts = shuffled([seedTile,
     ...[[1, 0], [1, -1], [0, -1], [-1, 0], [-1, 1], [0, 1]].map(([dq, dr]) => byQR.get(`${seedTile.q + dq},${seedTile.r + dr}`)),
-  ].filter(Boolean) as any[];
+  ].filter(Boolean) as any[]); // SPAWN SPREAD: a rising gathers around its seed, never from the same hex first
   if (!hosts.length) return;
   // Standing points within a host hex, cycled so the
   // rising spreads over the ground it holds instead of
@@ -15472,17 +15516,31 @@ export const handlers = {
                     if (thickness <= 0) continue;
                     const share = Math.max(1, Math.round(thickness / PURIFY_DEFENDER_SHARE_DIVISOR));
                     if ((assigned.get(tileId) ?? 0) >= share) continue;
-                    const birthTile = tiles
+                    // SPAWN SPREAD (2026-12-10): the defender
+                    // no longer births on the single nearest
+                    // tile every time — that one tile was the
+                    // same spot, birth after birth. It births
+                    // at random on the near ground around the
+                    // purifying tile (within two hexes of the
+                    // nearest legal distance, still inside the
+                    // standing range and bars), passing over
+                    // recent birth tiles while other ground
+                    // stands, so the defence gathers from
+                    // around the tile, not from one door.
+                    const legal = tiles
                       .filter((t: any) => t.cursed && t.id !== tileId && hexDist(t, target) <= PURIFY_DEFENDER_RANGE_HEXES && !occupiedNow.has(t.id)
                         && !beaconTiles.some(bm => hexDist(t, bm) <= 1)
-                        && (spawnLight.get(`${t.q},${t.r}`) ?? LIGHT_DARK) !== LIGHT_FIGHTING)
-                      .sort((a: any, b2: any) => hexDist(a, target) - hexDist(b2, target) || a.id - b2.id)[0];
+                        && (spawnLight.get(`${t.q},${t.r}`) ?? LIGHT_DARK) !== LIGHT_FIGHTING);
+                    const nearestDist = legal.length ? Math.min(...legal.map((t: any) => hexDist(t, target))) : 0;
+                    const nearGround = legal.filter((t: any) => hexDist(t, target) <= nearestDist + 2);
+                    const birthTile = spacedBirthTiles(ownerKey, nearGround, 1)[0];
                     if (!birthTile) continue;
                     const kind = kindPool[Math.floor(Math.random() * kindPool.length)];
                     const maxHp = (HOMELAND_DARK_HP[kind] ?? 3) + (intensity - 1);
                     const info = sqlite.prepare("INSERT INTO homeland_wanderers (owner_key, tile_id, kind, spawned_at, hp, pos_q, pos_r, power, lvl, defend_tile_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
                       .run(ownerKey, birthTile.id, kind, now, maxHp, birthTile.q, birthTile.r, HOMELAND_DARK_POWER[kind] ?? 1, intensity, tileId);
                     rows.push({ id: Number(info.lastInsertRowid), tileId: birthTile.id, kind, posQ: birthTile.q, posR: birthTile.r, hp: maxHp, lvl: intensity });
+                    rememberBirthTile(ownerKey, birthTile.id);
                     occupiedNow.add(birthTile.id);
                     assigned.set(tileId, (assigned.get(tileId) ?? 0) + 1);
                   }
@@ -15503,22 +15561,28 @@ export const handlers = {
               // on the ring a foe enters. The roll itself —
               // the 20% a tile, the cap, the exclusions read
               // into `view` — stands exactly as it stood.
-              const ringRoll = [...view];
-              for (let i = ringRoll.length - 1; i > 0; i--) {
-                const j = Math.floor(Math.random() * (i + 1));
-                const swap = ringRoll[i]; ringRoll[i] = ringRoll[j]; ringRoll[j] = swap;
-              }
-              for (const t of ringRoll) {
-                if (rows.length >= cap) break;
-                if (occupied.has(t.id)) continue;
-                if (Math.random() < SPAWN_CHANCE) {
-                  const kind = kindPool[Math.floor(Math.random() * kindPool.length)];
-                  const maxHp = (HOMELAND_DARK_HP[kind] ?? 3) + (intensity - 1);
-                  const info = sqlite.prepare("INSERT INTO homeland_wanderers (owner_key, tile_id, kind, spawned_at, hp, pos_q, pos_r, power, lvl) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
-                    .run(ownerKey, t.id, kind, now, maxHp, t.q, t.r, HOMELAND_DARK_POWER[kind] ?? 1, intensity);
-                  rows.push({ id: Number(info.lastInsertRowid), tileId: t.id, kind, posQ: t.q, posR: t.r, hp: maxHp, lvl: intensity });
-                  occupied.add(t.id);
-                }
+              // SPAWN SPREAD, strengthened (Nigel,
+              // 2026-12-10): the shuffle alone could still
+              // deal a serving clustered on one arc, and a
+              // tile marched off could birth again next
+              // beat. The beat's 20% roll now decides HOW
+              // MANY are born (rolled over the ring's free
+              // tiles, capped as it stood); WHERE they
+              // stand is spaced around the whole ring from
+              // a random bearing, passing over recent
+              // birth tiles while free ground stands.
+              const freeRing = view.filter((t: any) => !occupied.has(t.id));
+              let want = 0;
+              for (const t of freeRing) if (Math.random() < SPAWN_CHANCE) want++;
+              want = Math.min(want, cap - rows.length, freeRing.length);
+              for (const t of spacedBirthTiles(ownerKey, freeRing, want)) {
+                const kind = kindPool[Math.floor(Math.random() * kindPool.length)];
+                const maxHp = (HOMELAND_DARK_HP[kind] ?? 3) + (intensity - 1);
+                const info = sqlite.prepare("INSERT INTO homeland_wanderers (owner_key, tile_id, kind, spawned_at, hp, pos_q, pos_r, power, lvl) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+                  .run(ownerKey, t.id, kind, now, maxHp, t.q, t.r, HOMELAND_DARK_POWER[kind] ?? 1, intensity);
+                rows.push({ id: Number(info.lastInsertRowid), tileId: t.id, kind, posQ: t.q, posR: t.r, hp: maxHp, lvl: intensity });
+                rememberBirthTile(ownerKey, t.id);
+                occupied.add(t.id);
               }
             }
             sqlite.prepare("UPDATE tender_progress SET wanderer_settled_beats = ? WHERE owner_key = ?").run(due, ownerKey);
@@ -19416,7 +19480,7 @@ export const handlers = {
           const hosts = DIRS6
             .map(([dq, dr]) => tileByQR.get(`${target.q + dq},${target.r + dr}`))
             .filter(t => t && t.cursed) as any[];
-          const hostTiles = hosts.length ? hosts : [target];
+          const hostTiles = hosts.length ? shuffled(hosts) : [target]; // SPAWN SPREAD: a landing spreads around its target
           const kinds = incursionRoster(Number(col.size || 0), Number(col.power || 1))
             .flatMap(r => Array(r.count).fill(r.kind)) as string[];
           const lvl = Math.max(1, Number(col.power || 1));
@@ -24427,10 +24491,28 @@ function summonFromRoot(ownerKey: string, beats: number, nowMs: number): void {
   if (intensity >= 4) kindPool.push("tangle");
   let born = 0;
   const due = Math.min(Math.floor(beats), cap - standing);
+  // SPAWN SPREAD (2026-12-10): the Root's called ones no
+  // longer stack on the tendril's far tile, every one on
+  // the same point. They gather on the cursed ground
+  // around that far end — distinct free tiles first,
+  // shuffled, passing over recent birth tiles; only when
+  // the ground around holds no free cursed tile do they
+  // stand on the far tile itself, spread over its points.
+  const occupiedTiles = new Set((sqlite.prepare("SELECT tile_id FROM homeland_wanderers WHERE owner_key = ?").all(ownerKey) as any[]).map(r => r.tile_id));
+  const around = shuffled((sqlite.prepare("SELECT id, q, r FROM territory_tiles WHERE owner_key = ? AND cursed = 1").all(ownerKey) as any[])
+    .filter(t => t.id !== tile.id && !occupiedTiles.has(t.id)
+      && (Math.abs(t.q - tile.q) + Math.abs(t.q + t.r - tile.q - tile.r) + Math.abs(t.r - tile.r)) / 2 <= 2));
+  const recent = new Set(recentBirthTiles.get(ownerKey) ?? []);
+  const freshAround = around.filter(t => !recent.has(t.id));
+  const grounds = freshAround.length >= due ? freshAround : around;
+  const SPREAD_POINTS: [number, number][] = [[0, 0], [0.32, 0], [0, 0.32], [-0.32, 0.16], [0.16, -0.32], [-0.32, -0.16], [0.32, 0.32], [-0.16, 0.32]];
   for (let i = 0; i < due; i++) {
     const kind = kindPool[Math.floor(Math.random() * kindPool.length)];
+    const ground = grounds[i] ?? tile;
+    const [oq, orr] = grounds[i] ? [0, 0] : SPREAD_POINTS[i % SPREAD_POINTS.length];
     sqlite.prepare("INSERT INTO homeland_wanderers (owner_key, tile_id, kind, spawned_at, hp, pos_q, pos_r, power, lvl, defend_tile_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)")
-      .run(ownerKey, tile.id, kind, nowMs, (HOMELAND_DARK_HP[kind] ?? 3) + (intensity - 1), tile.q, tile.r, HOMELAND_DARK_POWER[kind] ?? 1, intensity);
+      .run(ownerKey, ground.id, kind, nowMs, (HOMELAND_DARK_HP[kind] ?? 3) + (intensity - 1), ground.q + oq, ground.r + orr, HOMELAND_DARK_POWER[kind] ?? 1, intensity);
+    rememberBirthTile(ownerKey, ground.id);
     born++;
   }
   void born;
