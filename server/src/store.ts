@@ -624,6 +624,9 @@ sqlite.exec(`CREATE TABLE IF NOT EXISTS passive_lives (
   if (!lifeCols.some((col) => col.name === "job_ref")) {
     sqlite.exec(`ALTER TABLE passive_lives ADD COLUMN job_ref INTEGER`);
   }
+  if (!lifeCols.some((col) => col.name === "carried_brick_id")) {
+    sqlite.exec(`ALTER TABLE passive_lives ADD COLUMN carried_brick_id INTEGER`);
+  }
 }
 // DARK MATTER + LOOT RETRIEVAL (Nigel, 2026-12-10): the
 // remainder's stored rows — orbiting bits/clumps and loot
@@ -645,6 +648,30 @@ sqlite.exec(`CREATE TABLE IF NOT EXISTS loot_retrievals (
   q REAL NOT NULL DEFAULT 0, r REAL NOT NULL DEFAULT 0,
   state TEXT NOT NULL DEFAULT 'waiting', created_at INTEGER NOT NULL DEFAULT 0
 )`);
+// BRICK ENTITIES (Nigel, 2026-12-10 21:32): each brick is
+// an individual entity — identity, column, level, side,
+// placer and power, element, state. The same row is dug,
+// carried and placed; no abstraction stands in for it.
+// Only the visible shell is stored per column (surface,
+// two side bricks below it, placed bottom bricks, founding
+// base) — interior matter is never drawn, so it is never
+// stored as bricks. Render culling draws surface/side/
+// under only.
+sqlite.exec(`CREATE TABLE IF NOT EXISTS brick_entities (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  owner_key TEXT NOT NULL,
+  tile_id INTEGER,
+  col_i INTEGER, col_j INTEGER,
+  level INTEGER NOT NULL DEFAULT 0,
+  side TEXT NOT NULL DEFAULT 'top',
+  element TEXT NOT NULL DEFAULT 'neutral',
+  placer_power REAL, placer_awakened_id INTEGER,
+  state TEXT NOT NULL DEFAULT 'placed',
+  carrier_placement_id INTEGER,
+  created_at INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL DEFAULT 0
+)`);
+sqlite.exec(`CREATE INDEX IF NOT EXISTS idx_brick_entities_owner ON brick_entities (owner_key, tile_id, col_i, col_j)`);
 sqlite.exec(`CREATE INDEX IF NOT EXISTS idx_territory_column_state_owner ON territory_column_state (owner_key);`);
 // THE BUILDING SYSTEM (Nigel, 2026-10-19): the creation stages on
 // territory tiles — the tile's plane (z), the stage now filling,

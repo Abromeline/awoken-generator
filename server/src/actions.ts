@@ -2525,16 +2525,16 @@ async function persistTray(t: any) {
 // fills. A full stack (6 sealed) grows no further.
 async function growStack(ownerKey: string, t: any, pts: number) {
   if ((t.sealedTrays ?? 0) >= TRAY_CAP) return;
-  // PLANT GROWTH (the zodiac's clause, Recovery #1): "Plants
-  // grow 5% faster" per level, deepened — every growth point
-  // the press lays lands swelled by the holder's sum.
   const growPts = pts * (1 + fxSum(ownerKey, "plantGrowth") / 100);
-  let grow = (t.growPoints ?? 0) + growPts;
-  let sealed = t.sealedTrays ?? 0;
-  while (grow >= TRAY_SEAL && sealed < TRAY_CAP) { grow -= TRAY_SEAL; sealed += 1; }
-  if (sealed >= TRAY_CAP) grow = 0;
-  t.growPoints = grow;
-  t.sealedTrays = sealed;
+  // BRICKS, NOT TERRITORIES (Nigel, 2026-12-10 21:34): the
+  // press lays individual bricks on the lowest columns;
+  // 30 points still reckon one level of matter (289 bricks)
+  // but no whole territory ever rises in one step. The
+  // sealed-tray count stands as the territory's base level
+  // record; growth above it is columns and bricks.
+  const bricks = Math.round(growPts * (COLUMN_OWNED_OFFSETS.length / TRAY_SEAL));
+  layGrowthBricks(ownerKey, t, bricks, t.element ?? "neutral");
+  t.growPoints = ((t.growPoints ?? 0) + growPts) % TRAY_SEAL;
   await persistTray(t);
 }
 
@@ -4648,9 +4648,9 @@ const PASSIVE = {
   mineJobEnergy: 1,    // Keeper-set: one hex dug and placed underneath
   whimEnergy: 1,       // Keeper-set: one element whim worked
   minOffset: -2,       // Keeper-set dig bound, as the hand's
-  workSpeed: 0.34,     // tiles per second under orders of whim
-  wanderSpeed: 0.11,   // tiles per second, free
-  airSpeed: 0.62,      // Air floats fastest (the float law)
+  workSpeed: 0.34 / 3, // Nigel 2026-12-10 21:31: three times slower, smooth
+  wanderSpeed: 0.11 / 3,
+  airSpeed: 0.62 / 3,  // Air floats fastest (the float law)
   erosionOver: 3,      // Nigel: stacks over three unsupported fall
   // ── remainder prices/paces, Keeper-set, ONE place ──
   foundingJobEnergy: 2,   // dig one surface hex, carry it, found a column
@@ -4675,24 +4675,25 @@ type LifeRow = {
   target_tile_id: number | null; target_i: number | null; target_j: number | null;
   from_q: number; from_r: number; from_z: number;
   to_q: number; to_r: number; to_z: number;
-  started_at: number; ends_at: number; note: string | null; job_ref: number | null;
+  started_at: number; ends_at: number; note: string | null; job_ref: number | null; carried_brick_id?: number | null;
 };
 const lifePosAt = (l: LifeRow, now: number) => {
   const span = Math.max(1, l.ends_at - l.started_at);
   const t = Math.min(1, Math.max(0, (now - l.started_at) / span));
-  const ease = t * t * (3 - 2 * t);
+  // Constant velocity along the stored road: smoothstep made
+  // every leg stop and start again — the stutter Nigel saw.
   return {
-    q: l.from_q + (l.to_q - l.from_q) * ease,
-    r: l.from_r + (l.to_r - l.from_r) * ease,
-    z: l.from_z + (l.to_z - l.from_z) * ease,
+    q: l.from_q + (l.to_q - l.from_q) * t,
+    r: l.from_r + (l.to_r - l.from_r) * t,
+    z: l.from_z + (l.to_z - l.from_z) * t,
   };
 };
 function saveLife(l: LifeRow) {
   sqlite.prepare(`INSERT INTO passive_lives
     (owner_key, placement_id, awakened_id, intent, phase, carried,
      source_tile_id, source_i, source_j, target_tile_id, target_i, target_j,
-     from_q, from_r, from_z, to_q, to_r, to_z, started_at, ends_at, note, job_ref)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+     from_q, from_r, from_z, to_q, to_r, to_z, started_at, ends_at, note, job_ref, carried_brick_id)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
     ON CONFLICT (owner_key, placement_id) DO UPDATE SET
      awakened_id=excluded.awakened_id, intent=excluded.intent, phase=excluded.phase,
      carried=excluded.carried, source_tile_id=excluded.source_tile_id,
@@ -4700,15 +4701,120 @@ function saveLife(l: LifeRow) {
      target_tile_id=excluded.target_tile_id, target_i=excluded.target_i, target_j=excluded.target_j,
      from_q=excluded.from_q, from_r=excluded.from_r, from_z=excluded.from_z,
      to_q=excluded.to_q, to_r=excluded.to_r, to_z=excluded.to_z,
-     started_at=excluded.started_at, ends_at=excluded.ends_at, note=excluded.note, job_ref=excluded.job_ref`)
+     started_at=excluded.started_at, ends_at=excluded.ends_at, note=excluded.note, job_ref=excluded.job_ref, carried_brick_id=excluded.carried_brick_id`)
     .run(l.owner_key, l.placement_id, l.awakened_id, l.intent, l.phase, l.carried,
       l.source_tile_id, l.source_i, l.source_j, l.target_tile_id, l.target_i, l.target_j,
-      l.from_q, l.from_r, l.from_z, l.to_q, l.to_r, l.to_z, l.started_at, l.ends_at, l.note, l.job_ref ?? null);
+      l.from_q, l.from_r, l.from_z, l.to_q, l.to_r, l.to_z, l.started_at, l.ends_at, l.note, l.job_ref ?? null, l.carried_brick_id ?? null);
 }
 const crownHexesOf = (tile: any) => Math.max(0, Math.min(6, trayStackHeight(tile)));
 const colPoint = (tile: any, i: number, j: number) => ({
   q: i / COLUMN_LATTICE_STEP, r: j / COLUMN_LATTICE_STEP,
 });
+/* ── BRICK ENTITIES (Nigel, 2026-12-10 21:32) ──
+ * Literally move a brick: the SAME row is dug from its
+ * column, carried in hand (carried_brick_id on the life),
+ * and placed — identity, element and placer travel with
+ * it. Migration from column offsets preserves the land:
+ * each clean tile's visible shell (surface brick, two
+ * side bricks under it, placed bottom bricks) becomes
+ * entities on first tick; founding base hexes are
+ * entities from placement. Interior matter is never
+ * drawn and never stored. */
+const brickNow = () => Date.now();
+function insertBrick(ownerKey: string, tileId: number | null, i: number | null, j: number | null,
+    level: number, side: string, element: string, state = "placed",
+    placerPower: number | null = null, placerId: number | null = null): number {
+  const info: any = sqlite.prepare(`INSERT INTO brick_entities
+    (owner_key, tile_id, col_i, col_j, level, side, element, placer_power, placer_awakened_id, state, created_at, updated_at)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`)
+    .run(ownerKey, tileId, i, j, level, side, element, placerPower, placerId, state, brickNow(), brickNow());
+  return Number(info.lastInsertRowid);
+}
+function ensureTileBricks(ownerKey: string, tile: any, cols: ColumnState[]) {
+  const n = (sqlite.prepare("SELECT COUNT(*) AS n FROM brick_entities WHERE owner_key=? AND tile_id=?")
+    .get(ownerKey, tile.id) as any).n as number;
+  if (n > 0) return;
+  const byKey = new Map(cols.map((c) => [`${c.i},${c.j}`, c]));
+  const crown = crownHexesOf(tile);
+  const tx = sqlite.transaction(() => {
+    for (const o of COLUMN_OWNED_OFFSETS) {
+      const i = COLUMN_LATTICE_STEP * tile.q + o.di, j = COLUMN_LATTICE_STEP * tile.r + o.dj;
+      const c = byKey.get(`${i},${j}`);
+      const top = crown + (c?.offset ?? 0);
+      insertBrick(ownerKey, tile.id, i, j, top, "top", tile.element ?? "neutral", "placed", c?.placerPower ?? null, c?.placerAwakenedId ?? null);
+      insertBrick(ownerKey, tile.id, i, j, top - 1, "side", tile.element ?? "neutral");
+      insertBrick(ownerKey, tile.id, i, j, top - 2, "side", tile.element ?? "neutral");
+      for (let b = 1; b <= (c?.bottom ?? 0); b++)
+        insertBrick(ownerKey, tile.id, i, j, -b, "bottom", tile.element ?? "neutral", "placed", c?.placerPower ?? null, c?.placerAwakenedId ?? null);
+    }
+  });
+  tx();
+}
+/** Dig: the column's surface brick entity itself leaves
+ *  the ground and rides in the carrier's hand. */
+function digBrick(ownerKey: string, tile: any, c: ColumnState, carrierPlacementId: number): number {
+  ensureTileBricks(ownerKey, tile, [c]);
+  const top = crownHexesOf(tile) + c.offset; // before offset drops
+  let row = sqlite.prepare(`SELECT id FROM brick_entities WHERE owner_key=? AND tile_id=? AND col_i=? AND col_j=?
+    AND state='placed' AND side IN ('top','founding') ORDER BY level DESC LIMIT 1`)
+    .get(ownerKey, tile.id, c.i, c.j) as any;
+  if (!row) {
+    const id = insertBrick(ownerKey, tile.id, c.i, c.j, top, "top", tile.element ?? "neutral");
+    row = { id };
+  }
+  sqlite.prepare(`UPDATE brick_entities SET state='carried', carrier_placement_id=?, updated_at=? WHERE id=?`)
+    .run(carrierPlacementId, brickNow(), row.id);
+  // the brick below becomes the new surface, identity kept;
+  // a fresh side brick is exposed beneath the shell
+  sqlite.prepare(`UPDATE brick_entities SET side='top', updated_at=? WHERE id=(
+    SELECT id FROM brick_entities WHERE owner_key=? AND tile_id=? AND col_i=? AND col_j=? AND state='placed' AND side='side'
+    ORDER BY level DESC LIMIT 1)`).run(brickNow(), ownerKey, tile.id, c.i, c.j);
+  const low = sqlite.prepare(`SELECT MIN(level) AS m FROM brick_entities WHERE owner_key=? AND tile_id=? AND col_i=? AND col_j=? AND state='placed' AND side IN ('top','side')`)
+    .get(ownerKey, tile.id, c.i, c.j) as any;
+  if (low?.m !== null && low?.m !== undefined)
+    insertBrick(ownerKey, tile.id, c.i, c.j, low.m - 1, "side", tile.element ?? "neutral");
+  return row.id as number;
+}
+/** Growth lays BRICKS on individual columns, lowest first,
+ *  centre-out among equals — never a whole territory
+ *  rising at once (Nigel screenshot, 2026-12-10 21:34:
+ *  full territories rising rather than blocks added to
+ *  columns). 30 growth points = one level over the whole
+ *  territory = 289 bricks, so a point lays ~10 bricks. */
+function layGrowthBricks(ownerKey: string, tile: any, count: number, element: string,
+    placerPower: number | null = null, placerId: number | null = null): number {
+  if (count <= 0 || tile.cursed || tile.founding) return 0;
+  const cols = columnStatesByTile(ownerKey).get(tile.id) ?? [];
+  ensureTileBricks(ownerKey, tile, cols);
+  const byKey = new Map(cols.map((c) => [`${c.i},${c.j}`, c]));
+  const spots = COLUMN_OWNED_OFFSETS.map((o) => {
+    const i = COLUMN_LATTICE_STEP * tile.q + o.di, j = COLUMN_LATTICE_STEP * tile.r + o.dj;
+    return { i, j, d: columnHexDist(o.di, o.dj), c: byKey.get(`${i},${j}`) ?? null };
+  }).sort((a, b) => (a.c?.offset ?? 0) - (b.c?.offset ?? 0) || a.d - b.d);
+  let laid = 0;
+  for (const spot of spots) {
+    if (laid >= count) break;
+    const c = spot.c ?? columnStateOf(ownerKey, tile.id, spot.i, spot.j);
+    c.offset += 1;
+    if (placerPower !== null) { c.placerPower = placerPower; c.placerAwakenedId = placerId; }
+    persistColumnState(ownerKey, tile.id, c);
+    insertBrick(ownerKey, tile.id, spot.i, spot.j, crownHexesOf(tile) + c.offset, "top",
+      element, "placed", placerPower, placerId);
+    laid++;
+  }
+  return laid;
+}
+/** Place: the carried entity itself stands in its new
+ *  column at its new level, placer stamped on the brick. */
+function placeBrick(brickId: number | null | undefined, tile: any, i: number, j: number,
+    level: number, side: string, placerPower: number, placerId: number, element?: string) {
+  if (!brickId) return;
+  sqlite.prepare(`UPDATE brick_entities SET tile_id=?, col_i=?, col_j=?, level=?, side=?,
+    state=?, carrier_placement_id=NULL, placer_power=?, placer_awakened_id=?,
+    element=COALESCE(?, element), updated_at=? WHERE id=?`)
+    .run(tile.id, i, j, level, side, side === "founding" ? "founding" : "placed",
+      placerPower, placerId, element ?? null, brickNow(), brickId);
+}
 /** A territory still building (Root founding / dark hex):
  *  incomplete collection, no attunement (Nigel 10:13). */
 const foundingIncomplete = (tile: any) => !!(tile as any)?.founding;
@@ -4803,6 +4909,7 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
   // Hierarchy: strongest hands choose first, centre-out.
   workers.sort((a, b) => b.standing - a.standing || a.p.id - b.p.id);
   const colsByTile = columnStatesByTile(ownerKey);
+  for (const tile of clean) ensureTileBricks(ownerKey, tile, colsByTile.get(tile.id) ?? []);
   const colOf = (tileId: number, i: number, j: number): ColumnState => {
     const list = colsByTile.get(tileId) ?? [];
     let c = list.find((x) => x.i === i && x.j === j);
@@ -4836,7 +4943,10 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
           if (!lowest || highestNeighbour === -Infinity) continue;
           if (top - highestNeighbour > PASSIVE.erosionOver) {
             const dest = colOf(lowest.tile.id, lowest.i, lowest.j);
+            const fellBrick = digBrick(ownerKey, tile, c, 0);
             c.offset -= 1; dest.offset += 1;
+            placeBrick(fellBrick, lowest.tile, lowest.i, lowest.j,
+              crownHexesOf(lowest.tile) + dest.offset, "top", c.placerPower ?? 0, c.placerAwakenedId ?? 0);
             dest.bottom = Math.max(dest.bottom, Math.max(dest.offset, 0));
             dest.placerPower = c.placerPower; dest.placerAwakenedId = c.placerAwakenedId;
             persist(tile.id, c); persist(lowest.tile.id, dest);
@@ -4862,7 +4972,7 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
   const leg = (w: Worker, phase: string, to: { q: number; r: number; z: number }, speed = PASSIVE.workSpeed) => {
     const from = lifePosAt(w.life, now);
     const dist = Math.hypot(to.q - from.q, to.r - from.r) + Math.abs(to.z - from.z) / 17;
-    const ms = Math.min(14000, Math.max(1400, (dist / speed) * 1000));
+    const ms = Math.min(60000, Math.max(2000, (dist / speed) * 1000)); // cap no longer truncates long legs into a hurry
     w.life.phase = phase;
     w.life.from_q = from.q; w.life.from_r = from.r; w.life.from_z = from.z;
     w.life.to_q = to.q; w.life.to_r = to.r; w.life.to_z = to.z;
@@ -4975,11 +5085,14 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
       : `A neutral hex starts a new territory beside the main island — incomplete, it takes no attunement.`);
     return tile;
   };
-  const placeFoundingHex = (w: Worker, tile: any): boolean => {
+  const placeFoundingHex = (w: Worker, tile: any, brickId?: number | null): boolean => {
     const spot = unplacedColumn(tile, w);
     if (!spot) { completeFoundingIfFull(tile); return false; }
     const c = colOf(tile.id, spot.i, spot.j);
     c.offset = 0; c.bottom = 0;
+    if (brickId) placeBrick(brickId, tile, spot.i, spot.j, 0, "founding", w.standing, w.aw.id,
+      tile.element === "root" ? "root" : undefined);
+    else insertBrick(ownerKey, tile.id, spot.i, spot.j, 0, "founding", tile.element ?? "neutral", "founding", w.standing, w.aw.id);
     c.placerPower = w.standing; c.placerAwakenedId = w.aw.id;
     persist(tile.id, c);
     const n = placedCount(tile);
@@ -5311,8 +5424,11 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
         return;
       }
     }
-    // Element whims.
-    if (w.element === "sky" || Math.random() > 0.3) { // whim pacing: mostly wandering, work in bursts (standing remainder work above is not gated)
+    // Element whims. Carrying work is never gated behind a
+    // coin flip — a brick in hand in the first minute is the
+    // life Nigel asked to see (2026-12-10); only the quiet
+    // whims (plant/rain/imbue) pace against wandering.
+    if (w.element === "sky" || (w.element !== "stone" && Math.random() > 0.5)) {
       chooseWander(w, raiseMarks.length
         ? "Raise waits — no mined matter feeds it, and none is conjured."
         : null);
@@ -5329,10 +5445,25 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
       // surface hex of its own ground, carry it under then
       // onto the highest column it may touch.
       const cols = (colsByTile.get(home.id) ?? []).filter((c) => mayTouch(w, c));
-      const src = [...cols].filter((c) => c.offset > PASSIVE.minOffset && !claimed("source", home.id, c.i, c.j, w))
+      let src = [...cols].filter((c) => c.offset > PASSIVE.minOffset && !claimed("source", home.id, c.i, c.j, w))
         .sort((a, b) => a.offset - b.offset)[0];
-      const tgt = [...cols].filter((c) => c !== src && !claimed("target", home.id, c.i, c.j, w))
+      let tgt = [...cols].filter((c) => c !== src && !claimed("target", home.id, c.i, c.j, w))
         .sort((a, b) => b.offset - a.offset)[0];
+      // Unshaped ground has no stored columns yet — Rock digs
+      // an edge column and builds on the heart, or no brick
+      // ever moves on a fresh land (Nigel's play, 2026-12-10).
+      if (!src) {
+        const edge = [...COLUMN_OWNED_OFFSETS]
+          .sort((a, b) => columnHexDist(b.di, b.dj) - columnHexDist(a.di, a.dj))
+          .map((o) => ({ i: COLUMN_LATTICE_STEP * home.q + o.di, j: COLUMN_LATTICE_STEP * home.r + o.dj }))
+          .find((c) => !claimed("source", home.id, c.i, c.j, w) &&
+            (colsByTile.get(home.id) ?? []).every((x) => x.i !== c.i || x.j !== c.j));
+        if (edge) src = colOf(home.id, edge.i, edge.j);
+      }
+      if (!tgt) {
+        const heart = { i: COLUMN_LATTICE_STEP * home.q, j: COLUMN_LATTICE_STEP * home.r };
+        if (!src || src.i !== heart.i || src.j !== heart.j) tgt = colOf(home.id, heart.i, heart.j);
+      }
       if (src && tgt) {
         w.life.intent = "mountain"; w.life.carried = 0;
         w.life.source_tile_id = home.id; w.life.source_i = src.i; w.life.source_j = src.j;
@@ -5382,7 +5513,8 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
         if (!srcTile || !src || src.offset <= PASSIVE.minOffset || !mayTouch(w, src)) {
           l.carried = 0; await chooseNext(w); return;
         }
-        src.offset -= 1; // surface hex only, carried one at a time
+        l.carried_brick_id = digBrick(ownerKey, srcTile, src, w.p.id);
+        src.offset -= 1; // surface hex only, carried one at a time — the same brick entity
         if (l.phase === "toMine2" && src.mark === "mine") { src.mark = null; src.markOrder = null; }
         if (l.intent === "mine" && src.mark === "mine") { src.mark = null; src.markOrder = null; }
         persist(srcTile.id, src);
@@ -5413,6 +5545,8 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
       case "toUnder": {
         if (!tgtTile || !tgt || l.carried !== 1) { l.carried = 0; await chooseNext(w); return; }
         tgt.bottom += 1; // the lower block, placed from underneath
+        placeBrick(l.carried_brick_id, tgtTile, tgt.i, tgt.j, -tgt.bottom, "bottom", w.standing, w.aw.id);
+        l.carried_brick_id = null;
         tgt.placerPower = w.standing; tgt.placerAwakenedId = w.aw.id;
         persist(tgtTile.id, tgt);
         l.carried = 0;
@@ -5433,6 +5567,8 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
       case "toTop": {
         if (!tgtTile || !tgt || l.carried !== 1) { l.carried = 0; await chooseNext(w); return; }
         tgt.offset += 1; // +top only ever after +bottom
+        placeBrick(l.carried_brick_id, tgtTile, tgt.i, tgt.j, crownHexesOf(tgtTile) + tgt.offset, "top", w.standing, w.aw.id);
+        l.carried_brick_id = null;
         tgt.placerPower = w.standing; tgt.placerAwakenedId = w.aw.id;
         if (l.intent === "raise" && tgt.mark === "raise") { tgt.mark = null; tgt.markOrder = null; }
         persist(tgtTile.id, tgt);
@@ -5478,9 +5614,9 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
         // tgtTile is founding (not in cleanById) — read it whole
         const founding = l.target_tile_id ? tileById.get(l.target_tile_id) : undefined;
         if (!founding || l.carried !== 1) { l.carried = 0; await chooseNext(w); return; }
-        if (placeFoundingHex(w, founding))
+        if (placeFoundingHex(w, founding, l.carried_brick_id))
           events.push(`${w.aw.name} sets a base hex — the new territory grows column by column.`);
-        l.carried = 0;
+        l.carried = 0; l.carried_brick_id = null;
         await chooseNext(w);
         return;
       }
@@ -5510,6 +5646,8 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
           "SELECT * FROM dark_matter WHERE id=? AND owner_key=?").get(l.job_ref, ownerKey) as DarkRow | undefined : undefined;
         if (!row || row.state !== "hex") { l.carried = 0; l.job_ref = null; await chooseNext(w); return; }
         sqlite.prepare("UPDATE dark_matter SET state='claimed' WHERE id=?").run(row.id);
+        l.carried_brick_id = insertBrick(ownerKey, null, null, null, 0, "top", "neutral", "carried", w.standing, w.aw.id);
+        sqlite.prepare("UPDATE brick_entities SET carrier_placement_id=? WHERE id=?").run(w.p.id, l.carried_brick_id);
         l.carried = 1;
         events.push(`${w.aw.name} takes the neutral hex from its orbit.`);
         const founding = foundingTiles()[0];
@@ -5531,9 +5669,9 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
           chooseWander(w, "No ground beside the main island takes the dark hex — it keeps its orbit.");
           return;
         }
-        placeFoundingHex(w, founding);
+        placeFoundingHex(w, founding, l.carried_brick_id);
         sqlite.prepare("DELETE FROM dark_matter WHERE id=?").run(row.id);
-        l.carried = 0; l.job_ref = null;
+        l.carried = 0; l.job_ref = null; l.carried_brick_id = null;
         events.push(`${w.aw.name} brings the dark hex home to the main island's founding ground.`);
         await chooseNext(w);
         return;
@@ -5601,12 +5739,16 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     loot: lootRows.map((r) => ({ id: r.id, kind: r.kind, qty: Number(r.qty),
       name: r.kind === "item" ? itemDisplayName(r.item_key ?? "") : r.kind,
       q: r.q, r: r.r, state: r.state })),
+    bricks: (() => { const r = sqlite.prepare(`SELECT COUNT(*) AS total,
+      SUM(state='placed') AS placed, SUM(state='carried') AS carried, SUM(state='founding') AS founding
+      FROM brick_entities WHERE owner_key=?`).get(ownerKey) as any;
+      return { total: r.total ?? 0, placed: r.placed ?? 0, carried: r.carried ?? 0, founding: r.founding ?? 0 }; })(),
     founding: foundingTiles().map((t) => ({ tileId: t.id, q: t.q, r: t.r,
       element: t.element, placed: placedCount(t), total: FOUNDING_TOTAL })),
 
     lives: workers.map((w) => ({
       placementId: w.p.id, awakenedId: w.aw.id, name: w.aw.name,
-      intent: w.life.intent, phase: w.life.phase, carried: w.life.carried,
+      intent: w.life.intent, phase: w.life.phase, carried: w.life.carried, carriedBrickId: w.life.carried_brick_id ?? null,
       standing: w.standing, element: w.element, note: w.life.note,
       fromQ: w.life.from_q, fromR: w.life.from_r, fromZ: w.life.from_z,
       toQ: w.life.to_q, toR: w.life.to_r, toZ: w.life.to_z,
@@ -16890,11 +17032,10 @@ export const handlers = {
       // tray, six stand at most).
       const sealed = tile.sealedTrays ?? 0;
       if (sealed < 6) {
-        let grow = (tile.growPoints ?? 0) + laidPoints;
-        let sealedNow = sealed;
-        while (grow >= 30 && sealedNow < 6) { grow -= 30; sealedNow += 1; }
-        if (sealedNow >= 6) grow = 0;
-        tile.growPoints = grow; tile.sealedTrays = sealedNow;
+        // bricks on columns, not a territory rising whole
+        layGrowthBricks(ownerKey, tile,
+          Math.round(laidPoints * (COLUMN_OWNED_OFFSETS.length / 30)), element);
+        tile.growPoints = ((tile.growPoints ?? 0) + laidPoints) % 30;
         traysMoved = true;
       }
     }
@@ -16993,6 +17134,8 @@ export const handlers = {
     state.offset += COLUMN_RISE_CUBES;
     state.bank = emptyRiseBank();
     persistColumnState(ownerKey, tile.id, state);
+    ensureTileBricks(ownerKey, tile, [state]);
+    insertBrick(ownerKey, tile.id, colI, colJ, crownHexesOf(tile) + state.offset, "top", tile.element ?? "neutral", "placed", 9999, null);
     return { ok: true as const, tileId: tile.id, column: state, riseBank: riseBankOf(tile) };
   },
 
@@ -17031,10 +17174,14 @@ export const handlers = {
   async raiseHexFromBank(args: unknown, ctx?: ActionContext) {
     const parsed = z.object({ tileId: z.number().int().positive() }).safeParse(args);
     if (!parsed.success) badRequest("Name a ready hex to raise.");
-    const { tile } = await columnTileFor(ctx, parsed.data.tileId);
+    const { ownerKey, tile } = await columnTileFor(ctx, parsed.data.tileId);
     const bank = riseBankOf(tile);
     if (!riseBankReady(bank)) badRequest("That hex is not ready — its bank takes 10 each of Root, Air, Tide and Rock.");
     if ((tile.sealedTrays ?? 0) >= TRAY_CAP) badRequest("That hex already stands at the tray cap — its bank is kept.");
+    // Nigel's banked law lifts the whole tile — as bricks:
+    // one new brick entity on every column, offsets ride up
+    // together, no territory slab rises (2026-12-10 21:34).
+    layGrowthBricks(ownerKey, tile, COLUMN_OWNED_OFFSETS.length, tile.element ?? "neutral", 9999, null);
     tile.sealedTrays = (tile.sealedTrays ?? 0) + 1;
     await persistTray(tile);
     const empty = emptyRiseBank();
@@ -17095,8 +17242,10 @@ export const handlers = {
     const purse = actorKeyFor(ctx);
     if (!(await spendEnergy(purse, TERRAFORM_HAND_ENERGY)))
       badRequest(`Moving a hex by hand costs ${TERRAFORM_HAND_ENERGY} energy — your pool holds ${Math.floor(await getEnergyFor(purse))}.`);
+    const handBrick = digBrick(ownerKey, fromTile, from, 0);
     from.offset -= 1;
     to.offset += 1;
+    placeBrick(handBrick, toTile, toI, toJ, crownHexesOf(toTile) + to.offset, "top", 9999, 0);
     // One block on top, one underneath (Nigel, 2026-12-10):
     // the destination's stored thickness grows with its top.
     // The Tender's own hand outranks every Awokin placer, so
