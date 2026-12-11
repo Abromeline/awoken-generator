@@ -71,7 +71,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
-import type { Awakened, DarkGrowth, EnemyArtMap, FieldPlacement, HomelandStrike, MoonShroom, RuneStanding, Shrub, TerritoryTile, PassiveLife } from "./api";
+import type { Awakened, DarkGrowth, DarkMatterView, EnemyArtMap, FieldPlacement, HomelandStrike, LootView, MoonShroom, RuneStanding, Shrub, TerritoryTile, PassiveLife } from "./api";
 import {
   generateLand, seatTopAt, tileDeal, hash3, mulberry32, rubbleCubesAt, HEX_HEIGHT, hexZ,
   LATTICE_S, PATCH_RADIUS, type GenColumn, type GenLand, type GenTile, type Skin,
@@ -482,6 +482,10 @@ export interface VoxelLand3DProps {
    *  are travelling at their own whim — drawn, never decided
    *  here. z is in hexes; below the crown is under the island. */
   passiveLives?: PassiveLife[];
+  /** REMAINDER: dark matter orbiting/coalescing and loot
+   *  lying where it fell — server rows, drawn as served. */
+  darkMatter?: DarkMatterView[];
+  lootWaiting?: LootView[];
   tenderItems: Awakened[];
   assets: { sourceId: string; name: string; imageUrl: string; category: string }[];
   moonShrooms: MoonShroom[];
@@ -634,6 +638,7 @@ interface Runtime {
    *  is flown once, never re-flown on the next snapshot. */
   flownPeaks: Set<number>;
   glides: Map<string, Glide>;
+  remainderMeshes: Map<string, THREE.Mesh>;
   ringGroup: THREE.Group;
   rings: Map<number, THREE.Mesh>;
   flights: Flight[];
@@ -722,14 +727,17 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
   enemyArtRef.current = enemyArtMap;
 
   const terrainSig = useMemo(() => props.tiles.map((t) =>
-    `${t.id}:${t.q},${t.r}:${t.cursed}:${t.height ?? ""}:${t.rubbleHeight ?? 0}:${t.element}:${t.building ?? ""}:${t.mix ? `${Math.round(t.mix.sky)}/${Math.round(t.mix.stone)}/${Math.round(t.mix.tide)}/${Math.round(t.mix.root)}` : ""}:${t.attuneElement ?? ""}${t.attunePoints ?? ""}:${t.columns ? t.columns.map((c) => `${c.i},${c.j}+${c.offset}`).join(",") : ""}`,
+    `${t.id}:${t.q},${t.r}:${t.cursed}:${t.height ?? ""}:${t.rubbleHeight ?? 0}:${t.element}:${t.building ?? ""}:${t.founding ?? 0}:${t.waterLevel ?? 0}:${t.z ?? 0}:${t.mix ? `${Math.round(t.mix.sky)}/${Math.round(t.mix.stone)}/${Math.round(t.mix.tide)}/${Math.round(t.mix.root)}` : ""}:${t.attuneElement ?? ""}${t.attunePoints ?? ""}:${t.columns ? t.columns.map((c) => `${c.i},${c.j}+${c.offset}`).join(",") : ""}`,
   ).join("|") + `#${props.darkGrowth.root?.tileId ?? ""}:${props.darkGrowth.tendrils.map((x) => x.tileId).join(",")}` + `#${props.buildings.map((b) => `${b.tileId}:${b.buildingType}`).join(",")}`, [props.tiles, props.darkGrowth, props.buildings]);
   const figureSig = useMemo(() => [
     props.placements.map((p) => `${p.awakenedId}@${p.posQ ?? ""},${p.posR ?? ""}:${p.tileId}`).join("|"),
     props.wanderers.map((w) => `${w.id}@${w.posQ},${w.posR}:${w.buriedUntil ?? 0}`).join("|"),
     props.tenderStand ? `${props.tenderStand.tileId}:${props.tenderStand.classKey}` : "",
     props.seeds.map((s) => `${s.tileId}:${s.stage}`).join("|"),
-  ].join("#"), [props.placements, props.wanderers, props.tenderStand, props.seeds]);
+    (props.passiveLives ?? []).map((l) => `${l.placementId}:${l.intent}:${l.carried}`).join("|"),
+    (props.darkMatter ?? []).map((d) => `${d.id}:${d.state}:${d.bits}:${d.q.toFixed(1)},${d.r.toFixed(1)}`).join("|"),
+    (props.lootWaiting ?? []).map((l) => `${l.id}:${l.state}`).join("|"),
+  ].join("#"), [props.placements, props.wanderers, props.tenderStand, props.seeds, props.passiveLives, props.darkMatter, props.lootWaiting]);
   const stillSig = useMemo(() => [
     props.buildings.map((b) => `${b.tileId}:${b.buildingType}`).join("|"),
     props.seeds.map((s) => `${s.tileId}:${s.stage}:${s.level ?? ""}:${Math.round((s.fedEnergy ?? 0) / 25)}`).join("|"),
@@ -1300,7 +1308,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     const rt: Runtime = {
       renderer, scene, camera, worldGroup, figureGroup, stillGroup, flightGroup, rockGroup,
       peaks: new Map(), flownPeaks: new Set(),
-      glides: new Map(), ringGroup, rings: new Map(), flights: [], glowLights: [], beaconLight, glowMat, glowBarkMat,
+      glides: new Map(), remainderMeshes: new Map(), ringGroup, rings: new Map(), flights: [], glowLights: [], beaconLight, glowMat, glowBarkMat,
       shroomLights: [], shroomStemMat, shroomCapMat,
       shardTex: shardTexture(), hemi, keyLight: key, rain: null,
       tileKeys: null, strikesInit: false, lastStrikeId: 0, lastWeaponAt: 0,
@@ -2627,9 +2635,12 @@ function updateFigures(rt: Runtime, p: VoxelLand3DProps, enemyArt: EnemyArtMap |
         geo.rotateX(Math.PI / 2);
         geo.rotateZ(Math.PI / 6);
         const mat = new THREE.MeshStandardMaterial({ color: 0x9a7b52, roughness: 0.9 });
+        mat.color.set(life.intent === "dark" ? 0x2a1a3a : life.intent === "loot" ? 0xd9a83c : 0x9a7b52);
         g.carriedMesh = new THREE.Mesh(geo, mat);
         rt.figureGroup.add(g.carriedMesh);
       }
+      (g.carriedMesh.material as THREE.MeshStandardMaterial).color.set(
+        life.intent === "dark" ? 0x2a1a3a : life.intent === "loot" ? 0xd9a83c : 0x9a7b52);
       g.carriedMesh.visible = true;
     } else if (g.carriedMesh) g.carriedMesh.visible = false;
   }
@@ -2669,6 +2680,48 @@ function updateFigures(rt: Runtime, p: VoxelLand3DProps, enemyArt: EnemyArtMap |
   }
   for (const [key, g] of rt.glides) {
     if (!seen.has(key)) { rt.figureGroup.remove(g.spr); (g.spr.material as THREE.Material).dispose(); if (g.carriedMesh) { rt.figureGroup.remove(g.carriedMesh); g.carriedMesh.geometry.dispose(); (g.carriedMesh.material as THREE.Material).dispose(); } rt.glides.delete(key); }
+  }
+  // REMAINDER bodies: dark bits/clumps in orbit (a coalesced
+  // hex drawn as one neutral hex prism) and loot lying
+  // where it fell, gold, waiting for its retriever.
+  const seenRemainder = new Set<string>();
+  const upsertRemainder = (key: string, q: number, r: number, zHexes: number,
+      make: () => THREE.Mesh, scale = 1) => {
+    seenRemainder.add(key);
+    let m = rt.remainderMeshes.get(key);
+    if (!m) { m = make(); rt.figureGroup.add(m); rt.remainderMeshes.set(key, m); }
+    const w = axialWorld(q, r);
+    m.position.set(w.x, w.y, hexZ(zHexes));
+    m.scale.setScalar(scale);
+    m.rotation.z = Date.now() / 1400;
+  };
+  for (const d of p.darkMatter ?? []) {
+    if (d.state === "claimed") continue;
+    if (d.state === "hex") {
+      upsertRemainder(`dark:${d.id}`, d.q, d.r, d.z, () => {
+        const geo = new THREE.CylinderGeometry(LATTICE_S / Math.sqrt(3), LATTICE_S / Math.sqrt(3), HEX_HEIGHT, 6, 1);
+        geo.rotateX(Math.PI / 2); geo.rotateZ(Math.PI / 6);
+        return new THREE.Mesh(geo, new THREE.MeshStandardMaterial(
+          { color: 0x3a2a4a, roughness: 0.6, emissive: 0x1a0f2a }));
+      }, 2.2);
+    } else {
+      upsertRemainder(`dark:${d.id}`, d.q, d.r, d.z, () =>
+        new THREE.Mesh(new THREE.IcosahedronGeometry(0.32, 0),
+          new THREE.MeshStandardMaterial({ color: 0x241631, roughness: 0.5, emissive: 0x12081f })),
+        0.7 + Math.min(2.4, d.bits * 0.09));
+    }
+  }
+  for (const l of p.lootWaiting ?? []) {
+    if (l.state !== "waiting") continue;
+    upsertRemainder(`loot:${l.id}`, l.q, l.r, 2.2, () =>
+      new THREE.Mesh(new THREE.OctahedronGeometry(0.42, 0),
+        new THREE.MeshStandardMaterial({ color: 0xd9a83c, roughness: 0.35, emissive: 0x6a4a08 })));
+  }
+  for (const [key, m] of rt.remainderMeshes) {
+    if (!seenRemainder.has(key)) {
+      rt.figureGroup.remove(m); m.geometry.dispose();
+      (m.material as THREE.Material).dispose(); rt.remainderMeshes.delete(key);
+    }
   }
 }
 

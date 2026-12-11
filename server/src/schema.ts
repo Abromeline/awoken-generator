@@ -699,6 +699,16 @@ export const territoryTiles = sqliteTable("territory_tiles", {
   // is taken; the count only grows, by fire attunes at the
   // attuneTile door.
   imbuedFire: real("imbued_fire").notNull().default(0),
+  // PASSIVE LIVES REMAINDER (Nigel, 2026-12-10): founding=1
+  // is a territory still building — Root (or a retrieved
+  // neutral dark hex) has placed some of its 289 base
+  // columns and the collection is not yet full. It takes
+  // NO attunement until complete (territory law, 10:13).
+  // water_level is standing lake water in hexes over the
+  // crown, held only where a rim contains it; standing
+  // water raises the energy pool (calculateMaxEnergy).
+  founding: integer("founding").notNull().default(0),
+  waterLevel: real("water_level").notNull().default(0),
 });
 
 // COLUMN-GRAIN ATTUNEMENT (Amendments 24, 25 and 28): one
@@ -767,6 +777,50 @@ export const passiveLives = sqliteTable("passive_lives", {
   startedAt: integer("started_at").notNull().default(0),
   endsAt: integer("ends_at").notNull().default(0),
   note: text("note"),
+  // Remainder jobs name their charge: a loot_retrievals id
+  // or a dark_matter id, so the carried thing is the stored
+  // row itself, never a client claim.
+  jobRef: integer("job_ref"),
+});
+
+// DARK MATTER (Nigel, 2026-12-10 10:08/10:10): bits fall
+// where an enemy died, then orbit the main territory and
+// coalesce by gravity when close. 30 bits = ONE neutral
+// hex (state 'hex'), never a full column; an Air Awokin
+// flies out and brings it home to a new or incomplete
+// founding column. Angle/radius are the stored orbit; the
+// position at any moment is reckoned from them.
+export const darkMatter = sqliteTable("dark_matter", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  ownerKey: text("owner_key").notNull(),
+  bits: integer("bits").notNull().default(0),
+  state: text("state").notNull().default("orbit"),
+  angle: real("angle").notNull().default(0),
+  radius: real("radius").notNull().default(4),
+  zHexes: real("z_hexes").notNull().default(6),
+  fromQ: real("from_q").notNull().default(0),
+  fromR: real("from_r").notNull().default(0),
+  fallEndsAt: integer("fall_ends_at").notNull().default(0),
+  updatedAt: integer("updated_at").notNull().default(0),
+  createdAt: integer("created_at").notNull().default(0),
+});
+
+// LOOT RETRIEVAL (Nigel, 2026-12-10 10:08): loot never
+// goes straight to the Tender. A fell's take lies where
+// it fell (state 'waiting'); an Awokin retrieves it,
+// returns to the island and tosses it to the Tender, and
+// only then does it join the inventory/purse/pools.
+export const lootRetrievals = sqliteTable("loot_retrievals", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  ownerKey: text("owner_key").notNull(),
+  kind: text("kind").notNull(),
+  itemKey: text("item_key"),
+  element: text("element"),
+  qty: real("qty").notNull().default(1),
+  q: real("q").notNull().default(0),
+  r: real("r").notNull().default(0),
+  state: text("state").notNull().default("waiting"),
+  createdAt: integer("created_at").notNull().default(0),
 });
 
 // Terrain stage art (Nigel, 2026-10-15): the creator's uploaded faces for

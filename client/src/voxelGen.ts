@@ -329,7 +329,9 @@ export interface GenLand {
 export function crownOf(t: TerritoryTile): number {
   if (t.cursed) return 0;
   const h = typeof t.height === "number" ? t.height : Math.min(6, (t.traysSealed ?? 0) + 1);
-  return Math.max(0, Math.min(6, h)) * CUBES_PER_LEVEL;
+  // A floating isle stands on its plane (z hexes over the
+  // ground it left) — Air moves it between hexes whole.
+  return Math.max(0, Math.min(6, h)) * CUBES_PER_LEVEL + Math.max(0, t.z ?? 0);
 }
 
 /** CUT AND LEVITATE (2026-12-06): the rubble a tile carries,
@@ -527,6 +529,29 @@ export function generateLand(tiles: TerritoryTile[]): GenLand {
       if (typeof c.bottom === "number") shapedBottom.set(`${c.i},${c.j}`, c.bottom);
     }
     const island = islandOf.get(t.id) ?? { centre, maxDist: TAPER_RINGS };
+    if (t.founding) {
+      // A territory still building: ONLY the base hexes an
+      // Awokin has placed draw — one hex per founded column,
+      // centre-out — and the unplaced collection is open sky.
+      // No taper is faked under a single placed hex; the
+      // joined underside arrives when the territory stands
+      // complete as land. (Keeper reading, flagged.)
+      const cols: GenColumn[] = [];
+      for (const c of t.columns ?? []) {
+        const w = latticeToWorld(c.i, c.j);
+        const col: GenColumn = {
+          i: c.i, j: c.j, x: w.x, y: w.y, top: crown, bottom: crown - 1,
+          offset: 0, skin: columnSkin(t, c.i * 131 + c.j * 17),
+          tileId: t.id, dist: hexDist(c.i - centre.i, c.j - centre.j),
+          rubble: 0, raise: 0, taperDepth: 1,
+        };
+        cols.push(col);
+        columns.set(`${c.i},${c.j}`, col);
+      }
+      genTiles.push({ tile: t, cx: cw.x, cy: cw.y, crown, waterTop: null,
+        islandCentre: island.centre, islandMaxDist: island.maxDist, columns: cols });
+      continue;
+    }
     // Neighbour crowns, by direction — the water layer's
     // read: a basin is a TILE-LEVEL low (its crown no higher
     // than every neighbour's), the only lows a level-born
@@ -588,7 +613,11 @@ export function generateLand(tiles: TerritoryTile[]): GenLand {
     // sits in a dip — its crown no higher than every
     // neighbour's — holds water over its low columns.
     let waterTop: number | null = null;
-    if (!cursed && t.element === "tide") {
+    if (!cursed && (t.waterLevel ?? 0) > 0) {
+      // Standing lake water the server holds (rim-contained,
+      // raising the pool) — drawn at its true depth.
+      waterTop = crown + (t.waterLevel ?? 0);
+    } else if (!cursed && t.element === "tide") {
       const present = nCrowns.filter((c): c is number => c !== null);
       if (present.length > 0 && crown <= Math.min(...present)) waterTop = crown + 0.4;
     }

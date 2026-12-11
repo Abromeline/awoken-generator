@@ -507,6 +507,14 @@ if (!tileCols.some((col) => col.name === "rubble_height")) {
 if (!tileCols.some((col) => col.name === "imbued_fire")) {
   sqlite.exec(`ALTER TABLE territory_tiles ADD COLUMN imbued_fire REAL NOT NULL DEFAULT 0`);
 }
+// PASSIVE LIVES REMAINDER (Nigel, 2026-12-10): founding
+// territories still building, and standing lake water.
+if (!tileCols.some((col) => col.name === "founding")) {
+  sqlite.exec(`ALTER TABLE territory_tiles ADD COLUMN founding INTEGER NOT NULL DEFAULT 0`);
+}
+if (!tileCols.some((col) => col.name === "water_level")) {
+  sqlite.exec(`ALTER TABLE territory_tiles ADD COLUMN water_level REAL NOT NULL DEFAULT 0`);
+}
 
 // Curse HP for territory tiles.
 if (!tileCols.some((col) => col.name === "curse_hp")) {
@@ -610,6 +618,32 @@ sqlite.exec(`CREATE TABLE IF NOT EXISTS passive_lives (
   started_at INTEGER NOT NULL DEFAULT 0, ends_at INTEGER NOT NULL DEFAULT 0,
   note TEXT,
   UNIQUE (owner_key, placement_id)
+)`);
+{
+  const lifeCols = sqlite.prepare(`PRAGMA table_info(passive_lives)`).all() as { name: string }[];
+  if (!lifeCols.some((col) => col.name === "job_ref")) {
+    sqlite.exec(`ALTER TABLE passive_lives ADD COLUMN job_ref INTEGER`);
+  }
+}
+// DARK MATTER + LOOT RETRIEVAL (Nigel, 2026-12-10): the
+// remainder's stored rows — orbiting bits/clumps and loot
+// lying where it fell until an Awokin tosses it home.
+sqlite.exec(`CREATE TABLE IF NOT EXISTS dark_matter (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  owner_key TEXT NOT NULL, bits INTEGER NOT NULL DEFAULT 0,
+  state TEXT NOT NULL DEFAULT 'orbit',
+  angle REAL NOT NULL DEFAULT 0, radius REAL NOT NULL DEFAULT 4,
+  z_hexes REAL NOT NULL DEFAULT 6,
+  from_q REAL NOT NULL DEFAULT 0, from_r REAL NOT NULL DEFAULT 0,
+  fall_ends_at INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL DEFAULT 0
+)`);
+sqlite.exec(`CREATE TABLE IF NOT EXISTS loot_retrievals (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  owner_key TEXT NOT NULL, kind TEXT NOT NULL,
+  item_key TEXT, element TEXT, qty REAL NOT NULL DEFAULT 1,
+  q REAL NOT NULL DEFAULT 0, r REAL NOT NULL DEFAULT 0,
+  state TEXT NOT NULL DEFAULT 'waiting', created_at INTEGER NOT NULL DEFAULT 0
 )`);
 sqlite.exec(`CREATE INDEX IF NOT EXISTS idx_territory_column_state_owner ON territory_column_state (owner_key);`);
 // THE BUILDING SYSTEM (Nigel, 2026-10-19): the creation stages on

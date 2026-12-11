@@ -245,6 +245,12 @@ export interface TerritoryTile {
   lowered?: number;
   buildCharge?: number;
   bankPaid?: number;
+  /** PASSIVE LIVES REMAINDER (Nigel, 2026-12-10): founding=1
+   *  a territory still building (only its placed base
+   *  columns draw; no attunement until complete);
+   *  waterLevel standing lake water in hexes over the crown. */
+  founding?: number;
+  waterLevel?: number;
 }
 
 /** A placement's strike in the living homeland battle, served
@@ -1047,6 +1053,15 @@ export interface IncursionsView {
   eye: number; eyeFull: boolean; breakUntil: number; totalSpent: number;
   columns: IncursionColumn[];
 }
+export interface DarkMatterView {
+  id: number; bits: number; state: string; q: number; r: number; z: number;
+}
+export interface LootView {
+  id: number; kind: string; qty: number; name: string; q: number; r: number; state: string;
+}
+export interface FoundingView {
+  tileId: number; q: number; r: number; element: string; placed: number; total: number;
+}
 export interface PassiveLife {
   placementId: number; awakenedId: number; name: string;
   intent: string; phase: string; carried: number;
@@ -1373,7 +1388,7 @@ export const api = {
    *  (fractional axial + z in hexes; z below the crown is
    *  under the island) are stored server-side. */
   passiveLivesTick: () =>
-    post<{ ok: true; energy: number; changed: boolean; events: string[]; lives: PassiveLife[] }>("passiveLivesTick", {}),
+    post<{ ok: true; energy: number; maxEnergy: number; lakeBonus: number; changed: boolean; events: string[]; lives: PassiveLife[]; darkMatter: DarkMatterView[]; loot: LootView[]; founding: FoundingView[] }>("passiveLivesTick", {}),
   setPlacementFollow: (args: { placementId: number; follow: boolean }) =>
     post<{ ok: true; follow: boolean }>("setPlacementFollow", args),
   recallMarch: (args: { awakenedId: number }) =>

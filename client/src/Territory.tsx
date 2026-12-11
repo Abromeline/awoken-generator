@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, lazy, Suspense, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { api, type Awakened, type TerritoryTile, type FieldPlacement, type IslandMarchView, type BrickStandView, type LevitationView, type PeakFlightView, type PassiveLife } from "./api";
+import { api, type Awakened, type TerritoryTile, type FieldPlacement, type IslandMarchView, type BrickStandView, type LevitationView, type PeakFlightView, type PassiveLife, type DarkMatterView, type LootView } from "./api";
 import { useTerrainArt, terrainImgFor, stageForTile, TERRAIN_LAYER_ORDER, TERRAIN_LAYER_ART, mixLayerOpacity, mixStands, blendedMixFace, cliffSide, floatGroupBody, onMixLayersReady, primeMixLayers, mixLayersReady, type TileMix } from "./terrainArt";
 import { triangleFaceFor, squareFaceFor, affineFor, wallSeatFor, FLOOR_FRAME_W, FLOOR_FRAME_H } from "./buildingFaces";
 import { PiecesMenu, isWallKind, type PieceTool, type WallKind } from "./PiecesMenu";
@@ -602,6 +602,8 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
   const [showBuildingMenu, setShowBuildingMenu] = useState(false);
   // PASSIVE LIVES (step 4): the server-stored roads, 3D only.
   const [passiveLives, setPassiveLives] = useState<PassiveLife[]>([]);
+  const [darkMatter, setDarkMatter] = useState<DarkMatterView[]>([]);
+  const [lootWaiting, setLootWaiting] = useState<LootView[]>([]);
   const [demoMode, setDemoMode] = useState(false);
   // THE HOMELAND'S LESSONS (the tutorial redo, Nigel
   // 2026-10-23 23:23 + 23:33 + the shape law 23:37): the old
@@ -2688,9 +2690,11 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
         const r = await api.passiveLivesTick();
         if (!alive) return;
         setPassiveLives(r.lives);
+        setDarkMatter(r.darkMatter ?? []);
+        setLootWaiting(r.loot ?? []);
         setEnergy(r.energy);
-        const erosion = r.events.find((e) => e.startsWith("Erosion"));
-        if (erosion) showHexNotice(erosion);
+        const telling = r.events.find((e) => /Erosion|found|complete|lake|loot|dark|island|tosses|orbit|coalesce/i.test(e));
+        if (telling) showHexNotice(telling);
         if (r.changed && Date.now() - lastRefresh > 4000) {
           lastRefresh = Date.now();
           void refreshTerritory();
@@ -10324,6 +10328,8 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
               buildings={buildings}
               placements={placements}
               passiveLives={passiveLives}
+              darkMatter={darkMatter}
+              lootWaiting={lootWaiting}
               tenderItems={tenderItems}
               assets={assets}
               moonShrooms={moonShrooms}
