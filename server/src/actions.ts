@@ -49,7 +49,7 @@ import { enemyACFor, enemyArmorBonus, strikeTargetAcFor, ENEMY_AC_BASE, ENEMY_AR
 // abilities.ts), so the wheel's door and the server's door
 // are the same door. See server/src/abilities.ts.
 import { abilityByKey, abilityQualifies, type ElementName, type ElementSums } from "./abilities.js";
-import { drainDropNotices, inventoryView, trySpendRuneShards, rollDrip, rollFellTake, describeDrops, addToInventory, landHomelandPack, homelandPackView, peekHomelandPackEntry, takeHomelandPackEntry, takeHomelandPackAmount, takeFromInventory, inventoryCanHold, itemDisplayName, recordDropEvent, drainDropEvents, type FellDrop, type PackEntryView } from "./drops.js";
+import { drainDropNotices, inventoryView, trySpendRuneShards, rollDrip, rollFellTake, describeDrops, addToInventory, landHomelandPack, homelandPackView, peekHomelandPackEntry, takeHomelandPackEntry, takeHomelandPackAmount, takeFromInventory, inventoryCanHold, itemDisplayName, recordDropEvent, drainDropEvents, REAGENTS, reagentItemKey, potionItemKey, parsePotionKey, POTION_FAMILIES, POTION_STRENGTHS, type FellDrop, type PackEntryView } from "./drops.js";
 import { reagentEmpowermentFor, consumeReagentSet, empoweredCastPrice, REAGENT_EMPOWERMENT_BONUS } from "./reagentSets.js";
 export { enemyACFor, ENEMY_AC_BASE, ENEMY_ARMOR_DEFAULTS } from "./enemyAC.js";
 import { storyPromptFor, storyThreadNameFor } from "./storyPrompts.js";
@@ -794,6 +794,26 @@ export function computeTileLight(ownerKey: string, tiles: { id: number; q: numbe
         raise(q, r, LIGHT_FAINT);
       }
       if (!flashes.size) strikeFlashes.delete(ownerKey);
+    }
+  }
+  // BRIGHT DRAUGHTS (Dark Builds, Build 2): a brewed light
+  // stands on its tile for an hour — FAINT at the Lesser,
+  // FIGHTING at the Strong, and the Grand spills FAINT
+  // over the six neighbouring hexes — read through this
+  // same reckoning, so a Bright tile bars the cradle's
+  // births and burns the dark exactly as any FIGHTING
+  // light does. Expired rows are swept by the warding
+  // settle; here they are simply not read.
+  {
+    const nowMs = Date.now();
+    const rowsB = sqlite.prepare("SELECT tile_id AS tileId, level, neighbours_faint AS nf FROM bright_draughts WHERE owner_key = ? AND until > ?").all(ownerKey, nowMs) as any[];
+    for (const b of rowsB) {
+      const t = byId.get(Number(b.tileId));
+      if (!t) continue;
+      raise(t.q, t.r, Number(b.level) >= 2 ? LIGHT_FIGHTING : LIGHT_FAINT);
+      if (Number(b.nf) === 1) {
+        for (const [dq, dr] of [[1, 0], [1, -1], [0, -1], [-1, 0], [-1, 1], [0, 1]]) raise(t.q + dq, t.r + dr, LIGHT_FAINT);
+      }
     }
   }
   return light;
@@ -11184,6 +11204,11 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
     // figure raises or sustains it — it stands while the
     // shrub stands, by the shrub's own life.
     if (w.shrubId != null) continue;
+    // A BREWED BRAMBLE (Dark Builds, Build 2, reading 12)
+    // stands apart the same way: its row's placement_id is
+    // 0 — no figure raises or sustains it — and it stands
+    // by its nodes' own HP alone.
+    if (w.placementId === 0) continue;
     const f = fighters.find(x => x.id === w.placementId);
     if (!f || f.dead || f.stance !== "defense") w.gone = true;
   }
@@ -15415,8 +15440,26 @@ export const handlers = {
     if (elapsed < 1000) { save(); return standTileId; }
     const beats = elapsed / 2800;
     if (tile.cursed) {
+      // THE WARDING'S SHELTER (Dark Builds, Build 2,
+      // reading 4): the raised warding, a KEPT tile, or a
+      // Strong/Grand Curse Veil ends his body's withering
+      // on this ground whole; a Lesser veil halves it. The
+      // standing body law itself is untouched — this build
+      // adds no new harm to him, and the road rule (no
+      // entry unwarded, at setTenderTile) is his first
+      // protection. The warding and the keeping are the
+      // LAND's; the veil is his own.
+      const landKey = opts?.landKey ?? ownerKey;
+      const veilLvl = veilLevelAt(ownerKey, now);
+      if (wardingRaised(landKey) || keptTileIds(landKey, now).has(tile.id) || veilLvl >= 2) {
+        wm = now;
+        save();
+        return standTileId;
+      }
       const ring = Math.max(Math.abs(tile.q), Math.abs(tile.r), Math.abs(tile.q + tile.r));
-      hp -= maxHp * (0.01 * (ring + 1)) * beats;
+      let curseHarm = maxHp * (0.01 * (ring + 1)) * beats;
+      if (veilLvl === 1) curseHarm = curseHarm / 2;
+      hp -= curseHarm;
       if (hp <= 0) {
         // THE FALL — fires once; the blackout holds him at 0.
         hp = 0;
@@ -15746,6 +15789,15 @@ export const handlers = {
           }
         }
       }
+      // DEPTH PRESSURE (Dark Builds, Build 2): the cradle's
+      // second mouth — while a party stands in cursed
+      // ground, the dark's spawning near them grows with
+      // their depth, and the deep is NOT held to this
+      // cradle's field cap. The standing edge births above
+      // are untouched, and with no party in the curse the
+      // pressure simply holds (settleDepthPressure, in the
+      // warding module; its curve is reading 7 there).
+      await settleDepthPressure(ownerKey, tiles, rows, intensity, standTileId, now);
     }
     return { views: rows.map(viewOf) };
   },
@@ -16114,6 +16166,15 @@ export const handlers = {
     // settle reads presence itself, holds the away land
     // whole, and never touches purified ground.
     await settleAwayChange(ownerKey, Date.now());
+    // THE WARDING (Dark Builds, Build 2, 2026-11-20): the
+    // warding's settle rides the same read, after the
+    // away-change has had its say (a tendril grown in the
+    // absence severs before the keeping is refreshed) and
+    // after the marches have landed, so the drain and the
+    // keeping are reckoned on the ground as it now stands.
+    // The settle reads presence itself and holds the away
+    // land's purse whole.
+    await settleWarding(ownerKey, Date.now());
     const placements = await db.select().from(schema.fieldPlacements).where(eq(schema.fieldPlacements.ownerKey, ownerKey));
 
     await settleBindingUpkeep(ownerKey, tiles as any[], placements as any[]);
@@ -16672,7 +16733,7 @@ export const handlers = {
     const landedRow = sqlite.prepare("SELECT flight FROM levitated_rocks WHERE owner_key = ? AND state = 'landed' AND flight IS NOT NULL ORDER BY landed_at DESC LIMIT 1").get(ownerKey) as any;
     let peakFlight: any = null;
     if (landedRow?.flight) { try { const f = JSON.parse(landedRow.flight); if (Date.now() - Number(f.at) < PEAK_FLIGHT_SERVE_MS) peakFlight = f; } catch { peakFlight = null; } }
-    return { guestAwoken, tiles, placements, buildings, mood, workings, islandMarches: this.islandMarchView(ownerKey), bricks: brickViews, levitations, peakFlight, tender: tenderView, wanderers: wandererViews, weaponStrike: weaponStrikeView, weaponStrikes: recentHomelandWeaponStrikes(ownerKey), strikes: recentHomelandStrikes(ownerKey), rainFalls: recentHomelandRainFalls(ownerKey), terrainBank: await terrainBankFor(ownerKey), elsewhere, summoning, battle: await battleStateView(ownerKey), pack: inventoryView(ctx?.room ? actorKeyFor(ctx) : ownerKey), dropNotices: drainDropNotices(ctx?.room ? actorKeyFor(ctx) : ownerKey), loot: homelandPackView(ownerKey), dropEvents: drainDropEvents(ownerKey), buildPieces, moonShrooms, runes, shrubs, purifies, darkGrowth, defenceWorks: [...(sqlite.prepare("SELECT id, placement_id AS placementId, kind, nodes FROM defence_works WHERE owner_key = ?").all(ownerKey) as any[]).map(w => { let nodes: { q: number; r: number; hp: number; maxHp: number; mote?: number; pq?: number; pr?: number; born?: number; bank?: number }[] = []; try { nodes = JSON.parse(w.nodes ?? "[]"); } catch { nodes = []; } return { id: Number(w.id), placementId: Number(w.placementId), kind: String(w.kind), nodes }; }), ...shrubWorks] };
+    return { guestAwoken, tiles, placements, buildings, mood, workings, islandMarches: this.islandMarchView(ownerKey), bricks: brickViews, levitations, peakFlight, tender: tenderView, wanderers: wandererViews, weaponStrike: weaponStrikeView, weaponStrikes: recentHomelandWeaponStrikes(ownerKey), strikes: recentHomelandStrikes(ownerKey), rainFalls: recentHomelandRainFalls(ownerKey), terrainBank: await terrainBankFor(ownerKey), elsewhere, summoning, battle: await battleStateView(ownerKey), pack: inventoryView(ctx?.room ? actorKeyFor(ctx) : ownerKey), dropNotices: drainDropNotices(ctx?.room ? actorKeyFor(ctx) : ownerKey), loot: homelandPackView(ownerKey), dropEvents: drainDropEvents(ownerKey), buildPieces, moonShrooms, runes, shrubs, purifies, darkGrowth, warding: wardingView(ownerKey, ctx?.room ? actorKeyFor(ctx) : ownerKey, Date.now()), alchemy: alchemyView(ctx?.room ? actorKeyFor(ctx) : ownerKey), defenceWorks: [...(sqlite.prepare("SELECT id, placement_id AS placementId, kind, nodes FROM defence_works WHERE owner_key = ?").all(ownerKey) as any[]).map(w => { let nodes: { q: number; r: number; hp: number; maxHp: number; mote?: number; pq?: number; pr?: number; born?: number; bank?: number }[] = []; try { nodes = JSON.parse(w.nodes ?? "[]"); } catch { nodes = []; } return { id: Number(w.id), placementId: Number(w.placementId), kind: String(w.kind), nodes }; }), ...shrubWorks] };
   },
 
   /** The Tender walks his own land: the client reports the hex
@@ -16735,6 +16796,16 @@ export const handlers = {
           badRequest("That rise stands two trays tall — no walking climbs it. Leap.");
         }
       }
+    }
+    // THE ROAD RULE (Dark Builds, Build 2, 2026-11-20):
+    // the Tender's own travel obeys the same law as his
+    // company's roads — cursed ground is entered under the
+    // warding or not at all. A step onto a cursed tile that
+    // is not KEPT is refused while the warding is down; his
+    // present stand is never judged (leaving cursed ground,
+    // or standing still in it, is always lawful).
+    if ((next as any).cursed && bodyRow?.prevId !== next.id && !keptTileIds(ownerKey, Date.now()).has(next.id) && !wardingRaised(ownerKey)) {
+      badRequest("Cursed ground — raise the Warding before you walk into the curse.");
     }
     if (seq != null) {
       sqlite.prepare("UPDATE tender_progress SET tender_tile_id = ?, tender_anchor_seq = ? WHERE owner_key = ?").run(parsed.data.tileId, seq, ownerKey);
@@ -17615,10 +17686,17 @@ export const handlers = {
         eq(schema.territoryTiles.ownerKey, ownerKey)
       )).limit(1);
     if (!tile.length) badRequest("That tile is not yours.");
-    // No curse refusal on the step (Nigel, 2026-10-23):
-    // an Awokin may step onto cursed ground at its prices
-    // — the curse's attrition for standing in it settles
-    // as ever; the ground is priced, never barred.
+    // THE ROAD RULE (Dark Builds, Build 2, 2026-11-20 —
+    // this supersedes the 2026-10-23 priced-never-barred
+    // reading for the single step): cursed ground is
+    // entered under the warding or not at all. A step onto
+    // a cursed tile that is not KEPT is refused while the
+    // warding is down; kept ground and warded ground take
+    // the step as any ground does, and the curse's
+    // attrition for standing in it settles as ever.
+    if ((tile[0] as any).cursed && !keptTileIds(ownerKey, Date.now()).has(tile[0].id) && !wardingRaised(ownerKey)) {
+      badRequest("Cursed ground is entered under the Warding or not at all — raise the Warding before the step.");
+    }
     // Must be adjacent.
     const fromTile = await db.select().from(schema.territoryTiles)
       .where(eq(schema.territoryTiles.id, placement[0].tileId)).limit(1);
@@ -19481,17 +19559,26 @@ export const handlers = {
           .run(row.id);
       }
     }
-    // CURSE ATTRITION (Nigel, 2026-10-19): a placement standing
-    // on cursed ground withers — the ring's share of its
-    // greatest health per beat (2.8s) of standing, reckoned
-    // from its watermark whenever the world settles. One
-    // settle never reckons more than a minute of it: the
-    // curse pressures the Tender who works in it — it does
-    // not execute the absent. On the land the withering falls
-    // on the Awokin standing in the curse; at the Table it
-    // falls on everyone standing there, the Tender included.
+    // CURSE ATTRITION (Nigel, 2026-10-19; RE-FOUNDED by Dark
+    // Builds, Build 2, 2026-11-20): a placement standing on
+    // cursed ground withers — but cursed ground is now
+    // entered under the warding or not at all, and the
+    // harm is the warding law's teeth: per second, scaled
+    // by the tile's thickness band (thin 1, mid 2, thick 3
+    // — the warding module's reading 3), reckoned from the
+    // placement's watermark whenever the world settles, one
+    // settle never reckoning more than a minute of it, and
+    // dealt through damagePlacementShielded so the SHIELD
+    // BURNS BEFORE HP. Three shelters end the harm whole:
+    // the raised warding, a KEPT tile, and a Curse Veil at
+    // Strong or Grand — and while a shelter stands the
+    // watermark advances, so no harm accrues in secret. A
+    // Lesser veil halves what lands. On the land the
+    // withering falls on the Awokin standing in the curse;
+    // at the Table it falls on everyone standing there, the
+    // Tender included.
     const standings = sqlite.prepare(
-      `SELECT p.id, p.awakened_id, p.hp, p.curse_since, t.cursed, t.q, t.r
+      `SELECT p.id, p.awakened_id, p.hp, p.shield, p.shield_max, p.tile_id, p.curse_since, t.cursed, t.q, t.r, t.curse_hp, t.curse_max_hp
        FROM field_placements p LEFT JOIN territory_tiles t ON t.id = p.tile_id
        WHERE p.owner_key = ?`
     ).all(ownerKey) as any[];
@@ -19502,6 +19589,15 @@ export const handlers = {
     // (2.8 s) the reckoning spans, read once for the settle.
     const marchProgress = await getTenderProgress(ownerKey).catch(() => null);
     const curseRelief = curseReliefFor(marchProgress?.classKey, marchProgress?.level ?? 1, ownerKey);
+    // THE WARDING'S SHELTER, read once for the settle (the
+    // warding module): the land's raised warding, its kept
+    // tiles, and the veil — read by the LAND key here, since
+    // this settle settles a land whole (reading 8; at home
+    // the land and the actor are one tender).
+    const wardRaisedNow = wardingRaised(ownerKey);
+    const wardVeilNow = veilLevelAt(ownerKey, now);
+    const keptNow = keptTileIds(ownerKey, now);
+    const moodNow = (await getWorldMood()).mood;
     for (const s of standings) {
       if (!s.cursed) {
         if (s.curse_since != null) sqlite.prepare("UPDATE field_placements SET curse_since = NULL WHERE id = ?").run(s.id);
@@ -19513,11 +19609,18 @@ export const handlers = {
       }
       const elapsed = Math.min(now - Number(s.curse_since), 60000);
       if (elapsed < 1000) continue;
-      const ring = Math.max(Math.abs(s.q ?? 0), Math.abs(s.r ?? 0), Math.abs((s.q ?? 0) + (s.r ?? 0)));
-      const maxHp = await placementMaxHp(s.awakened_id);
-      const dmg = Math.max(0, maxHp * (0.01 * (ring + 1)) * (elapsed / 2800) - curseRelief * (elapsed / 2800));
-      if (dmg <= 0) continue;
-      const result = await damagePlacement({ id: s.id, awakenedId: s.awakened_id, hp: s.hp } as any, dmg);
+      if (wardRaisedNow || keptNow.has(Number(s.tile_id)) || wardVeilNow >= 2) {
+        sqlite.prepare("UPDATE field_placements SET curse_since = ? WHERE id = ?").run(now, s.id);
+        continue;
+      }
+      const band = curseBandOf({ curseHp: s.curse_hp, curseMaxHp: s.curse_max_hp, q: s.q ?? 0, r: s.r ?? 0 }, moodNow);
+      let dmg = band * (elapsed / 1000) - curseRelief * (elapsed / 2800);
+      if (wardVeilNow === 1) dmg = dmg / 2;
+      if (dmg <= 0) {
+        sqlite.prepare("UPDATE field_placements SET curse_since = ? WHERE id = ?").run(now, s.id);
+        continue;
+      }
+      const result = await damagePlacementShielded({ id: s.id, awakenedId: s.awakened_id, hp: s.hp, shield: s.shield, shieldMax: s.shield_max, ownerKey } as any, dmg);
       if (!result.dissipated) sqlite.prepare("UPDATE field_placements SET curse_since = ? WHERE id = ?").run(now, s.id);
     }
   },
@@ -20660,7 +20763,7 @@ export const handlers = {
   // walker then marches (its position derived from road + clock on
   // every screen) and the placement settles on arrival. A march
   // supersedes a patrol. One march at a time per Awoken.
-  async setMarch(args: unknown, ctx?: ActionContext) {
+  async setMarch(args: unknown, ctx?: ActionContext, opts?: { blessedRoad?: boolean }) {
     const ownerKey = landKeyFor(ctx);
     await this.settleMarches(ownerKey);
     const parsed = z.object({
@@ -20728,6 +20831,28 @@ export const handlers = {
     const groundRoad = findAnyRoad(tiles as any, placement.tileId, roadDestId, buildStepBlocked(ownerKey));
     if (!groundRoad) badRequest("No road runs there — the ground itself bars the way.");
     const road = roadDestId === tileId ? groundRoad : [...groundRoad, tileId];
+    // THE ROAD RULE (Dark Builds, Build 2, 2026-11-20 —
+    // this supersedes the 2026-10-23 reading in the
+    // comment above for the tender's own march orders):
+    // cursed ground is entered under the warding or not
+    // at all. A road that steps onto cursed ground which
+    // is not KEPT is refused while the warding is down —
+    // the refusal speaks plainly and nothing is written
+    // or charged. The purify order's own march is exempt
+    // (it calls with its errand named, blessedRoad):
+    // Purify is the standing road INTO the curse, and its
+    // walkers are sheltered by the purify's own law, not
+    // this one. The cursed weighting of the road's price
+    // stands as it stood — the warding opens the road; it
+    // does not discount it.
+    if (!opts?.blessedRoad) {
+      const kept = keptTileIds(ownerKey, Date.now());
+      const byIdM = new Map((tiles as any[]).map(t => [t.id, t]));
+      const entersCurse = road.slice(1).some(id => { const t = byIdM.get(id); return t && t.cursed && !kept.has(t.id); });
+      if (entersCurse && !wardingRaised(ownerKey)) {
+        badRequest("The road crosses cursed ground — raise the Warding before the company marches into the curse.");
+      }
+    }
     const steps = road.length - 1;
     // A free point must belong to the ground it names:
     // within the destination hex or hard beside it, never
@@ -23017,6 +23142,197 @@ export const handlers = {
     return z.object({ ok: z.literal(true) }).parse({ ok: true });
   },
 
+  /* ── THE WARDING (Dark Builds, Build 2, 2026-11-20) ────
+   * One tap raises it, one tap drops it — no confirmation,
+   * no second step. The settle is reckoned first, under the
+   * standing state, so the drain is paid to the moment of
+   * the tap and never past it. */
+  async setWarding(args: unknown, ctx?: ActionContext) {
+    if (!ctx?.tender) throw Object.assign(new Error("Claim your secret code first."), { status: 403 });
+    const landKey = landKeyFor(ctx);
+    const parsed = z.object({ raised: z.boolean() }).safeParse(args);
+    if (!parsed.success) badRequest("Say whether the Warding rises or falls.");
+    const now = Date.now();
+    await settleWarding(landKey, now);
+    setWardingRaised(landKey, parsed.data.raised, now);
+    return { ok: true as const, raised: parsed.data.raised, warding: wardingView(landKey, actorKeyFor(ctx), now) };
+  },
+
+  /* ── ALCHEMY: THE BREWING (Dark Builds, Build 2) ───────
+   * One tap brews, from the bag, wherever the tender
+   * stands: every line of the recipe is checked against
+   * the bag before any is taken, the room for the draught
+   * is proven first, and only then are the reagents
+   * consumed and the draught landed as its own stack. */
+  async brewPotion(args: unknown, ctx?: ActionContext) {
+    if (!ctx?.tender) throw Object.assign(new Error("Claim your secret code first."), { status: 403 });
+    const actorKey = actorKeyFor(ctx);
+    const parsed = z.object({ family: z.string(), strength: z.string() }).safeParse(args);
+    if (!parsed.success) badRequest("Name the draught and its strength.");
+    const recipe = recipeFor(parsed.data.family, parsed.data.strength);
+    if (!recipe) badRequest("No such draught is brewed from the bag.");
+    const itemKey = potionItemKey(recipe.family, recipe.strength);
+    if (!inventoryCanHold(actorKey, itemKey, 1)) badRequest("The bag has no room for a new stack — make room, and brew again.");
+    for (const line of recipe.lines) {
+      const held = inventoryQty(actorKey, reagentItemKey(line.reagent));
+      if (held < line.qty) badRequest(`The brewing wants ${line.qty} × ${reagentNameOf(line.reagent)} — the bag holds ${held}.`);
+    }
+    for (const line of recipe.lines) takeFromInventory(actorKey, reagentItemKey(line.reagent), line.qty);
+    addToInventory(actorKey, itemKey, 1);
+    return { ok: true as const, itemKey, pack: inventoryView(actorKey), alchemy: alchemyView(actorKey) };
+  },
+
+  /* ── ALCHEMY: THE POURING (Dark Builds, Build 2) ───────
+   * The standing item idiom: tap the draught in the bag,
+   * then tap its mark — an Awoken for the Mending, a tile
+   * for the world draughts — within the Tender's reach of
+   * six hexes (reading 10). Vigor and the Veil name no
+   * mark: they land on the drinker where he stands. Every
+   * mark is proven before the draught is taken from the
+   * bag, so a refused pour never costs the bottle. The
+   * works a draught raises are the standing works at
+   * brewed strength — the Shrub through the shrubs ledger,
+   * the Bramble through the defence works, the Moon Shroom
+   * through the shrooms ledger, the Bright through the one
+   * lighting reckoning — never parallel lesser copies. */
+  async usePotion(args: unknown, ctx?: ActionContext) {
+    if (!ctx?.tender) throw Object.assign(new Error("Claim your secret code first."), { status: 403 });
+    const actorKey = actorKeyFor(ctx);
+    const landKey = landKeyFor(ctx);
+    const parsed = z.object({
+      itemKey: z.string(),
+      tileId: z.number().int().positive().optional(),
+      awakenedId: z.number().int().positive().optional(),
+    }).safeParse(args);
+    if (!parsed.success) badRequest("Name the draught, and the mark it is poured on.");
+    const potion = parsePotionKey(parsed.data.itemKey);
+    if (!potion) badRequest("That is no brewed draught.");
+    if (inventoryQty(actorKey, parsed.data.itemKey) < 1) badRequest("The bag holds none of that draught.");
+    const { family, strength } = potion;
+    const now = Date.now();
+    const consume = () => {
+      if (!takeFromInventory(actorKey, parsed.data.itemKey, 1)) badRequest("The bag holds none of that draught.");
+    };
+    // Vigor and the Veil land on the drinker — no mark.
+    if (family === "vigor") {
+      consume();
+      const maxEnergy = await calculateMaxEnergy(actorKey);
+      await gainEnergy(actorKey, POTION_VIGOR_ENERGY[strength], maxEnergy);
+      return { ok: true as const, family, strength, energy: await getEnergyFor(actorKey), pack: inventoryView(actorKey) };
+    }
+    if (family === "veil") {
+      consume();
+      const level = strength === "lesser" ? 1 : strength === "strong" ? 2 : 3;
+      const until = now + POTION_VEIL_MS[strength];
+      sqlite.prepare(`INSERT INTO veil_state (owner_key, level, until) VALUES (?, ?, ?)
+        ON CONFLICT(owner_key) DO UPDATE SET level = excluded.level, until = excluded.until`)
+        .run(actorKey, level, until);
+      return { ok: true as const, family, strength, veil: { level, until }, pack: inventoryView(actorKey) };
+    }
+    // Every other family names a mark on the land, within
+    // the Tender's reach of his own stand.
+    const tiles = await db.select().from(schema.territoryTiles).where(eq(schema.territoryTiles.ownerKey, landKey));
+    const tileRows = tiles as any[];
+    const byId = new Map<number, any>(tileRows.map(t => [t.id, t]));
+    const tenderRow = sqlite.prepare("SELECT tender_tile_id AS tileId FROM tender_progress WHERE owner_key = ?").get(landKey) as any;
+    const standTile = tenderRow?.tileId != null ? byId.get(Number(tenderRow.tileId)) : null;
+    if (!standTile) badRequest("Your Tender has no stand on this land to pour from.");
+    const withinReach = (t: any) => {
+      if (hexDistTiles(standTile, t) > POTION_REACH_HEXES) badRequest("That mark lies beyond the Tender's reach — six hexes from where he stands.");
+    };
+    if (family === "mending") {
+      let placement: any = null;
+      if (parsed.data.awakenedId != null) {
+        placement = sqlite.prepare("SELECT id, awakened_id AS awakenedId, tile_id AS tileId FROM field_placements WHERE owner_key = ? AND awakened_id = ?").get(landKey, parsed.data.awakenedId) as any;
+        if (!placement) badRequest("That Awokin is not on the field to be mended.");
+      } else if (parsed.data.tileId != null) {
+        placement = sqlite.prepare("SELECT id, awakened_id AS awakenedId, tile_id AS tileId FROM field_placements WHERE owner_key = ? AND tile_id = ? ORDER BY id LIMIT 1").get(landKey, parsed.data.tileId) as any;
+        if (!placement) badRequest("No Awokin stands on that tile to be mended.");
+      } else {
+        badRequest("Tap the Awokin the draught should mend.");
+      }
+      const markTile = byId.get(Number(placement.tileId));
+      if (markTile) withinReach(markTile);
+      consume();
+      const amount = strength === "grand" ? await placementMaxHp(Number(placement.awakenedId)) : POTION_MENDING_HEAL[strength];
+      const healed = await mendPlacement(Number(placement.id), amount);
+      return { ok: true as const, family, strength, healed, pack: inventoryView(actorKey) };
+    }
+    const tile = parsed.data.tileId != null ? byId.get(parsed.data.tileId) : null;
+    if (!tile) badRequest("Tap the tile the draught is poured on.");
+    withinReach(tile);
+    if (family === "sprig") {
+      // Reading 11: sprigs take hold on purified ground —
+      // cursed ground would zero the gift by standing law.
+      if (tile.cursed) badRequest("Sprigs take no hold on cursed ground — pour them on purified land.");
+      consume();
+      const addSprigs = async (t: any, n: number) => {
+        await db.update(schema.territoryTiles).set({ sprigs: (Number(t.sprigs) || 0) + n } as any).where(eq(schema.territoryTiles.id, t.id));
+        t.sprigs = (Number(t.sprigs) || 0) + n;
+      };
+      if (strength === "lesser") await addSprigs(tile, 5);
+      else if (strength === "strong") await addSprigs(tile, 10);
+      else {
+        await addSprigs(tile, 10);
+        for (const [dq, dr] of [[1, 0], [1, -1], [0, -1], [-1, 0], [-1, 1], [0, 1]]) {
+          const n = tileRows.find(t => t.q === tile.q + dq && t.r === tile.r + dr && (t.z ?? 0) === (tile.z ?? 0));
+          if (n && !n.cursed) await addSprigs(n, 5);
+        }
+      }
+      return { ok: true as const, family, strength, tileId: tile.id, sprigs: Number(tile.sprigs) || 0, pack: inventoryView(actorKey) };
+    }
+    if (family === "shrub") {
+      const standingShrub = sqlite.prepare("SELECT id FROM shrubs WHERE owner_key = ? AND tile_id = ?").get(landKey, tile.id) as any;
+      if (standingShrub) badRequest("A shrub already stands on that tile.");
+      consume();
+      const growth = strength === "lesser" ? 0.5 : 1;
+      const hp = strength === "lesser" ? POTION_SHRUB_LESSER_HP : SHRUB_MAX_HP;
+      const waterBank = strength === "grand" ? POTION_GRAND_SHRUB_BANK : 0;
+      const wateredUntil = strength === "grand" ? now + SHRUB_WATERED_MS : 0;
+      sqlite.prepare("INSERT INTO shrubs (owner_key, tile_id, growth, hp, water_bank, watered_until, nodes, created_at, updated_at, settled_at) VALUES (?, ?, ?, ?, ?, ?, '[]', ?, ?, ?)")
+        .run(landKey, tile.id, growth, hp, waterBank, wateredUntil, now, now, now);
+      return { ok: true as const, family, strength, tileId: tile.id, pack: inventoryView(actorKey) };
+    }
+    if (family === "bramble") {
+      consume();
+      const nodeHp = strength === "lesser" ? 0 : strength === "strong" ? POTION_BRAMBLE_NODE_HP : POTION_BRAMBLE_NODE_HP * 2;
+      const moteHp = strength === "lesser" ? POTION_BRAMBLE_MOTE_HP : nodeHp;
+      const nodes: any[] = [];
+      if (strength === "lesser") {
+        nodes.push({ q: tile.q, r: tile.r, hp: moteHp, maxHp: moteHp, mote: 1, pq: tile.q, pr: tile.r, born: now, bank: 0 });
+      } else {
+        nodes.push({ q: tile.q, r: tile.r, hp: nodeHp, maxHp: nodeHp });
+        for (let k = 0; k < 3; k++) {
+          const ang = (k / 3) * Math.PI * 2;
+          nodes.push({ q: tile.q + Math.cos(ang) * BRAMBLE_MOTE_FRINGE, r: tile.r + Math.sin(ang) * BRAMBLE_MOTE_FRINGE, hp: moteHp, maxHp: moteHp, mote: 1, pq: tile.q, pr: tile.r, born: now, bank: 0 });
+        }
+      }
+      sqlite.prepare("INSERT INTO defence_works (owner_key, placement_id, kind, anchor_q, anchor_r, nodes, created_at) VALUES (?, 0, 'bramble', ?, ?, ?, ?)")
+        .run(landKey, tile.q, tile.r, JSON.stringify(nodes), now);
+      return { ok: true as const, family, strength, tileId: tile.id, pack: inventoryView(actorKey) };
+    }
+    if (family === "dream") {
+      const standingShroom = sqlite.prepare("SELECT id FROM moon_shrooms WHERE owner_key = ? AND tile_id = ?").get(landKey, tile.id) as any;
+      if (standingShroom) badRequest("A Moon Shroom already stands on that tile.");
+      consume();
+      const growth = POTION_DREAM_GROWTH[strength];
+      const invested = growth * MOON_SHROOM_FULL_CHANNEL_SECONDS * MOON_SHROOM_COST_PER_SECOND;
+      const variant = 1 + Math.floor(Math.random() * 3);
+      sqlite.prepare("INSERT INTO moon_shrooms (owner_key, tile_id, variant, growth, invested, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+        .run(landKey, tile.id, variant, growth, invested, now, now);
+      return { ok: true as const, family, strength, tileId: tile.id, pack: inventoryView(actorKey) };
+    }
+    if (family === "bright") {
+      consume();
+      const level = strength === "lesser" ? LIGHT_FAINT : LIGHT_FIGHTING;
+      const until = now + BRIGHT_DRAUGHT_MS;
+      sqlite.prepare("INSERT INTO bright_draughts (owner_key, tile_id, level, neighbours_faint, until) VALUES (?, ?, ?, ?, ?)")
+        .run(landKey, tile.id, level, strength === "grand" ? 1 : 0, until);
+      return { ok: true as const, family, strength, tileId: tile.id, until, pack: inventoryView(actorKey) };
+    }
+    badRequest("No such draught is brewed from the bag.");
+  },
+
   async attackTile(args: unknown, ctx?: ActionContext) {
     // PURIFY (Nigel, 2026-11-15): this door gives the
     // purify ORDER — the wheel's Purify entry arms the tap,
@@ -23113,7 +23429,7 @@ export const handlers = {
     // march so the road knows its errand, and the order
     // itself is written now — the settle begins the drain
     // when the walker stands in reach.
-    await this.setMarch({ awakenedId: parsed.data.awakenedId, tileId: best!.tileId }, ctx);
+    await this.setMarch({ awakenedId: parsed.data.awakenedId, tileId: best!.tileId }, ctx, { blessedRoad: true });
     sqlite.prepare("UPDATE field_placements SET march_goal = ? WHERE owner_key = ? AND awakened_id = ?")
       .run(`purify:${target.id}`, ownerKey, parsed.data.awakenedId);
     writeOrder();
@@ -24627,6 +24943,12 @@ async function growDarkTendrils(ownerKey: string, tiles: any[], beats: number, n
       await db.update(schema.territoryTiles).set({ curseHp: Number(pick.curseMaxHp) } as any).where(eq(schema.territoryTiles.id, pick.id));
       pick.curseHp = Number(pick.curseMaxHp);
     }
+    // KEPT ROADS ARE SEVERED (Dark Builds, Build 2): a
+    // tendril growing onto a kept tile ends that tile's
+    // keeping, and the keeping of every kept tile beyond
+    // it along the road — the road is cut (severKeptRoad,
+    // in the warding module below).
+    severKeptRoad(ownerKey, pick.id, tiles);
     tendrils = loadDarkTendrils(ownerKey);
   }
 }
@@ -24858,6 +25180,623 @@ async function strikeDarkStructure(
   return true;
 }
 
+/* ════════════════════════════════════════════════════════════
+   THE WARDING, KEPT ROADS AND ALCHEMY (Dark Builds, Build 2 —
+   Nigel, commissioned 2026-11-20 with the Dark Builds
+   programme, "Build it"; design of record:
+   alchemy-and-warding-design-2026-11-20.md). Four parts, one
+   build: the Warding (a tender-held working that makes cursed
+   ground crossable, at the purse's price), Kept Roads (cursed
+   tiles crossed under the warding stay harmless and free for
+   a span, for any tender), depth pressure (the dark spawns
+   harder around a party standing deep in the curse — it
+   rides inside settleWanderers, below), and Alchemy (eight
+   draught families brewed from the bag's twelve reagents of
+   record, at Lesser / Strong / Grand).
+
+   THE LAW, as commissioned:
+   - Cursed ground is entered under the warding or not at
+     all: the march door (setMarch), the single step
+     (moveAwoken) and the Tender's own travel (setTenderTile)
+     refuse a road onto cursed ground that is not KEPT while
+     the warding is down. The purify order's own march is
+     exempt — Purify is the standing road INTO the curse,
+     given by Nigel's own law of 2026-11-15, and it routes
+     through setMarch with its errand named (blessedRoad).
+     Patrols (the seed missions' standing road) and the
+     muster's internal follower marches are likewise not
+     gated: they are not the tender's march orders.
+   - While the warding stands, the warded take no curse
+     harm, and the purse drains per second while any warded
+     walker stands on cursed ground, at the rate of the
+     THICKEST cursed tile under the party. A kept tile is
+     never thick: kept ground costs no drain and deals no
+     harm, warded or not, for ANY tender.
+   - If the purse empties, the warding falls on its own —
+     and then the harm begins (the curse attrition in
+     settleMarches, re-founded on this build's bands and
+     dealt through damagePlacementShielded, so the shield
+     burns before HP, as the commission rules).
+   - A cursed tile crossed under the warding is KEPT for an
+     hour; an Awokin with Stone or Sky in the sum of its
+     parts keeps the tiles it crosses for two. An Awokin
+     ordered to HOLD a cursed tile — an ordered Defence —
+     keeps it kept while it stands there (the road-keeper;
+     reading 5). When a tendril grows onto a
+     kept tile, that tile's keeping ends and every kept tile
+     beyond it — farther from purified ground along the
+     road — loses its keeping too (severKeptRoad, called
+     from growDarkTendrils).
+   - Brewing is done from the bag, wherever the tender
+     stands: one tap, the recipe's reagents are consumed,
+     the draught lands in the bag as its own stack. Use is
+     the standing item idiom: tap the draught, then tap its
+     mark — an Awoken (Mending) or a tile — within the
+     Tender's reach.
+
+   READINGS (the Keeper's, all proposals for Nigel's play,
+   each one-line reversible):
+   1. THICKNESS BANDS, set from the standing curseMaxHp
+      scale (curseHpFor: 4 + 6 × ring — ring 0 = 4, 1 = 10,
+      2 = 16, 3 = 22, 4 = 28): THIN is a tile whose full
+      thickness is 10 or less (rings 0–1), MID is 11–22
+      (rings 2–3), THICK is 23 and more (ring 4 out). The
+      band is read off curseMaxHp (the tile's full measure),
+      never its worn curseHp — a half-purified tile drains
+      and harms at its full depth until it is won.
+   2. THE DRAIN: band per second — thin 1, mid 2, thick 3 —
+      the design's own proposal, charged on the land's
+      purse (the land tender's; at home his own) for the
+      whole party together, reckoned in whole seconds from
+      the warding's watermark, one settle never reckoning
+      more than a minute. The Grand Curse Veil halves the
+      rate; the half is carried exactly in drainFrac, never
+      rounded into or out of existence.
+   3. THE HARM, when the warding is down and the ground is
+      not kept: the same bands, as HP per second — thin 1,
+      mid 2, thick 3 — dealt to each Awoken standing on the
+      tile through damagePlacementShielded (shield first),
+      less the Runewright's standing relief, reckoned per
+      second from the placement's curse_since watermark
+      (the standing 60-second settle cap holds). A Lesser
+      Curse Veil halves it; a Strong or Grand veil, a kept
+      tile, or the raised warding ends it whole — and while
+      any of those shelter stands, the watermark advances,
+      so no harm accrues in secret to fall due later.
+   4. THE TENDER'S BODY: the commission speaks of a tender
+      with no HP who cannot die, but the shipped Phase D
+      body law gives him a pool, falls and wakes — this
+      build does NOT strike that standing law and adds no
+      new harm to him. Instead the warding, a kept tile and
+      the veil shelter his standing attrition exactly as
+      they shelter his Awokin (a Lesser veil halves it):
+      raised warding or kept ground or a Strong/Grand veil
+      means his body does not wither on that tile. His
+      protection is otherwise the road rule itself: he
+      cannot walk into the curse unwarded.
+   5. KEEPING, mechanically: a tile is kept by (a) a march
+      road crossing it while the warding stands — every
+      cursed tile of a standing march's road is kept, one
+      hour, or two when the marching Awokin carries Stone
+      or Sky in its sums; (b) a ROAD-KEEPER standing on it:
+      an Awokin ORDERED TO HOLD — an ordered Defence, in
+      the standing record's own terms (stance 'defense'
+      with stance_ordered set, the same mark the living
+      battle reads an ordered Defence by) — refreshed at
+      every warding settle while it stands there, at the
+      same spans by its sums. A plain standing, never
+      ordered to hold, does NOT keep by standing: it relies
+      on its crossing's hour, and when that hour lapses the
+      ground is ordinary cursed ground again under it —
+      which is what makes the warding's fall bite a party
+      caught past a dead road, exactly as the design's
+      expedition limiters read. The Tender's own body keeps
+      nothing: keeping is the Awokin's work. Kept rows are
+      world rows of the LAND: any tender's company reads
+      them (room seats benefit), and the face draws them
+      from the land's serving.
+   6. SEVERING: "beyond" is measured in the plane, by
+      Build 1's own planeDistanceToPurified — the kept
+      tiles connected to the cut tile through kept tiles,
+      whose distance from purified ground is GREATER than
+      the cut tile's, lose their keeping with it. The cut
+      tile itself always loses its keeping; kept tiles at
+      the cut's own distance, and nearer ones, stand. (The
+      design's softer phrasing — the tiles beyond the cut
+      "stop being kept when their hour runs out and are not
+      renewed" — is read here by the commission's harder
+      word: the road is cut at once, the cut tile and
+      everything beyond it. Flagged for Nigel in the build
+      report; the softer reading is a small change to
+      severKeptRoad if he rules it.)
+      And the drain is reckoned on the kept state as the
+      settle OPENED: a road being crossed pays the warding
+      for the window in which it is first crossed — "the
+      road out is paid for" — and stands kept, free and
+      harmless, from the next window on: "the road home is
+      already kept". A party caught on ground whose keeping
+      has lapsed pays again, and if the purse is empty when
+      it falls, the harm begins there.
+   7. DEPTH PRESSURE (implemented inside settleWanderers):
+      while a party — the Tender's stand or any Awoken of
+      the land standing on cursed ground — is in the curse,
+      each 45-second beat (the cradle's own beat, its own
+      anchor, catch-up capped at 4 as the cradle's is) rolls
+      DEPTH extra births at the cradle's 20% chance, where
+      DEPTH is the deepest party tile's distance in hexes
+      from the nearest purified hex (Build 1's plane
+      distance). On top of the chance rolls, each beat
+      GUARANTEES floor(DEPTH / 2) births under the same
+      bars — Nigel's law (ruled 2026-11-20: "the further
+      you travel from purified lands more enemies spawn to
+      push you back") holds reliably, not on average;
+      chance alone let a shallow party out-spawn a deep
+      one in a short window. Depth 0–1 guarantees none, so
+      the edge feels no certain pressure. The births land on free cursed tiles of
+      the deepest tile's plane within 2 hexes of it, under
+      the cradle's own bars (never on FIGHTING-lit ground,
+      never inside a Beacon's protection) and are NOT held
+      to the home-defence field cap. Their kinds are drawn
+      from the cradle's pool at intensity + floor(depth/3),
+      so the deep also deepens what comes. When no party
+      stands in the curse the anchor holds and nothing
+      banks; edge and home-defence behaviour is untouched.
+   8. THE VEIL is the ACTOR's own row (veil_state): in a
+      room, a seat's veil shelters that seat's Awokin (the
+      attrition reads the land's placements by their
+      owner's veil — read here by the LAND key, since
+      settleMarches settles a land whole; at home the two
+      keys are one) and the LAND tender's Grand veil halves
+      the LAND warding's drain. A fresh draught overwrites
+      a standing veil whole — its own strength, its own
+      span (5 / 5 / 10 minutes).
+   9. THE BRIGHT RECIPE is the KEEPER CANDIDATE, pending
+      Nigel's word: Lesser = Sky Salt ×1 + Star Seed ×1;
+      Strong adds Ember Ash ×1; Grand adds the universal
+      catalyst. The design's printed Bright base (Sky Salt
+      + Ember Ash) is Vigor's pair, and one pair maps to
+      one product — so Bright is re-based here. One line in
+      ALCHEMY_BASE below reverses it.
+   10. POTION REACH: a tile or Awoken mark must stand
+      within 6 hexes of the Tender's own stand (the design's
+      proposal). Vigor and the Veil name no mark — they land
+      on the drinker where he stands.
+   11. SPRIG refuses a cursed tile: sprigs are the grass
+      programme's own count, and cursed ground zeroes them
+      by standing law — a draught poured there would be
+      poured away. The Grand's neighbour gift likewise
+      lands only on purified neighbours. SHRUB, BRAMBLE and
+      DREAM name any tile of the land, cursed or not: the
+      standing wilt and war laws then govern what stands
+      there, as they govern a channelled work. A tile
+      already holding a shrub (or a Moon Shroom) refuses a
+      second — one standing work to a tile, as the channels
+      hold.
+   12. BREWED BRAMBLE stands as a defence_works row of
+      kind 'bramble' with placement_id 0 — no figure raises
+      or sustains it (the battle's sustain loop spares
+      placement_id 0 rows for it, as it already spared the
+      bulwark and the Black Gate by kind). Its strengths are
+      read off the standing work's own measures: a mote at
+      5 HP (the Lesser); a full node at 15 HP — the Shrub
+      node's own measure — wearing its three fringe motes
+      at 15, as a Root raiser's raise wears them (the
+      Strong); the node and its motes at double, 30 (the
+      Grand).
+   13. BREWED SHRUB: the Lesser stands at half growth with
+      8 HP (the design's "young shrub at half growth" — half
+      of the full 15, rounded up); the Strong stands full
+      (growth 1, 15 HP); the Grand stands full and watered
+      (watered_until set by the standing SHRUB_WATERED_MS)
+      with 5 already banked toward bramble — half the
+      standing spread cost of 10 the watering law banks
+      against. BREWED DREAM: growth ¼ / ½ / full ("first
+      growth" read as a quarter, the channel's own first
+      visible measure), invested reckoned as the channel
+      would have paid for that growth, so the harvest law
+      reads it whole.
+   ════════════════════════════════════════════════════════════ */
+
+const WARDING_KEPT_MS = 60 * 60 * 1000;
+const WARDING_KEPT_LONG_MS = 2 * 60 * 60 * 1000;
+const WARDING_SETTLE_CAP_MS = 60000;
+const BRIGHT_DRAUGHT_MS = 60 * 60 * 1000;
+const POTION_REACH_HEXES = 6;
+const POTION_VEIL_MS: Record<string, number> = { lesser: 5 * 60 * 1000, strong: 5 * 60 * 1000, grand: 10 * 60 * 1000 };
+const POTION_MENDING_HEAL: Record<string, number> = { lesser: 10, strong: 25 };
+const POTION_VIGOR_ENERGY: Record<string, number> = { lesser: 50, strong: 150, grand: 400 };
+const POTION_BRAMBLE_NODE_HP = 15;
+const POTION_BRAMBLE_MOTE_HP = 5;
+const POTION_SHRUB_LESSER_HP = 8;
+const POTION_GRAND_SHRUB_BANK = 5;
+const POTION_DREAM_GROWTH: Record<string, number> = { lesser: 0.25, strong: 0.5, grand: 1 };
+const DEPTH_PRESSURE_BEAT_MS = 45000;
+const DEPTH_PRESSURE_CHANCE = 0.20;
+const DEPTH_PRESSURE_CATCHUP = 4;
+
+/** A cursed tile's thickness band (reading 1): 1 thin,
+ *  2 mid, 3 thick, read off its full measure. */
+function curseBandOf(tile: { curseHp?: number | null; curseMaxHp?: number | null; q: number; r: number }, mood: Parameters<typeof curseHpFor>[1]): 1 | 2 | 3 {
+  const thick = tile.curseMaxHp != null ? Number(tile.curseMaxHp) : curseHpFor(darkRingOf(tile.q, tile.r), mood);
+  if (thick <= 10) return 1;
+  if (thick <= 22) return 2;
+  return 3;
+}
+
+interface WardingRow { raised: number; settledAt: number; drainFrac: number }
+function wardingRow(landKey: string): WardingRow | null {
+  const row = sqlite.prepare("SELECT raised, settled_at AS settledAt, drain_frac AS drainFrac FROM warding_state WHERE owner_key = ?").get(landKey) as any;
+  if (!row) return null;
+  return { raised: Number(row.raised) || 0, settledAt: Number(row.settledAt) || 0, drainFrac: Number(row.drainFrac) || 0 };
+}
+function wardingRaised(landKey: string): boolean {
+  return (wardingRow(landKey)?.raised ?? 0) === 1;
+}
+function setWardingRaised(landKey: string, raised: boolean, now: number): void {
+  sqlite.prepare(`INSERT INTO warding_state (owner_key, raised, settled_at, drain_frac) VALUES (?, ?, ?, 0)
+    ON CONFLICT(owner_key) DO UPDATE SET raised = excluded.raised, settled_at = excluded.settled_at, drain_frac = 0`)
+    .run(landKey, raised ? 1 : 0, now);
+}
+
+/** The actor's standing veil (reading 8): its level —
+ *  1 Lesser, 2 Strong, 3 Grand — or 0 when none stands or
+ *  its span has run out. */
+function veilLevelAt(actorKey: string, now: number): number {
+  const row = sqlite.prepare("SELECT level, until FROM veil_state WHERE owner_key = ?").get(actorKey) as any;
+  if (!row || Number(row.until) <= now) return 0;
+  return Math.max(0, Math.min(3, Number(row.level) || 0));
+}
+function veilView(actorKey: string, now: number): { level: number; until: number } | null {
+  const row = sqlite.prepare("SELECT level, until FROM veil_state WHERE owner_key = ?").get(actorKey) as any;
+  if (!row || Number(row.until) <= now || !(Number(row.level) > 0)) return null;
+  return { level: Number(row.level), until: Number(row.until) };
+}
+
+/** The land's kept tiles, standing at `now`: expired rows
+ *  are swept as they are read, here and nowhere else. */
+function keptTileIds(landKey: string, now: number): Set<number> {
+  sqlite.prepare("DELETE FROM kept_tiles WHERE owner_key = ? AND kept_until <= ?").run(landKey, now);
+  const rows = sqlite.prepare("SELECT tile_id AS tileId FROM kept_tiles WHERE owner_key = ?").all(landKey) as any[];
+  return new Set(rows.map(r => Number(r.tileId)));
+}
+function keepTile(landKey: string, tileId: number, until: number): void {
+  sqlite.prepare(`INSERT INTO kept_tiles (owner_key, tile_id, kept_until) VALUES (?, ?, ?)
+    ON CONFLICT(owner_key, tile_id) DO UPDATE SET kept_until = MAX(kept_until, excluded.kept_until)`)
+    .run(landKey, tileId, until);
+}
+
+/** SEVERING (reading 6): a tendril has grown onto
+ *  `cutTileId` — its keeping ends, and the keeping of every
+ *  kept tile beyond it ends with it: the kept tiles that
+ *  hang together with the cut tile through kept ground,
+ *  whose plane distance from purified ground is the cut
+ *  tile's or greater. Called from growDarkTendrils at the
+ *  moment of growth. */
+function severKeptRoad(landKey: string, cutTileId: number, tiles: any[]): void {
+  try {
+    const kept = keptTileIds(landKey, Date.now());
+    if (!kept.has(cutTileId)) return;
+    const byId = new Map<number, any>(tiles.map(t => [t.id, t]));
+    const byCoord = new Map<string, any>(tiles.map(t => [`${t.q},${t.r}`, t]));
+    const cutTile = byId.get(cutTileId);
+    if (!cutTile) {
+      sqlite.prepare("DELETE FROM kept_tiles WHERE owner_key = ? AND tile_id = ?").run(landKey, cutTileId);
+      return;
+    }
+    const dist = planeDistanceToPurified(tiles);
+    const cutDist = dist.get(`${cutTile.q},${cutTile.r}`) ?? Number.POSITIVE_INFINITY;
+    const component = new Set<number>([cutTileId]);
+    const queue: any[] = [cutTile];
+    while (queue.length) {
+      const cur = queue.shift()!;
+      for (const [dq, dr] of AWAY_HEX_DIRS) {
+        const nt = byCoord.get(`${cur.q + dq},${cur.r + dr}`);
+        if (!nt || !kept.has(nt.id) || component.has(nt.id)) continue;
+        component.add(nt.id);
+        queue.push(nt);
+      }
+    }
+    for (const id of component) {
+      const t = byId.get(id);
+      const d = t ? (dist.get(`${t.q},${t.r}`) ?? Number.POSITIVE_INFINITY) : Number.POSITIVE_INFINITY;
+      if (id === cutTileId || d > cutDist) {
+        sqlite.prepare("DELETE FROM kept_tiles WHERE owner_key = ? AND tile_id = ?").run(landKey, id);
+      }
+    }
+  } catch (e) { console.error("[warding] sever failed:", e); }
+}
+
+/** THE WARDING'S SETTLE: presence first — no drain while
+ *  absent, and the watermark follows presence so a return
+ *  never pays for away hours. While present: road-keepers
+ *  hold their tiles, march roads under the warding keep
+ *  the cursed ground they cross, expired bright draughts
+ *  are swept, and the purse pays the drain of the thickest
+ *  cursed ground under the party — or the warding falls.
+ *  Rides the homeland read and the master clock's slow
+ *  gear; internally fault-contained, like the away-settle
+ *  whose roads it follows. */
+export async function settleWarding(landKey: string, nowMs: number): Promise<void> {
+  try {
+    const now = nowMs;
+    const seen = tenderLastSeenAt(landKey);
+    const present = seen > 0 && now - seen <= PROTECTION_ONLINE_GAP_MS;
+    const w = wardingRow(landKey);
+    if (!present) {
+      if (w) sqlite.prepare("UPDATE warding_state SET settled_at = ? WHERE owner_key = ?").run(now, landKey);
+      return;
+    }
+    const tiles = await db.select().from(schema.territoryTiles).where(eq(schema.territoryTiles.ownerKey, landKey));
+    if (!tiles.length) return;
+    const tileRows = tiles as any[];
+    const byId = new Map<number, any>(tileRows.map(t => [t.id, t]));
+    sqlite.prepare("DELETE FROM bright_draughts WHERE owner_key = ? AND until <= ?").run(landKey, now);
+    // The kept state as this settle OPENED (reading 6):
+    // the drain below is reckoned against this snapshot,
+    // so a road pays for the window of its first crossing
+    // and stands kept from the next window on.
+    const keptAtOpen = keptTileIds(landKey, now);
+    const kept = new Set(keptAtOpen);
+    // KEEPING (reading 5): standing Awokin hold and cross;
+    // marching Awokin under the raised warding keep their
+    // road's cursed tiles as they cross them.
+    const placements = sqlite.prepare("SELECT tile_id AS tileId, awakened_id AS awakenedId, march_path AS marchPath, stance, stance_ordered AS stanceOrdered FROM field_placements WHERE owner_key = ?").all(landKey) as any[];
+    const sumsCache = new Map<number, ElementSums>();
+    const sumsFor = async (awakenedId: number): Promise<ElementSums> => {
+      const hit = sumsCache.get(awakenedId);
+      if (hit) return hit;
+      const aw = (await db.select().from(schema.awakened).where(eq(schema.awakened.id, awakenedId)).limit(1))[0] as any;
+      const sums = aw ? await elementSumsOf(aw) : { tide: 0, sky: 0, stone: 0, root: 0, fire: 0 };
+      sumsCache.set(awakenedId, sums);
+      return sums;
+    };
+    for (const p of placements) {
+      const t = byId.get(Number(p.tileId));
+      // THE ROAD-KEEPER (reading 5): only an ordered hold
+      // keeps a tile by standing — an ordered Defence, the
+      // mark the living battle itself reads.
+      if (t && t.cursed && p.stance === "defense" && Number(p.stanceOrdered) === 1) {
+        const sums = await sumsFor(Number(p.awakenedId));
+        keepTile(landKey, t.id, now + ((sums.stone >= 1 || sums.sky >= 1) ? WARDING_KEPT_LONG_MS : WARDING_KEPT_MS));
+        kept.add(t.id);
+      }
+      if (w?.raised && p.marchPath) {
+        let road: number[] = [];
+        try { road = JSON.parse(p.marchPath); } catch { road = []; }
+        if (Array.isArray(road) && road.length > 1) {
+          const sums = await sumsFor(Number(p.awakenedId));
+          const until = now + ((sums.stone >= 1 || sums.sky >= 1) ? WARDING_KEPT_LONG_MS : WARDING_KEPT_MS);
+          for (const id of road) {
+            const rt = byId.get(Number(id));
+            if (rt && rt.cursed) { keepTile(landKey, rt.id, until); kept.add(rt.id); }
+          }
+        }
+      }
+    }
+    if (!w) return;
+    if (!w.raised) {
+      sqlite.prepare("UPDATE warding_state SET settled_at = ? WHERE owner_key = ?").run(now, landKey);
+      return;
+    }
+    // THE DRAIN (reading 2): the thickest unkept cursed
+    // tile under the party — the Tender's stand, his
+    // company's standings, and the roads they are walking.
+    const mood = (await getWorldMood()).mood;
+    let thickest = 0;
+    const consider = (t: any) => {
+      if (t && t.cursed && !keptAtOpen.has(t.id)) thickest = Math.max(thickest, curseBandOf(t, mood));
+    };
+    const tenderRow = sqlite.prepare("SELECT tender_tile_id AS tileId FROM tender_progress WHERE owner_key = ?").get(landKey) as any;
+    if (tenderRow?.tileId != null) consider(byId.get(Number(tenderRow.tileId)));
+    for (const p of placements) {
+      consider(byId.get(Number(p.tileId)));
+      if (p.marchPath) {
+        let road: number[] = [];
+        try { road = JSON.parse(p.marchPath); } catch { road = []; }
+        if (Array.isArray(road)) for (const id of road) consider(byId.get(Number(id)));
+      }
+    }
+    const rawElapsed = Math.max(0, now - (w.settledAt || now));
+    if (thickest <= 0) {
+      sqlite.prepare("UPDATE warding_state SET settled_at = ? WHERE owner_key = ?").run(now, landKey);
+      return;
+    }
+    const elapsed = Math.min(rawElapsed, WARDING_SETTLE_CAP_MS);
+    const wholeSecs = Math.floor(elapsed / 1000);
+    if (wholeSecs < 1) return; // the second has not turned; the watermark stands and the time accrues
+    let rate: number = thickest;
+    if (veilLevelAt(landKey, now) >= 3) rate = rate / 2;
+    const due = rate * wholeSecs + (w.drainFrac || 0);
+    const whole = Math.floor(due);
+    const frac = due - whole;
+    const advanced = (w.settledAt || now) + wholeSecs * 1000 + Math.max(0, rawElapsed - WARDING_SETTLE_CAP_MS);
+    if (whole > 0) {
+      const paid = await spendEnergy(landKey, whole);
+      if (!paid) {
+        // The purse pays what stands in it, and the
+        // warding falls on its own (the commission's law).
+        const purse = await getEnergyFor(landKey);
+        if (purse > 0) await spendEnergy(landKey, purse);
+        sqlite.prepare("UPDATE warding_state SET raised = 0, settled_at = ?, drain_frac = 0 WHERE owner_key = ?").run(now, landKey);
+        return;
+      }
+    }
+    sqlite.prepare("UPDATE warding_state SET settled_at = ?, drain_frac = ? WHERE owner_key = ?").run(advanced, frac, landKey);
+  } catch (e) { console.error("[warding] settle failed:", e); }
+}
+
+/** DEPTH PRESSURE (reading 7): the cradle's second mouth,
+ *  called from inside settleWanderers with the cradle's own
+ *  rows — births here join the served views as any birth
+ *  does. Its own anchor, its own beats; the standing
+ *  cradle's edge births and cap are untouched, and when no
+ *  party stands in the curse this simply holds the anchor
+ *  and returns. */
+async function settleDepthPressure(ownerKey: string, tiles: any[], rows: any[], baseIntensity: number, standTileId: number | null, now: number): Promise<void> {
+  try {
+    const seen = tenderLastSeenAt(ownerKey);
+    if (!(seen > 0 && now - seen <= PROTECTION_ONLINE_GAP_MS)) return;
+    const byId = new Map<number, any>(tiles.map(t => [t.id, t]));
+    const partyTiles: any[] = [];
+    if (standTileId != null) {
+      const stand = byId.get(standTileId);
+      if (stand && stand.cursed) partyTiles.push(stand);
+    }
+    const placementRows = sqlite.prepare("SELECT tile_id AS tileId FROM field_placements WHERE owner_key = ?").all(ownerKey) as any[];
+    for (const p of placementRows) {
+      const t = byId.get(Number(p.tileId));
+      if (t && t.cursed) partyTiles.push(t);
+    }
+    const holdAnchor = () => sqlite.prepare(`INSERT INTO depth_pressure_state (owner_key, anchor_at, settled_beats) VALUES (?, ?, 0)
+      ON CONFLICT(owner_key) DO UPDATE SET anchor_at = excluded.anchor_at, settled_beats = 0`).run(ownerKey, now);
+    if (!partyTiles.length) { holdAnchor(); return; }
+    const dist = planeDistanceToPurified(tiles);
+    let deepest: any = null;
+    let depth = 0;
+    for (const t of partyTiles) {
+      const d = dist.get(`${t.q},${t.r}`) ?? 0;
+      if (d > depth) { depth = d; deepest = t; }
+    }
+    if (!deepest || depth < 1) { holdAnchor(); return; }
+    let st = sqlite.prepare("SELECT anchor_at AS anchorAt, settled_beats AS settledBeats FROM depth_pressure_state WHERE owner_key = ?").get(ownerKey) as any;
+    if (!st) { holdAnchor(); return; }
+    const due = Math.floor((now - Number(st.anchorAt)) / DEPTH_PRESSURE_BEAT_MS);
+    const fresh = due - Number(st.settledBeats ?? 0);
+    if (fresh <= 0) return;
+    const beats = Math.min(fresh, DEPTH_PRESSURE_CATCHUP);
+    const hexDist = (a: any, b: any) => (Math.abs(a.q - b.q) + Math.abs(a.q + a.r - b.q - b.r) + Math.abs(a.r - b.r)) / 2;
+    const spawnLight = computeTileLight(ownerKey, tiles);
+    const beaconTiles = (sqlite.prepare("SELECT tile_id FROM star_seeds WHERE owner_key = ? AND level >= 3 AND state IN ('fallen','held','first')").all(ownerKey) as { tile_id: number }[])
+      .map(rw => byId.get(rw.tile_id)).filter(Boolean) as any[];
+    const kindIntensity = baseIntensity + Math.floor(depth / 3);
+    const kindPool = ["fray", "fray", "fray"];
+    if (kindIntensity >= 2) kindPool.push("hollow", "hollow");
+    if (kindIntensity >= 3) kindPool.push("unraveler", "unraveler");
+    if (kindIntensity >= 4) kindPool.push("tangle");
+    const occupied = new Set<number>(rows.map(w => w.tileId));
+    for (const p of placementRows) occupied.add(Number(p.tileId));
+    const zone = tiles.filter((t: any) => t.cursed && (t.z ?? 0) === (deepest.z ?? 0) && hexDist(t, deepest) <= 2 && t.id !== deepest.id
+      && !occupied.has(t.id)
+      && !beaconTiles.some(b => hexDist(t, b) <= 1)
+      && (spawnLight.get(`${t.q},${t.r}`) ?? LIGHT_DARK) !== LIGHT_FIGHTING);
+    for (let i = zone.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      const swap = zone[i]; zone[i] = zone[j]; zone[j] = swap;
+    }
+    let zi = 0;
+    const birthOne = (): boolean => {
+      while (zi < zone.length && occupied.has(zone[zi].id)) zi++;
+      if (zi >= zone.length) return false;
+      const t = zone[zi++];
+      occupied.add(t.id);
+      const kind = kindPool[Math.floor(Math.random() * kindPool.length)];
+      const maxHp = (HOMELAND_DARK_HP[kind] ?? 3) + (kindIntensity - 1);
+      const info = sqlite.prepare("INSERT INTO homeland_wanderers (owner_key, tile_id, kind, spawned_at, hp, pos_q, pos_r, power, lvl, defend_tile_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)")
+        .run(ownerKey, t.id, kind, now, maxHp, t.q, t.r, HOMELAND_DARK_POWER[kind] ?? 1, kindIntensity);
+      rows.push({ id: Number(info.lastInsertRowid), tileId: t.id, kind, posQ: t.q, posR: t.r, hp: maxHp, lvl: kindIntensity });
+      return true;
+    };
+    // THE GUARANTEED TERM (Nigel's law, ruled 2026-11-20):
+    // each beat first births floor(depth / 2) dark ones
+    // outright, under the same bars as the chance rolls —
+    // the deep's pressure is a promise, not a tendency.
+    // Depth 0–1 guarantees none.
+    const guaranteedPerBeat = Math.floor(depth / 2);
+    for (let b = 0; b < beats; b++) {
+      for (let g = 0; g < guaranteedPerBeat; g++) {
+        if (!birthOne()) break;
+      }
+      for (let roll = 0; roll < depth; roll++) {
+        if (Math.random() >= DEPTH_PRESSURE_CHANCE) continue;
+        if (!birthOne()) break;
+      }
+    }
+    sqlite.prepare("UPDATE depth_pressure_state SET settled_beats = ? WHERE owner_key = ?").run(due, ownerKey);
+  } catch (e) { console.error("[depth-pressure] settle failed:", e); }
+}
+
+/** The warding as the homeland face is served it: whether
+ *  it stands, the actor's own veil, and the land's kept
+ *  tiles — the face draws the kept sheen from these ids,
+ *  and nothing else is spoken on the surface. */
+function wardingView(landKey: string, actorKey: string, now: number): { raised: boolean; veil: { level: number; until: number } | null; keptTileIds: number[] } {
+  return {
+    raised: wardingRaised(landKey),
+    veil: veilView(actorKey, now),
+    keptTileIds: [...keptTileIds(landKey, now)],
+  };
+}
+
+/* ── ALCHEMY (Dark Builds, Build 2): the eight families,
+   the strength ladder, and the recipes — EXACTLY the
+   design's table, from the twelve reagents of record
+   only. Lesser is the base; Strong adds its one reagent;
+   Grand is the Strong recipe + Shadow Matter (bottled)
+   ×1, the universal catalyst. ── */
+const ALCHEMY_BASE: Record<string, { lesser: [string, number][]; strongExtra: [string, number] }> = {
+  mending: { lesser: [["moon-petal", 1], ["tidewater", 1]], strongExtra: ["root-sap", 1] },
+  veil: { lesser: [["hollow-silk", 1]], strongExtra: ["rune-shard", 1] },
+  vigor: { lesser: [["ember-ash", 1], ["sky-salt", 1]], strongExtra: ["star-seed", 1] },
+  sprig: { lesser: [["root-sap", 1]], strongExtra: ["tidewater", 1] },
+  shrub: { lesser: [["root-sap", 2]], strongExtra: ["stone-dust", 1] },
+  bramble: { lesser: [["root-sap", 1], ["fray-ash", 1]], strongExtra: ["stone-dust", 1] },
+  dream: { lesser: [["dream-shroom", 2]], strongExtra: ["tidewater", 1] },
+  // READING 9 — THE KEEPER CANDIDATE, pending Nigel's word
+  // (the design's printed Bright base, Sky Salt + Ember
+  // Ash, is Vigor's pair; one pair maps to one product).
+  // Reverse by this one line.
+  bright: { lesser: [["sky-salt", 1], ["star-seed", 1]], strongExtra: ["ember-ash", 1] },
+};
+
+interface AlchemyRecipe { family: string; strength: string; lines: { reagent: string; qty: number }[] }
+function recipeFor(family: string, strength: string): AlchemyRecipe | null {
+  const base = ALCHEMY_BASE[family];
+  if (!base) return null;
+  if (strength !== "lesser" && strength !== "strong" && strength !== "grand") return null;
+  const lines = new Map<string, number>();
+  const add = (k: string, q: number) => lines.set(k, (lines.get(k) ?? 0) + q);
+  for (const [k, q] of base.lesser) add(k, q);
+  if (strength !== "lesser") add(base.strongExtra[0], base.strongExtra[1]);
+  if (strength === "grand") add("shadow-matter", 1);
+  return { family, strength, lines: [...lines.entries()].map(([reagent, qty]) => ({ reagent, qty })) };
+}
+
+function inventoryQty(ownerKey: string, itemKey: string): number {
+  const row = sqlite.prepare("SELECT qty FROM tender_inventory WHERE owner_key = ? AND item_key = ?").get(ownerKey, itemKey) as any;
+  return row ? Math.max(0, Math.floor(Number(row.qty) || 0)) : 0;
+}
+function reagentNameOf(reagentKey: string): string {
+  return REAGENTS.find(g => g.key === reagentKey)?.name ?? reagentKey;
+}
+
+/** The brewing shelf as the bag is served it: every family
+ *  at every strength, each with its recipe lines and what
+ *  the bag holds against them — plain names and strength
+ *  words only, no numbers of effect (those live in the
+ *  design and in this module's law, never on a surface). */
+function alchemyView(actorKey: string): { families: { key: string; name: string; strengths: { key: string; word: string; itemKey: string; canBrew: boolean; lines: { reagent: string; name: string; qty: number; have: number }[] }[] }[] } {
+  return {
+    families: POTION_FAMILIES.map(fam => ({
+      key: fam.key,
+      name: fam.name,
+      strengths: POTION_STRENGTHS.map(str => {
+        const recipe = recipeFor(fam.key, str.key)!;
+        const lines = recipe.lines.map(l => ({
+          reagent: l.reagent,
+          name: reagentNameOf(l.reagent),
+          qty: l.qty,
+          have: inventoryQty(actorKey, reagentItemKey(l.reagent)),
+        }));
+        return {
+          key: str.key, word: str.word, itemKey: potionItemKey(fam.key, str.key),
+          canBrew: lines.every(l => l.have >= l.qty),
+          lines,
+        };
+      }),
+    })),
+  };
+}
+
 async function clockStep(land: string, name: string, fn: () => Promise<unknown>): Promise<void> {
   try { await fn(); } catch (e) { console.error(`[master-clock] ${name} failed for ${land}:`, e); }
 }
@@ -25047,6 +25986,15 @@ export async function settleLandByClock(ownerKey: string, now: number): Promise<
   // the growth creeps at its slow hour on the same
   // functions. Purified ground is never touched.
   await clockStep(ownerKey, "away-change", () => settleAwayChange(ownerKey, now));
+
+  // (15) THE WARDING — every land: the settle reads
+  // presence itself, so the clock walks it for absent
+  // lands too and it simply holds there — no drain is
+  // ever reckoned for an absent Tender. While she is
+  // present, the drain, the keeping and the road-keepers
+  // settle between reads on the same functions the read
+  // itself rides.
+  await clockStep(ownerKey, "warding", () => settleWarding(ownerKey, now));
 }
 
 /** Settle ONE land's WAR by the realtime gear, in the

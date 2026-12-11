@@ -1448,6 +1448,69 @@ export const darkTendrils = sqliteTable("dark_tendrils", {
   createdAt: integer("created_at").notNull(),
 });
 
+// THE WARDING (Dark Builds, Build 2, Nigel, 2026-11-20):
+// the tender-held working's standing state, one row per
+// LAND. raised is 1 while the warding stands; settledAt is
+// the drain's watermark (the settle reckons whole seconds
+// from it, capped, as the house's settles do); drainFrac
+// carries the sub-unit remainder of a halved drain (the
+// Grand Curse Veil) so no fraction is ever lost or rounded
+// into existence.
+export const wardingState = sqliteTable("warding_state", {
+  ownerKey: text("owner_key").primaryKey(),
+  raised: integer("raised").notNull().default(0),
+  settledAt: integer("settled_at").notNull().default(0),
+  drainFrac: real("drain_frac").notNull().default(0),
+});
+
+// THE CURSE VEIL's standing (Dark Builds, Build 2): the
+// ACTOR's own timed buff, one row per tender — level 1
+// (Lesser: curse harm halved), 2 (Strong: no curse harm),
+// 3 (Grand: no curse harm, and the warding drains at half
+// rate), standing until `until` (epoch ms).
+export const veilState = sqliteTable("veil_state", {
+  ownerKey: text("owner_key").primaryKey(),
+  level: integer("level").notNull().default(0),
+  until: integer("until").notNull().default(0),
+});
+
+// KEPT ROADS (Dark Builds, Build 2): one row per kept tile
+// of a LAND — a cursed tile crossed under the warding, kept
+// harmless and free to cross for any tender until keptUntil
+// (epoch ms). A row whose tile is stood on by an Awoken is
+// refreshed by the road-keeper's standing itself.
+export const keptTiles = sqliteTable("kept_tiles", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  ownerKey: text("owner_key").notNull(),
+  tileId: integer("tile_id").notNull(),
+  keptUntil: integer("kept_until").notNull(),
+});
+
+// BRIGHT DRAUGHTS standing in the world (Dark Builds,
+// Build 2): one row per lit tile of a LAND — level is the
+// standing lighting reckoning's own (1 FAINT, 2 FIGHTING);
+// neighboursFaint marks the Grand's spill (FAINT on the six
+// neighbouring hexes); the light stands until `until`.
+export const brightDraughts = sqliteTable("bright_draughts", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  ownerKey: text("owner_key").notNull(),
+  tileId: integer("tile_id").notNull(),
+  level: integer("level").notNull(),
+  neighboursFaint: integer("neighbours_faint").notNull().default(0),
+  until: integer("until").notNull(),
+});
+
+// DEPTH PRESSURE (Dark Builds, Build 2): the pressure
+// cradle's own beat anchor, one row per land — the standing
+// wanderer cradle's anchor lives on tender_progress and is
+// not shared; this one settles only while a party stands in
+// cursed ground, and holds (never banks) while none does.
+export const depthPressureState = sqliteTable("depth_pressure_state", {
+  ownerKey: text("owner_key").primaryKey(),
+  anchorAt: integer("anchor_at").notNull().default(0),
+  settledBeats: integer("settled_beats").notNull().default(0),
+});
+
 // Hall of Champions residents: one Awoken per room, freely swappable.
 export const hallResidents = sqliteTable("hall_residents", {
   id: integer("id").primaryKey({ autoIncrement: true }),
