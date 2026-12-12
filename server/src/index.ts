@@ -20,6 +20,7 @@ import { registerTableRoutes, registerTableSocket, tableDoorMode } from "./table
 import { registerRoomRoutes, resolveRoomSeat } from "./rooms.js";
 import { startMasterClock } from "./masterClock.js";
 import { registerExportDoor } from "./exportDoor.js";
+import { gzipJson } from "./compress.js";
 
 const app = express();
 app.disable("x-powered-by");
@@ -31,6 +32,12 @@ app.post("/api/stripe/webhook", express.raw({ type: "application/json" }), (req,
     { status: (code: number) => ({ json: (body: unknown) => { res.status(code).json(body); } }) }
   );
 });
+
+// GZIP FOR THE JSON ROADS (smooth-running Build 3): every
+// API answer past a kilobyte rides gzipped when the client
+// offers it — the territory snapshot above all. Mounted
+// after the Stripe webhook, whose road stays untouched.
+app.use(gzipJson);
 
 // Base64 PNG payloads (composites, uploads) can be large.
 app.use(express.json({ limit: "25mb" }));

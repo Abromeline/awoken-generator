@@ -216,9 +216,14 @@ export interface TerritoryTile {
    *  all zeros; an untouched ledger stands all zeros too, and the
    *  hex then draws its tray face as it always did. */
   mix?: { sky: number; stone: number; tide: number; root: number } | null;
-  /** Stored tiny columns: offset, four-element bank and
-   *  server-reckoned readiness. Absent/null = born level. */
-  columns?: { i: number; j: number; offset: number; bank: { root: number; tide: number; sky: number; stone: number }; ready: boolean; mark?: "raise" | "mine" | null; markOrder?: number | null; bottom?: number; placerPower?: number | null; placerAwakenedId?: number | null }[] | null;
+  /** Stored tiny columns as the snapshot serves them
+   *  (smooth-running Build 3): lattice address, offset,
+   *  stored thickness, server-reckoned readiness, and
+   *  the terraform mark when one stands. The column's
+   *  four-element bank and placer standing stay
+   *  server-side — no seat read them from the snapshot.
+   *  Absent/null = born level. */
+  columns?: { i: number; j: number; offset: number; ready: boolean; bottom?: number; mark?: "raise" | "mine" | null; markOrder?: number | null }[] | null;
   /** Whole-tile rise bank, Root/Tide/Air/Rock only. */
   riseBank?: { root: number; tide: number; sky: number; stone: number } | null;
   /** Terraforming trays (Nigel, 2026-10-15): the hex's stack as the
@@ -1163,7 +1168,14 @@ export const api = {
   removeCardFromDeck: (args: { deckId: number; awakenedId: number }) => post<{ ok: true }>("removeCardFromDeck", args),
   setDeckFace: (args: { deckId: number; awakenedId: number }) => post<{ ok: true }>("setDeckFace", args),
   getDeckCards: (args: { deckId: number }) => post<{ deck: { id: number; name: string; faceCardId: number | null }; cardIds: number[] }>("getDeckCards", args),
-  getTerritory: () => post<{ tiles: TerritoryTile[]; placements: FieldPlacement[]; buildings: { id: number; type: string }[]; mood: { mood: string; description: string; endsAt: string }; workings: MapWorking[]; tender: { tileId: number; classKey: string; weaponKey: string | null; hp?: number; maxHp?: number; down?: boolean; downUntil?: number | null; fellCount?: number } | null; wanderers: { id: number; tileId: number; kind: string; posQ: number; posR: number; hp: number; maxHp: number; buriedUntil?: number }[]; weaponStrike: { tileId: number; wandererId: number; weaponKey: string; at: number; hit: boolean; dmg: number; felled: boolean } | null; weaponStrikes?: { tileId: number; wandererId: number; weaponKey: string; at: number; hit: boolean; dmg: number; felled: boolean }[]; strikes?: HomelandStrike[]; rainFalls?: HomelandRainFall[]; battle?: BattleStateView; defenceWorks?: { id: number; placementId: number; kind: string; nodes: { q: number; r: number; hp: number; maxHp: number; mote?: number; pq?: number; pr?: number; born?: number; bank?: number }[] }[]; islandMarches?: IslandMarchView[]; bricks?: BrickStandView[]; levitations?: LevitationView[]; peakFlight?: PeakFlightView | null; terrainBank?: number; elsewhere: { name: string; element: string; where: "fielded" | "staged" }[]; summoning: { company: { awakenedId: number; name: string; imageUrl: string | null; power: number; toughness: number; level: number | null; cost: number }[]; reinforcements: { awakenedId: number; name: string; imageUrl: string | null; power: number; toughness: number; level: number | null; cost: number }[]; summonersPower: number; standCursed: boolean }; pack?: PackView; dropNotices?: string[]; loot?: LootEntry[]; dropEvents?: DropEventView[]; buildPieces?: BuildPiece[]; moonShrooms?: MoonShroom[]; runes?: RuneStanding[]; shrubs?: Shrub[]; darkGrowth?: DarkGrowth; warding?: WardingView; alchemy?: AlchemyView; purifies?: { tileId: number; purifiers: number[] }[] }>("getTerritory", {}),
+  // DELTA SYNC (smooth-running Build 3): name the tile
+  // set already held by its tilesVersion stamp and the
+  // answer's tiles are only the changed few (tilesDelta,
+  // with removedTileIds and, when membership or order
+  // moved, tileOrder); no stamp — or one the server no
+  // longer knows — and tiles is the whole land, as ever.
+  // Callers that do not merge deltas must not send a stamp.
+  getTerritory: (tilesVersion?: string | null) => post<{ tiles: TerritoryTile[]; tilesVersion?: string; tilesDelta?: boolean; removedTileIds?: number[]; tileOrder?: number[]; placements: FieldPlacement[]; buildings: { id: number; type: string }[]; mood: { mood: string; description: string; endsAt: string }; workings: MapWorking[]; tender: { tileId: number; classKey: string; weaponKey: string | null; hp?: number; maxHp?: number; down?: boolean; downUntil?: number | null; fellCount?: number } | null; wanderers: { id: number; tileId: number; kind: string; posQ: number; posR: number; hp: number; maxHp: number; buriedUntil?: number }[]; weaponStrike: { tileId: number; wandererId: number; weaponKey: string; at: number; hit: boolean; dmg: number; felled: boolean } | null; weaponStrikes?: { tileId: number; wandererId: number; weaponKey: string; at: number; hit: boolean; dmg: number; felled: boolean }[]; strikes?: HomelandStrike[]; rainFalls?: HomelandRainFall[]; battle?: BattleStateView; defenceWorks?: { id: number; placementId: number; kind: string; nodes: { q: number; r: number; hp: number; maxHp: number; mote?: number; pq?: number; pr?: number; born?: number; bank?: number }[] }[]; islandMarches?: IslandMarchView[]; bricks?: BrickStandView[]; levitations?: LevitationView[]; peakFlight?: PeakFlightView | null; terrainBank?: number; elsewhere: { name: string; element: string; where: "fielded" | "staged" }[]; summoning: { company: { awakenedId: number; name: string; imageUrl: string | null; power: number; toughness: number; level: number | null; cost: number }[]; reinforcements: { awakenedId: number; name: string; imageUrl: string | null; power: number; toughness: number; level: number | null; cost: number }[]; summonersPower: number; standCursed: boolean }; pack?: PackView; dropNotices?: string[]; loot?: LootEntry[]; dropEvents?: DropEventView[]; buildPieces?: BuildPiece[]; moonShrooms?: MoonShroom[]; runes?: RuneStanding[]; shrubs?: Shrub[]; darkGrowth?: DarkGrowth; warding?: WardingView; alchemy?: AlchemyView; purifies?: { tileId: number; purifiers: number[] }[] }>("getTerritory", tilesVersion ? { tilesVersion } : {}),
   // THE PACK (the drop table, ruled 2026-10-23; built
   // 2026-10-25): the item screen's own read, and the
   // shard forge — twenty rune shards into one attunement

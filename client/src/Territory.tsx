@@ -42,6 +42,7 @@ import { WORKING_DEFS } from "./workingsData";
 import { coarsePointer, loadHotbar, saveHotbar, toggleHotbarKey, HOTBAR_MAX } from "./hotbar";
 import GroundWheel, { type WheelEntry, type WheelTabId } from "./GroundWheel";
 import { deckWindow, nextDeckPage } from "./deckWindow";
+import { mergeTilesDelta } from "./territoryDelta";
 import { createEnemyGlideStore, foldEnemyGlide, enemyGlidePoint, enemyGlideLive } from "./enemyGlide";
 import { createJumpEngine, jumpPress, jumpPoseInfo, jumpAirborne, jumpApex, jumpFlipped, jumpRuned, jumpHoverTick, jumpHovering, jumpCurseExempt, jumpEndHover, ladderSpeedAt, ladderTable, JPHYS, type JumpEngine } from "./jump";
 import { Corner, TradingCard, elementForPiece, type Element } from "./App";
@@ -2603,13 +2604,48 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
     seeds: StarSeed[] | null;
     columns: IncursionColumn[] | null;
   };
+  // DELTA SYNC (smooth-running Build 3): this face's own
+  // held tile set and its stamp. Per face, never shared —
+  // a room seat and the homeland are different lands, and
+  // each merges only against the base its own last answer
+  // named. The base is captured BEFORE the read goes out:
+  // two reads in flight both name the same base, each
+  // delta merges onto that exact base (never onto
+  // whatever landed meanwhile), and only the newest
+  // token's merge becomes the held set — a late older
+  // answer is turned away by applyWorldSnapshot's guard
+  // and must not rewind the held set either.
+  const heldTilesRef = useRef<{ version: string | null; tiles: TerritoryTile[]; token: number }>(
+    { version: null, tiles: [], token: 0 });
   const readWorldSnapshot = async (): Promise<WorldSnapshot> => {
     const token = ++snapshotTokenRef.current;
+    const base = heldTilesRef.current;
     const [t, s, inc] = await Promise.all([
-      api.getTerritory(),
+      api.getTerritory(base.version),
       api.getSeeds().catch(() => null),
       api.getIncursions().catch(() => null),
     ]);
+    if (t.tilesDelta && !base.version) {
+      // A delta against a base this face does not hold
+      // cannot be merged — ask again for the whole land.
+      // (The server only deltas against a stamp it was
+      // sent; this is the floor under that promise.)
+      Object.assign(t, await api.getTerritory());
+    }
+    if (t.tilesDelta && base.version) {
+      const merged = mergeTilesDelta(base.tiles, t);
+      if (merged) {
+        t.tiles = merged;
+      } else {
+        // The delta does not account for every tile it
+        // names — the whole land, again, rather than a
+        // land with a hole in it.
+        Object.assign(t, await api.getTerritory());
+      }
+    }
+    if (t.tilesVersion && token > heldTilesRef.current.token) {
+      heldTilesRef.current = { version: t.tilesVersion, tiles: t.tiles, token };
+    }
     return { token, t, seeds: s ? (s.seeds ?? []) : null, columns: inc ? (inc.columns ?? []) : null };
   };
   /** Apply one whole snapshot. Returns false when the read

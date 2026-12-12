@@ -2197,9 +2197,37 @@ function ghostHexes(p: VoxelLand3DProps): { q: number; r: number }[] {
   return [...out.values()];
 }
 let _tfMarkerSig = "";
+// THE MARKER CACHE (smooth-running Build 3): this sync
+// runs every frame, and it used to rebuild its signature
+// by scanning every tile's every shaped column — 0.38 ms
+// a frame at 50 shaped columns a clean tile, 9.8 ms at
+// 289 (the audit's measure), spent proving nothing had
+// changed. The served tiles array, the selection array,
+// the mode and the generated land are all replaced
+// whole when they change and stand identical between
+// changes (delta sync now keeps the very array when a
+// read moved no tile), so identity is the proof: same
+// four, same rings, no scan. The signature check below
+// still stands for a fresh array carrying the same
+// marks — a snapshot that moved a brick but no mark
+// rebuilds no rings. The runtime is part of the key:
+// a remounted seat holds no rings yet, whatever the
+// last seat drew.
+let _tfMarkerCache: {
+  rt: Runtime; tiles: TerritoryTile[]; selection: string[] | undefined;
+  mode: boolean | undefined; land: GenLand;
+} | null = null;
 function syncTerraformMarkers(rt: Runtime) {
   const p = _propsRef?.current;
   if (!p || !rt.land) return;
+  const cache = _tfMarkerCache;
+  if (cache && cache.rt === rt && cache.tiles === p.tiles
+    && cache.selection === p.terraformSelection
+    && cache.mode === p.terraformMode && cache.land === rt.land) return;
+  _tfMarkerCache = {
+    rt, tiles: p.tiles, selection: p.terraformSelection,
+    mode: p.terraformMode, land: rt.land,
+  };
   const sel = new Set(p.terraformSelection ?? []);
   const marks: { key: string; kind: string; order: number | null }[] = [];
   for (const t of p.tiles) for (const c of t.columns ?? [])
