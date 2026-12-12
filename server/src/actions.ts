@@ -5159,6 +5159,12 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
   };
   // Dark matter settle: fall -> orbit, gravity draws the
   // ring in, close clumps coalesce, 30 bits = one hex.
+  // ORBIT CLEAR OF THE LAND (Nigel, 2026-12-11): bits must
+  // not mesh through territories — the settled ring stands
+  // beyond the main island's furthest tile, whatever its size.
+  const orbitRing = Math.max(PASSIVE.darkOrbitRing,
+    ...mainIsland.map((t) => Math.hypot((t.q - mainCentre.q) + (t.r - mainCentre.r) / 2,
+      (Math.sqrt(3) / 2) * (t.r - mainCentre.r)) + 1.6));
   const settleDarkMatter = (): DarkRow[] => {
     let rows = sqlite.prepare("SELECT * FROM dark_matter WHERE owner_key=? ORDER BY id")
       .all(ownerKey) as DarkRow[];
@@ -5171,7 +5177,7 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
       if (row.state === "orbit" || row.state === "hex") {
         const pos = darkPosAt(row, mainCentre, now);
         const dt = Math.max(0, (now - row.updated_at) / 1000);
-        const radius = row.radius + (PASSIVE.darkOrbitRing - row.radius) * Math.min(1, dt * 0.03);
+        const radius = row.radius + (orbitRing - row.radius) * Math.min(1, dt * 0.03);
         sqlite.prepare("UPDATE dark_matter SET angle=?, radius=?, updated_at=? WHERE id=?")
           .run(pos.angle, radius, now, row.id);
         row.angle = pos.angle; row.radius = radius; row.updated_at = now;
@@ -5206,6 +5212,12 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
         sqlite.prepare("UPDATE dark_matter SET bits=?, state='hex' WHERE id=?")
           .run(PASSIVE.darkBitsPerHex, row.id);
         row.bits = PASSIVE.darkBitsPerHex; row.state = "hex";
+        // A REAL BLOCK (Nigel, 2026-12-11): the coalesced hex
+        // is a brick entity from the moment it comes together,
+        // stray in orbit until an Awokin retrieves it.
+        const strayId = insertBrick(ownerKey, null, null, null, 0, "top", "neutral", "stray", null, null);
+        sqlite.prepare("UPDATE dark_matter SET brick_id=? WHERE id=?").run(strayId, row.id);
+        (row as any).brick_id = strayId;
         if (rest > 0) {
           const info: any = sqlite.prepare(`INSERT INTO dark_matter
             (owner_key, bits, state, angle, radius, z_hexes, from_q, from_r, fall_ends_at, updated_at, created_at)
@@ -5311,7 +5323,7 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
         w.life.intent = "raise"; w.life.carried = 0;
         w.life.source_tile_id = src.tile.id; w.life.source_i = src.c.i; w.life.source_j = src.c.j;
         w.life.target_tile_id = tgt.tile.id; w.life.target_i = tgt.c.i; w.life.target_j = tgt.c.j;
-        w.life.note = `${w.aw.name} carries mined hexes to the Raise, one at a time — bottom first, underneath.`;
+        w.life.note = `${w.aw.name} carries the top mined hex to the Raise — top layer only.`;
         events.push(w.life.note);
         const pt = colPoint(src.tile, src.c.i, src.c.j);
         leg(w, "toMine", { ...pt, z: topOf(src.tile, src.c.i, src.c.j) + 2 });
@@ -5323,10 +5335,21 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     if (mineMarks.length) {
       if (await spendEnergy(purse, PASSIVE.mineJobEnergy)) {
         const src = mineMarks[0];
+        // TOP LAYER ONLY (Nigel, 2026-12-11): the mined top
+        // hex is set on the lowest neighbouring column top —
+        // never underneath, deeper layers untouched.
+        const neighbours: { tile: any; c: ColumnState }[] = [];
+        for (const tile of clean)
+          for (const c of colsByTile.get(tile.id) ?? [])
+            if (c.mark !== "mine" && !(tile.id === src.tile.id && c.i === src.c.i && c.j === src.c.j)
+                && !claimed("target", tile.id, c.i, c.j, w)) neighbours.push({ tile, c });
+        neighbours.sort((a, b) => a.c.offset - b.c.offset);
+        const dst = neighbours[0];
+        if (!dst) { chooseWander(w, "Mine waits — no neighbouring top to receive the hex."); return; }
         w.life.intent = "mine"; w.life.carried = 0;
         w.life.source_tile_id = src.tile.id; w.life.source_i = src.c.i; w.life.source_j = src.c.j;
-        w.life.target_tile_id = src.tile.id; w.life.target_i = src.c.i; w.life.target_j = src.c.j;
-        w.life.note = `${w.aw.name} mines the marked hex and places it underneath, deepening the basin.`;
+        w.life.target_tile_id = dst.tile.id; w.life.target_i = dst.c.i; w.life.target_j = dst.c.j;
+        w.life.note = `${w.aw.name} mines the marked top hex and sets it on the lowest neighbouring top.`;
         events.push(w.life.note);
         const pt = colPoint(src.tile, src.c.i, src.c.j);
         leg(w, "toMine", { ...pt, z: topOf(src.tile, src.c.i, src.c.j) + 2 });
@@ -5339,7 +5362,7 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     const jobClaimed = (intent: string, id: number) =>
       workers.some((o) => o !== w && o.life.intent === intent && o.life.job_ref === id);
     // Air retrieves a coalesced dark hex first — its own work.
-    if (w.element === "sky") {
+    {
       const hex = (sqlite.prepare(
         "SELECT * FROM dark_matter WHERE owner_key=? AND state='hex' ORDER BY id").all(ownerKey) as DarkRow[])
         .find((r) => !jobClaimed("dark", r.id));
@@ -5546,8 +5569,10 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
         }
         l.carried_brick_id = digBrick(ownerKey, srcTile, src, w.p.id);
         src.offset -= 1; // surface hex only, carried one at a time — the same brick entity
-        if (l.phase === "toMine2" && src.mark === "mine") { src.mark = null; src.markOrder = null; }
-        if (l.intent === "mine" && src.mark === "mine") { src.mark = null; src.markOrder = null; }
+        // Top layer worked once: the Mine mark is spent
+        // whether it fed a Raise or stood alone.
+        if (src.mark === "mine" && (l.intent === "mine" || l.intent === "raise"))
+          { src.mark = null; src.markOrder = null; }
         persist(srcTile.id, src);
         l.carried = 1;
         events.push(`${w.aw.name} lifts one hex and carries it.`);
@@ -5555,6 +5580,14 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
           const pt = colPoint(tgtTile, l.target_i ?? COLUMN_LATTICE_STEP * tgtTile.q,
             l.target_j ?? COLUMN_LATTICE_STEP * tgtTile.r);
           leg(w, "toFound", { ...pt, z: 2.5 });
+        } else if (l.phase === "toMine" && (l.intent === "raise" || l.intent === "mine")) {
+          // TOP LAYER ONLY: one top brick, dug once, set on
+          // the target top. No dive, no underneath block, no
+          // second dig from the source column.
+          if (tgtTile && tgt) {
+            const pt = colPoint(tgtTile, tgt.i, tgt.j);
+            leg(w, "toTop", { ...pt, z: topOf(tgtTile, tgt.i, tgt.j) + 2 });
+          } else await chooseNext(w);
         } else if (l.phase === "toMine") {
           // Dive off the rim first, then fly UNDER the island.
           const pos = lifePosAt(l, now);
@@ -5677,7 +5710,9 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
           "SELECT * FROM dark_matter WHERE id=? AND owner_key=?").get(l.job_ref, ownerKey) as DarkRow | undefined : undefined;
         if (!row || row.state !== "hex") { l.carried = 0; l.job_ref = null; await chooseNext(w); return; }
         sqlite.prepare("UPDATE dark_matter SET state='claimed' WHERE id=?").run(row.id);
-        l.carried_brick_id = insertBrick(ownerKey, null, null, null, 0, "top", "neutral", "carried", w.standing, w.aw.id);
+        l.carried_brick_id = (row as any).brick_id
+          ?? insertBrick(ownerKey, null, null, null, 0, "top", "neutral", "carried", w.standing, w.aw.id);
+        sqlite.prepare("UPDATE brick_entities SET state='carried' WHERE id=?").run(l.carried_brick_id);
         sqlite.prepare("UPDATE brick_entities SET carrier_placement_id=? WHERE id=?").run(w.p.id, l.carried_brick_id);
         l.carried = 1;
         events.push(`${w.aw.name} takes the neutral hex from its orbit.`);
@@ -5768,7 +5803,7 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
         return { id: r.id, bits: r.bits, state: r.state, q: pos.q, r: pos.r, z: pos.z,
           angle: r.angle, radius: r.radius, updatedAt: r.updated_at, fallEndsAt: r.fall_ends_at,
           fromQ: r.from_q, fromR: r.from_r, centreQ: mainCentre.q, centreR: mainCentre.r,
-          orbitSpeed: PASSIVE.darkOrbitSpeed, orbitRing: PASSIVE.darkOrbitRing };
+          orbitSpeed: PASSIVE.darkOrbitSpeed, orbitRing };
       }),
     loot: lootRows.map((r) => ({ id: r.id, kind: r.kind, qty: Number(r.qty),
       name: r.kind === "item" ? itemDisplayName(r.item_key ?? "") : r.kind,
@@ -17332,11 +17367,10 @@ export const handlers = {
     from.offset -= 1;
     to.offset += 1;
     placeBrick(handBrick, toTile, toI, toJ, crownHexesOf(toTile) + to.offset, "top", 9999, 0);
-    // One block on top, one underneath (Nigel, 2026-12-10):
-    // the destination's stored thickness grows with its top.
-    // The Tender's own hand outranks every Awokin placer, so
-    // weaker hands will tend to leave this hex alone.
-    to.bottom = Math.max(to.bottom, Math.max(to.offset, 0));
+    // TOP LAYER ONLY (Nigel, 2026-12-11): selection and the
+    // hand affect the top hex layer alone — no underneath
+    // block is added, deeper layers stand untouched.
+    // The Tender's own hand outranks every Awokin placer.
     to.placerPower = 9999;
     to.placerAwakenedId = null;
     persistColumnState(ownerKey, fromTile.id, from);
@@ -17404,6 +17438,38 @@ export const handlers = {
       centre: mark === null ? null : ordered[0],
       territories: tileIds.length,
     };
+  },
+
+  /** GHOST RINGS (Nigel, 2026-12-11): two rings of empty
+   *  hexes round the territories, selectable in Terraform
+   *  mode; Raise there founds new territory the Awokin then
+   *  work column by column (the founding machinery). */
+  async terraformFound(args: unknown, ctx?: ActionContext) {
+    const parsed = z.object({
+      coords: z.array(z.object({ q: z.number().int(), r: z.number().int() })).min(1).max(64),
+    }).safeParse(args);
+    if (!parsed.success) badRequest("Choose empty hexes to raise new territory on.");
+    if (!ctx?.tender) throw Object.assign(new Error("Claim your secret code first."), { status: 403 });
+    const ownerKey = landKeyFor(ctx);
+    const tiles = (await db.select().from(schema.territoryTiles)
+      .where(eq(schema.territoryTiles.ownerKey, ownerKey))) as any[];
+    const occupied = new Set(tiles.filter((t) => (t.z ?? 0) === 0).map((t) => `${t.q},${t.r}`));
+    const cleanOwned = tiles.filter((t) => !t.cursed && !foundingIncomplete(t));
+    const hexDist = (a: any, b: any) => (Math.abs(a.q-b.q)+Math.abs(a.r-b.r)+Math.abs((a.q+a.r)-(b.q+b.r)))/2;
+    const now = Date.now(); const founded: any[] = [];
+    for (const c of parsed.data.coords) {
+      if (occupied.has(`${c.q},${c.r}`)) badRequest("That hex already stands — choose empty ground.");
+      if (!cleanOwned.some((t) => hexDist(t, c) <= 2))
+        badRequest("New territory rises within two rings of your land — nothing was founded.");
+    }
+    for (const c of parsed.data.coords) {
+      const info: any = sqlite.prepare(`INSERT INTO territory_tiles
+        (owner_key, q, r, element, cursed, spark, building, created_at, sealed_trays, height, founding, mix_points, sprigs)
+        VALUES (?,?,?, 'neutral', 0, 0, NULL, ?, 0, 1, 1, ?, 0)`)
+        .run(ownerKey, c.q, c.r, now, JSON.stringify({ sky: 0, stone: 0, tide: 0, root: 0 }));
+      founded.push({ id: Number(info.lastInsertRowid), q: c.q, r: c.r });
+    }
+    return { ok: true as const, founded };
   },
 
   /** PASSIVE LIVES tick (step 4): called only by the 3D

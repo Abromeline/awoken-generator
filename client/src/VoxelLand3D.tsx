@@ -1805,6 +1805,11 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
             if (!t || t.cursed || (t.buildStage ?? 0) >= 1 && (t.buildStage ?? 0) <= 4) continue;
             if (inShape(projectWorld(rt, host, new THREE.Vector3(c.x, c.y, hexZ(c.top))))) cols.push({ tileId: c.tileId, i: c.i, j: c.j });
           }
+          for (const g of ghostHexes(p)) {
+            const wpt = axialWorld(g.q, g.r);
+            if (inShape(projectWorld(rt, host, new THREE.Vector3(wpt.x, wpt.y, hexZ(0)))))
+              cols.push({ tileId: 0, i: g.q, j: g.r });
+          }
           (window as unknown as Record<string, unknown>).__v08LastTerraformLasso = { cols, pts: pts.length, at: Date.now() };
           p.onTerraformLasso?.(cols, { shift: gst.shift, ctrl: gst.ctrl });
         } else {
@@ -1830,7 +1835,33 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     const wheel = (e: WheelEvent) => {
       e.preventDefault();
       const rt = rtRef.current; if (!rt) return;
-      rt.goal.radius = clamp(rt.goal.radius * (e.deltaY > 0 ? 1.12 : 0.89), 14, 420);
+      // ZOOM TO THE POINTER (Nigel, 2026-12-11): the camera
+      // is freed from centre-zoom — the ground point under
+      // the cursor stays under the cursor as radius changes,
+      // so zooming dollies toward what the Tender points at.
+      const rect = host.getBoundingClientRect();
+      const px = e.clientX - rect.left, py = e.clientY - rect.top;
+      const ray = rayAt(rt, host, px, py);
+      let pt: THREE.Vector3 | null = null;
+      if (rt.hitMesh) {
+        const hits = ray.intersectObject(rt.hitMesh, false);
+        if (hits.length) pt = hits[0].point;
+      }
+      if (!pt) {
+        const v = new THREE.Vector3();
+        if (ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 0, 1), rt.goal.tz), v)) pt = v;
+      }
+      const oldR = rt.goal.radius;
+      rt.goal.radius = clamp(oldR * (e.deltaY > 0 ? 1.12 : 0.89), 14, 420);
+      if (pt && oldR > 0) {
+        const f = 1 - rt.goal.radius / oldR;
+        rt.goal.tx = clamp(rt.goal.tx + (pt.x - rt.goal.tx) * f, -400, 400);
+        rt.goal.ty = clamp(rt.goal.ty + (pt.y - rt.goal.ty) * f, -400, 400);
+      }
+      (window as unknown as Record<string, unknown>).__v08LastZoom = {
+        px, py, point: pt ? { x: pt.x, y: pt.y } : null,
+        goal: { ...rt.goal }, at: Date.now(),
+      };
       scheduleTierCheck(rt);
     };
     host.addEventListener("wheel", wheel, { passive: false });
@@ -2046,6 +2077,24 @@ function syncSelectionRings(rt: Runtime) {
  *  (work rank 0, where the peak or lake begins) wears a
  *  wider white-hearted ring. Rebuilt when the served
  *  marks or the selection change; capped for the iPad. */
+/** GHOST RINGS (Nigel, 2026-12-11): empty territory hexes
+ *  two rings out from owned clean land. */
+function ghostHexes(p: VoxelLand3DProps): { q: number; r: number }[] {
+  const occupied = new Set(p.tiles.map((t) => `${t.q},${t.r}`));
+  const out = new Map<string, { q: number; r: number }>();
+  const dirs = [[1,0],[1,-1],[0,-1],[-1,0],[-1,1],[0,1]];
+  for (const t of p.tiles) {
+    if (t.cursed) continue;
+    for (let dq = -2; dq <= 2; dq++) for (let dr = -2; dr <= 2; dr++) {
+      const dist = (Math.abs(dq)+Math.abs(dr)+Math.abs(dq+dr))/2;
+      if (dist < 1 || dist > 2) continue;
+      const q = t.q+dq, r = t.r+dr, key = `${q},${r}`;
+      if (!occupied.has(key)) out.set(key, { q, r });
+    }
+    void dirs;
+  }
+  return [...out.values()];
+}
 let _tfMarkerSig = "";
 function syncTerraformMarkers(rt: Runtime) {
   const p = _propsRef?.current;
@@ -2054,7 +2103,7 @@ function syncTerraformMarkers(rt: Runtime) {
   const marks: { key: string; kind: string; order: number | null }[] = [];
   for (const t of p.tiles) for (const c of t.columns ?? [])
     if (c.mark) marks.push({ key: `${t.id}:${c.i}:${c.j}`, kind: c.mark, order: c.markOrder ?? null });
-  const sig = [...sel].sort().join(",") + "|" + marks.map((m) => m.key + m.kind + (m.order ?? "")).sort().join(",");
+  const sig = (p.terraformMode ? "tf" : "") + p.tiles.length + [...sel].sort().join(",") + "|" + marks.map((m) => m.key + m.kind + (m.order ?? "")).sort().join(",");
   if (sig === _tfMarkerSig) return;
   _tfMarkerSig = sig;
   for (const child of [...rt.ringGroup.children]) {
@@ -2083,7 +2132,26 @@ function syncTerraformMarkers(rt: Runtime) {
     add(m.key, m.kind === "raise" ? 0x51ff7a : 0xff7a33,
       centre ? 0.14 : 0.09, centre ? 0.34 : 0.22, 0.3);
   }
-  for (const key of [...sel].slice(0, 1200)) add(key, 0xffd700, 0.23, 0.31, 0.46);
+  for (const key of [...sel].slice(0, 1200)) {
+    if (key.startsWith("ghost:")) continue;
+    add(key, 0xffd700, 0.23, 0.31, 0.46);
+  }
+  if (p.terraformMode) {
+    for (const g of ghostHexes(p).slice(0, 400)) {
+      const wpt = axialWorld(g.q, g.r);
+      const chosen = sel.has(`ghost:${g.q}:${g.r}`);
+      const mesh = new THREE.Mesh(
+        new THREE.RingGeometry(TILE_PRISM_R * 0.92, TILE_PRISM_R, 6),
+        new THREE.MeshBasicMaterial({ color: chosen ? 0xffd700 : 0x9fe8b0, transparent: true,
+          opacity: chosen ? 0.95 : 0.45, side: THREE.DoubleSide, depthTest: false }),
+      );
+      mesh.rotation.z = Math.PI / 6;
+      mesh.renderOrder = 7;
+      mesh.userData.terraform = true;
+      mesh.position.set(wpt.x, wpt.y, hexZ(0) + 0.3);
+      rt.ringGroup.add(mesh);
+    }
+  }
 }
 
 function tierFor(rt: Runtime, cx: number, cy: number): number {
@@ -2434,7 +2502,20 @@ function dispatchTap(rt: Runtime, host: HTMLElement, px: number, py: number, mod
       if (gt && wd) { w.__v08LastTap = { tileId: gt.tile.id, figure: key, at: Date.now() }; p.onTileTap(gt.tile, { q: wd.posQ, r: wd.posR }); return true; }
     }
   }
-  if (!hits.length) { p.onEmptyTap(); return false; }
+  if (!hits.length) {
+    if (p.terraformMode) {
+      const axial = groundAxial(rt, host, px, py);
+      if (axial) {
+        const q = Math.round(axial.q), r = Math.round(axial.r);
+        if (ghostHexes(p).some((g) => g.q === q && g.r === r)) {
+          w.__v08LastTap = { tileId: 0, q, r, ghost: true, at: Date.now() };
+          p.onTerraformTap?.({ id: 0 } as TerritoryTile, { q, r, colI: q, colJ: r }, mods);
+          return true;
+        }
+      }
+    }
+    p.onEmptyTap(); return false;
+  }
   const hit = hits[0];
   const attr = rt.hitMesh.geometry.getAttribute("aTile");
   const tileId = hit.face ? attr.getX(hit.face.a) : null;
@@ -2542,7 +2623,11 @@ function makeSprite(height: number, widthRatio: number): THREE.Sprite {
   // invaders enter from the far rim of the dark, and their
   // whole road inward is drawn: no fog, no fade, no pop at
   // the land's edge (Nigel, 2026-12-06).
-  const mat = new THREE.SpriteMaterial({ transparent: true, depthWrite: false, fog: false });
+  // NO WHITE BOXES (Nigel, 2026-12-11): a sprite with no
+  // texture yet is a big white rectangle — invisible until
+  // its art is dressed on it, so camera moves never pop
+  // white boxes where figures/stills enter.
+  const mat = new THREE.SpriteMaterial({ transparent: true, opacity: 0, depthWrite: false, fog: false });
   const s = new THREE.Sprite(mat);
   s.scale.set(height * widthRatio, height, 1);
   s.center.set(0.5, 0);
@@ -2550,7 +2635,7 @@ function makeSprite(height: number, widthRatio: number): THREE.Sprite {
 }
 function dressSprite(s: THREE.Sprite, tex: THREE.Texture, height: number) {
   const mat = s.material as THREE.SpriteMaterial;
-  mat.map = tex; mat.needsUpdate = true;
+  mat.map = tex; mat.opacity = 1; mat.needsUpdate = true;
   const img = tex.image as { width?: number; height?: number } | undefined;
   if (img?.width && img?.height) s.scale.set(height * (img.width / img.height), height, 1);
 }
