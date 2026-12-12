@@ -4527,6 +4527,21 @@ const COLUMN_OWNED_KEYS = new Set(COLUMN_OWNED_OFFSETS.map((o) => `${o.di},${o.d
 function columnOwnedByTile(tile: any, colI: number, colJ: number): boolean {
   return COLUMN_OWNED_KEYS.has(`${colI - COLUMN_LATTICE_STEP * tile.q},${colJ - COLUMN_LATTICE_STEP * tile.r}`);
 }
+/* Spatial-grid keys (smooth-running Build 2): numeric map
+ * keys for the passive tick's column/tile indexes — string
+ * keys cost more than the linear finds they replaced at
+ * ~20k shaped columns (scripts/bench-erosion-scan.mjs).
+ * Bounds: column coords within ±4096 (≈240 tile hexes from
+ * the heart at 17 columns per hex) and tile coords within
+ * ±512 keep every key unique; served lands sit far inside. */
+const colKeyOf = (i: number, j: number) => (i + 4096) * 8192 + (j + 4096);
+const tileColKeyOf = (tileId: number, i: number, j: number) =>
+  tileId * 134217728 + colKeyOf(i, j);
+const tileCoordKeyOf = (q: number, r: number) => (q + 512) * 1024 + (r + 512);
+/* Founding grows centre-out: the order never changes, so
+ * sort the 289 offsets once instead of per unplacedColumn. */
+const FOUNDING_OFFSET_ORDER = [...COLUMN_OWNED_OFFSETS]
+  .sort((a, b) => columnHexDist(a.di, a.dj) - columnHexDist(b.di, b.dj) || a.di - b.di || a.dj - b.dj);
 /** The three columns a standing Awokin is directly on:
  *  the nearest three of the tile's own columns to its
  *  stored standing point, measured in world space. The
@@ -4726,6 +4741,18 @@ function saveLife(l: LifeRow) {
       l.source_tile_id, l.source_i, l.source_j, l.target_tile_id, l.target_i, l.target_j,
       l.from_q, l.from_r, l.from_z, l.to_q, l.to_r, l.to_z, l.started_at, l.ends_at, l.note, l.job_ref ?? null, l.carried_brick_id ?? null);
 }
+/* The persisted fields of a life, as one comparable string:
+ * the tick writes a life back only when it actually changed
+ * (an unchanged write stores the same row it read). */
+const LIFE_PERSISTED_FIELDS = [
+  "awakened_id", "intent", "phase", "carried",
+  "source_tile_id", "source_i", "source_j",
+  "target_tile_id", "target_i", "target_j",
+  "from_q", "from_r", "from_z", "to_q", "to_r", "to_z",
+  "started_at", "ends_at", "note", "job_ref", "carried_brick_id",
+] as const;
+const lifeSnapshot = (l: LifeRow) =>
+  JSON.stringify(LIFE_PERSISTED_FIELDS.map((f) => (l as any)[f] ?? null));
 const crownHexesOf = (tile: any) => Math.max(0, Math.min(6, trayStackHeight(tile)));
 const colPoint = (tile: any, i: number, j: number) => ({
   q: i / COLUMN_LATTICE_STEP, r: j / COLUMN_LATTICE_STEP,
@@ -4750,7 +4777,11 @@ function insertBrick(ownerKey: string, tileId: number | null, i: number | null, 
     .run(ownerKey, tileId, i, j, level, side, element, placerPower, placerId, state, brickNow(), brickNow());
   return Number(info.lastInsertRowid);
 }
-function ensureTileBricks(ownerKey: string, tile: any, cols: ColumnState[]) {
+function ensureTileBricks(ownerKey: string, tile: any, cols: ColumnState[], knownPresent = false) {
+  // knownPresent: the caller already proved bricks stand on
+  // this tile (the tick batches that proof into one query
+  // for the whole land instead of a COUNT per clean tile).
+  if (knownPresent) return;
   const n = (sqlite.prepare("SELECT COUNT(*) AS n FROM brick_entities WHERE owner_key=? AND tile_id=?")
     .get(ownerKey, tile.id) as any).n as number;
   if (n > 0) return;
@@ -4772,8 +4803,8 @@ function ensureTileBricks(ownerKey: string, tile: any, cols: ColumnState[]) {
 }
 /** Dig: the column's surface brick entity itself leaves
  *  the ground and rides in the carrier's hand. */
-function digBrick(ownerKey: string, tile: any, c: ColumnState, carrierPlacementId: number): number {
-  ensureTileBricks(ownerKey, tile, [c]);
+function digBrick(ownerKey: string, tile: any, c: ColumnState, carrierPlacementId: number, knownPresent = false): number {
+  ensureTileBricks(ownerKey, tile, [c], knownPresent);
   const top = crownHexesOf(tile) + c.offset; // before offset drops
   let row = sqlite.prepare(`SELECT id FROM brick_entities WHERE owner_key=? AND tile_id=? AND col_i=? AND col_j=?
     AND state='placed' AND side IN ('top','founding') ORDER BY level DESC LIMIT 1`)
@@ -4901,16 +4932,19 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
         .where(inArray(schema.awakened.id, [...new Set(free.map((p) => p.awakenedId))])) ) as any[]
     : [];
   const awById = new Map(awRows.map((a) => [a.id, a]));
-  type Worker = { p: any; aw: any; standing: number; element: string; life: LifeRow; paceSpeed: number; wanderSpeed: number };
+  type Worker = { p: any; aw: any; standing: number; element: string; life: LifeRow; lifeSaved: string | null; paceSpeed: number; wanderSpeed: number };
   const workers: Worker[] = [];
+  const sumsByAwakened = new Map<number, Awaited<ReturnType<typeof elementSumsOf>>>();
   for (const p of free) {
     const aw = awById.get(p.awakenedId);
     if (!aw) continue;
-    const sums = await elementSumsOf(aw);
+    let sums = sumsByAwakened.get(aw.id);
+    if (!sums) { sums = await elementSumsOf(aw); sumsByAwakened.set(aw.id, sums); }
     const standing = Object.values(sums).reduce((a, b) => a + b, 0) + (aw.storyCount ?? 0);
     const element = Object.entries(sums).sort((a, b) => b[1] - a[1])[0]?.[0] ?? "root";
     let life = sqlite.prepare(`SELECT * FROM passive_lives WHERE owner_key=? AND placement_id=?`)
       .get(ownerKey, p.id) as LifeRow | undefined;
+    const lifeSaved = life && life.awakened_id === p.awakenedId ? lifeSnapshot(life) : null;
     if (!life || life.awakened_id !== p.awakenedId) {
       const home = tileById.get(p.tileId);
       const q = p.posQ ?? home?.q ?? 0, r = p.posR ?? home?.r ?? 0;
@@ -4934,27 +4968,72 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
       : MARCH_SECONDS_PER_HEX.neutral;
     const lumber = Math.sqrt(Math.pow(1.0848077, Math.max(1, awokenLevelOf(aw.experience ?? 0)) - 1));
     const paceSpeed = PASSIVE.workSpeed * MARCH_SECONDS_PER_HEX.stone / (paceSec * lumber);
-    workers.push({ p, aw, standing, element, life, paceSpeed,
+    workers.push({ p, aw, standing, element, life, lifeSaved, paceSpeed,
       wanderSpeed: paceSpeed * PASSIVE.wanderSpeed / PASSIVE.workSpeed });
   }
   // Hierarchy: strongest hands choose first, centre-out.
   workers.sort((a, b) => b.standing - a.standing || a.p.id - b.p.id);
   const colsByTile = columnStatesByTile(ownerKey);
-  for (const tile of clean) ensureTileBricks(ownerKey, tile, colsByTile.get(tile.id) ?? []);
+  /* ── THE SPATIAL GRID (smooth-running Build 2) ──
+   * One index pass per tick replaces the erosion scan's
+   * linear finds: colIndex answers "this tile's column at
+   * i,j" in one map read, ownerByColumn answers "which
+   * clean tile owns column i,j" the same way, cleanByCoord
+   * / tilesByCoord answer hex-neighbour lookups. Every
+   * answer is the one the old clean.find / list.find gave —
+   * earliest in clean order wins a shared hex (a floater
+   * over ground), defaults colOf creates join the index —
+   * only the cost changes: erosion is O(shaped columns),
+   * however old the land. Proof: scripts/bench-erosion-scan.mjs. */
+  const colIndex = new Map<number, ColumnState>();
+  for (const [tileId, list] of colsByTile)
+    for (const c of list) colIndex.set(tileColKeyOf(tileId, c.i, c.j), c);
+  const cleanByCoord = new Map<number, any[]>();
+  const ownerByColumn = new Map<number, any>();
+  const indexCleanTile = (tile: any) => {
+    const key = tileCoordKeyOf(tile.q, tile.r);
+    const list = cleanByCoord.get(key) ?? [];
+    list.push(tile); cleanByCoord.set(key, list);
+    for (const o of COLUMN_OWNED_OFFSETS) {
+      const k = colKeyOf(COLUMN_LATTICE_STEP * tile.q + o.di, COLUMN_LATTICE_STEP * tile.r + o.dj);
+      if (!ownerByColumn.has(k)) ownerByColumn.set(k, tile);
+    }
+  };
+  for (const tile of clean) indexCleanTile(tile);
+  const tilesByCoord = new Map<number, any[]>();
+  const indexTile = (tile: any) => {
+    const key = tileCoordKeyOf(tile.q, tile.r);
+    const list = tilesByCoord.get(key) ?? [];
+    list.push(tile); tilesByCoord.set(key, list);
+  };
+  for (const tile of tiles) indexTile(tile);
+  // One grouped query proves which clean tiles already hold
+  // bricks, instead of a COUNT per tile every tick; the
+  // rest are seeded exactly as before. Bricks are never
+  // deleted, so a clean tile proven/seeded here stays
+  // proven for every dig this tick.
+  const brickTiles = new Set<number>(
+    (sqlite.prepare(`SELECT tile_id AS tileId FROM brick_entities
+       WHERE owner_key=? AND tile_id IS NOT NULL GROUP BY tile_id`)
+      .all(ownerKey) as any[]).map((r) => r.tileId as number));
+  for (const tile of clean)
+    ensureTileBricks(ownerKey, tile, colsByTile.get(tile.id) ?? [], brickTiles.has(tile.id));
   const colOf = (tileId: number, i: number, j: number): ColumnState => {
-    const list = colsByTile.get(tileId) ?? [];
-    let c = list.find((x) => x.i === i && x.j === j);
+    const key = tileColKeyOf(tileId, i, j);
+    let c = colIndex.get(key);
     if (!c) {
       c = columnStateOf(ownerKey, tileId, i, j);
+      const list = colsByTile.get(tileId) ?? [];
       list.push(c); colsByTile.set(tileId, list);
+      colIndex.set(key, c);
     }
     return c;
   };
   const persist = (tileId: number, c: ColumnState) => { persistColumnState(ownerKey, tileId, c); changed = true; };
   const topOf = (tile: any, i: number, j: number) =>
-    crownHexesOf(tile) + (colsByTile.get(tile.id)?.find((c) => c.i === i && c.j === j)?.offset ?? 0);
+    crownHexesOf(tile) + (colIndex.get(tileColKeyOf(tile.id, i, j))?.offset ?? 0);
   const ownerTileOfColumn = (i: number, j: number) =>
-    clean.find((t) => columnOwnedByTile(t, i, j)) ?? null;
+    ownerByColumn.get(colKeyOf(i, j)) ?? null;
 
   const erode = () => {
     for (let guard = 0; guard < 24; guard++) {
@@ -4974,7 +5053,7 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
           if (!lowest || highestNeighbour === -Infinity) continue;
           if (top - highestNeighbour > PASSIVE.erosionOver) {
             const dest = colOf(lowest.tile.id, lowest.i, lowest.j);
-            const fellBrick = digBrick(ownerKey, tile, c, 0);
+            const fellBrick = digBrick(ownerKey, tile, c, 0, true);
             c.offset -= 1; dest.offset += 1;
             placeBrick(fellBrick, lowest.tile, lowest.i, lowest.j,
               crownHexesOf(lowest.tile) + dest.offset, "top", c.placerPower ?? 0, c.placerAwakenedId ?? 0);
@@ -4993,6 +5072,7 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
   const centroid = clean.length
     ? { q: clean.reduce((a, t) => a + t.q, 0) / clean.length, r: clean.reduce((a, t) => a + t.r, 0) / clean.length }
     : { q: 0, r: 0 };
+  const rimFurthest = { cleanCount: -1, value: 0 };
   const rimPoint = (from: { q: number; r: number }) => {
     let dq = from.q - centroid.q, dr = from.r - centroid.r;
     // a centre target has no outward direction of its own —
@@ -5001,8 +5081,12 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     const d = Math.hypot(dq, dr) || 1;
     // clear of the whole island mass, not just the carrier's
     // own ground: beyond the furthest clean tile, plus room
-    const furthest = clean.reduce((m, t) =>
-      Math.max(m, Math.hypot(t.q - centroid.q, t.r - centroid.r)), 0);
+    if (rimFurthest.cleanCount !== clean.length) {
+      rimFurthest.cleanCount = clean.length;
+      rimFurthest.value = clean.reduce((m, t) =>
+        Math.max(m, Math.hypot(t.q - centroid.q, t.r - centroid.r)), 0);
+    }
+    const furthest = rimFurthest.value;
     const reach = Math.max(furthest + 1.6, d + 1.4);
     return { q: centroid.q + (dq / d) * reach, r: centroid.r + (dr / d) * reach };
   };
@@ -5072,8 +5156,7 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     for (const r of dbPlaced) placed.add(`${r.i},${r.j}`);
     const centreI = COLUMN_LATTICE_STEP * tile.q, centreJ = COLUMN_LATTICE_STEP * tile.r;
     // centre-out: the new territory grows as a disc from its heart
-    return [...COLUMN_OWNED_OFFSETS]
-      .sort((a, b) => columnHexDist(a.di, a.dj) - columnHexDist(b.di, b.dj) || a.di - b.di || a.dj - b.dj)
+    return FOUNDING_OFFSET_ORDER
       .map((o) => ({ i: centreI + o.di, j: centreJ + o.dj }))
       .find((c) => !placed.has(`${c.i},${c.j}`) &&
         !(self && claimed("target", tile.id, c.i, c.j, self))) ?? null;
@@ -5083,7 +5166,13 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     sqlite.prepare("UPDATE territory_tiles SET founding=0, sprigs=CASE WHEN element='root' THEN MAX(sprigs,60) ELSE sprigs END WHERE id=?")
       .run(tile.id);
     tile.founding = 0;
-    if (!cleanById.has(tile.id)) { clean.push(tile); cleanById.set(tile.id, tile); }
+    if (!cleanById.has(tile.id)) {
+      clean.push(tile); cleanById.set(tile.id, tile); indexCleanTile(tile);
+      // A tile joining clean mid-tick missed the batched
+      // brick proof; prove/seed it once here so digs on it
+      // this tick keep the old ensure-then-dig behaviour.
+      ensureTileBricks(ownerKey, tile, colsByTile.get(tile.id) ?? []);
+    }
     changed = true;
     events.push(`A new ${tile.element} territory stands complete — its full collection of columns is ready for attunement.`);
     return true;
@@ -5116,7 +5205,7 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
       .run(ownerKey, site.q, site.r, element, now, mix);
     const tile: any = { id: Number(info.lastInsertRowid), ownerKey, q: site.q, r: site.r,
       element, cursed: 0, sealedTrays: 0, height: 1, founding: 1, waterLevel: 0, z: 0, baked: 0, buildStage: 0 };
-    tiles.push(tile); tileById.set(tile.id, tile);
+    tiles.push(tile); tileById.set(tile.id, tile); indexTile(tile);
     changed = true;
     events.push(element === "root"
       ? `Root founds new territory at base level beside the main island — column by column, it takes no attunement until complete.`
@@ -5144,7 +5233,7 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
   // basin crown. Cap is the rim's height (and the Keeper cap).
   const basinOf = (tile: any) => {
     const ns = COLUMN_AXIAL_DIRS.map(([dq, dr]) =>
-      clean.find((t) => t.q === tile.q + dq && t.r === tile.r + dr && (t.z ?? 0) === 0));
+      cleanByCoord.get(tileCoordKeyOf(tile.q + dq, tile.r + dr))?.find((t) => (t.z ?? 0) === 0));
     if (ns.some((n) => !n)) return null;
     const rim = Math.min(...ns.map((n) => crownHexesOf(n))) - crownHexesOf(tile);
     if (rim < 1) return null;
@@ -5420,7 +5509,7 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
             .sort((a, b) => columnHexDist(b.di, b.dj) - columnHexDist(a.di, a.dj))
             .map((o) => ({ i: COLUMN_LATTICE_STEP * home.q + o.di, j: COLUMN_LATTICE_STEP * home.r + o.dj }))
             .find((c) => !claimed("source", home.id, c.i, c.j, w) &&
-              (colsByTile.get(home.id) ?? []).every((x) => x.i !== c.i || x.j !== c.j));
+              !colIndex.has(tileColKeyOf(home.id, c.i, c.j)));
           if (edge) src = { tile: home, c: colOf(home.id, edge.i, edge.j) };
         }
         if (src) {
@@ -5516,7 +5605,7 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
           .sort((a, b) => columnHexDist(b.di, b.dj) - columnHexDist(a.di, a.dj))
           .map((o) => ({ i: COLUMN_LATTICE_STEP * home.q + o.di, j: COLUMN_LATTICE_STEP * home.r + o.dj }))
           .find((c) => !claimed("source", home.id, c.i, c.j, w) &&
-            (colsByTile.get(home.id) ?? []).every((x) => x.i !== c.i || x.j !== c.j));
+            !colIndex.has(tileColKeyOf(home.id, c.i, c.j)));
         if (edge) src = colOf(home.id, edge.i, edge.j);
       }
       if (!tgt) {
@@ -5539,7 +5628,8 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     if (w.element === "root") tile = clean.find((t) => t.element === "root") ?? home;
     if (w.element === "tide") {
       const basin = clean.find((t) => {
-        const ns = COLUMN_AXIAL_DIRS.map(([dq, dr]) => tiles.find((x) => x.q === t.q + dq && x.r === t.r + dr))
+        const ns = COLUMN_AXIAL_DIRS.map(([dq, dr]) =>
+            tilesByCoord.get(tileCoordKeyOf(t.q + dq, t.r + dr))?.[0])
           .filter(Boolean) as any[];
         return ns.length > 0 && ns.every((n) => crownHexesOf(n) >= crownHexesOf(t))
           && ns.some((n) => crownHexesOf(n) >= crownHexesOf(t) + 1);
@@ -5572,7 +5662,7 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
         if (!srcTile || !src || src.offset <= PASSIVE.minOffset || !mayTouch(w, src)) {
           l.carried = 0; await chooseNext(w); return;
         }
-        l.carried_brick_id = digBrick(ownerKey, srcTile, src, w.p.id);
+        l.carried_brick_id = digBrick(ownerKey, srcTile, src, w.p.id, true);
         src.offset -= 1; // surface hex only, carried one at a time — the same brick entity
         if (l.phase === "toMine2" && src.mark === "mine") { src.mark = null; src.markOrder = null; }
         if (l.intent === "mine" && src.mark === "mine") { src.mark = null; src.markOrder = null; }
@@ -5793,7 +5883,9 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
   }
   for (const w of workers) {
     if (now >= w.life.ends_at) await completeLeg(w);
-    saveLife(w.life);
+    // Write only a life that changed (or is new): rewriting
+    // the row just read stores the same values at write cost.
+    if (w.lifeSaved === null || lifeSnapshot(w.life) !== w.lifeSaved) saveLife(w.life);
   }
   void darkRows;
   const lootRows = sqlite.prepare(
