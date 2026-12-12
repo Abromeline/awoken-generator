@@ -268,7 +268,11 @@ export function tenderDirOf(dx: number, dy: number): TenderDir {
 /** One frame of a class at a moment: standing reads the idle
  *  portrait; walking cycles the direction's strides by the clock. */
 export function tenderPose(art: TenderClassArt, dir: TenderDir, walking: boolean, step: number): { src: string; flip: boolean } {
-  if (!walking) return { src: art.idle, flip: false };
+  // Idle keeps the facing he stopped in: south reads the
+  // portrait, other facings stand in their first stride cell
+  // rather than snapping back to a south-facing statue.
+  if (!walking) return dir === "S" ? { src: art.idle, flip: false }
+    : { src: art.dirs[dir][0], flip: !!art.flip[dir] };
   const frames = art.dirs[dir];
   return { src: frames[step % frames.length], flip: !!art.flip[dir] };
 }
