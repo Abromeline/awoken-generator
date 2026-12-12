@@ -77,7 +77,7 @@ import {
   LATTICE_S, PATCH_RADIUS, type GenColumn, type GenLand, type GenTile, type Skin,
 } from "./voxelGen";
 import { loadImage } from "./wakeShared";
-import { TENDER_CLASSES, tenderPose, type TenderClassId } from "./tenderArt";
+import { TENDER_CLASSES, tenderPose, tenderDirOf, type TenderClassId, type TenderDir } from "./tenderArt";
 import { enemyImgFor, useEnemyArt, FRAY_WALK_FRAMES, frayWalkFrameAt } from "./enemyArt";
 import { buildingImage, wheatStageImage, dreamWeedStageImage } from "./BuildingMenu";
 import { detailDistance, getDetailLevel, onDetailChange, setDetailLevel } from "./voxelDetail";
@@ -608,6 +608,10 @@ interface Glide {
   lifeRoad: { fromQ: number; fromR: number; fromZ: number; toQ: number; toR: number; toZ: number; startedAt: number; endsAt: number } | null;
   carriedMesh: THREE.Group | null;
   carriedSkin: string;
+  tenderClass?: TenderClassId;
+  tenderDir?: TenderDir;
+  strideAccum?: number;
+  velEase?: number;
 }
 interface Flight {
   spr: THREE.Sprite;
@@ -2844,7 +2848,7 @@ function updateFigures(rt: Runtime, p: VoxelLand3DProps, enemyArt: EnemyArtMap |
       // ray happens to meet behind it (Nigel, 2026-12-06)
       spr.userData.glideKey = key;
       rt.figureGroup.add(spr);
-      g = { spr, kind: "", faceUrl: "", curQ: q, curR: r, tgtQ: q, tgtR: r, speed, climb, dispZ: null, floater, buriedUntil: 0, lifeZ: null, lifeRoad: null, carriedMesh: null, carriedSkin: "" };
+      g = { spr, kind: "", faceUrl: "", curQ: q, curR: r, tgtQ: q, tgtR: r, speed, climb, dispZ: null, floater, buriedUntil: 0, lifeZ: null, lifeRoad: null, carriedMesh: null, carriedSkin: "", tenderDir: "S", strideAccum: 0, velEase: 0 };
       rt.glides.set(key, g);
       dress(spr);
     } else {
@@ -2919,10 +2923,11 @@ function updateFigures(rt: Runtime, p: VoxelLand3DProps, enemyArt: EnemyArtMap |
     const gt = land.byTileId.get(p.tenderStand.tileId);
     if (gt) {
       const art = TENDER_CLASSES[(p.tenderStand.classKey as TenderClassId) in TENDER_CLASSES ? (p.tenderStand.classKey as TenderClassId) : "warden"];
-      const pose = tenderPose(art, "S", false, 0);
-      upsert("tender", gt.tile.q, gt.tile.r, TENDER_FIGURE_H, 1.0, 0, true, (spr) => {
-        loader.load(pose.src, (tex) => { tex.colorSpace = THREE.SRGBColorSpace; dressSprite(spr, tex, TENDER_FIGURE_H); });
+      const tg = upsert("tender", gt.tile.q, gt.tile.r, TENDER_FIGURE_H, 1.0, 0, true, (spr) => {
+        const pose = tenderPose(art, "S", false, 0);
+        faceTexture(pose.src, (tex) => dressSprite(spr, tex, TENDER_FIGURE_H));
       });
+      tg.tenderClass = art.id;
     }
   }
   // the wanderers of the war — the server's road, glided;
@@ -3533,7 +3538,7 @@ function buildBastionForm(cx: number, cy: number, baseZ: number, seedKey: string
 
 function advanceGlides(rt: Runtime, dt: number) {
   const land = rt.land; if (!land || dt <= 0) return;
-  for (const [, g] of rt.glides) {
+  for (const [gkey, g] of rt.glides) {
     // the Fray walks: its face is the cycle's current stride,
     // read off the same wall clock every surface reads, so
     // the seat's Frays march in step with the homeland's
@@ -3556,9 +3561,44 @@ function advanceGlides(rt: Runtime, dt: number) {
     }
     const dx = g.tgtQ - g.curQ, dy = g.tgtR - g.curR;
     const dist = Math.hypot(dx, dy);
+    // Traverse feel: the Tender eases into and out of his
+    // stride instead of snapping to full pace (acceleration
+    // ~3/s up, ~4/s down); other figures keep their law.
+    let pace = g.speed;
+    if (gkey === "tender") {
+      const want = dist > 0.02 ? 1 : 0;
+      g.velEase = Math.max(0, Math.min(1, (g.velEase ?? 0) + (want ? 3 : -4) * dt));
+      pace = g.speed * (0.35 + 0.65 * (g.velEase ?? 0));
+    }
+    let movedQ = 0, movedR = 0;
     if (dist > 0.0001) {
-      const step = Math.min(dist, g.speed * dt);
-      g.curQ += (dx / dist) * step; g.curR += (dy / dist) * step;
+      const step = Math.min(dist, pace * dt);
+      movedQ = (dx / dist) * step; movedR = (dy / dist) * step;
+      g.curQ += movedQ; g.curR += movedR;
+    }
+    if (gkey === "tender" && g.tenderClass) {
+      const art = TENDER_CLASSES[g.tenderClass];
+      const walking = dist > 0.02;
+      if (walking) {
+        const a = axialWorld(0, 0), b = axialWorld(dx, dy);
+        g.tenderDir = tenderDirOf(b.x - a.x, -(b.y - a.y));
+        g.strideAccum = (g.strideAccum ?? 0) + Math.hypot(movedQ, movedR);
+      }
+      // Stride steps on distance travelled (~0.24 tile/step),
+      // so feet match ground speed at any pace — no skating
+      // when easing, no moonwalk when hurried.
+      const stepIdx = Math.floor((g.strideAccum ?? 0) / 0.24);
+      const pose = tenderPose(art, g.tenderDir ?? "S", walking, stepIdx);
+      const url = pose.src + (pose.flip ? "#flip" : "");
+      if (url !== g.faceUrl) {
+        g.faceUrl = url;
+        const spr = g.spr;
+        faceTexture(pose.src, (tex) => {
+          if (!spr.parent) return;
+          dressSprite(spr, tex, TENDER_FIGURE_H);
+          if (pose.flip) spr.scale.x = -Math.abs(spr.scale.x);
+        });
+      }
     }
     const w = axialWorld(g.curQ, g.curR);
     const surf = seatTopAt(land, g.curQ, g.curR);
