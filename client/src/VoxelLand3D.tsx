@@ -1800,12 +1800,29 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
           };
           const cols: { tileId: number; i: number; j: number }[] = [];
           const tileById = new Map(p.tiles.map((t) => [t.id, t]));
+          // TOP LAYER ONLY (Nigel, 2026-12-11): a lasso was
+          // gathering every height layer inside the shape.
+          // Selection takes only the topmost layer of hexes in
+          // the drawn shape — one top hex per column, at the
+          // highest top the shape touches; lower layers inside
+          // the same outline are left out of the orders.
+          const candidates: { tileId: number; i: number; j: number; top: number }[] = [];
           for (const c of rt.land.columns.values()) {
             const t = tileById.get(c.tileId);
             if (!t || t.cursed || (t.buildStage ?? 0) >= 1 && (t.buildStage ?? 0) <= 4) continue;
-            if (inShape(projectWorld(rt, host, new THREE.Vector3(c.x, c.y, hexZ(c.top))))) cols.push({ tileId: c.tileId, i: c.i, j: c.j });
+            if (inShape(projectWorld(rt, host, new THREE.Vector3(c.x, c.y, hexZ(c.top)))))
+              candidates.push({ tileId: c.tileId, i: c.i, j: c.j, top: c.top });
           }
-          for (const g of ghostHexes(p)) {
+          const topLayer = candidates.reduce((m, c) => Math.max(m, c.top), -Infinity);
+          const seen = new Set<string>();
+          for (const c of candidates) {
+            if (c.top !== topLayer) continue;
+            const key = `${c.tileId}:${c.i}:${c.j}`;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            cols.push({ tileId: c.tileId, i: c.i, j: c.j });
+          }
+          for (const g of (candidates.length && topLayer > 0 ? [] : ghostHexes(p))) {
             const wpt = axialWorld(g.q, g.r);
             if (inShape(projectWorld(rt, host, new THREE.Vector3(wpt.x, wpt.y, hexZ(0)))))
               cols.push({ tileId: 0, i: g.q, j: g.r });
