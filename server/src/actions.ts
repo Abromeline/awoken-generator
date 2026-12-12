@@ -5323,7 +5323,7 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
         w.life.intent = "raise"; w.life.carried = 0;
         w.life.source_tile_id = src.tile.id; w.life.source_i = src.c.i; w.life.source_j = src.c.j;
         w.life.target_tile_id = tgt.tile.id; w.life.target_i = tgt.c.i; w.life.target_j = tgt.c.j;
-        w.life.note = `${w.aw.name} carries the top mined hex to the Raise — top layer only.`;
+        w.life.note = `${w.aw.name} carries mined hexes to the Raise, one at a time — bottom first, underneath.`;
         events.push(w.life.note);
         const pt = colPoint(src.tile, src.c.i, src.c.j);
         leg(w, "toMine", { ...pt, z: topOf(src.tile, src.c.i, src.c.j) + 2 });
@@ -5335,21 +5335,10 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     if (mineMarks.length) {
       if (await spendEnergy(purse, PASSIVE.mineJobEnergy)) {
         const src = mineMarks[0];
-        // TOP LAYER ONLY (Nigel, 2026-12-11): the mined top
-        // hex is set on the lowest neighbouring column top —
-        // never underneath, deeper layers untouched.
-        const neighbours: { tile: any; c: ColumnState }[] = [];
-        for (const tile of clean)
-          for (const c of colsByTile.get(tile.id) ?? [])
-            if (c.mark !== "mine" && !(tile.id === src.tile.id && c.i === src.c.i && c.j === src.c.j)
-                && !claimed("target", tile.id, c.i, c.j, w)) neighbours.push({ tile, c });
-        neighbours.sort((a, b) => a.c.offset - b.c.offset);
-        const dst = neighbours[0];
-        if (!dst) { chooseWander(w, "Mine waits — no neighbouring top to receive the hex."); return; }
         w.life.intent = "mine"; w.life.carried = 0;
         w.life.source_tile_id = src.tile.id; w.life.source_i = src.c.i; w.life.source_j = src.c.j;
-        w.life.target_tile_id = dst.tile.id; w.life.target_i = dst.c.i; w.life.target_j = dst.c.j;
-        w.life.note = `${w.aw.name} mines the marked top hex and sets it on the lowest neighbouring top.`;
+        w.life.target_tile_id = src.tile.id; w.life.target_i = src.c.i; w.life.target_j = src.c.j;
+        w.life.note = `${w.aw.name} mines the marked hex and places it underneath, deepening the basin.`;
         events.push(w.life.note);
         const pt = colPoint(src.tile, src.c.i, src.c.j);
         leg(w, "toMine", { ...pt, z: topOf(src.tile, src.c.i, src.c.j) + 2 });
@@ -5569,10 +5558,8 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
         }
         l.carried_brick_id = digBrick(ownerKey, srcTile, src, w.p.id);
         src.offset -= 1; // surface hex only, carried one at a time — the same brick entity
-        // Top layer worked once: the Mine mark is spent
-        // whether it fed a Raise or stood alone.
-        if (src.mark === "mine" && (l.intent === "mine" || l.intent === "raise"))
-          { src.mark = null; src.markOrder = null; }
+        if (l.phase === "toMine2" && src.mark === "mine") { src.mark = null; src.markOrder = null; }
+        if (l.intent === "mine" && src.mark === "mine") { src.mark = null; src.markOrder = null; }
         persist(srcTile.id, src);
         l.carried = 1;
         events.push(`${w.aw.name} lifts one hex and carries it.`);
@@ -5580,14 +5567,6 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
           const pt = colPoint(tgtTile, l.target_i ?? COLUMN_LATTICE_STEP * tgtTile.q,
             l.target_j ?? COLUMN_LATTICE_STEP * tgtTile.r);
           leg(w, "toFound", { ...pt, z: 2.5 });
-        } else if (l.phase === "toMine" && (l.intent === "raise" || l.intent === "mine")) {
-          // TOP LAYER ONLY: one top brick, dug once, set on
-          // the target top. No dive, no underneath block, no
-          // second dig from the source column.
-          if (tgtTile && tgt) {
-            const pt = colPoint(tgtTile, tgt.i, tgt.j);
-            leg(w, "toTop", { ...pt, z: topOf(tgtTile, tgt.i, tgt.j) + 2 });
-          } else await chooseNext(w);
         } else if (l.phase === "toMine") {
           // Dive off the rim first, then fly UNDER the island.
           const pos = lifePosAt(l, now);
@@ -17367,10 +17346,11 @@ export const handlers = {
     from.offset -= 1;
     to.offset += 1;
     placeBrick(handBrick, toTile, toI, toJ, crownHexesOf(toTile) + to.offset, "top", 9999, 0);
-    // TOP LAYER ONLY (Nigel, 2026-12-11): selection and the
-    // hand affect the top hex layer alone — no underneath
-    // block is added, deeper layers stand untouched.
-    // The Tender's own hand outranks every Awokin placer.
+    // One block on top, one underneath (Nigel, 2026-12-10):
+    // the destination's stored thickness grows with its top.
+    // The Tender's own hand outranks every Awokin placer, so
+    // weaker hands will tend to leave this hex alone.
+    to.bottom = Math.max(to.bottom, Math.max(to.offset, 0));
     to.placerPower = 9999;
     to.placerAwakenedId = null;
     persistColumnState(ownerKey, fromTile.id, from);
