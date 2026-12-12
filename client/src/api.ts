@@ -1422,6 +1422,8 @@ export const api = {
    *  order (rank 0 = the middle of the shape). */
   terraformMark: (args: { mark: "raise" | "mine" | null; columns: { tileId: number; i: number; j: number }[] }) =>
     post<{ ok: true; mark: "raise" | "mine" | null; marked: number; centre: { tileId: number; i: number; j: number } | null; territories: number }>("terraformMark", args),
+  terraformFound: (args: { coords: { q: number; r: number }[] }) =>
+    post<{ ok: true; founded: { id: number; q: number; r: number }[] }>("terraformFound", args),
   /** PASSIVE LIVES (step 4): the 3D seat's tick. Server
    *  authority — intent, the one carried hex, and the road
    *  (fractional axial + z in hexes; z below the crown is

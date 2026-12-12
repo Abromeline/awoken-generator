@@ -654,6 +654,9 @@ sqlite.exec(`CREATE TABLE IF NOT EXISTS dark_matter (
   fall_ends_at INTEGER NOT NULL DEFAULT 0,
   updated_at INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL DEFAULT 0
 )`);
+{ const dmCols = sqlite.prepare(`PRAGMA table_info(dark_matter)`).all() as { name: string }[];
+  if (!dmCols.some((c) => c.name === "brick_id"))
+    sqlite.exec(`ALTER TABLE dark_matter ADD COLUMN brick_id INTEGER`); }
 sqlite.exec(`CREATE TABLE IF NOT EXISTS loot_retrievals (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   owner_key TEXT NOT NULL, kind TEXT NOT NULL,

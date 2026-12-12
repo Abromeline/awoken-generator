@@ -1372,8 +1372,21 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
   const tfParse = (key: string) => { const [tileId, i, j] = key.split(":").map(Number); return { tileId, i, j }; };
   const tfMark = async (mark: "raise" | "mine" | null) => {
     if (!tfSelection.length) { showHexNotice("Choose columns first — draw a lasso round them, Shift adds, Ctrl toggles."); return; }
+    const ghosts = tfSelection.filter((k) => k.startsWith("ghost:"));
+    const cols = tfSelection.filter((k) => !k.startsWith("ghost:"));
     try {
-      const r = await api.terraformMark({ mark, columns: tfSelection.map(tfParse) });
+      if (ghosts.length && mark === "raise") {
+        const f = await api.terraformFound({ coords: ghosts.map((k) => { const [, q, r] = k.split(":").map(Number); return { q, r }; }) });
+        if (!cols.length) {
+          setTfSelection([]); await refreshTerritory();
+          showHexNotice(`New territory founded on ${f.founded.length} empty hex${f.founded.length === 1 ? "" : "es"} — the Awokin will raise it column by column.`);
+          return;
+        }
+      } else if (ghosts.length && mark !== null) {
+        showHexNotice("Empty hexes can only be Raised — that founds new territory there.");
+        if (!cols.length) return;
+      }
+      const r = await api.terraformMark({ mark, columns: cols.map(tfParse) });
       await refreshTerritory();
       showHexNotice(mark === null ? `The mark is lifted from ${r.marked} columns.`
         : mark === "raise" ? `${r.marked} columns marked Raise — the Awokin will bring blocks here, from the middle out, and a peak will grow in your shape.`
@@ -1382,6 +1395,7 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
   };
   const tfTap = async (t: { id: number }, tap: { colI?: number; colJ?: number }, mods: { shift: boolean; ctrl: boolean }) => {
     if (tap.colI == null || tap.colJ == null) { showHexNotice("Tap a column of the land to choose it."); return; }
+    if (t.id === 0) { tfApplySelection([`ghost:${tap.colI}:${tap.colJ}`], mods); return; }
     const key = `${t.id}:${tap.colI}:${tap.colJ}`;
     if (tfHeld && !mods.shift && !mods.ctrl && key !== tfHeld) {
       const from = tfParse(tfHeld); const to = tfParse(key);
@@ -10466,7 +10480,7 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
               terraformMode={terraformMode}
               terraformSelection={tfSelection}
               onTerraformTap={(t, tap, mods) => { void tfTap(t, tap, mods); }}
-              onTerraformLasso={(cols, mods) => tfApplySelection(cols.map((c) => `${c.tileId}:${c.i}:${c.j}`), mods)}
+              onTerraformLasso={(cols, mods) => tfApplySelection(cols.map((c) => c.tileId === 0 ? `ghost:${c.i}:${c.j}` : `${c.tileId}:${c.i}:${c.j}`), mods)}
               cameraCtlRef={camera3dCtlRef}
               onFigureTap={(t, cx, cy, tap, awakenedId) => {
                 // A tap on a fielded Awokin's ground is a tap
