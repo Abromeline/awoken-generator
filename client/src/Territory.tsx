@@ -1246,6 +1246,12 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
   const tenderPosRef = useRef<{ x: number; y: number } | null>(null);
   const tenderAnchorRef = useRef<number | null>(null);
   const tenderKeysRef = useRef<Set<string>>(new Set());
+  // WASD in the 3D seat (Nigel, 2026-12-11): VoxelLand3D reads
+  // the keys camera-relative and writes the stride direction
+  // here in this face's screen reckoning; the stride engine
+  // below walks it with the same collision and sequenced
+  // anchor reports as the flat face. Null at rest.
+  const tenderStrideVecRef = useRef<{ x: number; y: number } | null>(null);
   const tenderTargetRef = useRef<{ x: number; y: number } | null>(null);
   const tenderFacingRef = useRef<TenderDir>("S");
   const tenderWasMovingRef = useRef(false);
@@ -3225,10 +3231,10 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
       }
       const k = e.key.toLowerCase();
       if (!MOVE_KEYS.has(k)) return;
-      // In the 3D seat WASD and the arrows move the VIEW
-      // (Nigel, 2026-12-10) — the voxel face keeps that hand,
-      // and the body's stride sets it down here so the one
-      // key never walks and pans at once.
+      // In the 3D seat WASD walks the Tender and the arrows
+      // move the view (Nigel, 2026-12-11) — the voxel face
+      // keeps that hand and speaks the direction through
+      // tenderStrideVecRef, so the one key never walks twice.
       if (face3d) return;
       if (isTextTarget(e) || tenderInputBlockedRef.current || !tenderStandRef.current) return;
       e.preventDefault();
@@ -3966,7 +3972,11 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
       const jh = jpose.h * JUMP_SCALE * tenderZoomRef.current;
       let vx = 0, vy = 0;
       const keys = tenderKeysRef.current;
-      if (keys.size > 0) {
+      const strideVec = tenderStrideVecRef.current;
+      if (strideVec && (strideVec.x || strideVec.y)) {
+        const len = Math.hypot(strideVec.x, strideVec.y);
+        vx = strideVec.x / len; vy = strideVec.y / len;
+      } else if (keys.size > 0) {
         if (keys.has("a") || keys.has("arrowleft")) vx -= 1;
         if (keys.has("d") || keys.has("arrowright")) vx += 1;
         if (keys.has("w") || keys.has("arrowup")) vy -= 1;
@@ -10482,6 +10492,7 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
               onTerraformTap={(t, tap, mods) => { void tfTap(t, tap, mods); }}
               onTerraformLasso={(cols, mods) => tfApplySelection(cols.map((c) => c.tileId === 0 ? `ghost:${c.i}:${c.j}` : `${c.tileId}:${c.i}:${c.j}`), mods)}
               cameraCtlRef={camera3dCtlRef}
+              tenderStrideRef={tenderStrideVecRef}
               onFigureTap={(t, cx, cy, tap, awakenedId) => {
                 // A tap on a fielded Awokin's ground is a tap
                 // on the Awokin. An armed order takes the tap
