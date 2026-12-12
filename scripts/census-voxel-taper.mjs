@@ -91,6 +91,9 @@ ${latticeDirsLine}
 ${midTile}
 function farPrism(bucketFor: any, land: any, gt: any, skin: any) {
   const t = gt.tile; const def = MATTER[skin as keyof typeof MATTER];
+  // the sliced tile builder's state (smooth-running Build 1):
+  // the lifted far span advances it before its continue
+  const st = { tileIndex: 0, colIndex: 0 };
   ${farSpan}
 }
 function farSkin(t: any): string {

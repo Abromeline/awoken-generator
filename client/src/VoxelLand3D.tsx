@@ -13,19 +13,32 @@
 //
 // Performance is part of the piece's proof (the scope's
 // warning: the study island's ~220k triangles scale naively
-// to ~12M on a real land). The land is built in CHUNKS, each
-// chunk drawn at the grain its distance from the camera's
+// to ~12M on a real land). The land is built TILE BY TILE,
+// each tile drawn at the grain its distance from the camera's
 // eye earns — full fine-column grain near, seven broad prisms
-// mid-field, one prism per hex far — and the chunks build a
+// mid-field, one prism per hex far — and the tiles build a
 // few at a time across frames so the first frame never waits
-// for the whole island. The window handle (window.__v08)
-// reports the scene's true counts and a measured orbit pass
+// for the whole island. (Smooth-running Build 1, 2026-12-11:
+// the old six-hex chunks gathered 60 of Nigel's 69 clean
+// tiles behind one brick, and the dirty check that should
+// have queued them never saw a brick at all — columns,
+// founding, lake level, plane and address were missing from
+// it, so the mesh stood stale. Now tileStructKey names
+// everything the mesh reads, updateLand regenerates only
+// the changed tile and the neighbours the change can reach,
+// and only the tiles
+// whose emitted matter moved rebuild — one tile for an
+// interior brick, that tile and the neighbour it touches
+// for a rim brick. A tile build itself is sliced against
+// the frame's deadline, columns at a time, so no single
+// build blows the frame budget the queue promises.) The
+// window handle (window.__v08) reports the scene's true counts and a measured orbit pass
 // for the drive.
 //
 // THE STARFIELD BUILD (Nigel, 2026-12-06), four rulings on
 // this face: (1) the cursed tiles are NOT drawn — the
 // generator deals them no columns (see voxelGen), the
-// chunks skip them, and the land stands as its clean island
+// tile builds skip them, and the land stands as its clean island
 // over the sky; figures still stand wherever the server
 // stands them, hovering over the deep where their ground is
 // cursed, and the invaders' whole road in from the rim is
@@ -73,7 +86,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import type { Awakened, DarkGrowth, DarkMatterView, EnemyArtMap, FieldPlacement, HomelandStrike, LootView, MoonShroom, RuneStanding, Shrub, TerritoryTile, PassiveLife } from "./api";
 import {
-  generateLand, seatTopAt, tileDeal, hash3, mulberry32, rubbleCubesAt, HEX_HEIGHT, hexZ,
+  updateLand, tileStructKey, seatTopAt, tileDeal, hash3, mulberry32, rubbleCubesAt, HEX_HEIGHT, hexZ,
   LATTICE_S, PATCH_RADIUS, type GenColumn, type GenLand, type GenTile, type Skin,
 } from "./voxelGen";
 import { loadImage } from "./wakeShared";
@@ -625,6 +638,21 @@ interface PeakAnim {
   shards: { mesh: THREE.Mesh; vx: number; vy: number; vz: number; rx: number; ry: number; floor: number; settled: boolean }[];
   restUntil: number;
 }
+/** One tile's mesh build, queued. Tiles build one to a job
+ *  (the dirty-column reckoning names the tiles), and a job
+ *  in flight carries its half-built buckets in `state` so
+ *  the frame loop can stop it at the deadline mid-tile and
+ *  resume it next frame — the standing mesh stays up until
+ *  the new one is whole and swaps in. */
+interface TileBuildJob {
+  key: string; tiles: GenTile[]; tier: number; cx: number; cy: number;
+  state?: {
+    tileIndex: number; colIndex: number;
+    buckets: Map<Skin, Bucket>; waterBucket: Bucket;
+    tuftXforms: { x: number; y: number; z: number; s: number; rot: number; hue: number }[];
+    treeOut: TreeOut; darkTiles: Set<number>;
+  };
+}
 interface Runtime {
   renderer: THREE.WebGLRenderer;
   scene: THREE.Scene;
@@ -670,6 +698,14 @@ interface Runtime {
   lastStrikeId: number;
   lastWeaponAt: number;
   hitMesh: THREE.Mesh | null;
+  /** Each tile's vertex block in the hit-mesh, by tile id —
+   *  a brick move rewrites its own tile's block in place
+   *  instead of rebuilding the whole tap mesh. */
+  hitTileIndex: Map<number, number>;
+  /** The last terrain update's reckoning, for the drive's
+   *  census: how many tiles changed, regenerated and
+   *  rebuilt, and whether the land dealt whole. */
+  lastLandUpdate: { changed: number; regenerated: number; meshDirty: number; dirtyColumns: number; wholeGenerate: boolean; wholeMesh: boolean; ms: number } | null;
   mats: Record<Skin, THREE.MeshStandardMaterial>;
   barkMat: THREE.MeshStandardMaterial;
   leafMat: THREE.MeshStandardMaterial;
@@ -691,8 +727,11 @@ interface Runtime {
   detailDist: number;
   cam: { az: number; el: number; radius: number; tx: number; ty: number; tz: number };
   goal: { az: number; el: number; radius: number; tx: number; ty: number; tz: number };
+  /** The drawn land, one group per tile (keyed tile:<id>) —
+   *  the per-tile rebuild unit. (Named chunks from the old
+   *  span; the drive's census reads the count.) */
   chunks: Map<string, { group: THREE.Group; tier: number }>;
-  buildQueue: { key: string; tiles: GenTile[]; tier: number; cx: number; cy: number }[];
+  buildQueue: TileBuildJob[];
   /** Whether onLandStanding has fired for the current
    *  whole-land build (reset when a whole-land build queues). */
   standingFired: boolean;
@@ -702,7 +741,6 @@ interface Runtime {
   disposed: boolean;
 }
 
-const CHUNK_SPAN = 6;
 const TIER_NEAR = 0, TIER_MID = 1, TIER_FAR = 2;
 /** Past the detail distance, the mid grain reaches this
  *  much farther before the far grain takes over. The detail
@@ -731,7 +769,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
   enemyArtRef.current = enemyArtMap;
 
   const terrainSig = useMemo(() => props.tiles.map((t) =>
-    `${t.id}:${t.q},${t.r}:${t.cursed}:${t.height ?? ""}:${t.rubbleHeight ?? 0}:${t.element}:${t.building ?? ""}:${t.founding ?? 0}:${t.waterLevel ?? 0}:${t.z ?? 0}:${t.mix ? `${Math.round(t.mix.sky)}/${Math.round(t.mix.stone)}/${Math.round(t.mix.tide)}/${Math.round(t.mix.root)}` : ""}:${t.attuneElement ?? ""}${t.attunePoints ?? ""}:${t.columns ? t.columns.map((c) => `${c.i},${c.j}+${c.offset}/${c.bottom ?? 0}`).join(",") : ""}`,
+    `${t.id}:${t.q},${t.r}:${t.cursed}:${t.height ?? ""}:${t.traysSealed ?? ""}:${t.rubbleHeight ?? 0}:${t.element}:${t.building ?? ""}:${t.founding ?? 0}:${t.waterLevel ?? 0}:${t.z ?? 0}:${t.mix ? `${Math.round(t.mix.sky)}/${Math.round(t.mix.stone)}/${Math.round(t.mix.tide)}/${Math.round(t.mix.root)}` : ""}:${t.attuneElement ?? ""}${t.attunePoints == null ? "" : Math.round(t.attunePoints)}:${t.columns ? t.columns.map((c) => `${c.i},${c.j}+${c.offset}/${c.bottom ?? ""}`).join(",") : ""}`,
   ).join("|") + `#${props.darkGrowth.root?.tileId ?? ""}:${props.darkGrowth.tendrils.map((x) => x.tileId).join(",")}` + `#${props.buildings.map((b) => `${b.tileId}:${b.buildingType}`).join(",")}`, [props.tiles, props.darkGrowth, props.buildings]);
   const figureSig = useMemo(() => [
     props.placements.map((p) => `${p.awakenedId}@${p.posQ ?? ""},${p.posR ?? ""}:${p.tileId}`).join("|"),
@@ -1345,7 +1383,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
       shroomLights: [], shroomStemMat, shroomCapMat,
       shardTex: shardTexture(), hemi, keyLight: key, rain: null,
       tileKeys: null, strikesInit: false, lastStrikeId: 0, lastWeaponAt: 0,
-      hitMesh: null,
+      hitMesh: null, hitTileIndex: new Map(), lastLandUpdate: null,
       mats, barkMat, leafMat, tuftMat, tuftGeo: tuftGeometry(), waterMat,
       skyGroup, skySpin, skyMats, detailDist: detailDistance(),
       cam: { az: Math.PI / 4, el: 0.62, radius: 190, tx: 0, ty: 0, tz: 0 },
@@ -1356,7 +1394,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
 
     // the Tender's detail setting, live: when the choice
     // changes, the boundary moves in this same session —
-    // the chunks re-deal at the new distance, no reload
+    // the tiles re-deal at the new distance, no reload
     const offDetail = onDetailChange(() => {
       rt.detailDist = detailDistance();
       retierAll(rt);
@@ -1371,8 +1409,8 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     const ro = new ResizeObserver(resize);
     ro.observe(host);
 
-    /* the render loop: damping, the chunk build queue (a few
-       chunks a frame, time-boxed), and the frame itself */
+    /* the render loop: damping, the tile build queue
+       (time-boxed, sliced inside a tile), and the frame */
     let lastT = performance.now();
     const loop = () => {
       if (rt.disposed) return;
@@ -1390,11 +1428,16 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
       // made sky's own clock advances its inner drift
       for (const s of rt.skySpin) s.obj.rotation.z += s.rate * dt;
       for (const m of rt.skyMats) (m.uniforms.uTime as THREE.IUniform).value = now / 1000;
-      // build queue: ~7ms a frame
+      // build queue: ~7ms a frame, honoured INSIDE a tile
+      // build too — buildChunk stops at the deadline
+      // mid-tile and the head job resumes next frame, so
+      // one near tile (~5ms on the audit's CPU, a tree
+      // dealt on top) can no longer blow the frame whole
       const deadline = now + 7;
       while (rt.buildQueue.length && performance.now() < deadline) {
-        const job = rt.buildQueue.shift()!;
-        buildChunk(rt, job);
+        const job = rt.buildQueue[0];
+        if (buildChunk(rt, job, deadline)) rt.buildQueue.shift();
+        else break;
       }
       // camera damping
       const c = rt.cam, g = rt.goal, k = 0.14;
@@ -1481,101 +1524,147 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  /* ── terrain: regenerate + re-chunk on the record's change ── */
+  /* ── terrain: the dirty-column update (smooth-running
+        Build 1) — regenerate the changed tiles and their
+        neighbours, rebuild only the tiles whose emitted
+        matter moved, rewrite only the changed tiles' hit
+        blocks, and leave figures and stills standing
+        unless their own ground moved ── */
   useEffect(() => {
     const rt = rtRef.current;
     if (!rt || !props.tiles.length) return;
     const t0 = performance.now();
+    const firstLand = !rt.land;
     // buildings ride their own record; fold their type onto
     // the tile the generator reads, the way the flat face
     // matches its building rows to their tiles
     const bmap = new Map(props.buildings.map((b) => [b.tileId, b.buildingType]));
     const merged = props.tiles.map((t) => (t.building || !bmap.has(t.id) ? t : { ...t, building: bmap.get(t.id) ?? null }));
     const darkSet = new Set(propsRefDarkTiles());
-    const structKey = (t: TerritoryTile) => `${t.cursed}:${t.height ?? ""}:${t.rubbleHeight ?? 0}:${t.element}:${t.building ?? ""}:${t.attuneElement ?? ""}:${t.attunePoints ?? ""}:${t.mix ? `${Math.round(t.mix.sky)}/${Math.round(t.mix.stone)}/${Math.round(t.mix.tide)}/${Math.round(t.mix.root)}` : ""}:${darkSet.has(t.id) ? "dark" : ""}`;
-    const newKeys = new Map(merged.map((t) => [t.id, structKey(t)]));
+    // the dirty check names everything the mesh reads —
+    // columns, founding, lake, plane and address included
+    // (tileStructKey); a brick dug or placed is a change
+    // here, where the old key saw nothing and the land
+    // stood stale
+    const newKeys = new Map(merged.map((t) => [t.id, tileStructKey(t, darkSet.has(t.id))]));
     const changed = new Set<number>();
-    if (rt.tileKeys) for (const [id, k] of newKeys) if (rt.tileKeys.get(id) !== k) changed.add(id);
-    const land = generateLand(merged);
+    if (rt.tileKeys) {
+      for (const [id, k] of newKeys) if (rt.tileKeys.get(id) !== k) changed.add(id);
+      for (const id of rt.tileKeys.keys()) if (!newKeys.has(id)) changed.add(id);
+    }
+    const upd = updateLand(rt.land, merged, changed);
+    const land = upd.land;
     rt.land = land;
     rt.tileKeys = newKeys;
     // frame the land on first sight
-    if (!rt.chunks.size) {
+    if (firstLand) {
       rt.cam.tx = rt.goal.tx = land.centre.x;
       rt.cam.ty = rt.goal.ty = land.centre.y;
       rt.cam.tz = rt.goal.tz = 0;
       rt.cam.radius = rt.goal.radius = Math.max(48, land.radius * 1.55);
     }
-    if (rt.hitMesh) { rt.worldGroup.remove(rt.hitMesh); rt.hitMesh.geometry.dispose(); rt.hitMesh = null; }
-    rt.hitMesh = buildHitMesh(rt, land);
-    rt.worldGroup.add(rt.hitMesh);
-    const chunkKeyOf = (q: number, r: number) => `${Math.floor(q / CHUNK_SPAN)},${Math.floor(r / CHUNK_SPAN)}`;
-    const queueChunk = (key: string, tiles: GenTile[]) => {
-      const cx = tiles.reduce((s, t) => s + t.cx, 0) / tiles.length;
-      const cy = tiles.reduce((s, t) => s + t.cy, 0) / tiles.length;
-      rt.buildQueue = rt.buildQueue.filter((j) => j.key !== key);
-      rt.buildQueue.push({ key, tiles, tier: tierFor(rt, cx, cy), cx, cy });
-    };
-    if (!rt.chunks.size || changed.size > land.tiles.length * 0.6) {
-      // the whole land, first standing or mostly changed
+    // the tap hit-mesh: built whole on first sight or when
+    // the tile set itself changes; a brick move rewrites
+    // only its own tile's vertex block in place
+    const hitOrderStands = !!rt.hitMesh && rt.hitTileIndex.size === land.tiles.length
+      && land.tiles.every((gt) => rt.hitTileIndex.has(gt.tile.id));
+    if (!hitOrderStands) {
+      if (rt.hitMesh) { rt.worldGroup.remove(rt.hitMesh); rt.hitMesh.geometry.dispose(); rt.hitMesh = null; }
+      rt.hitMesh = buildHitMesh(rt, land);
+      rt.worldGroup.add(rt.hitMesh);
+    } else if (changed.size) {
+      updateHitMesh(rt, land, changed);
+    }
+    const drawn = (gt: GenTile) => !gt.tile.cursed || gt.columns.length > 0;
+    const drawnTiles = land.tiles.filter(drawn);
+    const tileJob = (gt: GenTile): TileBuildJob => ({
+      key: `tile:${gt.tile.id}`, tiles: [gt], tier: tierFor(rt, gt.cx, gt.cy), cx: gt.cx, cy: gt.cy,
+    });
+    // whole-mesh only on first standing: the mesh-dirty
+    // reckoning is exact, so even a whole GENERATION (an
+    // island's taper re-dealt, 45 tiles' bottoms moved)
+    // rebuilds only the tiles whose matter moved — never
+    // the standing remainder, and never a hole in the land
+    // while they build
+    // (not merely "no groups yet": a brick landing while
+    // the first build still queues must not requeue the
+    // whole land behind itself)
+    const wholeMesh = firstLand;
+    if (wholeMesh) {
       rt.standingFired = false; // a new whole-land build: the standing must be earned again
       for (const [, ch] of rt.chunks) { rt.worldGroup.remove(ch.group); disposeGroup(ch.group); }
       rt.chunks.clear();
-      rt.buildQueue = [];
-      const chunkMap = new Map<string, GenTile[]>();
-      for (const gt of land.tiles) {
-        if (gt.tile.cursed && !gt.columns.length) continue; // the cursed are in no chunk (Nigel, 2026-12-06) — but settled rubble stands on cursed ground too (Cut and Levitate)
-        const key = chunkKeyOf(gt.tile.q, gt.tile.r);
-        const arr = chunkMap.get(key) ?? [];
-        arr.push(gt); chunkMap.set(key, arr);
-      }
-      const jobs = [...chunkMap.entries()].map(([key, tiles]) => {
-        const cx = tiles.reduce((s, t) => s + t.cx, 0) / tiles.length;
-        const cy = tiles.reduce((s, t) => s + t.cy, 0) / tiles.length;
-        return { key, tiles, tier: tierFor(rt, cx, cy), cx, cy };
-      });
+      const jobs = drawnTiles.map(tileJob);
       jobs.sort((a, b) => Math.hypot(a.cx - rt.goal.tx, a.cy - rt.goal.ty) - Math.hypot(b.cx - rt.goal.tx, b.cy - rt.goal.ty));
       rt.buildQueue = jobs;
-    } else if (changed.size) {
-      // a few tiles changed: rebuild their chunks and their
-      // neighbours' — a tile's rim columns negotiate with the
-      // ground beside it, so the beside-chunks re-deal too
-      const byQR = new Map(land.tiles.map((gt) => [`${gt.tile.q},${gt.tile.r}`, gt]));
-      const affected = new Set<GenTile>();
-      for (const gt of land.tiles) {
-        if (!changed.has(gt.tile.id)) continue;
-        affected.add(gt);
-        for (const [dq, dr] of [[1, 0], [1, -1], [0, -1], [-1, 0], [-1, 1], [0, 1]] as const) {
-          const n = byQR.get(`${gt.tile.q + dq},${gt.tile.r + dr}`);
-          if (n) affected.add(n);
+    } else {
+      // only the named tiles rebuild, ahead of any tier
+      // re-deals already queued; a tile no longer drawn
+      // comes down instead of queueing an empty build
+      const fresh: TileBuildJob[] = [];
+      for (const id of upd.meshDirtyIds) {
+        const gt = land.byTileId.get(id);
+        if (gt && drawn(gt)) fresh.push(tileJob(gt));
+        else {
+          const old = rt.chunks.get(`tile:${id}`);
+          if (old) { rt.worldGroup.remove(old.group); disposeGroup(old.group); rt.chunks.delete(`tile:${id}`); }
         }
       }
-      const byChunk = new Map<string, GenTile[]>();
-      for (const gt of affected) {
-        const key = chunkKeyOf(gt.tile.q, gt.tile.r);
-        const arr = byChunk.get(key) ?? [];
-        arr.push(gt); byChunk.set(key, arr);
-      }
-      // a chunk rebuild needs the chunk's WHOLE tile set, not
-      // only the affected few — gather them from the land,
-      // counting only the tiles the seat draws
-      for (const key of byChunk.keys()) {
-        const chunkTiles = land.tiles.filter((gt) => (!gt.tile.cursed || gt.columns.length > 0) && chunkKeyOf(gt.tile.q, gt.tile.r) === key);
-        if (!chunkTiles.length) {
-          // the chunk's ground has all left the view (its
-          // last drawn tile was cursed): take its geometry
-          // down rather than queue an empty build
-          const old = rt.chunks.get(key);
-          if (old) { rt.worldGroup.remove(old.group); disposeGroup(old.group); rt.chunks.delete(key); }
-          rt.buildQueue = rt.buildQueue.filter((j) => j.key !== key);
-          continue;
-        }
-        queueChunk(key, chunkTiles);
+      const freshKeys = new Set(fresh.map((j) => j.key));
+      const goneKeys = new Set([...upd.meshDirtyIds].map((id) => `tile:${id}`));
+      const standing = rt.buildQueue.filter((j) => !freshKeys.has(j.key) && !goneKeys.has(j.key));
+      // self-healing: a drawn tile with neither mesh nor
+      // queued build (a superseded job, a newly drawn tile
+      // the reckoning did not name) queues behind the fresh
+      const queuedKeys = new Set([...fresh, ...standing].map((j) => j.key));
+      for (const gt of drawnTiles)
+        if (!rt.chunks.has(`tile:${gt.tile.id}`) && !queuedKeys.has(`tile:${gt.tile.id}`))
+          standing.push(tileJob(gt));
+      rt.buildQueue = [...fresh, ...standing];
+    }
+    // a tile that left the record leaves no mesh behind
+    for (const key of [...rt.chunks.keys()]) {
+      const id = Number(key.slice(5));
+      if (!land.byTileId.has(id)) {
+        const old = rt.chunks.get(key)!;
+        rt.worldGroup.remove(old.group); disposeGroup(old.group); rt.chunks.delete(key);
       }
     }
-    (window as unknown as Record<string, unknown>).__v08BuildMs = Math.round(performance.now() - t0);
-    updateFigures(rt, propsRef.current, enemyArtRef.current);
-    updateStills(rt, propsRef.current, new THREE.TextureLoader());
+    const ms = performance.now() - t0;
+    rt.lastLandUpdate = {
+      changed: changed.size, regenerated: upd.regeneratedIds.size,
+      meshDirty: upd.meshDirtyIds.size, dirtyColumns: upd.dirtyColumns.length,
+      wholeGenerate: upd.wholeGenerate, wholeMesh, ms: Math.round(ms * 10) / 10,
+    };
+    (window as unknown as Record<string, unknown>).__v08BuildMs = Math.round(ms);
+    // figures and stills: their own records re-aim them
+    // (figureSig / stillSig), and figures re-seat on the
+    // standing land every frame in advanceGlides — a brick
+    // move elsewhere owes neither a whole rebuild (the
+    // stills' texture reloads above all). First standing
+    // builds both; after that, only a change on the very
+    // tile a figure stands on or a still seats on (its
+    // crown or centre column may have moved under it).
+    if (firstLand) {
+      updateFigures(rt, propsRef.current, enemyArtRef.current);
+      updateStills(rt, propsRef.current, new THREE.TextureLoader());
+    } else if (changed.size) {
+      const p = propsRef.current;
+      const figureHosts = new Set<number>(p.placements.map((pl) => pl.tileId));
+      if (p.tenderStand) figureHosts.add(p.tenderStand.tileId);
+      if ([...changed].some((id) => figureHosts.has(id)))
+        updateFigures(rt, p, enemyArtRef.current);
+      const stillHosts = new Set<number>([
+        ...p.buildings.map((b) => b.tileId),
+        ...p.seeds.map((sd) => sd.tileId),
+        ...p.moonShrooms.map((ms2) => ms2.tileId),
+        ...p.shrubs.map((sh) => sh.tileId),
+        ...p.runes.map((rn) => rn.tileId),
+        ...merged.filter((t) => t.building).map((t) => t.id),
+      ]);
+      if ([...changed].some((id) => stillHosts.has(id)))
+        updateStills(rt, p, new THREE.TextureLoader());
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [terrainSig]);
 
@@ -2220,18 +2309,24 @@ function tierFor(rt: Runtime, cx: number, cy: number): number {
   if (d < rt.detailDist + MID_REACH) return TIER_MID;
   return TIER_FAR;
 }
-/** Queue a re-deal for every chunk whose tier the current
- *  eye-point and detail distance no longer earn. Only tiles
- *  the seat draws take part — a cursed tile is in no chunk. */
+/** Queue a re-deal for every tile whose tier the current
+ *  eye-point and detail distance no longer earn — per tile,
+ *  so the grain boundary follows the eye tile by tile.
+ *  Only tiles the seat draws take part. */
 function retierAll(rt: Runtime) {
   if (rt.disposed || !rt.land) return;
-  for (const [key, ch] of rt.chunks) {
-    const cx = ch.group.userData.cx as number, cy = ch.group.userData.cy as number;
-    const want = tierFor(rt, cx, cy);
-    if (want !== ch.tier && !rt.buildQueue.some((j) => j.key === key)) {
-      const tiles = rt.land.tiles.filter((t) => (!t.tile.cursed || t.columns.length > 0) && `${Math.floor(t.tile.q / CHUNK_SPAN)},${Math.floor(t.tile.r / CHUNK_SPAN)}` === key);
-      if (tiles.length) rt.buildQueue.push({ key, tiles, tier: want, cx, cy });
-    }
+  const queued = new Set(rt.buildQueue.map((j) => j.key));
+  for (const gt of rt.land.tiles) {
+    if (gt.tile.cursed && !gt.columns.length) continue;
+    const key = `tile:${gt.tile.id}`;
+    if (queued.has(key)) continue;
+    const ch = rt.chunks.get(key);
+    const want = tierFor(rt, gt.cx, gt.cy);
+    // a drawn tile with no standing mesh (its build was
+    // superseded, or it newly stands drawn) queues too —
+    // the tier check is also the seat's self-healing
+    if (!ch || want !== ch.tier)
+      rt.buildQueue.push({ key, tiles: [gt], tier: want, cx: gt.cx, cy: gt.cy });
   }
 }
 function scheduleTierCheck(rt: Runtime) {
@@ -2245,7 +2340,7 @@ function disposeGroup(g: THREE.Group) {
   });
 }
 
-/* ── chunk building ─────────────────────────────────────── */
+/* ── tile building ──────────────────────────────────────── */
 function prismMatter(col: GenColumn, z: number, slope: number): Skin {
   if (col.skin === "crust" || col.skin === "darkgrowth") return col.skin;
   // CUT AND LEVITATE (2026-12-06): the column's rubble stretch
@@ -2260,18 +2355,32 @@ function prismMatter(col: GenColumn, z: number, slope: number): Skin {
 }
 const LATTICE_DIRS = [[1, 0], [1, -1], [0, -1], [-1, 0], [-1, 1], [0, 1]] as const;
 
-function buildChunk(rt: Runtime, job: { key: string; tiles: GenTile[]; tier: number; cx: number; cy: number }) {
-  const land = rt.land; if (!land) return;
-  const old = rt.chunks.get(job.key);
-  if (old) { rt.worldGroup.remove(old.group); disposeGroup(old.group); }
-  const group = new THREE.Group();
-  group.userData.cx = job.cx; group.userData.cy = job.cy;
-  const darkTiles = new Set(propsRefDarkTiles());
-  const buckets = new Map<Skin, Bucket>();
+/** Build one tile's mesh (the job's tiles, one by the
+ *  queue's dealing), sliced against the frame deadline:
+ *  returns true when the new group stands swapped in,
+ *  false when the deadline stopped it mid-tile — the
+ *  half-built buckets ride in job.state and the standing
+ *  mesh stays up until the new one is whole. The deadline
+ *  is checked every 16 columns, before a dealt tree, and
+ *  before the finish, so a near tile's ~5ms (the audit's
+ *  CPU) spreads across frames instead of blowing one. */
+function buildChunk(rt: Runtime, job: TileBuildJob, deadline = Infinity): boolean {
+  const land = rt.land; if (!land) return true;
+  if (!job.state) {
+    job.state = {
+      tileIndex: 0, colIndex: 0,
+      buckets: new Map<Skin, Bucket>(), waterBucket: new Bucket(),
+      tuftXforms: [], treeOut: { bark: [], leaf: [] },
+      darkTiles: new Set(propsRefDarkTiles()),
+    };
+  }
+  const st = job.state;
+  const darkTiles = st.darkTiles;
+  const buckets = st.buckets;
   const bucketFor = (s: Skin) => { let b = buckets.get(s); if (!b) { b = new Bucket(); buckets.set(s, b); } return b; };
-  const waterBucket = new Bucket();
-  const tuftXforms: { x: number; y: number; z: number; s: number; rot: number; hue: number }[] = [];
-  const treeOut: TreeOut = { bark: [], leaf: [] };
+  const waterBucket = st.waterBucket;
+  const tuftXforms = st.tuftXforms;
+  const treeOut = st.treeOut;
 
   const colSlope = (c: GenColumn): number => {
     let s = 0;
@@ -2283,14 +2392,15 @@ function buildChunk(rt: Runtime, job: { key: string; tiles: GenTile[]; tier: num
     return s;
   };
 
-  for (const gt of job.tiles) {
+  while (st.tileIndex < job.tiles.length) {
+    const gt = job.tiles[st.tileIndex];
     const t = gt.tile;
     // never drawn (Nigel, 2026-12-06) — the queue already
     // keeps them out; this is the belt to its braces. CUT AND
     // LEVITATE's one exception: a cursed tile carrying settled
     // rubble deals those columns (voxelGen), and the rock is
     // drawn — the curse beneath it still is not.
-    if (t.cursed && !gt.columns.length) continue;
+    if (t.cursed && !gt.columns.length) { st.tileIndex++; st.colIndex = 0; continue; }
     const isDark = darkTiles.has(t.id);
     if (job.tier === TIER_FAR) {
       const skin: Skin = t.cursed ? "scree" : isDark ? "darkgrowth" : t.building ? "pad"
@@ -2311,14 +2421,17 @@ function buildChunk(rt: Runtime, job: { key: string; tiles: GenTile[]; tier: num
         gt.columns.length ? Math.round(gt.columns.reduce((s, c) => s + (c.bottom - 1), 0) / gt.columns.length) : farTop - 2,
         neighbourMin, farTop - 2);
       addLayeredPrism(bucketFor(skin), gt.cx, gt.cy, farTop, rootZ, TILE_PRISM_R, def.span, [1, 1, 1], [0.8, 0.8, 0.8]);
+      st.tileIndex++; st.colIndex = 0;
       continue;
     }
     if (job.tier === TIER_MID) {
       buildMidTile(land, gt, isDark, bucketFor, waterBucket);
+      st.tileIndex++; st.colIndex = 0;
       continue;
     }
     // ── NEAR: the full grain, the shell rule ──
-    for (const col of gt.columns) {
+    while (st.colIndex < gt.columns.length) {
+      const col = gt.columns[st.colIndex];
       const drawCol: GenColumn = isDark ? { ...col, skin: col.skin === "crust" ? "crust" : "darkgrowth" } : col;
       const slope = colSlope(col);
       const cx = col.x, cy = col.y, rad = PRISM_R;
@@ -2359,17 +2472,30 @@ function buildChunk(rt: Runtime, job: { key: string; tiles: GenTile[]; tier: num
           });
         }
       }
+      st.colIndex++;
+      // the frame's deadline, honoured inside the tile
+      if (st.colIndex % 16 === 0 && performance.now() > deadline) return false;
     }
     // trees dealt by generation (design §3 layer 4): a clean
     // root or neutral hex with a rich deal grows a real tree;
     // the land's own shrubs and shrooms stand from their rows
     // in the figure pass (they ride their own signature).
+    // A tree is one indivisible grow, so it starts only
+    // inside a fresh slice, never on a spent deadline.
+    if (performance.now() > deadline) return false;
     if (!t.cursed && !t.building && (t.element === "root" || t.element === "neutral") && tileDeal(t, 77) < 0.09) {
       const cc = gt.columns.reduce((best, c) => (Math.abs(c.dist) < Math.abs(best.dist) ? c : best), gt.columns[0]);
       if (cc) growTree(cc.x, cc.y, hexZ(cc.top), `v08-tree-${t.id}`, 2.6, 0.3, 4, 1.05, treeOut);
     }
+    st.tileIndex++; st.colIndex = 0;
   }
 
+  // the finish (bucket geometry, instancing, the swap)
+  // likewise starts only inside a fresh slice
+  if (performance.now() > deadline) return false;
+  const group = new THREE.Group();
+  group.userData.cx = job.cx; group.userData.cy = job.cy;
+  group.userData.tileId = job.tiles[0]?.tile.id;
   for (const [skin, b] of buckets) {
     const mesh = b.build(rt.mats[skin]);
     if (mesh) group.add(mesh);
@@ -2393,8 +2519,14 @@ function buildChunk(rt: Runtime, job: { key: string; tiles: GenTile[]; tier: num
     const barkMesh = new THREE.Mesh(mergeGeoms(treeOut.bark), rt.barkMat); group.add(barkMesh);
     const leafMesh = new THREE.Mesh(mergeGeoms(treeOut.leaf), rt.leafMat); group.add(leafMesh);
   }
+  // the swap: the standing mesh comes down only now the
+  // new one is whole, so a sliced rebuild never leaves a
+  // hole in the land between frames
+  const old = rt.chunks.get(job.key);
+  if (old) { rt.worldGroup.remove(old.group); disposeGroup(old.group); }
   rt.worldGroup.add(group);
   rt.chunks.set(job.key, { group, tier: job.tier });
+  return true;
 }
 
 /** The mid grain: seven broad prisms per hex, each stretched
@@ -2458,7 +2590,7 @@ function addWaterPrism(bucket: Bucket, cx: number, cy: number, zTop: number, zBo
   }
 }
 
-/* props access for the chunk builder (kept in a ref so the
+/* props access for the tile builder (kept in a ref so the
    builder never re-renders the component) */
 let _propsRef: { current: VoxelLand3DProps } | null = null;
 function propsRefDarkTiles(): number[] {
@@ -2472,30 +2604,43 @@ function propsRefDarkTiles(): number[] {
 
 /* ── the tap hit-mesh: one stretched prism per tile, tagged
       with the tile's id in a vertex attribute ──────────── */
+/** One tile's hit-prism vertices, in the hit-mesh's fixed
+ *  per-tile layout: the top ring, the side feet, the top
+ *  centre — 19 vertices a tile, so a changed tile's block
+ *  rewrites in place at its standing offset. */
+const HIT_VERTS_PER_TILE = 19;
+function hitTilePositions(gt: GenTile): number[] {
+  const zTop = hexZ(Math.max(gt.crown, ...gt.columns.map((c) => c.top))) + 0.6, zBot = hexZ(gt.crown - 5), rad = TILE_PRISM_R;
+  const positions: number[] = [];
+  for (let k = 0; k < 6; k++)
+    positions.push(gt.cx + CORNERS[k][0] * rad, gt.cy + CORNERS[k][1] * rad, zTop);
+  for (let k = 0; k < 6; k++) {
+    const k2 = (k + 1) % 6;
+    positions.push(gt.cx + CORNERS[k][0] * rad, gt.cy + CORNERS[k][1] * rad, zBot);
+    positions.push(gt.cx + CORNERS[k2][0] * rad, gt.cy + CORNERS[k2][1] * rad, zBot);
+  }
+  positions.push(gt.cx, gt.cy, zTop);
+  return positions;
+}
 function buildHitMesh(rt: Runtime, land: GenLand): THREE.Mesh {
-  void rt;
   const positions: number[] = [], tileAttr: number[] = [], idx: number[] = [];
+  rt.hitTileIndex = new Map();
   let v = 0;
   for (const gt of land.tiles) {
-    const zTop = hexZ(Math.max(gt.crown, ...gt.columns.map((c) => c.top))) + 0.6, zBot = hexZ(gt.crown - 5), rad = TILE_PRISM_R;
-    const ring: number[] = [];
-    for (let k = 0; k < 6; k++) {
-      positions.push(gt.cx + CORNERS[k][0] * rad, gt.cy + CORNERS[k][1] * rad, zTop);
-      tileAttr.push(gt.tile.id); ring.push(v++);
-    }
+    rt.hitTileIndex.set(gt.tile.id, v);
+    positions.push(...hitTilePositions(gt));
+    for (let k = 0; k < HIT_VERTS_PER_TILE; k++) tileAttr.push(gt.tile.id);
+    const ring = [0, 1, 2, 3, 4, 5].map((k) => v + k);
     for (let k = 0; k < 6; k++) {
       const k2 = (k + 1) % 6;
       const a = ring[k], b = ring[k2];
-      positions.push(gt.cx + CORNERS[k][0] * rad, gt.cy + CORNERS[k][1] * rad, zBot); tileAttr.push(gt.tile.id);
-      const a0 = v++;
-      positions.push(gt.cx + CORNERS[k2][0] * rad, gt.cy + CORNERS[k2][1] * rad, zBot); tileAttr.push(gt.tile.id);
-      const b0 = v++;
+      const a0 = v + 6 + k * 2, b0 = v + 6 + k * 2 + 1;
       idx.push(a, b, b0, a, b0, a0);
     }
     // top fan around a centre vertex
-    positions.push(gt.cx, gt.cy, zTop); tileAttr.push(gt.tile.id);
-    const cen = v++;
+    const cen = v + 18;
     for (let k = 0; k < 6; k++) idx.push(cen, ring[k], ring[(k + 1) % 6]);
+    v += HIT_VERTS_PER_TILE;
   }
   const g = new THREE.BufferGeometry();
   g.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
@@ -2506,6 +2651,28 @@ function buildHitMesh(rt: Runtime, land: GenLand): THREE.Mesh {
   const mesh = new THREE.Mesh(g, mat);
   mesh.renderOrder = -1;
   return mesh;
+}
+/** Rewrite the changed tiles' hit blocks in place — a
+ *  brick placed above the old crown lifts its tile's tap
+ *  prism with it, a floating isle's prism travels to its
+ *  new hex — without rebuilding the whole tap mesh. */
+function updateHitMesh(rt: Runtime, land: GenLand, changedIds: Set<number>) {
+  if (!rt.hitMesh) return;
+  const pos = rt.hitMesh.geometry.getAttribute("position") as THREE.BufferAttribute;
+  let touched = false;
+  for (const id of changedIds) {
+    const gt = land.byTileId.get(id);
+    const base = rt.hitTileIndex.get(id);
+    if (!gt || base === undefined) continue;
+    const verts = hitTilePositions(gt);
+    for (let k = 0; k < HIT_VERTS_PER_TILE; k++)
+      pos.setXYZ(base + k, verts[k * 3], verts[k * 3 + 1], verts[k * 3 + 2]);
+    touched = true;
+  }
+  if (touched) {
+    pos.needsUpdate = true;
+    rt.hitMesh.geometry.computeBoundingSphere();
+  }
 }
 
 /** The tap itself: raycast the figures first and the
@@ -3883,6 +4050,7 @@ function readStats(rt: Runtime) {
     tufts,
     chunks: rt.chunks.size,
     queued: rt.buildQueue.length,
+    lastLandUpdate: rt.lastLandUpdate,
     buildMs: (window as unknown as Record<string, unknown>).__v08BuildMs ?? null,
     glRenderer: (() => {
       try {

@@ -75,7 +75,7 @@ function lift(text, fromMarker, toMarker, label) {
 }
 const fileText = readFileSync(join(root, "client/src/VoxelLand3D.tsx"), "utf8");
 const harnessText = `
-import { hash3, LATTICE_S } from "./voxelGen.mjs";
+import { hash3, LATTICE_S, HEX_HEIGHT, hexZ } from "./voxelGen.mjs";
 ${lift(fileText, "const PRISM_R", "/* ── merged-geometry buckets", "prism head")}
 ${lift(fileText, "const MATTER", "function hashStr", "matter")}
 ${lift(fileText, "const SIDE_DIRS", "function addPrism", "side dirs").replace(/[\s\S]*?(const SIDE_DIRS)/, "$1")}
