@@ -564,6 +564,13 @@ export interface VoxelLand3DProps {
   onTerraformLasso?: (cols: { tileId: number; i: number; j: number }[], mods: { shift: boolean; ctrl: boolean }) => void;
   /** The compass's road to this camera (Territory's buttons). */
   cameraCtlRef?: { current: ((act: string) => void) | null };
+  /** WASD walks the Tender (Nigel, 2026-12-11): this face
+   *  reads the keys and the camera's azimuth, and writes the
+   *  stride direction in Territory's screen reckoning here;
+   *  Territory's stride engine walks the body, collides, and
+   *  reports the anchor sequenced, exactly as on the flat
+   *  face. Null at rest. */
+  tenderStrideRef?: { current: { x: number; y: number } | null };
   /** A tap on the Tender's own tile — his wheel blooms at
    *  the point, as it does at home. */
   onTenderTap: (tile: TerritoryTile, clientX: number, clientY: number, tap?: { q: number; r: number; colI?: number; colJ?: number }) => void;
@@ -1643,8 +1650,9 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
      Now, by the button law (Nigel, 2026-10-23) with the one
      3D turn he approved: the LEFT hand chooses (a click
      taps, a drag draws the band), the MIDDLE hand orbits
-     the camera (on the flat face it pans; here WASD, the
-     arrows and the compass move the view), and the RIGHT
+     the camera (on the flat face it pans; here the
+     arrows and the compass move the view, and WASD walks
+     the Tender — Nigel, 2026-12-11), and the RIGHT
      hand only ever clicks or, with a March armed, draws the
      line with its blips. A finger keeps the Table's shape:
      a drag beginning on one of my own Awokin draws the
@@ -1928,12 +1936,15 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     return () => host.removeEventListener("wheel", wheel);
   }, []);
 
-  /* WASD and the arrows move the VIEW in this seat (Nigel,
-     2026-12-10), ground-relative to where the camera looks;
-     Territory sets the Tender's own stride keys down while
-     this face stands, so the one hand never does two things.
-     The compass speaks through cameraCtlRef to the same
-     camera. */
+  /* WASD walks the TENDER in this seat (Nigel, 2026-12-11:
+     "wasd should not move the screen it should move the
+     tender"); the arrows still move the VIEW, ground-relative
+     to where the camera looks. The stride direction is
+     camera-relative — W is away from the camera at any
+     azimuth — converted through the axial lattice into
+     Territory's screen reckoning, where the stride engine
+     walks, collides and reports the anchor sequenced. The
+     compass speaks through cameraCtlRef to the same camera. */
   useEffect(() => {
     const held = new Set<string>();
     const KEYS = new Set(["w", "a", "s", "d", "arrowup", "arrowdown", "arrowleft", "arrowright"]);
@@ -1948,13 +1959,43 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
       held.add(k);
     };
     const up = (e: KeyboardEvent) => held.delete(e.key.toLowerCase());
-    const blur = () => held.clear();
+    const blur = () => { held.clear(); const r = propsRef.current.tenderStrideRef; if (r) r.current = null; };
     const iv = window.setInterval(() => {
       const rt = rtRef.current;
-      if (!rt || !held.size) return;
-      const right = (held.has("d") || held.has("arrowright") ? 1 : 0) - (held.has("a") || held.has("arrowleft") ? 1 : 0);
-      const fwd = (held.has("w") || held.has("arrowup") ? 1 : 0) - (held.has("s") || held.has("arrowdown") ? 1 : 0);
-      if (right || fwd) { moveView(rt, right, fwd, rt.goal.radius * 0.025); scheduleTierCheck(rt); }
+      if (!rt) return;
+      const aRight = (held.has("arrowright") ? 1 : 0) - (held.has("arrowleft") ? 1 : 0);
+      const aFwd = (held.has("arrowup") ? 1 : 0) - (held.has("arrowdown") ? 1 : 0);
+      if (aRight || aFwd) { moveView(rt, aRight, aFwd, rt.goal.radius * 0.025); scheduleTierCheck(rt); }
+      const right = (held.has("d") ? 1 : 0) - (held.has("a") ? 1 : 0);
+      const fwd = (held.has("w") ? 1 : 0) - (held.has("s") ? 1 : 0);
+      const strideRef = propsRef.current.tenderStrideRef;
+      if (!right && !fwd) { if (strideRef) strideRef.current = null; return; }
+      // camera-relative ground direction, as moveView reckons it
+      const az = rt.goal.az;
+      const fx = -Math.cos(az), fy = -Math.sin(az);
+      const rx = -Math.sin(az), ry = Math.cos(az);
+      const wx = rx * right + fx * fwd, wy = ry * right + fy * fwd;
+      // world -> axial (axialWorld's inverse, scale-free), then
+      // axial -> Territory's iso screen basis (ISO_E/ISO_SE)
+      const dr = wy / (Math.sqrt(3) / 2);
+      const dq = wx - dr / 2;
+      if (strideRef) strideRef.current = {
+        x: dq * (1292 / 796),
+        y: dq * (470 / 796) + dr * (948 / 796),
+      };
+      // the camera stays, unless the Tender walks toward its
+      // edge — then the goal eases after him, never snapping
+      const g = rt.glides.get("tender");
+      if (g) {
+        const dx = g.spr.position.x - rt.goal.tx, dy = g.spr.position.y - rt.goal.ty;
+        const d = Math.hypot(dx, dy), edge = rt.goal.radius * 0.38;
+        if (d > edge && d > 0) {
+          const pull = Math.min(d - edge, rt.goal.radius * 0.02);
+          rt.goal.tx = clamp(rt.goal.tx + (dx / d) * pull, -400, 400);
+          rt.goal.ty = clamp(rt.goal.ty + (dy / d) * pull, -400, 400);
+          scheduleTierCheck(rt);
+        }
+      }
     }, 50);
     window.addEventListener("keydown", down);
     window.addEventListener("keyup", up);
@@ -2879,7 +2920,7 @@ function updateFigures(rt: Runtime, p: VoxelLand3DProps, enemyArt: EnemyArtMap |
     if (gt) {
       const art = TENDER_CLASSES[(p.tenderStand.classKey as TenderClassId) in TENDER_CLASSES ? (p.tenderStand.classKey as TenderClassId) : "warden"];
       const pose = tenderPose(art, "S", false, 0);
-      upsert("tender", gt.tile.q, gt.tile.r, TENDER_FIGURE_H, 1.9, 0, true, (spr) => {
+      upsert("tender", gt.tile.q, gt.tile.r, TENDER_FIGURE_H, 1.0, 0, true, (spr) => {
         loader.load(pose.src, (tex) => { tex.colorSpace = THREE.SRGBColorSpace; dressSprite(spr, tex, TENDER_FIGURE_H); });
       });
     }
