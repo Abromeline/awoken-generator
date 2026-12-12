@@ -219,22 +219,27 @@ export const PATCH_OFFSETS: { di: number; dj: number; dist: number }[] = (() => 
  *  and all, and points owned by an undrawn tile stay undrawn.
  *  Tops are the tile's crown plus any stored attunement
  *  offset; generation deals no relief of its own. */
+/** Whether a tile owns the lattice point at this offset
+ *  from its centre — the partition rule OWNED_OFFSETS is
+ *  dealt by, named so columnOwnerQR can invert it. */
+function ownsOffset(di: number, dj: number): boolean {
+  const step = 2 * PATCH_RADIUS + 1; // centre spacing, in lattice steps
+  const d0 = hexDist(di, dj);
+  for (const [dq, dr] of AXIAL_DIRS) {
+    const dn = hexDist(di - step * dq, dj - step * dr);
+    if (dn < d0) return false; // a neighbour centre is nearer
+    // exactly between the two centres: the determinant of
+    // the neighbour's direction with the offset picks one
+    // fixed side — from the neighbour's frame the same
+    // point scores the opposite sign, so exactly one of
+    // the two tiles claims it
+    if (dn === d0 && dq * dj - dr * di <= 0) return false;
+  }
+  return true;
+}
 export const OWNED_OFFSETS: { di: number; dj: number; dist: number }[] = (() => {
   const step = 2 * PATCH_RADIUS + 1; // centre spacing, in lattice steps
-  const owns = (di: number, dj: number): boolean => {
-    const d0 = hexDist(di, dj);
-    for (const [dq, dr] of AXIAL_DIRS) {
-      const dn = hexDist(di - step * dq, dj - step * dr);
-      if (dn < d0) return false; // a neighbour centre is nearer
-      // exactly between the two centres: the determinant of
-      // the neighbour's direction with the offset picks one
-      // fixed side — from the neighbour's frame the same
-      // point scores the opposite sign, so exactly one of
-      // the two tiles claims it
-      if (dn === d0 && dq * dj - dr * di <= 0) return false;
-    }
-    return true;
-  };
+  const owns = ownsOffset;
   const out: { di: number; dj: number; dist: number }[] = [];
   for (let di = -step; di <= step; di++) {
     for (let dj = -step; dj <= step; dj++) {
@@ -244,6 +249,20 @@ export const OWNED_OFFSETS: { di: number; dj: number; dist: number }[] = (() => 
   }
   return out;
 })();
+
+/** The tile address that owns a lattice column — the
+ *  partition rule inverted: of the centres around the
+ *  point, exactly one owns it. The dirty-column reckoning
+ *  reads rim adjacency by ownership, not by the column
+ *  map, whose entry a rubble heap's patch can stand over. */
+export function columnOwnerQR(i: number, j: number): { q: number; r: number } {
+  const step = 2 * PATCH_RADIUS + 1;
+  const q0 = Math.floor(i / step), r0 = Math.floor(j / step);
+  for (let q = q0 - 1; q <= q0 + 1; q++)
+    for (let r = r0 - 1; r <= r0 + 1; r++)
+      if (ownsOffset(i - step * q, j - step * r)) return { q, r };
+  return { q: q0, r: r0 };
+}
 
 /** The owned patch's outermost ring, in lattice steps. */
 export const TAPER_RINGS = OWNED_OFFSETS.reduce((m, o) => Math.max(m, o.dist), 0);
@@ -385,267 +404,622 @@ function columnSkin(t: TerritoryTile, salt: number): Skin {
   return own;
 }
 
+/* ── THE APPROVED UNDERSIDE'S DEALING (Nigel, 2026-12-10
+ *  14:15–14:33, approved on pictures) ──
+ *  ONE joined taper under the whole island: an island is
+ *  a run of clean tiles touching by the six axial
+ *  directions (cursed ground breaks islands as it breaks
+ *  the land). Its centre column is the owned column
+ *  nearest the island columns' centroid; every column's
+ *  taper depth is dealt from its lattice distance to that
+ *  centre against the island's farthest column
+ *  (taperDepthCubes) — straight 2 hexes below the surface,
+ *  then hexes stepping down in number toward the centre.
+ *  No fixed floor and no tallness dealing: a territory
+ *  that rises a level carries its whole underside up one
+ *  hex with it (the approved picture's raised centre),
+ *  while a column raised ABOVE its territory surface —
+ *  a mountain, attunement offset, settled rubble — pushes
+ *  its bottom down by the same count, one block on top,
+ *  one on the bottom, an extra point beyond the taper.
+ *
+ *  Dealt per island from clean-tile membership alone, so
+ *  a brick dig/place, a founding column, a lake level or
+ *  a height change never re-deals it — updateLand below
+ *  reuses the standing dealing for exactly those changes
+ *  and only re-deals whole when membership itself moves
+ *  (a tile cursed or cleansed, a floating isle arriving
+ *  or leaving, a tile added or removed). */
+function islandMap(tiles: TerritoryTile[]): Map<number, { centre: { i: number; j: number }; maxDist: number }> {
+  const islandOf = new Map<number, { centre: { i: number; j: number }; maxDist: number }>();
+  const cleanAt = new Map<string, TerritoryTile>();
+  for (const t of tiles) if (!t.cursed) cleanAt.set(`${t.q},${t.r}`, t);
+  const seenAt = new Set<string>();
+  for (const t of cleanAt.values()) {
+    const startKey = `${t.q},${t.r}`;
+    if (seenAt.has(startKey)) continue;
+    const members: TerritoryTile[] = [];
+    const stack = [t];
+    seenAt.add(startKey);
+    while (stack.length) {
+      const m = stack.pop()!;
+      members.push(m);
+      for (const [dq, dr] of AXIAL_DIRS) {
+        const n = cleanAt.get(`${m.q + dq},${m.r + dr}`);
+        if (n && !seenAt.has(`${n.q},${n.r}`)) { seenAt.add(`${n.q},${n.r}`); stack.push(n); }
+      }
+    }
+    // the island's columns and their centroid, in lattice
+    // steps; the centre column is the owned column nearest
+    // it (ties to the first in a fixed scan, so the same
+    // tiles deal the same centre on every machine)
+    let si = 0, sj = 0, n = 0;
+    for (const m of members) {
+      const c = tileCentreLattice(m.q, m.r);
+      for (const off of OWNED_OFFSETS) { si += c.i + off.di; sj += c.j + off.dj; n++; }
+    }
+    const ci = si / n, cj = sj / n;
+    let centre = { i: 0, j: 0 }, bestD = Infinity;
+    for (const m of members) {
+      const c = tileCentreLattice(m.q, m.r);
+      for (const off of OWNED_OFFSETS) {
+        const i = c.i + off.di, j = c.j + off.dj;
+        const d = (i - ci) ** 2 + (j - cj) ** 2;
+        if (d < bestD) { bestD = d; centre = { i, j }; }
+      }
+    }
+    let maxDist = 0;
+    for (const m of members) {
+      const c = tileCentreLattice(m.q, m.r);
+      for (const off of OWNED_OFFSETS) {
+        maxDist = Math.max(maxDist, hexDist(c.i + off.di - centre.i, c.j + off.dj - centre.j));
+      }
+    }
+    for (const m of members) islandOf.set(m.id, { centre, maxDist });
+  }
+  return islandOf;
+}
+
+/** Generate one tile's columns from its served record.
+ *  Pure in the tile, its neighbours' crowns (the water
+ *  basin read) and its island's taper dealing — which is
+ *  what lets updateLand regenerate a changed tile and
+ *  its neighbours alone and land on exactly the columns
+ *  generateLand would have dealt whole. Cliff closure
+ *  against neighbouring columns is the caller's step. */
+function generateTile(
+  t: TerritoryTile,
+  byAxial: Map<string, TerritoryTile>,
+  islandOf: Map<number, { centre: { i: number; j: number }; maxDist: number }>,
+): GenTile {
+  const crown = crownOf(t);
+  const centre = tileCentreLattice(t.q, t.r);
+  const cw = latticeToWorld(centre.i, centre.j);
+  const cursed = !!t.cursed;
+  if (cursed && (t.rubbleHeight ?? 0) <= 0) {
+    // No columns, no crust, no disc (Nigel, 2026-12-06):
+    // the tile is a place in the record, not a thing drawn.
+    return { tile: t, cx: cw.x, cy: cw.y, crown, waterTop: null, islandCentre: centre, islandMaxDist: 0, columns: [] };
+  }
+  if (cursed) {
+    // CUT AND LEVITATE (2026-12-06): cursed ground that a
+    // thrown peak landed on deals its rubble and nothing
+    // else — a scree mound, drawn because the rock is real
+    // terrain now (Amendment 19), though the curse beneath
+    // it still draws nothing. The heap wears the approved
+    // underside as its own small island: straight 2 below
+    // its base surface, taper toward its centre, and the
+    // rubble's own raise pushing each column's bottom down
+    // equally, as a mountain's does.
+    const cols: GenColumn[] = [];
+    for (const off of PATCH_OFFSETS) {
+      const i = centre.i + off.di, j = centre.j + off.dj;
+      const w = latticeToWorld(i, j);
+      const rubble = rubbleCubesAt(t, off.dist);
+      const taperDepth = taperDepthCubes(off.dist, PATCH_RADIUS);
+      const raise = rubble;
+      const bottom = Math.min(0 - taperDepth + 1 - raise, rubble - 1);
+      cols.push({
+        i, j, x: w.x, y: w.y, top: rubble, bottom, offset: 0,
+        skin: "scree",
+        tileId: t.id, dist: off.dist, rubble, raise, taperDepth,
+      });
+    }
+    return { tile: t, cx: cw.x, cy: cw.y, crown, waterTop: null, islandCentre: centre, islandMaxDist: PATCH_RADIUS, columns: cols };
+  }
+  // The tile's shaped columns (Amendment 24): the served
+  // difference list, by lattice address. A column named
+  // here stands its offset above the crown; every other
+  // column stands at the crown — the list is attunement's
+  // stored work, never a dealing of this generator's.
+  const shaped = new Map<string, number>();
+  const shapedBottom = new Map<string, number>();
+  if (t.columns) for (const c of t.columns) {
+    shaped.set(`${c.i},${c.j}`, c.offset);
+    // PASSIVE LIVES: thickness is stored, not derived —
+    // the bottom hex an Awokin flew underneath to place.
+    if (typeof c.bottom === "number") shapedBottom.set(`${c.i},${c.j}`, c.bottom);
+  }
+  const island = islandOf.get(t.id) ?? { centre, maxDist: TAPER_RINGS };
+  if (t.founding) {
+    // A territory still building: ONLY the base hexes an
+    // Awokin has placed draw — one hex per founded column,
+    // centre-out — and the unplaced collection is open sky.
+    // No taper is faked under a single placed hex; the
+    // joined underside arrives when the territory stands
+    // complete as land. (Keeper reading, flagged.)
+    const cols: GenColumn[] = [];
+    for (const c of t.columns ?? []) {
+      const w = latticeToWorld(c.i, c.j);
+      cols.push({
+        i: c.i, j: c.j, x: w.x, y: w.y, top: crown, bottom: crown - 1,
+        offset: 0, skin: columnSkin(t, c.i * 131 + c.j * 17),
+        tileId: t.id, dist: hexDist(c.i - centre.i, c.j - centre.j),
+        rubble: 0, raise: 0, taperDepth: 1,
+      });
+    }
+    return { tile: t, cx: cw.x, cy: cw.y, crown, waterTop: null,
+      islandCentre: island.centre, islandMaxDist: island.maxDist, columns: cols };
+  }
+  // Neighbour crowns, by direction — the water layer's
+  // read: a basin is a TILE-LEVEL low (its crown no higher
+  // than every neighbour's), the only lows a level-born
+  // world has (Amendment 23).
+  const nCrowns = AXIAL_DIRS.map(([dq, dr]) => {
+    const n = byAxial.get(`${t.q + dq},${t.r + dr}`);
+    return n ? crownOf(n) : null;
+  });
+  const cols: GenColumn[] = [];
+  for (const off of OWNED_OFFSETS) {
+    const i = centre.i + off.di, j = centre.j + off.dj;
+    const w = latticeToWorld(i, j);
+    // NO BIRTH-RELIEF (Amendment 23, Nigel, 2026-12-06):
+    // a world is born level. Every column of a tile stands
+    // at the tile's one served height — generation deals no
+    // relief of its own: no per-column crown variation or
+    // hash jitter, no Amendment 1 peak dealing, no border
+    // negotiation lean, no land-edge fall-away. Every step
+    // in the world therefore sits exactly at a tile
+    // boundary and traces to attunement, which is what
+    // served tile heights ARE (Amendment 20: steps are
+    // attunement's record).
+    // CUT AND LEVITATE (2026-12-06): settled rubble rides
+    // on top of the level-born ground — the mound profile
+    // over this tile, counted into the column's top so
+    // figures seat on the hill by the same seatTopAt every
+    // figure reads.
+    const rubble = rubbleCubesAt(t, off.dist);
+    // The one height this generator does not deal but
+    // READS: a shaped column's offset (Amendment 24) —
+    // attunement's own stored work on that column, served
+    // in the tile's difference list.
+    const offset = shaped.get(`${i},${j}`) ?? 0;
+    const top = crown + offset + rubble;
+    // The underside: THE APPROVED FORM (Nigel, 2026-12-10).
+    // Straight 2 hexes below the territory surface, then
+    // the island's one joined taper stepping down in
+    // number toward its centre; a column raised above the
+    // surface (mountain offset, settled rubble) pushes its
+    // bottom down by the same count — one block on top,
+    // one on the bottom. A dug column (negative offset)
+    // keeps at least the straight 2 below its own lowered
+    // surface. No column is narrowed or shaped: a full hex
+    // prism, flat-bottomed, longer or shorter than its
+    // neighbour; the shell rule skips buried stretches.
+    const raise = (shapedBottom.get(`${i},${j}`) ?? Math.max(0, offset)) + rubble;
+    const taperDepth = taperDepthCubes(
+      hexDist(i - island.centre.i, j - island.centre.j), island.maxDist);
+    const bottom = Math.min(crown - taperDepth + 1 - raise, top - 1);
+    cols.push({
+      i, j, x: w.x, y: w.y, top, bottom, offset,
+      skin: columnSkin(t, i * 131 + j * 17),
+      tileId: t.id, dist: off.dist, rubble, raise, taperDepth,
+    });
+  }
+  // Water (design §3 layer 5, first form): a tide hex that
+  // sits in a dip — its crown no higher than every
+  // neighbour's — holds water over its low columns.
+  let waterTop: number | null = null;
+  if (!cursed && (t.waterLevel ?? 0) > 0) {
+    // Standing lake water the server holds (rim-contained,
+    // raising the pool) — drawn at its true depth.
+    waterTop = crown + (t.waterLevel ?? 0);
+  } else if (!cursed && t.element === "tide") {
+    const present = nCrowns.filter((c): c is number => c !== null);
+    if (present.length > 0 && crown <= Math.min(...present)) waterTop = crown + 0.4;
+  }
+  return { tile: t, cx: cw.x, cy: cw.y, crown, waterTop, islandCentre: island.centre, islandMaxDist: island.maxDist, columns: cols };
+}
+
+/* CLIFF CLOSURE (Push 124's law under the new underside):
+ * where a column stands more than the straight edge above
+ * a drawn neighbour, its bottom extends down to that
+ * neighbour's top so no air band opens under the cliff
+ * and the underside never shows through. The straight 2
+ * is the minimum edge; a tall cliff face is longer. Void
+ * and cursed ground close nothing — the island's rim
+ * keeps its approved taper edge. Applied to the named
+ * columns against the land's whole column map; a column
+ * outside the named set keeps its standing bottom, which
+ * is sound exactly when its neighbours' tops stand —
+ * the updateLand contract below. */
+function cliffClose(colAt: (i: number, j: number) => GenColumn | undefined, cols: Iterable<GenColumn>) {
+  for (const col of cols) {
+    for (const [di, dj] of AXIAL_DIRS) {
+      const n = colAt(col.i + di, col.j + dj);
+      if (n && col.bottom > n.top + 1) col.bottom = n.top + 1;
+    }
+  }
+}
+
+/** The land's frame: counted from every tile's CENTRE
+ *  (widened by the patch's reach), never from the columns
+ *  a tile happens to deal — so the frame the seat opens
+ *  on is the whole land's frame whether or not a tile
+ *  deals matter, at the old frame's exact extent: a finer
+ *  division must not move the camera's opening frame. */
+function landFrame(tiles: TerritoryTile[]): { centre: { x: number; y: number }; radius: number } {
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  for (const t of tiles) {
+    const centre = tileCentreLattice(t.q, t.r);
+    const cw = latticeToWorld(centre.i, centre.j);
+    if (cw.x < minX) minX = cw.x; if (cw.x > maxX) maxX = cw.x;
+    if (cw.y < minY) minY = cw.y; if (cw.y > maxY) maxY = cw.y;
+  }
+  const extentX = TILE_CENTRE_SPACING * (5 / 11);
+  const extentY = extentX * SQRT3_2;
+  const centre = { x: (minX + maxX) / 2 || 0, y: (minY + maxY) / 2 || 0 };
+  const radius = Math.max((maxX - minX) / 2 + extentX, (maxY - minY) / 2 + extentY) || 30;
+  return { centre, radius };
+}
+
 /** Generate the whole land from the served tiles. Pure: the
  *  same tiles in, the same land out, on any machine. */
 export function generateLand(tiles: TerritoryTile[]): GenLand {
   const byAxial = new Map<string, TerritoryTile>();
   for (const t of tiles) byAxial.set(`${t.q},${t.r}`, t);
-
-  /* ── THE APPROVED UNDERSIDE'S DEALING (Nigel, 2026-12-10
-   *  14:15–14:33, approved on pictures) ──
-   *  ONE joined taper under the whole island: an island is
-   *  a run of clean tiles touching by the six axial
-   *  directions (cursed ground breaks islands as it breaks
-   *  the land). Its centre column is the owned column
-   *  nearest the island columns' centroid; every column's
-   *  taper depth is dealt from its lattice distance to that
-   *  centre against the island's farthest column
-   *  (taperDepthCubes) — straight 2 hexes below the surface,
-   *  then hexes stepping down in number toward the centre.
-   *  No fixed floor and no tallness dealing: a territory
-   *  that rises a level carries its whole underside up one
-   *  hex with it (the approved picture's raised centre),
-   *  while a column raised ABOVE its territory surface —
-   *  a mountain, attunement offset, settled rubble — pushes
-   *  its bottom down by the same count, one block on top,
-   *  one on the bottom, an extra point beyond the taper. */
-  const islandOf = new Map<number, { centre: { i: number; j: number }; maxDist: number }>();
-  {
-    const cleanAt = new Map<string, TerritoryTile>();
-    for (const t of tiles) if (!t.cursed) cleanAt.set(`${t.q},${t.r}`, t);
-    const seenAt = new Set<string>();
-    for (const t of cleanAt.values()) {
-      const startKey = `${t.q},${t.r}`;
-      if (seenAt.has(startKey)) continue;
-      const members: TerritoryTile[] = [];
-      const stack = [t];
-      seenAt.add(startKey);
-      while (stack.length) {
-        const m = stack.pop()!;
-        members.push(m);
-        for (const [dq, dr] of AXIAL_DIRS) {
-          const n = cleanAt.get(`${m.q + dq},${m.r + dr}`);
-          if (n && !seenAt.has(`${n.q},${n.r}`)) { seenAt.add(`${n.q},${n.r}`); stack.push(n); }
-        }
-      }
-      // the island's columns and their centroid, in lattice
-      // steps; the centre column is the owned column nearest
-      // it (ties to the first in a fixed scan, so the same
-      // tiles deal the same centre on every machine)
-      let si = 0, sj = 0, n = 0;
-      for (const m of members) {
-        const c = tileCentreLattice(m.q, m.r);
-        for (const off of OWNED_OFFSETS) { si += c.i + off.di; sj += c.j + off.dj; n++; }
-      }
-      const ci = si / n, cj = sj / n;
-      let centre = { i: 0, j: 0 }, bestD = Infinity;
-      for (const m of members) {
-        const c = tileCentreLattice(m.q, m.r);
-        for (const off of OWNED_OFFSETS) {
-          const i = c.i + off.di, j = c.j + off.dj;
-          const d = (i - ci) ** 2 + (j - cj) ** 2;
-          if (d < bestD) { bestD = d; centre = { i, j }; }
-        }
-      }
-      let maxDist = 0;
-      for (const m of members) {
-        const c = tileCentreLattice(m.q, m.r);
-        for (const off of OWNED_OFFSETS) {
-          maxDist = Math.max(maxDist, hexDist(c.i + off.di - centre.i, c.j + off.dj - centre.j));
-        }
-      }
-      for (const m of members) islandOf.set(m.id, { centre, maxDist });
-    }
-  }
-
+  const islandOf = islandMap(tiles);
   const genTiles: GenTile[] = [];
   const columns = new Map<string, GenColumn>();
-  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-
   for (const t of tiles) {
-    const crown = crownOf(t);
-    const centre = tileCentreLattice(t.q, t.r);
-    const cw = latticeToWorld(centre.i, centre.j);
-    // The land's bounds are counted from every tile's CENTRE
-    // (widened by the patch's reach below), never from the
-    // columns a tile happens to deal — so the frame the seat
-    // opens on is the whole land's frame whether or not a
-    // tile deals matter, exactly as it was when every tile
-    // dealt its 91 (the patch's extreme columns stood at
-    // ±PATCH_RADIUS steps from the centre, on both axes; the
-    // owned wedge reaches a step or two past that, and the
-    // frame's measure is unchanged, as the border patch
-    // completion left it).
-    if (cw.x < minX) minX = cw.x; if (cw.x > maxX) maxX = cw.x;
-    if (cw.y < minY) minY = cw.y; if (cw.y > maxY) maxY = cw.y;
-    const cursed = !!t.cursed;
-    if (cursed && (t.rubbleHeight ?? 0) <= 0) {
-      // No columns, no crust, no disc (Nigel, 2026-12-06):
-      // the tile is a place in the record, not a thing drawn.
-      genTiles.push({ tile: t, cx: cw.x, cy: cw.y, crown, waterTop: null, islandCentre: centre, islandMaxDist: 0, columns: [] });
-      continue;
-    }
-    if (cursed) {
-      // CUT AND LEVITATE (2026-12-06): cursed ground that a
-      // thrown peak landed on deals its rubble and nothing
-      // else — a scree mound, drawn because the rock is real
-      // terrain now (Amendment 19), though the curse beneath
-      // it still draws nothing. The heap wears the approved
-      // underside as its own small island: straight 2 below
-      // its base surface, taper toward its centre, and the
-      // rubble's own raise pushing each column's bottom down
-      // equally, as a mountain's does.
-      const cols: GenColumn[] = [];
-      for (const off of PATCH_OFFSETS) {
-        const i = centre.i + off.di, j = centre.j + off.dj;
-        const w = latticeToWorld(i, j);
-        const rubble = rubbleCubesAt(t, off.dist);
-        const taperDepth = taperDepthCubes(off.dist, PATCH_RADIUS);
-        const raise = rubble;
-        const bottom = Math.min(0 - taperDepth + 1 - raise, rubble - 1);
-        const col: GenColumn = {
-          i, j, x: w.x, y: w.y, top: rubble, bottom, offset: 0,
-          skin: "scree",
-          tileId: t.id, dist: off.dist, rubble, raise, taperDepth,
-        };
-        cols.push(col);
-        columns.set(`${i},${j}`, col);
-      }
-      genTiles.push({ tile: t, cx: cw.x, cy: cw.y, crown, waterTop: null, islandCentre: centre, islandMaxDist: PATCH_RADIUS, columns: cols });
-      continue;
-    }
-    const pad = !!t.building;
-    // The tile's shaped columns (Amendment 24): the served
-    // difference list, by lattice address. A column named
-    // here stands its offset above the crown; every other
-    // column stands at the crown — the list is attunement's
-    // stored work, never a dealing of this generator's.
-    const shaped = new Map<string, number>();
-    const shapedBottom = new Map<string, number>();
-    if (t.columns) for (const c of t.columns) {
-      shaped.set(`${c.i},${c.j}`, c.offset);
-      // PASSIVE LIVES: thickness is stored, not derived —
-      // the bottom hex an Awokin flew underneath to place.
-      if (typeof c.bottom === "number") shapedBottom.set(`${c.i},${c.j}`, c.bottom);
-    }
-    const island = islandOf.get(t.id) ?? { centre, maxDist: TAPER_RINGS };
-    if (t.founding) {
-      // A territory still building: ONLY the base hexes an
-      // Awokin has placed draw — one hex per founded column,
-      // centre-out — and the unplaced collection is open sky.
-      // No taper is faked under a single placed hex; the
-      // joined underside arrives when the territory stands
-      // complete as land. (Keeper reading, flagged.)
-      const cols: GenColumn[] = [];
-      for (const c of t.columns ?? []) {
-        const w = latticeToWorld(c.i, c.j);
-        const col: GenColumn = {
-          i: c.i, j: c.j, x: w.x, y: w.y, top: crown, bottom: crown - 1,
-          offset: 0, skin: columnSkin(t, c.i * 131 + c.j * 17),
-          tileId: t.id, dist: hexDist(c.i - centre.i, c.j - centre.j),
-          rubble: 0, raise: 0, taperDepth: 1,
-        };
-        cols.push(col);
-        columns.set(`${c.i},${c.j}`, col);
-      }
-      genTiles.push({ tile: t, cx: cw.x, cy: cw.y, crown, waterTop: null,
-        islandCentre: island.centre, islandMaxDist: island.maxDist, columns: cols });
-      continue;
-    }
-    // Neighbour crowns, by direction — the water layer's
-    // read: a basin is a TILE-LEVEL low (its crown no higher
-    // than every neighbour's), the only lows a level-born
-    // world has (Amendment 23).
-    const nCrowns = AXIAL_DIRS.map(([dq, dr]) => {
-      const n = byAxial.get(`${t.q + dq},${t.r + dr}`);
-      return n ? crownOf(n) : null;
-    });
-    const cols: GenColumn[] = [];
-    for (const off of OWNED_OFFSETS) {
-      const i = centre.i + off.di, j = centre.j + off.dj;
-      const w = latticeToWorld(i, j);
-      // NO BIRTH-RELIEF (Amendment 23, Nigel, 2026-12-06):
-      // a world is born level. Every column of a tile stands
-      // at the tile's one served height — generation deals no
-      // relief of its own: no per-column crown variation or
-      // hash jitter, no Amendment 1 peak dealing, no border
-      // negotiation lean, no land-edge fall-away. Every step
-      // in the world therefore sits exactly at a tile
-      // boundary and traces to attunement, which is what
-      // served tile heights ARE (Amendment 20: steps are
-      // attunement's record).
-      // CUT AND LEVITATE (2026-12-06): settled rubble rides
-      // on top of the level-born ground — the mound profile
-      // over this tile, counted into the column's top so
-      // figures seat on the hill by the same seatTopAt every
-      // figure reads.
-      const rubble = rubbleCubesAt(t, off.dist);
-      // The one height this generator does not deal but
-      // READS: a shaped column's offset (Amendment 24) —
-      // attunement's own stored work on that column, served
-      // in the tile's difference list.
-      const offset = shaped.get(`${i},${j}`) ?? 0;
-      const top = crown + offset + rubble;
-      // The underside: THE APPROVED FORM (Nigel, 2026-12-10).
-      // Straight 2 hexes below the territory surface, then
-      // the island's one joined taper stepping down in
-      // number toward its centre; a column raised above the
-      // surface (mountain offset, settled rubble) pushes its
-      // bottom down by the same count — one block on top,
-      // one on the bottom. A dug column (negative offset)
-      // keeps at least the straight 2 below its own lowered
-      // surface. No column is narrowed or shaped: a full hex
-      // prism, flat-bottomed, longer or shorter than its
-      // neighbour; the shell rule skips buried stretches.
-      const raise = (shapedBottom.get(`${i},${j}`) ?? Math.max(0, offset)) + rubble;
-      const taperDepth = taperDepthCubes(
-        hexDist(i - island.centre.i, j - island.centre.j), island.maxDist);
-      const bottom = Math.min(crown - taperDepth + 1 - raise, top - 1);
-      const col: GenColumn = {
-        i, j, x: w.x, y: w.y, top, bottom, offset,
-        skin: columnSkin(t, i * 131 + j * 17),
-        tileId: t.id, dist: off.dist, rubble, raise, taperDepth,
-      };
-      cols.push(col);
-      columns.set(`${i},${j}`, col);
-    }
-    // Water (design §3 layer 5, first form): a tide hex that
-    // sits in a dip — its crown no higher than every
-    // neighbour's — holds water over its low columns.
-    let waterTop: number | null = null;
-    if (!cursed && (t.waterLevel ?? 0) > 0) {
-      // Standing lake water the server holds (rim-contained,
-      // raising the pool) — drawn at its true depth.
-      waterTop = crown + (t.waterLevel ?? 0);
-    } else if (!cursed && t.element === "tide") {
-      const present = nCrowns.filter((c): c is number => c !== null);
-      if (present.length > 0 && crown <= Math.min(...present)) waterTop = crown + 0.4;
-    }
-    genTiles.push({ tile: t, cx: cw.x, cy: cw.y, crown, waterTop, islandCentre: island.centre, islandMaxDist: island.maxDist, columns: cols });
+    const gt = generateTile(t, byAxial, islandOf);
+    genTiles.push(gt);
+    for (const col of gt.columns) columns.set(`${col.i},${col.j}`, col);
   }
-
-  /* CLIFF CLOSURE (Push 124's law under the new underside):
-   * where a column stands more than the straight edge above
-   * a drawn neighbour, its bottom extends down to that
-   * neighbour's top so no air band opens under the cliff
-   * and the underside never shows through. The straight 2
-   * is the minimum edge; a tall cliff face is longer. Void
-   * and cursed ground close nothing — the island's rim
-   * keeps its approved taper edge. */
-  for (const col of columns.values()) {
-    for (const [di, dj] of AXIAL_DIRS) {
-      const n = columns.get(`${col.i + di},${col.j + dj}`);
-      if (n && col.bottom > n.top + 1) col.bottom = n.top + 1;
-    }
-  }
-
-  // The old frame's exact extent: a finer division must not
-  // move the camera's opening frame.
-  const extentX = TILE_CENTRE_SPACING * (5 / 11);
-  const extentY = extentX * SQRT3_2;
-  const centre = { x: (minX + maxX) / 2 || 0, y: (minY + maxY) / 2 || 0 };
-  const radius = Math.max((maxX - minX) / 2 + extentX, (maxY - minY) / 2 + extentY) || 30;
+  cliffClose((i, j) => columns.get(`${i},${j}`), columns.values());
+  const { centre, radius } = landFrame(tiles);
   return { tiles: genTiles, byTileId: new Map(genTiles.map((g) => [g.tile.id, g])), columns, centre, radius };
+}
+
+/* ── DIRTY-COLUMN LAND UPDATES (smooth-running Build 1,
+ *  2026-12-11, from the audit of Push 142) ──
+ *  The audit's correctness defect: the seat's dirty check
+ *  omitted a tile's shaped columns, founding flag, lake
+ *  level and plane (z) — and its address — so a brick
+ *  dug or placed, an erosion fall, a founding column, a
+ *  lake change and a floating isle's move queued NO mesh
+ *  rebuild and the land stood stale until some unrelated
+ *  field changed, while still paying whole-land
+ *  regeneration, a whole hit-mesh and whole figures and
+ *  stills for the privilege. The fix is one key that
+ *  names everything generation and the mesh read, and an
+ *  update that regenerates only the changed tiles and
+ *  the neighbours the change can reach, and names
+ *  exactly the tiles whose
+ *  emitted mesh can differ — the changed tile itself, a
+ *  neighbour whose own generated columns moved (cliff
+ *  closure, basin water), and a neighbour whose rim
+ *  columns stand against a column whose top, bottom or
+ *  existence moved (the shell rule's exposure and the
+ *  slope's matter both read across that edge). A brick
+ *  in a tile's interior therefore rebuilds one tile; a
+ *  brick on the rim rebuilds that tile and the one
+ *  neighbour it touches — never the 60 of 69 clean tiles
+ *  the old chunk span gathered. */
+
+/** Everything about a tile that generation or its mesh
+ *  reads, as one comparable key: address and plane (a
+ *  floating isle's move), curse, height and trays, rubble,
+ *  element, building, the attunement pressing it (rounded
+ *  — the skin dealing reads points in tenths of weight,
+ *  and an unrounded key rebuilt a tile on every snapshot
+ *  a company stood attuning), the mix ledger (rounded, as
+ *  before), dark growth standing on it, founding, the
+ *  lake level, and every shaped column's offset and
+ *  stored bottom (a brick dug, placed, eroded or founded
+ *  is exactly a change here). Bank, marks and placer are
+ *  deliberately absent: the mesh never reads them, so
+ *  their movement alone rebuilds nothing. */
+export function tileStructKey(t: TerritoryTile, dark = false): string {
+  const cols = t.columns?.length
+    ? [...t.columns].sort((a, b) => a.i - b.i || a.j - b.j)
+      .map((c) => `${c.i},${c.j}+${c.offset}/${c.bottom ?? ""}`).join(",")
+    : "";
+  return `${t.q},${t.r}:${t.cursed}:${t.height ?? ""}:${t.traysSealed ?? ""}:${t.rubbleHeight ?? 0}:${t.element}:${t.building ?? ""}:${t.attuneElement ?? ""}:${t.attunePoints == null ? "" : Math.round(t.attunePoints)}:${t.mix ? `${Math.round(t.mix.sky)}/${Math.round(t.mix.stone)}/${Math.round(t.mix.tide)}/${Math.round(t.mix.root)}` : ""}:${dark ? "dark" : ""}:${t.founding ?? 0}:${t.waterLevel ?? 0}:${t.z ?? 0}:${cols}`;
+}
+
+/** Whether two generations of one tile emit different
+ *  mesh matter: crown, water, seat, and every column's
+ *  address, top, bottom, skin and rubble. */
+function genTileDiffers(a: GenTile, b: GenTile): boolean {
+  if (a.crown !== b.crown || a.waterTop !== b.waterTop || a.cx !== b.cx || a.cy !== b.cy) return true;
+  if (a.tile.element !== b.tile.element || a.tile.building !== b.tile.building
+    || !!a.tile.cursed !== !!b.tile.cursed || (a.tile.founding ?? 0) !== (b.tile.founding ?? 0)) return true;
+  if (a.columns.length !== b.columns.length) return true;
+  for (let k = 0; k < a.columns.length; k++) {
+    const x = a.columns[k], y = b.columns[k];
+    if (x.i !== y.i || x.j !== y.j || x.top !== y.top || x.bottom !== y.bottom
+      || x.skin !== y.skin || x.rubble !== y.rubble) return true;
+  }
+  return false;
+}
+
+export interface LandUpdate {
+  land: GenLand;
+  /** Tiles whose columns were regenerated this update. */
+  regeneratedIds: Set<number>;
+  /** Tiles whose emitted mesh can differ and must rebuild
+   *  (a tile no longer drawn is named too, so its standing
+   *  mesh comes down). */
+  meshDirtyIds: Set<number>;
+  /** Columns of changed tiles whose top, bottom or
+   *  existence moved — the dirty columns proper. */
+  dirtyColumns: { tileId: number; i: number; j: number }[];
+  /** Whether the whole land was regenerated (membership
+   *  moved, or no standing land to update). */
+  wholeGenerate: boolean;
+}
+
+/** Update a standing land to a fresh served record,
+ *  regenerating only what the change can touch.
+ *  `changedIds` names the tiles whose tileStructKey
+ *  moved (the caller reckons it against the last keys).
+ *  When clean-tile membership stands — no tile cursed or
+ *  cleansed, none added, removed or moved to a new hex
+ *  as clean ground — the island taper dealing stands
+ *  with it. The changed tiles regenerate first; a
+ *  neighbour regenerates only where the change can reach
+ *  it: a dirty column standing against its rim (its
+ *  cliff closure re-reads that top), or a crown, address,
+ *  curse or founding change beside it (its basin water
+ *  and coarse-grain root re-read the crowns). An interior
+ *  brick therefore regenerates one tile of 289 columns,
+ *  a rim brick two. Every column beyond those stands
+ *  against tops that did not move. When membership
+ *  itself moves the land regenerates whole — the taper
+ *  re-deals — but the mesh-dirty set is still reckoned
+ *  tile by tile from the emitted difference, so only
+ *  tiles whose matter actually moved rebuild.
+ *  `prev` is consumed: its column map is updated in
+ *  place and handed to the new land (copying 20k entries
+ *  cost more than the brick), and standing tiles wear
+ *  the fresh record — do not read prev after the call. */
+export function updateLand(prev: GenLand | null, tiles: TerritoryTile[], changedIds: Set<number>): LandUpdate {
+  const byAxial = new Map<string, TerritoryTile>();
+  const tileById = new Map<number, TerritoryTile>();
+  for (const t of tiles) { byAxial.set(`${t.q},${t.r}`, t); tileById.set(t.id, t); }
+  const prevByQR = new Map<string, GenTile>();
+  if (prev) for (const g of prev.tiles) prevByQR.set(`${g.tile.q},${g.tile.r}`, g);
+
+  // Membership: the clean tiles' identities at their
+  // addresses. Anything else — columns, founding, water,
+  // plane, height, element — leaves the taper dealing
+  // standing and updates in place.
+  let membershipStands = !!prev && prev.tiles.length === tiles.length;
+  if (membershipStands && prev) {
+    const prevClean = new Map<number, string>();
+    for (const g of prev.tiles) if (!g.tile.cursed) prevClean.set(g.tile.id, `${g.tile.q},${g.tile.r}`);
+    let cleanCount = 0;
+    for (const t of tiles) {
+      if (t.cursed) continue;
+      cleanCount++;
+      if (prevClean.get(t.id) !== `${t.q},${t.r}`) { membershipStands = false; break; }
+    }
+    if (cleanCount !== prevClean.size) membershipStands = false;
+    // a tile added or removed under the same count and
+    // clean set (a cursed swap) still re-frames the land
+    if (membershipStands) for (const t of tiles) if (!prev.byTileId.has(t.id)) { membershipStands = false; break; }
+    // regenerating most of the land tile by tile costs
+    // more than dealing it whole; the mesh-dirty reckoning
+    // below is the same either way
+    if (changedIds.size > tiles.length * 0.6) membershipStands = false;
+  }
+
+  const meshDirtyIds = new Set<number>();
+  const dirtyColumns: { tileId: number; i: number; j: number }[] = [];
+
+  if (!membershipStands || !prev) {
+    const land = generateLand(tiles);
+    if (!prev) {
+      for (const gt of land.tiles) meshDirtyIds.add(gt.tile.id);
+    } else {
+      reckonMeshDirty(prev, land, changedIds, byAxial, prevByQR, meshDirtyIds, dirtyColumns, null);
+    }
+    return {
+      land, regeneratedIds: new Set(tiles.map((t) => t.id)),
+      meshDirtyIds, dirtyColumns, wholeGenerate: true,
+    };
+  }
+
+  /* In place. The standing taper dealing, read back off
+   * the standing tiles — membership stands, so it is the
+   * dealing generateLand would deal again, exactly. */
+  const islandOf = new Map<number, { centre: { i: number; j: number }; maxDist: number }>();
+  for (const g of prev.tiles) if (!g.tile.cursed)
+    islandOf.set(g.tile.id, { centre: g.islandCentre, maxDist: g.islandMaxDist });
+
+  const fresh = new Map<number, GenTile>();
+  const freshCols = new Map<string, GenColumn>();
+  const addFresh = (gt: GenTile) => {
+    fresh.set(gt.tile.id, gt);
+    for (const col of gt.columns) freshCols.set(`${col.i},${col.j}`, col);
+  };
+  // the column standing at an address after the change:
+  // a regenerated tile's fresh column, else the standing
+  // column — unless its tile regenerated and the column
+  // is gone (a founding column unplaced), when the
+  // address stands empty
+  const colAt = (i: number, j: number): GenColumn | undefined => {
+    const f = freshCols.get(`${i},${j}`);
+    if (f) return f;
+    const standing = prev.columns.get(`${i},${j}`);
+    if (standing && fresh.has(standing.tileId)) return undefined;
+    return standing;
+  };
+
+  // phase one: the changed tiles themselves
+  for (const id of changedIds) {
+    const t = tileById.get(id);
+    if (t) addFresh(generateTile(t, byAxial, islandOf));
+  }
+  for (const gt of fresh.values()) cliffClose(colAt, gt.columns);
+
+  // which neighbours the change can reach
+  const neighbourRegen = new Set<number>();
+  let seatMovedAny = false;
+  for (const id of changedIds) {
+    const old = prev.byTileId.get(id), gt = fresh.get(id);
+    const crownMoved = (old?.crown ?? null) !== (gt?.crown ?? null);
+    const seatMoved = !old || !gt || old.tile.q !== gt.tile.q || old.tile.r !== gt.tile.r
+      || !!old.tile.cursed !== !!gt.tile.cursed || (old.tile.founding ?? 0) !== (gt.tile.founding ?? 0);
+    if (seatMoved) seatMovedAny = true;
+    if (crownMoved || seatMoved) {
+      for (const seat of [old?.tile, gt?.tile]) {
+        if (!seat) continue;
+        for (const [dq, dr] of AXIAL_DIRS) {
+          const n = byAxial.get(`${seat.q + dq},${seat.r + dr}`);
+          if (n && !fresh.has(n.id)) neighbourRegen.add(n.id);
+          const nOld = prevByQR.get(`${seat.q + dq},${seat.r + dr}`);
+          if (nOld && tileById.has(nOld.tile.id) && !fresh.has(nOld.tile.id)) neighbourRegen.add(nOld.tile.id);
+        }
+      }
+    }
+    // a dirty column against a neighbour's rim: that
+    // neighbour's cliff closure re-reads the moved top
+    const oldCols = new Map((old?.columns ?? []).map((c) => [`${c.i},${c.j}`, c]));
+    const newCols = new Map((gt?.columns ?? []).map((c) => [`${c.i},${c.j}`, c]));
+    for (const key of new Set([...oldCols.keys(), ...newCols.keys()])) {
+      const a = oldCols.get(key), b = newCols.get(key);
+      if (a && b && a.top === b.top && a.bottom === b.bottom) continue;
+      const col = (b ?? a)!;
+      for (const [di, dj] of AXIAL_DIRS) {
+        // by ownership, not the column map: a rubble heap's
+        // patch can stand over the neighbour's owned point
+        // in the map, and that neighbour still re-closes
+        const owner = columnOwnerQR(col.i + di, col.j + dj);
+        const n = byAxial.get(`${owner.q},${owner.r}`);
+        if (n && n.id !== id && !fresh.has(n.id)) neighbourRegen.add(n.id);
+        const nOld = prevByQR.get(`${owner.q},${owner.r}`);
+        if (nOld && nOld.tile.id !== id && !fresh.has(nOld.tile.id)
+          && tileById.has(nOld.tile.id)) neighbourRegen.add(nOld.tile.id);
+      }
+    }
+  }
+  // phase two: those neighbours, and only those
+  for (const id of neighbourRegen) {
+    const t = tileById.get(id);
+    if (t) addFresh(generateTile(t, byAxial, islandOf));
+  }
+  for (const id of neighbourRegen) {
+    const gt = fresh.get(id);
+    if (gt) cliffClose(colAt, gt.columns);
+  }
+
+  // the mesh-dirty reckoning, before prev is consumed
+  const landTiles = prev.tiles.map((g) => fresh.get(g.tile.id) ?? g);
+  const land: GenLand = {
+    tiles: landTiles,
+    byTileId: new Map(landTiles.map((g) => [g.tile.id, g])),
+    columns: prev.columns, centre: prev.centre, radius: prev.radius,
+  };
+  reckonMeshDirty(prev, land, changedIds, byAxial, prevByQR, meshDirtyIds, dirtyColumns, fresh);
+
+  // consume prev: standing tiles wear the fresh record,
+  // the column map takes the regenerated tiles' columns
+  // (only entries a tile owns come out — a rubble heap's
+  // patch can stand over a neighbour's owned point in
+  // the map, and that column is not this tile's to remove)
+  for (const g of landTiles) {
+    if (!fresh.has(g.tile.id)) {
+      const t = tileById.get(g.tile.id);
+      if (t) g.tile = t;
+    }
+  }
+  for (const id of fresh.keys()) {
+    const old = prev.byTileId.get(id);
+    if (old) for (const col of old.columns)
+      if (land.columns.get(`${col.i},${col.j}`)?.tileId === id) land.columns.delete(`${col.i},${col.j}`);
+  }
+  for (const gt of fresh.values())
+    for (const col of gt.columns) land.columns.set(`${col.i},${col.j}`, col);
+  if (seatMovedAny) {
+    const frame = landFrame(tiles);
+    land.centre = frame.centre; land.radius = frame.radius;
+  }
+  return {
+    land, regeneratedIds: new Set(fresh.keys()),
+    meshDirtyIds, dirtyColumns, wholeGenerate: false,
+  };
+}
+
+/** The mesh-dirty reckoning, from the emitted difference:
+ *  the changed tiles themselves; any regenerated (or, on
+ *  a whole generation, any) tile whose generated matter
+ *  moved — a neighbour's cliff closure or basin, an
+ *  island's re-dealt taper; a neighbour whose rim columns
+ *  stand against a dirty column (the shell rule's
+ *  exposure and the slope's matter read across that
+ *  edge); and every neighbour of a crown, address, curse
+ *  or founding change (the coarse grains' root and the
+ *  basin read the crowns). `fresh` bounds the generated-
+ *  difference scope in place: tiles that did not
+ *  regenerate share their standing columns by
+ *  construction and cannot differ. */
+function reckonMeshDirty(
+  prev: GenLand, land: GenLand, changedIds: Set<number>,
+  byAxial: Map<string, TerritoryTile>, prevByQR: Map<string, GenTile>,
+  meshDirtyIds: Set<number>, dirtyColumns: { tileId: number; i: number; j: number }[],
+  fresh: Map<number, GenTile> | null,
+) {
+  for (const id of changedIds) if (land.byTileId.has(id) || prev.byTileId.has(id)) meshDirtyIds.add(id);
+  const diffScope = fresh ? fresh.keys() : land.tiles.map((g) => g.tile.id);
+  for (const id of diffScope) {
+    const gt = land.byTileId.get(id);
+    const old = prev.byTileId.get(id);
+    if (gt && (!old || genTileDiffers(old, gt))) meshDirtyIds.add(id);
+  }
+  for (const id of changedIds) {
+    const old = prev.byTileId.get(id), gt = land.byTileId.get(id);
+    const oldCols = new Map((old?.columns ?? []).map((c) => [`${c.i},${c.j}`, c]));
+    const newCols = new Map((gt?.columns ?? []).map((c) => [`${c.i},${c.j}`, c]));
+    for (const key of new Set([...oldCols.keys(), ...newCols.keys()])) {
+      const a = oldCols.get(key), b = newCols.get(key);
+      if (a && b && a.top === b.top && a.bottom === b.bottom) continue;
+      const col = (b ?? a)!;
+      dirtyColumns.push({ tileId: id, i: col.i, j: col.j });
+      for (const [di, dj] of AXIAL_DIRS) {
+        const owner = columnOwnerQR(col.i + di, col.j + dj);
+        const n = byAxial.get(`${owner.q},${owner.r}`);
+        if (n && n.id !== id) meshDirtyIds.add(n.id);
+        const nOld = prevByQR.get(`${owner.q},${owner.r}`);
+        if (nOld && nOld.tile.id !== id) meshDirtyIds.add(nOld.tile.id);
+      }
+    }
+    const crownMoved = (old?.crown ?? null) !== (gt?.crown ?? null);
+    const seatMoved = !old || !gt || old.tile.q !== gt.tile.q || old.tile.r !== gt.tile.r
+      || !!old.tile.cursed !== !!gt.tile.cursed || (old.tile.founding ?? 0) !== (gt.tile.founding ?? 0);
+    if (crownMoved || seatMoved) {
+      for (const seat of [old?.tile, gt?.tile]) {
+        if (!seat) continue;
+        for (const [dq, dr] of AXIAL_DIRS) {
+          const n = byAxial.get(`${seat.q + dq},${seat.r + dr}`);
+          if (n) meshDirtyIds.add(n.id);
+          const nOld = prevByQR.get(`${seat.q + dq},${seat.r + dr}`);
+          if (nOld) meshDirtyIds.add(nOld.tile.id);
+        }
+      }
+    }
+  }
 }
 
 /** The ground height (world z) a figure stands on at a
