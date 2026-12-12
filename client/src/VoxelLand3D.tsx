@@ -1398,6 +1398,15 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
       }
       // camera damping
       const c = rt.cam, g = rt.goal, k = 0.14;
+      // rotation robustness: a non-finite goal can never
+      // poison the eye — fall back to the standing camera
+      for (const key of ["az", "el", "radius", "tx", "ty", "tz"] as const)
+        if (!Number.isFinite(g[key])) g[key] = c[key];
+      g.el = clamp(g.el, -0.42, 1.38);
+      g.radius = clamp(g.radius, 14, 420);
+      g.az = Math.atan2(Math.sin(g.az), Math.cos(g.az));
+      if (g.az - c.az > Math.PI) c.az += Math.PI * 2;
+      if (c.az - g.az > Math.PI) c.az -= Math.PI * 2;
       c.az += (g.az - c.az) * k; c.el += (g.el - c.el) * k;
       c.radius += (g.radius - c.radius) * k;
       c.tx += (g.tx - c.tx) * k; c.ty += (g.ty - c.ty) * k; c.tz += (g.tz - c.tz) * k;
@@ -1800,14 +1809,64 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
           };
           const cols: { tileId: number; i: number; j: number }[] = [];
           const tileById = new Map(p.tiles.map((t) => [t.id, t]));
+          // TOP LAYER ONLY (Nigel, 2026-12-11): a lasso was
+          // gathering every height layer inside the shape.
+          // Selection takes only the topmost layer of hexes in
+          // the drawn shape — one top hex per column, at the
+          // highest top the shape touches; lower layers inside
+          // the same outline are left out of the orders.
+          const candidates: { tileId: number; i: number; j: number; top: number }[] = [];
+          // OCCLUSION (Nigel, 2026-12-11): selection must not
+          // reach through the island — a hex hidden behind the
+          // island mass from this eye is not chosen. March the
+          // eye-to-hex ray against the column mass itself.
+          const cell = Math.max(LATTICE_S, 0.01);
+          const mass = new Map<string, { x: number; y: number; top: number; bottom: number; i: number; j: number }[]>();
+          for (const c of rt.land.columns.values()) {
+            const key = `${Math.round(c.x / cell)},${Math.round(c.y / cell)}`;
+            const arr = mass.get(key) ?? []; arr.push(c); mass.set(key, arr);
+          }
+          const occluded = (c: { x: number; y: number; top: number; i: number; j: number }) => {
+            const eye = rt.camera.position;
+            const tx = c.x, ty = c.y, tz = hexZ(c.top) + 0.05;
+            const dx = tx - eye.x, dy = ty - eye.y, dz = tz - eye.z;
+            const dist = Math.hypot(dx, dy, dz);
+            const steps = Math.min(600, Math.max(8, Math.ceil(dist / (cell * 0.5))));
+            for (let sIdx = 1; sIdx < steps; sIdx++) {
+              const f = sIdx / steps;
+              if (f > 0.985) break;
+              const px = eye.x + dx * f, py = eye.y + dy * f, pz = eye.z + dz * f;
+              const gx = Math.round(px / cell), gy = Math.round(py / cell);
+              for (let ox = -1; ox <= 1; ox++) for (let oy = -1; oy <= 1; oy++) {
+                for (const m of mass.get(`${gx + ox},${gy + oy}`) ?? []) {
+                  if (m.i === c.i && m.j === c.j) continue;
+                  if (Math.hypot(px - m.x, py - m.y) < PRISM_R * 0.92 &&
+                      pz < hexZ(m.top) - 0.02 && pz > hexZ(m.bottom - 1))
+                    return true;
+                }
+              }
+            }
+            return false;
+          };
           for (const c of rt.land.columns.values()) {
             const t = tileById.get(c.tileId);
             if (!t || t.cursed || (t.buildStage ?? 0) >= 1 && (t.buildStage ?? 0) <= 4) continue;
-            if (inShape(projectWorld(rt, host, new THREE.Vector3(c.x, c.y, hexZ(c.top))))) cols.push({ tileId: c.tileId, i: c.i, j: c.j });
+            if (inShape(projectWorld(rt, host, new THREE.Vector3(c.x, c.y, hexZ(c.top)))) && !occluded(c))
+              candidates.push({ tileId: c.tileId, i: c.i, j: c.j, top: c.top });
           }
-          for (const g of ghostHexes(p)) {
+          const topLayer = candidates.reduce((m, c) => Math.max(m, c.top), -Infinity);
+          const seen = new Set<string>();
+          for (const c of candidates) {
+            if (c.top !== topLayer) continue;
+            const key = `${c.tileId}:${c.i}:${c.j}`;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            cols.push({ tileId: c.tileId, i: c.i, j: c.j });
+          }
+          for (const g of (candidates.length && topLayer > 0 ? [] : ghostHexes(p))) {
             const wpt = axialWorld(g.q, g.r);
-            if (inShape(projectWorld(rt, host, new THREE.Vector3(wpt.x, wpt.y, hexZ(0)))))
+            if (inShape(projectWorld(rt, host, new THREE.Vector3(wpt.x, wpt.y, hexZ(0)))) &&
+                !occluded({ x: wpt.x, y: wpt.y, top: 0, i: Number.MAX_SAFE_INTEGER, j: g.r }))
               cols.push({ tileId: 0, i: g.q, j: g.r });
           }
           (window as unknown as Record<string, unknown>).__v08LastTerraformLasso = { cols, pts: pts.length, at: Date.now() };
@@ -1853,6 +1912,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
       }
       const oldR = rt.goal.radius;
       rt.goal.radius = clamp(oldR * (e.deltaY > 0 ? 1.12 : 0.89), 14, 420);
+      if (pt && Math.hypot(pt.x - rt.goal.tx, pt.y - rt.goal.ty) > 260) pt = null;
       if (pt && oldR > 0) {
         const f = 1 - rt.goal.radius / oldR;
         rt.goal.tx = clamp(rt.goal.tx + (pt.x - rt.goal.tx) * f, -400, 400);
@@ -2059,7 +2119,7 @@ function syncSelectionRings(rt: Runtime) {
     if (!mesh) {
       mesh = new THREE.Mesh(
         new THREE.RingGeometry(0.95, 1.25, 40),
-        new THREE.MeshBasicMaterial({ color: 0xffd700, transparent: true, opacity: 0.95, side: THREE.DoubleSide, depthTest: false }),
+        new THREE.MeshBasicMaterial({ color: 0xffd700, transparent: true, opacity: 0.95, side: THREE.DoubleSide, depthTest: true }),
       );
       mesh.renderOrder = 6;
       rt.rings.set(id, mesh);
@@ -2119,7 +2179,7 @@ function syncTerraformMarkers(rt: Runtime) {
     if (!c) return;
     const mesh = new THREE.Mesh(
       new THREE.RingGeometry(inner, outer, 6),
-      new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 1, side: THREE.DoubleSide, depthTest: false }),
+      new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 1, side: THREE.DoubleSide, depthTest: true }),
     );
     mesh.rotation.z = Math.PI / 6;
     mesh.renderOrder = 7;
@@ -2143,7 +2203,7 @@ function syncTerraformMarkers(rt: Runtime) {
       const mesh = new THREE.Mesh(
         new THREE.RingGeometry(TILE_PRISM_R * 0.92, TILE_PRISM_R, 6),
         new THREE.MeshBasicMaterial({ color: chosen ? 0xffd700 : 0x9fe8b0, transparent: true,
-          opacity: chosen ? 0.95 : 0.45, side: THREE.DoubleSide, depthTest: false }),
+          opacity: chosen ? 0.95 : 0.45, side: THREE.DoubleSide, depthTest: true }),
       );
       mesh.rotation.z = Math.PI / 6;
       mesh.renderOrder = 7;

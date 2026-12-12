@@ -4994,9 +4994,16 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     ? { q: clean.reduce((a, t) => a + t.q, 0) / clean.length, r: clean.reduce((a, t) => a + t.r, 0) / clean.length }
     : { q: 0, r: 0 };
   const rimPoint = (from: { q: number; r: number }) => {
-    const dq = from.q - centroid.q, dr = from.r - centroid.r;
+    let dq = from.q - centroid.q, dr = from.r - centroid.r;
+    // a centre target has no outward direction of its own —
+    // take the east road out rather than rising through it
+    if (Math.hypot(dq, dr) < 0.5) { dq = 1; dr = 0; }
     const d = Math.hypot(dq, dr) || 1;
-    const reach = Math.max(1.6, d + 1.4);
+    // clear of the whole island mass, not just the carrier's
+    // own ground: beyond the furthest clean tile, plus room
+    const furthest = clean.reduce((m, t) =>
+      Math.max(m, Math.hypot(t.q - centroid.q, t.r - centroid.r)), 0);
+    const reach = Math.max(furthest + 1.6, d + 1.4);
     return { q: centroid.q + (dq / d) * reach, r: centroid.r + (dr / d) * reach };
   };
   const underZ = (tile: any, c: ColumnState) => crownHexesOf(tile) - 7 - c.bottom;
@@ -5316,8 +5323,17 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     const raiseMarks = marks("raise").filter((m) => !claimed("target", m.tile.id, m.c.i, m.c.j, w));
     const mineMarks = marks("mine").filter((m) =>
       !claimed("source", m.tile.id, m.c.i, m.c.j, w) && mayTouch(w, m.c) && m.c.offset > PASSIVE.minOffset);
+    // AIR TAKES THE RISKY WORK (Nigel, 2026-12-11): bottom
+    // work means flying out and under — Air, fastest, tends
+    // to it first. A non-Air hand defers a bottom job while
+    // an Air friend stands free to take it; if none is free,
+    // any hand still goes.
+    const airFree = workers.some((o) => o !== w && o.element === "sky" &&
+      (o.life.phase === "wander" || o.life.ends_at <= now) &&
+      !["raise", "mine", "mountain"].includes(o.life.intent));
+    const deferBottom = w.element !== "sky" && airFree;
     // Mine feeds Raise, centre-out, strongest hands first.
-    if (raiseMarks.length && mineMarks.length) {
+    if (!deferBottom && raiseMarks.length && mineMarks.length) {
       if (await spendEnergy(purse, PASSIVE.carryJobEnergy)) {
         const src = mineMarks[0], tgt = raiseMarks[0];
         w.life.intent = "raise"; w.life.carried = 0;
@@ -5332,7 +5348,7 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
       chooseWander(w, "The pool is spent — work eases off to wandering.");
       return;
     }
-    if (mineMarks.length) {
+    if (!deferBottom && mineMarks.length) {
       if (await spendEnergy(purse, PASSIVE.mineJobEnergy)) {
         const src = mineMarks[0];
         w.life.intent = "mine"; w.life.carried = 0;
@@ -5568,17 +5584,25 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
             l.target_j ?? COLUMN_LATTICE_STEP * tgtTile.r);
           leg(w, "toFound", { ...pt, z: 2.5 });
         } else if (l.phase === "toMine") {
-          // Dive off the rim first, then fly UNDER the island.
+          // COLLISION (Nigel, 2026-12-11): never phase through
+          // the island. Fly OUT past the rim at surface height
+          // first, then down outside the mass, then under.
           const pos = lifePosAt(l, now);
           const rim = rimPoint(pos);
-          leg(w, "dive", { ...rim, z: tgtTile && tgt ? underZ(tgtTile, tgt) : -6 });
+          leg(w, "diveOut", { ...rim, z: Math.max(pos.z, tgtTile ? crownHexesOf(tgtTile) + 3 : 3) });
         } else if (tgtTile && tgt) {
           const pt = colPoint(tgtTile, tgt.i, tgt.j);
           leg(w, "toTop", { ...pt, z: topOf(tgtTile, tgt.i, tgt.j) + 2 });
         } else await chooseNext(w);
         return;
       }
-      case "dive": {
+      case "diveOut": {
+        // outside the rim now: descend clear of the mass
+        const pos = lifePosAt(l, now);
+        leg(w, "diveDown", { q: pos.q, r: pos.r, z: tgtTile && tgt ? underZ(tgtTile, tgt) : -6 });
+        return;
+      }
+      case "dive": case "diveDown": {
         if (tgtTile && tgt) {
           const pt = colPoint(tgtTile, tgt.i, tgt.j);
           leg(w, "toUnder", { ...pt, z: underZ(tgtTile, tgt) });
@@ -5597,10 +5621,15 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
         if (l.intent === "mine") { await chooseNext(w); return; }
         const pos = lifePosAt(l, now);
         const rim = rimPoint(pos);
-        leg(w, "rise", { ...rim, z: underZ(tgtTile, tgt) });
+        leg(w, "riseOut", { ...rim, z: underZ(tgtTile, tgt) });
         return;
       }
-      case "rise": {
+      case "riseOut": {
+        const pos = lifePosAt(l, now);
+        leg(w, "riseUp", { q: pos.q, r: pos.r, z: (srcTile ? crownHexesOf(srcTile) : 1) + 3 });
+        return;
+      }
+      case "rise": case "riseUp": {
         if (srcTile && src) {
           const pt = colPoint(srcTile, src.i, src.j);
           leg(w, "toMine2", { ...pt, z: topOf(srcTile, src.i, src.j) + 2 });
