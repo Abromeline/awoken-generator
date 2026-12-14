@@ -1099,9 +1099,21 @@ export interface FoundingView {
 export interface PassiveLife {
   placementId: number; awakenedId: number; name: string;
   intent: string; phase: string; carried: number; carriedBrickId?: number | null; carriedBrickElement?: string | null;
-  standing: number; element: string; note: string | null;
+  standing: number; power?: number; telekineticBricks?: number; telekineticRange?: number;
+  element: string; note: string | null;
   fromQ: number; fromR: number; fromZ: number;
   toQ: number; toR: number; toZ: number;
+  startedAt: number; endsAt: number;
+}
+
+/** TELEKINETIC BRICK WORK (Nigel, 2026-12-14): one brick
+ *  in the air, moved by mind — its stored road orbits the
+ *  Tender as nucleus; the seat draws the true map brick
+ *  along it, never spinning the brick itself. */
+export interface TelekineticFlight {
+  id: number; brickId: number; placementId: number; awakenedId: number;
+  intent: string; destKind: string; seq: number; element: string;
+  waypoints: { q: number; r: number; z: number }[];
   startedAt: number; endsAt: number;
 }
 
@@ -1441,7 +1453,7 @@ export const api = {
    *  (fractional axial + z in hexes; z below the crown is
    *  under the island) are stored server-side. */
   passiveLivesTick: () =>
-    post<{ ok: true; energy: number; maxEnergy: number; lakeBonus: number; changed: boolean; events: string[]; lives: PassiveLife[]; darkMatter: DarkMatterView[]; loot: LootView[]; founding: FoundingView[]; bricks?: { total: number; placed: number; carried: number; founding: number } }>("passiveLivesTick", {}),
+    post<{ ok: true; energy: number; maxEnergy: number; lakeBonus: number; changed: boolean; events: string[]; lives: PassiveLife[]; telekineticFlights?: TelekineticFlight[]; darkMatter: DarkMatterView[]; loot: LootView[]; founding: FoundingView[]; bricks?: { total: number; placed: number; carried: number; founding: number } }>("passiveLivesTick", {}),
   setPlacementFollow: (args: { placementId: number; follow: boolean }) =>
     post<{ ok: true; follow: boolean }>("setPlacementFollow", args),
   recallMarch: (args: { awakenedId: number }) =>

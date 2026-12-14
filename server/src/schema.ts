@@ -834,6 +834,34 @@ export const passiveLives = sqliteTable("passive_lives", {
   carriedBrickId: integer("carried_brick_id"),
 });
 
+// TELEKINETIC BRICK WORK (Nigel, 2026-12-14): one stored
+// flight per brick moved by mind — the same brick entity,
+// its source and destination columns, the waypoint road
+// (underside roads out past the rim, never through the
+// island) and its clock. Server authority: a flight settles
+// into its destination column when its clock ends.
+export const telekineticFlights = sqliteTable("telekinetic_flights", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  ownerKey: text("owner_key").notNull(),
+  placementId: integer("placement_id").notNull(),
+  awakenedId: integer("awakened_id").notNull(),
+  brickId: integer("brick_id").notNull(),
+  intent: text("intent").notNull(),
+  destKind: text("dest_kind").notNull(),
+  seq: integer("seq").notNull().default(0),
+  sourceTileId: integer("source_tile_id"),
+  sourceI: integer("source_i"),
+  sourceJ: integer("source_j"),
+  targetTileId: integer("target_tile_id").notNull(),
+  targetI: integer("target_i").notNull(),
+  targetJ: integer("target_j").notNull(),
+  waypoints: text("waypoints").notNull(),
+  placerPower: real("placer_power"),
+  startedAt: integer("started_at").notNull().default(0),
+  endsAt: integer("ends_at").notNull().default(0),
+  createdAt: integer("created_at").notNull().default(0),
+});
+
 // DARK MATTER (Nigel, 2026-12-10 10:08/10:10): bits fall
 // where an enemy died, then orbit the main territory and
 // coalesce by gravity when close. 30 bits = ONE neutral

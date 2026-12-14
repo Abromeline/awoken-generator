@@ -858,6 +858,34 @@ sqlite.exec(`CREATE TABLE IF NOT EXISTS brick_entities (
   updated_at INTEGER NOT NULL DEFAULT 0
 )`);
 sqlite.exec(`CREATE INDEX IF NOT EXISTS idx_brick_entities_owner ON brick_entities (owner_key, tile_id, col_i, col_j)`);
+// TELEKINETIC BRICK WORK (Nigel, 2026-12-14): a brick pulled
+// out of its column and moved by mind alone is a stored
+// flight of the SAME brick entity — source and destination
+// columns, the road it flies (waypoints, fractional axial +
+// z in hexes; underside roads go out past the rim and down
+// outside the mass, never through it), and its clock. The
+// server settles a flight into its destination column when
+// its clock ends; the client only draws the stored road.
+// One row per brick in the air, so a cluster is many rows
+// flying staggered streams, and a restart loses none.
+sqlite.exec(`CREATE TABLE IF NOT EXISTS telekinetic_flights (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  owner_key TEXT NOT NULL,
+  placement_id INTEGER NOT NULL,
+  awakened_id INTEGER NOT NULL,
+  brick_id INTEGER NOT NULL,
+  intent TEXT NOT NULL,
+  dest_kind TEXT NOT NULL,
+  seq INTEGER NOT NULL DEFAULT 0,
+  source_tile_id INTEGER, source_i INTEGER, source_j INTEGER,
+  target_tile_id INTEGER NOT NULL, target_i INTEGER NOT NULL, target_j INTEGER NOT NULL,
+  waypoints TEXT NOT NULL,
+  placer_power REAL,
+  started_at INTEGER NOT NULL DEFAULT 0,
+  ends_at INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL DEFAULT 0
+)`);
+sqlite.exec(`CREATE INDEX IF NOT EXISTS idx_telekinetic_flights_owner ON telekinetic_flights (owner_key, ends_at)`);
 sqlite.exec(`CREATE INDEX IF NOT EXISTS idx_territory_column_state_owner ON territory_column_state (owner_key);`);
 // THE BUILDING SYSTEM (Nigel, 2026-10-19): the creation stages on
 // territory tiles — the tile's plane (z), the stage now filling,

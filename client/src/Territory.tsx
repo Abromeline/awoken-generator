@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, lazy, Suspense, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { api, type Awakened, type TerritoryTile, type FieldPlacement, type IslandMarchView, type BrickStandView, type LevitationView, type PeakFlightView, type PassiveLife, type DarkMatterView, type LootView } from "./api";
+import { api, type Awakened, type TerritoryTile, type FieldPlacement, type IslandMarchView, type BrickStandView, type LevitationView, type PeakFlightView, type PassiveLife, type TelekineticFlight, type DarkMatterView, type LootView } from "./api";
 import { useTerrainArt, terrainImgFor, stageForTile, TERRAIN_LAYER_ORDER, TERRAIN_LAYER_ART, mixLayerOpacity, mixStands, blendedMixFace, cliffSide, floatGroupBody, onMixLayersReady, primeMixLayers, mixLayersReady, type TileMix } from "./terrainArt";
 import { triangleFaceFor, squareFaceFor, affineFor, wallSeatFor, FLOOR_FRAME_W, FLOOR_FRAME_H } from "./buildingFaces";
 import { PiecesMenu, isWallKind, type PieceTool, type WallKind } from "./PiecesMenu";
@@ -603,6 +603,7 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
   const [showBuildingMenu, setShowBuildingMenu] = useState(false);
   // PASSIVE LIVES (step 4): the server-stored roads, 3D only.
   const [passiveLives, setPassiveLives] = useState<PassiveLife[]>([]);
+  const [telekineticFlights, setTelekineticFlights] = useState<TelekineticFlight[]>([]);
   const [darkMatter, setDarkMatter] = useState<DarkMatterView[]>([]);
   const [lootWaiting, setLootWaiting] = useState<LootView[]>([]);
   const [demoMode, setDemoMode] = useState(false);
@@ -2756,6 +2757,7 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
         const r = await api.passiveLivesTick();
         if (!alive) return;
         setPassiveLives(r.lives);
+        setTelekineticFlights(r.telekineticFlights ?? []);
         setDarkMatter(r.darkMatter ?? []);
         setLootWaiting(r.loot ?? []);
         setEnergy(r.energy);
@@ -10500,6 +10502,7 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
               buildings={buildings}
               placements={placements}
               passiveLives={passiveLives}
+              telekineticFlights={telekineticFlights}
               darkMatter={darkMatter}
               lootWaiting={lootWaiting}
               tenderItems={tenderItems}
