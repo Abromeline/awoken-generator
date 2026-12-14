@@ -832,6 +832,7 @@ export const passiveLives = sqliteTable("passive_lives", {
   // row itself, never a client claim.
   jobRef: integer("job_ref"),
   carriedBrickId: integer("carried_brick_id"),
+  viaQ: real("via_q"), viaR: real("via_r"), viaZ: real("via_z"),
 });
 
 // TELEKINETIC BRICK WORK (Nigel, 2026-12-14): one stored
@@ -856,6 +857,7 @@ export const telekineticFlights = sqliteTable("telekinetic_flights", {
   targetI: integer("target_i").notNull(),
   targetJ: integer("target_j").notNull(),
   waypoints: text("waypoints").notNull(),
+  focusQ: real("focus_q"), focusR: real("focus_r"), focusZ: real("focus_z"),
   placerPower: real("placer_power"),
   startedAt: integer("started_at").notNull().default(0),
   endsAt: integer("ends_at").notNull().default(0),

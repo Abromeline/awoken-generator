@@ -810,6 +810,19 @@ sqlite.exec(`CREATE TABLE IF NOT EXISTS passive_lives (
   if (!lifeCols.some((col) => col.name === "carried_brick_id")) {
     sqlite.exec(`ALTER TABLE passive_lives ADD COLUMN carried_brick_id INTEGER`);
   }
+  // BRICK COLLISION (Nigel, 2026-12-14): a leg that would
+  // phase through a brick's invisible sphere bends through
+  // one stored via point — the deflection is the road
+  // itself, served and drawn, never a client-only dodge.
+  if (!lifeCols.some((c) => c.name === "via_q")) {
+    sqlite.exec(`ALTER TABLE passive_lives ADD COLUMN via_q REAL`);
+  }
+  if (!lifeCols.some((c) => c.name === "via_r")) {
+    sqlite.exec(`ALTER TABLE passive_lives ADD COLUMN via_r REAL`);
+  }
+  if (!lifeCols.some((c) => c.name === "via_z")) {
+    sqlite.exec(`ALTER TABLE passive_lives ADD COLUMN via_z REAL`);
+  }
 }
 // DARK MATTER + LOOT RETRIEVAL (Nigel, 2026-12-10): the
 // remainder's stored rows — orbiting bits/clumps and loot
@@ -886,6 +899,20 @@ sqlite.exec(`CREATE TABLE IF NOT EXISTS telekinetic_flights (
   created_at INTEGER NOT NULL DEFAULT 0
 )`);
 sqlite.exec(`CREATE INDEX IF NOT EXISTS idx_telekinetic_flights_owner ON telekinetic_flights (owner_key, ends_at)`);
+{ const flightCols = sqlite.prepare(`PRAGMA table_info(telekinetic_flights)`).all() as { name: string }[];
+  // THE FOCUS (Nigel, 2026-12-14 correction): the Awokin's
+  // point of attention the cluster nucleus-orbits — derived
+  // from the arc between source and destination, raised and
+  // shifted around collisions. Never the Tender.
+  if (!flightCols.some((c) => c.name === "focus_q")) {
+    sqlite.exec(`ALTER TABLE telekinetic_flights ADD COLUMN focus_q REAL`);
+  }
+  if (!flightCols.some((c) => c.name === "focus_r")) {
+    sqlite.exec(`ALTER TABLE telekinetic_flights ADD COLUMN focus_r REAL`);
+  }
+  if (!flightCols.some((c) => c.name === "focus_z")) {
+    sqlite.exec(`ALTER TABLE telekinetic_flights ADD COLUMN focus_z REAL`);
+  } }
 sqlite.exec(`CREATE INDEX IF NOT EXISTS idx_territory_column_state_owner ON territory_column_state (owner_key);`);
 // THE BUILDING SYSTEM (Nigel, 2026-10-19): the creation stages on
 // territory tiles — the tile's plane (z), the stage now filling,

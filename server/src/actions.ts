@@ -4829,6 +4829,19 @@ const PASSIVE = {
   telekineticStaggerMs: 170,    // stream spacing between bricks
   telekineticSpeedMult: 10,      // brick pace = worker pace x this
   telekineticMinFlightMs: 700,  // a short hop still reads as flight
+  // ── BRICK COLLISION SPHERES (Nigel, 2026-12-14) ──
+  // Each brick is an item creating collision: a small
+  // invisible sphere rides every flying cluster brick and
+  // every placed surface/bottom brick, and an Awokin's road
+  // bends around it instead of phasing through. Keeper
+  // measures, flagged: radius in tiles (a brick prism is
+  // ~0.034 tile across its radius; the sphere also stands
+  // for the figure's own body), z counted at 0.11 tile per
+  // hex (a sphere ~1.3 hexes tall) so a road two-plus
+  // hexes over a brick clears it and a road at its level
+  // does not.
+  brickSphereRadius: 0.14,   // tiles, horizontal
+  brickSphereZScale: 0.11,   // tiles per hex of height
 };
 /** Bricks one Awokin effects at once (Nigel, 2026-12-14):
  *  1 per 2 Power, floor, minimum 1 (flagged reading). */
@@ -4846,12 +4859,33 @@ type LifeRow = {
   from_q: number; from_r: number; from_z: number;
   to_q: number; to_r: number; to_z: number;
   started_at: number; ends_at: number; note: string | null; job_ref: number | null; carried_brick_id?: number | null;
+  via_q?: number | null; via_r?: number | null; via_z?: number | null;
 };
 const lifePosAt = (l: LifeRow, now: number) => {
   const span = Math.max(1, l.ends_at - l.started_at);
   const t = Math.min(1, Math.max(0, (now - l.started_at) / span));
   // Constant velocity along the stored road: smoothstep made
   // every leg stop and start again — the stutter Nigel saw.
+  // A brick-collision via bends the road into two straight
+  // reaches at the same constant pace (the via's moment is
+  // its share of the road's length).
+  if (l.via_q != null && l.via_r != null && l.via_z != null) {
+    const seg = (aq: number, ar: number, az: number, bq: number, br: number, bz: number) =>
+      Math.hypot(bq - aq, br - ar) + Math.abs(bz - az) / 17;
+    const d1 = seg(l.from_q, l.from_r, l.from_z, l.via_q, l.via_r, l.via_z);
+    const d2 = seg(l.via_q, l.via_r, l.via_z, l.to_q, l.to_r, l.to_z);
+    const split = d1 + d2 > 0 ? d1 / (d1 + d2) : 0.5;
+    if (t <= split) {
+      const u = split > 0 ? t / split : 1;
+      return { q: l.from_q + (l.via_q - l.from_q) * u,
+        r: l.from_r + (l.via_r - l.from_r) * u,
+        z: l.from_z + (l.via_z - l.from_z) * u };
+    }
+    const u = split < 1 ? (t - split) / (1 - split) : 1;
+    return { q: l.via_q + (l.to_q - l.via_q) * u,
+      r: l.via_r + (l.to_r - l.via_r) * u,
+      z: l.via_z + (l.to_z - l.via_z) * u };
+  }
   return {
     q: l.from_q + (l.to_q - l.from_q) * t,
     r: l.from_r + (l.to_r - l.from_r) * t,
@@ -4862,8 +4896,8 @@ function saveLife(l: LifeRow) {
   sqlite.prepare(`INSERT INTO passive_lives
     (owner_key, placement_id, awakened_id, intent, phase, carried,
      source_tile_id, source_i, source_j, target_tile_id, target_i, target_j,
-     from_q, from_r, from_z, to_q, to_r, to_z, started_at, ends_at, note, job_ref, carried_brick_id)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+     from_q, from_r, from_z, to_q, to_r, to_z, started_at, ends_at, note, job_ref, carried_brick_id, via_q, via_r, via_z)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
     ON CONFLICT (owner_key, placement_id) DO UPDATE SET
      awakened_id=excluded.awakened_id, intent=excluded.intent, phase=excluded.phase,
      carried=excluded.carried, source_tile_id=excluded.source_tile_id,
@@ -4871,10 +4905,11 @@ function saveLife(l: LifeRow) {
      target_tile_id=excluded.target_tile_id, target_i=excluded.target_i, target_j=excluded.target_j,
      from_q=excluded.from_q, from_r=excluded.from_r, from_z=excluded.from_z,
      to_q=excluded.to_q, to_r=excluded.to_r, to_z=excluded.to_z,
-     started_at=excluded.started_at, ends_at=excluded.ends_at, note=excluded.note, job_ref=excluded.job_ref, carried_brick_id=excluded.carried_brick_id`)
+     started_at=excluded.started_at, ends_at=excluded.ends_at, note=excluded.note, job_ref=excluded.job_ref, carried_brick_id=excluded.carried_brick_id, via_q=excluded.via_q, via_r=excluded.via_r, via_z=excluded.via_z`)
     .run(l.owner_key, l.placement_id, l.awakened_id, l.intent, l.phase, l.carried,
       l.source_tile_id, l.source_i, l.source_j, l.target_tile_id, l.target_i, l.target_j,
-      l.from_q, l.from_r, l.from_z, l.to_q, l.to_r, l.to_z, l.started_at, l.ends_at, l.note, l.job_ref ?? null, l.carried_brick_id ?? null);
+      l.from_q, l.from_r, l.from_z, l.to_q, l.to_r, l.to_z, l.started_at, l.ends_at, l.note, l.job_ref ?? null, l.carried_brick_id ?? null,
+      l.via_q ?? null, l.via_r ?? null, l.via_z ?? null);
 }
 /* The persisted fields of a life, as one comparable string:
  * the tick writes a life back only when it actually changed
@@ -4884,7 +4919,7 @@ const LIFE_PERSISTED_FIELDS = [
   "source_tile_id", "source_i", "source_j",
   "target_tile_id", "target_i", "target_j",
   "from_q", "from_r", "from_z", "to_q", "to_r", "to_z",
-  "started_at", "ends_at", "note", "job_ref", "carried_brick_id",
+  "started_at", "ends_at", "note", "job_ref", "carried_brick_id", "via_q", "via_r", "via_z",
 ] as const;
 const lifeSnapshot = (l: LifeRow) =>
   JSON.stringify(LIFE_PERSISTED_FIELDS.map((f) => (l as any)[f] ?? null));
@@ -5245,15 +5280,6 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     return { q: centroid.q + (dq / d) * reach, r: centroid.r + (dr / d) * reach };
   };
   const underZ = (tile: any, c: ColumnState) => crownHexesOf(tile) - 7 - c.bottom;
-  const leg = (w: Worker, phase: string, to: { q: number; r: number; z: number }, speed = w.paceSpeed) => {
-    const from = lifePosAt(w.life, now);
-    const dist = Math.hypot(to.q - from.q, to.r - from.r) + Math.abs(to.z - from.z) / 17;
-    const ms = Math.min(60000, Math.max(500, (dist / speed) * 1000)); // cap no longer truncates long legs into a hurry
-    w.life.phase = phase;
-    w.life.from_q = from.q; w.life.from_r = from.r; w.life.from_z = from.z;
-    w.life.to_q = to.q; w.life.to_r = to.r; w.life.to_z = to.z;
-    w.life.started_at = now; w.life.ends_at = now + ms;
-  };
   /* TELEKINETIC FLIGHTS (Nigel, 2026-12-14): the stored
    * roads of bricks in the air. Loaded once per tick and
    * refreshed whenever this tick launches or settles any,
@@ -5267,6 +5293,7 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     source_tile_id: number | null; source_i: number | null; source_j: number | null;
     target_tile_id: number; target_i: number; target_j: number;
     waypoints: string; placer_power: number | null;
+    focus_q: number | null; focus_r: number | null; focus_z: number | null;
     started_at: number; ends_at: number;
   };
   const loadFlights = (): FlightRow[] => sqlite.prepare(
@@ -5291,6 +5318,174 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
   };
   const mayTouch = (w: Worker, c: ColumnState) =>
     c.placerPower === null || c.placerPower <= w.standing;
+
+  /* ── BRICK COLLISION SPHERES (Nigel, 2026-12-14) ──
+   * Each brick is an item creating collision; Awokin used
+   * to pass through them. A small invisible sphere rides
+   * every flying cluster brick and every placed surface /
+   * bottom brick, and a road that would phase through one
+   * bends through a stored via point around it. Bounded
+   * work: flying spheres are the tick's flight rows (a
+   * cluster is bricks-at-once per hand), placed spheres
+   * are read only for columns the road actually crosses,
+   * through the spatial grid (ownerByColumn/topOf) — never
+   * a sweep of the land's tens of thousands of bricks.
+   * The hand's own cluster is exempt (it escorts its own
+   * bricks; they are its work, not its obstacle) and a
+   * sphere the figure already stands inside does not bar
+   * the road out of it. The seat adds the live half:
+   * figures deflect per frame around flying spheres as
+   * they move (VoxelLand3D advanceGlides). */
+  type BrickSphere = { q: number; r: number; z: number; kind: "flying" | "placed" };
+  const sphereDist = (a: { q: number; r: number; z: number }, b: BrickSphere) =>
+    Math.hypot(a.q - b.q, a.r - b.r, (a.z - b.z) * PASSIVE.brickSphereZScale);
+  const flightPosAt = (f: FlightRow, atMs: number) => {
+    let pts: { q: number; r: number; z: number }[] = [];
+    try { pts = JSON.parse(f.waypoints); } catch { return null; }
+    if (!pts.length) return null;
+    const span = Math.max(1, f.ends_at - f.started_at);
+    const t = Math.min(1, Math.max(0, (atMs - f.started_at) / span));
+    let total = 0; const lens: number[] = [];
+    for (let k = 1; k < pts.length; k++) {
+      const d = Math.hypot(pts[k].q - pts[k - 1].q, pts[k].r - pts[k - 1].r) +
+        Math.abs(pts[k].z - pts[k - 1].z) / 17;
+      lens.push(d); total += d;
+    }
+    let want = t * total;
+    for (let k = 0; k < lens.length; k++) {
+      if (want <= lens[k] || k === lens.length - 1) {
+        const u = lens[k] > 0 ? Math.min(1, want / lens[k]) : 1;
+        const a = pts[k], b = pts[k + 1];
+        return { q: a.q + (b.q - a.q) * u, r: a.r + (b.r - a.r) * u, z: a.z + (b.z - a.z) * u };
+      }
+      want -= lens[k];
+    }
+    return pts[pts.length - 1];
+  };
+  const brickSpheresNear = (self: Worker,
+      from: { q: number; r: number; z: number }, to: { q: number; r: number; z: number },
+      roadMs: number): BrickSphere[] => {
+    const out: BrickSphere[] = [];
+    // flying cluster bricks: where each stands now and
+    // where it will stand mid-road (they move; the seat's
+    // per-frame deflection covers the rest of the motion)
+    for (const f of flightRows) {
+      if (f.dest_kind === "top-pending" || f.placement_id === self.p.id) continue;
+      for (const at of [now, now + roadMs / 2]) {
+        const pos = flightPosAt(f, at);
+        if (pos) out.push({ ...pos, kind: "flying" });
+      }
+    }
+    // placed bricks: the surface brick (and the bottom
+    // brick, for underside roads) of each column the road
+    // crosses, sampled at column grain through the grid
+    const len = Math.hypot(to.q - from.q, to.r - from.r);
+    const steps = Math.min(400, Math.max(1, Math.ceil(len * COLUMN_LATTICE_STEP)));
+    const seenCols = new Set<number>();
+    for (let k = 0; k <= steps; k++) {
+      const u = k / steps;
+      const q = from.q + (to.q - from.q) * u, r = from.r + (to.r - from.r) * u;
+      const i = Math.round(q * COLUMN_LATTICE_STEP), j = Math.round(r * COLUMN_LATTICE_STEP);
+      const key = colKeyOf(i, j);
+      if (seenCols.has(key)) continue;
+      seenCols.add(key);
+      const tile = ownerTileOfColumn(i, j);
+      if (!tile) continue;
+      const pt = colPoint(tile, i, j);
+      const c = colIndex.get(tileColKeyOf(tile.id, i, j));
+      // the column is a stack of placed bricks — surface,
+      // sides, bottom — so its spheres step down the stack
+      // (bounded: at most five a column, and only columns
+      // the road crosses are ever read)
+      const top = topOf(tile, i, j);
+      const floor = Math.max(top - 8, crownHexesOf(tile) - 7 - (c?.bottom ?? 0) + 0.5);
+      for (let z = top - 0.5; z >= floor; z -= 2)
+        out.push({ ...pt, z, kind: "placed" });
+    }
+    return out;
+  };
+  /* The via a road bends through, or null when the straight
+   * road already clears every sphere. Candidates step
+   * aside either way or rise over the first blocking
+   * sphere; each is scored against ALL spheres near the
+   * road (clearance first, then the shorter detour), so
+   * one via answers the whole crossing where it can. */
+  const brickCollisionVia = (self: Worker,
+      from: { q: number; r: number; z: number }, to: { q: number; r: number; z: number },
+      roadMs: number): { q: number; r: number; z: number } | null => {
+    const R = PASSIVE.brickSphereRadius;
+    const spheres = brickSpheresNear(self, from, to, roadMs)
+      .filter((sp) => sphereDist(from, sp) > R * 0.6);
+    if (!spheres.length) return null;
+    const segClearance = (a: { q: number; r: number; z: number },
+        b: { q: number; r: number; z: number }) => {
+      let worst = Infinity;
+      for (const sp of spheres) {
+        // closest point on a-b to the sphere, in sphere measure
+        const az = a.z * PASSIVE.brickSphereZScale, bz = b.z * PASSIVE.brickSphereZScale;
+        const sz = sp.z * PASSIVE.brickSphereZScale;
+        const dq = b.q - a.q, dr = b.r - a.r, dz = bz - az;
+        const len2 = dq * dq + dr * dr + dz * dz;
+        const u = len2 > 0 ? Math.min(1, Math.max(0,
+          ((sp.q - a.q) * dq + (sp.r - a.r) * dr + (sz - az) * dz) / len2)) : 0;
+        worst = Math.min(worst, Math.hypot(
+          a.q + dq * u - sp.q, a.r + dr * u - sp.r, az + dz * u - sz));
+      }
+      return worst;
+    };
+    if (segClearance(from, to) >= R) return null;
+    // the first blocking sphere along the road
+    let blocker: BrickSphere | null = null, blockerU = Infinity;
+    for (const sp of spheres) {
+      const dq = to.q - from.q, dr = to.r - from.r;
+      const len2 = dq * dq + dr * dr;
+      const u = len2 > 0 ? Math.min(1, Math.max(0,
+        ((sp.q - from.q) * dq + (sp.r - from.r) * dr) / len2)) : 0;
+      const at = { q: from.q + dq * u, r: from.r + dr * u,
+        z: from.z + (to.z - from.z) * u };
+      if (sphereDist(at, sp) < R && u < blockerU) { blocker = sp; blockerU = u; }
+    }
+    if (!blocker) return null;
+    const b = blocker as BrickSphere;
+    const dq = to.q - from.q, dr = to.r - from.r;
+    const len = Math.hypot(dq, dr) || 1;
+    const px = -dr / len, pr = dq / len; // road's left hand
+    const mid = { q: from.q + dq * blockerU, r: from.r + dr * blockerU,
+      z: from.z + (to.z - from.z) * blockerU };
+    const aside = R + 0.09;
+    const candidates = [
+      { q: b.q + px * aside, r: b.r + pr * aside, z: mid.z },
+      { q: b.q - px * aside, r: b.r - pr * aside, z: mid.z },
+      { q: mid.q, r: mid.r, z: b.z + (R + 0.05) / PASSIVE.brickSphereZScale },
+      { q: b.q + px * aside * 1.7, r: b.r + pr * aside * 1.7, z: mid.z + 1 },
+      { q: b.q - px * aside * 1.7, r: b.r - pr * aside * 1.7, z: mid.z + 1 },
+    ];
+    let best: { q: number; r: number; z: number } | null = null;
+    let bestScore = -Infinity;
+    for (const via of candidates) {
+      const clearance = Math.min(segClearance(from, via), segClearance(via, to));
+      const detour = Math.hypot(via.q - from.q, via.r - from.r) +
+        Math.hypot(to.q - via.q, to.r - via.r) - len;
+      const score = Math.min(clearance, R + 0.04) * 10 - detour;
+      if (score > bestScore) { bestScore = score; best = via; }
+    }
+    return best;
+  };
+  const leg = (w: Worker, phase: string, to: { q: number; r: number; z: number }, speed = w.paceSpeed) => {
+    const from = lifePosAt(w.life, now);
+    const straight = Math.hypot(to.q - from.q, to.r - from.r) + Math.abs(to.z - from.z) / 17;
+    const via = brickCollisionVia(w, from, to, (straight / speed) * 1000);
+    const dist = via
+      ? Math.hypot(via.q - from.q, via.r - from.r) + Math.abs(via.z - from.z) / 17 +
+        Math.hypot(to.q - via.q, to.r - via.r) + Math.abs(to.z - via.z) / 17
+      : straight;
+    const ms = Math.min(60000, Math.max(500, (dist / speed) * 1000)); // cap no longer truncates long legs into a hurry
+    w.life.phase = phase;
+    w.life.from_q = from.q; w.life.from_r = from.r; w.life.from_z = from.z;
+    w.life.via_q = via?.q ?? null; w.life.via_r = via?.r ?? null; w.life.via_z = via?.z ?? null;
+    w.life.to_q = to.q; w.life.to_r = to.r; w.life.to_z = to.z;
+    w.life.started_at = now; w.life.ends_at = now + ms;
+  };
 
   /* ── REMAINDER helpers (Nigel, 2026-12-10) ── */
   // The main island: largest connected clean ground — dark
@@ -5416,18 +5611,25 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
    * through the island. Air still takes the bottom work
    * first (deferBottom in chooseNext, untouched). */
   type BrickPair = { srcTile: any; src: ColumnState; tgtTile: any; tgt: ColumnState };
-  /* NUCLEUS ROTATION (Nigel, 2026-12-14): a brick moved
-   * telekinetically orbits the Tender as its nucleus en
-   * route — pulled out, drawn into a stream circling the
-   * Tender, then released to its destination. The brick
-   * itself never spins; only its road curves round the
-   * nucleus. Keeper readings flagged: one rotational
-   * direction for every stream, a near-full sweep when
-   * source and destination stand the same side of the
-   * Tender (the rotation is the point), concentric lanes
-   * by stream order so a cluster reads as rings flowing,
-   * and the underside road still leaves the orbit out
-   * past the rim and down outside the mass. */
+  /* NUCLEUS ROTATION AROUND THE FOCUS (Nigel, 2026-12-14,
+   * corrected the same day): a brick moved telekinetically
+   * orbits the Awokin's point of attention — its
+   * telekinetic focus — NOT the Tender. The focus is
+   * derived from the arc between the brick's start and
+   * end points: the arc's midpoint, raised clear of both
+   * columns, then adjusted around collisions — candidate
+   * foci shifted aside / raised higher / swept the other
+   * way are scored against the island mass under the arc
+   * (column tops through the spatial grid) and the other
+   * bricks already in the air, and the clearest stands.
+   * The brick is drawn into the focus's orbit, sweeps
+   * around it, and is released to its destination; the
+   * brick itself never spins, glows or grows — only its
+   * road curves round the focus. Keeper readings flagged:
+   * concentric lanes by stream order so a cluster reads
+   * as rings flowing round one attention, and the
+   * underside road still leaves the orbit out past the
+   * rim and down outside the mass. */
   const flightWaypoints = (intent: string, destKind: string, pair: BrickPair, seq = 0) => {
     const srcPt = colPoint(pair.srcTile, pair.src.i, pair.src.j);
     const tgtPt = colPoint(pair.tgtTile, pair.tgt.i, pair.tgt.j);
@@ -5438,40 +5640,95 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     // its column the moment the work starts
     const start = { ...srcPt, z: srcTop - 0.45 };
     const lifted = { ...srcPt, z: srcTop + 1.6 };
-    const nucleus = tenderPoint();
     const toWorld = (pt: { q: number; r: number }) =>
       ({ x: pt.q + pt.r / 2, y: (Math.sqrt(3) / 2) * pt.r });
     const toAxial = (x: number, y: number) => {
       const r = y / (Math.sqrt(3) / 2);
       return { q: x - r / 2, r };
     };
-    const nw = toWorld(nucleus), sw = toWorld(srcPt), tw = toWorld(tgtPt);
+    const sw = toWorld(srcPt), tw = toWorld(tgtPt);
+    const sep = Math.hypot(tw.x - sw.x, tw.y - sw.y);
     const lane = seq % 3;
-    const orbitR = Math.max(1.15,
-      Math.min(Math.hypot(sw.x - nw.x, sw.y - nw.y), Math.hypot(tw.x - nw.x, tw.y - nw.y))) +
-      lane * 0.22;
-    const orbitZ = Math.max(srcTop, destTop, nucleus.z) + 2.1 + lane * 0.4;
-    const a0 = Math.atan2(sw.y - nw.y, sw.x - nw.x);
-    const a1 = Math.atan2(tw.y - nw.y, tw.x - nw.x);
-    let sweep = a1 - a0;
-    while (sweep <= 0.35) sweep += Math.PI * 2; // always the rotation, never a chord
-    const arcSteps = Math.max(4, Math.round(sweep / (Math.PI / 5)));
-    const orbit: { q: number; r: number; z: number }[] = [];
-    for (let k = 0; k <= arcSteps; k++) {
-      const a = a0 + (sweep * k) / arcSteps;
-      orbit.push({ ...toAxial(nw.x + Math.cos(a) * orbitR, nw.y + Math.sin(a) * orbitR), z: orbitZ });
+    const orbitR = Math.max(0.38, Math.min(0.95, sep * 0.3)) + lane * 0.16;
+    const baseFocus = { x: (sw.x + tw.x) / 2, y: (sw.y + tw.y) / 2 };
+    const baseZ = Math.max(srcTop, destTop) + 2.0 + lane * 0.45;
+    // the arc's own perpendicular, for shifting the focus
+    // aside around a tall column or another brick's road
+    const px = sep > 0.001 ? -(tw.y - sw.y) / sep : 0;
+    const py = sep > 0.001 ? (tw.x - sw.x) / sep : 1;
+    // other bricks in the air: their standing points now,
+    // bounded by the flight rows (own stream lanes apart)
+    const airborne: { q: number; r: number; z: number }[] = [];
+    for (const f of flightRows) {
+      if (f.dest_kind === "top-pending") continue;
+      const pos = flightPosAt(f, now);
+      if (pos) airborne.push(pos);
     }
+    const arcFor = (fx: number, fy: number, fz: number, dir: 1 | -1) => {
+      const a0 = Math.atan2(sw.y - fy, sw.x - fx);
+      const a1 = Math.atan2(tw.y - fy, tw.x - fx);
+      let sweep = dir > 0 ? a1 - a0 : a0 - a1;
+      while (sweep <= 0.9) sweep += Math.PI * 2; // always the rotation, never a chord
+      const steps = Math.max(6, Math.round(sweep / (Math.PI / 7)));
+      const pts: { q: number; r: number; z: number }[] = [];
+      for (let k = 0; k <= steps; k++) {
+        const a = a0 + dir * (sweep * k) / steps;
+        pts.push({ ...toAxial(fx + Math.cos(a) * orbitR, fy + Math.sin(a) * orbitR),
+          z: fz + Math.sin((Math.PI * k) / steps) * 0.35 });
+      }
+      return { pts, sweep };
+    };
+    const arcPenalty = (pts: { q: number; r: number; z: number }[]) => {
+      let penalty = 0;
+      for (const pt of pts) {
+        // island mass: the column under the arc, one grid read
+        const i = Math.round(pt.q * COLUMN_LATTICE_STEP);
+        const j = Math.round(pt.r * COLUMN_LATTICE_STEP);
+        const tile = ownerTileOfColumn(i, j);
+        if (tile) {
+          const top = topOf(tile, i, j);
+          if (pt.z < top + 0.8) penalty += (top + 0.8 - pt.z) * 3;
+        }
+        // other bricks: keep the sphere's clearance
+        for (const o of airborne) {
+          const d = Math.hypot(pt.q - o.q, pt.r - o.r,
+            (pt.z - o.z) * PASSIVE.brickSphereZScale);
+          if (d < PASSIVE.brickSphereRadius * 2)
+            penalty += (PASSIVE.brickSphereRadius * 2 - d) * 4;
+        }
+      }
+      return penalty;
+    };
+    let best: { focus: { q: number; r: number; z: number };
+      pts: { q: number; r: number; z: number }[]; score: number } | null = null;
+    for (const aside of [0, 0.35, -0.35, 0.7, -0.7]) {
+      for (const raise of [0, 0.9, 1.8]) {
+        for (const dir of [1, -1] as const) {
+          const fx = baseFocus.x + px * aside, fy = baseFocus.y + py * aside;
+          const fz = baseZ + raise;
+          const { pts } = arcFor(fx, fy, fz, dir);
+          // clearest arc wins; ties keep the truest midpoint,
+          // the lowest raise, and the first sweep direction
+          const score = arcPenalty(pts) + Math.abs(aside) * 0.35 + raise * 0.22 +
+            (dir < 0 ? 0.01 : 0);
+          if (!best || score < best.score)
+            best = { focus: { ...toAxial(fx, fy), z: fz }, pts, score };
+        }
+      }
+    }
+    const focus = best!.focus;
+    const orbit = best!.pts;
     if (destKind === "bottom") {
       const rim = rimPoint(tgtPt);
       const under = underZ(pair.tgtTile, pair.tgt);
-      return [start, lifted, ...orbit,
+      return { focus, pts: [start, lifted, ...orbit,
         { ...rim, z: Math.max(srcTop, crownHexesOf(pair.tgtTile)) + 2.2 },
         { ...rim, z: under },
-        { ...tgtPt, z: under }];
+        { ...tgtPt, z: under }] };
     }
-    return [start, lifted, ...orbit,
+    return { focus, pts: [start, lifted, ...orbit,
       { ...tgtPt, z: Math.max(srcTop, destTop) + 1.6 },
-      { ...tgtPt, z: destTop }];
+      { ...tgtPt, z: destTop }] };
   };
   const flightMs = (w: { paceSpeed: number }, pts: { q: number; r: number; z: number }[]) => {
     let dist = 0;
@@ -5506,18 +5763,19 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
         }
       }
       persist(pair.srcTile.id, pair.src);
-      const pts = flightWaypoints(intent, destKind, pair, seq);
+      const { pts, focus } = flightWaypoints(intent, destKind, pair, seq);
       const startedAt = streamStartAt + seq * PASSIVE.telekineticStaggerMs;
       const endsAt = startedAt + flightMs(w, pts);
       sqlite.prepare(`INSERT INTO telekinetic_flights
         (owner_key, placement_id, awakened_id, brick_id, intent, dest_kind, seq,
          source_tile_id, source_i, source_j, target_tile_id, target_i, target_j,
-         waypoints, placer_power, started_at, ends_at, created_at)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+         waypoints, placer_power, started_at, ends_at, created_at, focus_q, focus_r, focus_z)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
         .run(ownerKey, w.p.id, w.aw.id, brickId, intent, destKind, seq,
           pair.srcTile.id, pair.src.i, pair.src.j,
           pair.tgtTile.id, pair.tgt.i, pair.tgt.j,
-          JSON.stringify(pts), w.standing, startedAt, endsAt, now);
+          JSON.stringify(pts), w.standing, startedAt, endsAt, now,
+          focus.q, focus.r, focus.z);
       launched.push({ brickId, endsAt });
     });
     return launched;
@@ -5676,6 +5934,13 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     } else {
       w.life.to_q = pos.q; w.life.to_r = pos.r; w.life.to_z = pos.z;
     }
+    // the escort road bends around other bricks' spheres
+    // like any road (its own cluster is exempt)
+    const escortVia = brickCollisionVia(w, pos,
+      { q: w.life.to_q, r: w.life.to_r, z: w.life.to_z }, Math.max(0, endsAt - now));
+    w.life.via_q = escortVia?.q ?? null;
+    w.life.via_r = escortVia?.r ?? null;
+    w.life.via_z = escortVia?.z ?? null;
     w.life.started_at = now; w.life.ends_at = endsAt;
     w.life.note = note;
     events.push(note);
@@ -6474,6 +6739,9 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
         element: (sqlite.prepare("SELECT element FROM brick_entities WHERE id=?")
           .get(f.brick_id) as any)?.element ?? "neutral",
         waypoints: JSON.parse(f.waypoints) as { q: number; r: number; z: number }[],
+        focus: f.focus_q != null && f.focus_r != null && f.focus_z != null
+          ? { q: f.focus_q, r: f.focus_r, z: f.focus_z } : null,
+        sphereRadius: PASSIVE.brickSphereRadius,
         startedAt: f.started_at, endsAt: f.ends_at,
       })),
     lives: workers.map((w) => ({
@@ -6485,6 +6753,7 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
       telekineticRange: Math.round(telekineticRangeTiles(w.power) * 100) / 100,
       element: w.element, note: w.life.note,
       fromQ: w.life.from_q, fromR: w.life.from_r, fromZ: w.life.from_z,
+      viaQ: w.life.via_q ?? null, viaR: w.life.via_r ?? null, viaZ: w.life.via_z ?? null,
       toQ: w.life.to_q, toR: w.life.to_r, toZ: w.life.to_z,
       startedAt: w.life.started_at, endsAt: w.life.ends_at,
     })),

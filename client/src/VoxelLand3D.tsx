@@ -86,7 +86,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import type { Awakened, DarkGrowth, DarkMatterView, EnemyArtMap, FieldPlacement, HomelandStrike, LootView, MoonShroom, RuneStanding, Shrub, TerritoryTile, PassiveLife, TelekineticFlight } from "./api";
 import {
-  updateLand, tileStructKey, seatTopAt, tileDeal, hash3, mulberry32, rubbleCubesAt, HEX_HEIGHT, hexZ,
+  updateLand, tileStructKey, seatTopAt, tileDeal, hash3, mulberry32, rubbleCubesAt, HEX_HEIGHT, hexZ, TILE_CENTRE_SPACING,
   LATTICE_S, PATCH_RADIUS, type GenColumn, type GenLand, type GenTile, type Skin,
 } from "./voxelGen";
 import { loadImage } from "./wakeShared";
@@ -622,7 +622,9 @@ interface Glide {
   lifeZ: number | null;
   /** the stored road itself, reckoned per frame — never a
    *  target chased between ticks (the stutter, 2026-12-10) */
-  lifeRoad: { fromQ: number; fromR: number; fromZ: number; toQ: number; toR: number; toZ: number; startedAt: number; endsAt: number } | null;
+  lifeRoad: { fromQ: number; fromR: number; fromZ: number; viaQ: number | null; viaR: number | null; viaZ: number | null; toQ: number; toR: number; toZ: number; startedAt: number; endsAt: number } | null;
+  /** brick-collision deflection, world units, eased */
+  collideOff?: { x: number; y: number };
   carriedMesh: THREE.Group | null;
   carriedSkin: string;
   tenderClass?: TenderClassId;
@@ -3098,17 +3100,15 @@ function updateFigures(rt: Runtime, p: VoxelLand3DProps, enemyArt: EnemyArtMap |
     const life = lifeByPlacement.get(pl.id);
     let lifeZ: number | null = null;
     if (life) {
-      const span = Math.max(1, life.endsAt - life.startedAt);
-      const t = Math.min(1, Math.max(0, (Date.now() - life.startedAt) / span));
-      q = life.fromQ + (life.toQ - life.fromQ) * t;
-      r = life.fromR + (life.toR - life.fromR) * t;
-      lifeZ = hexZ(life.fromZ + (life.toZ - life.fromZ) * t);
+      const pos = lifeRoadPosAt(life, Date.now());
+      q = pos.q; r = pos.r; lifeZ = hexZ(pos.z);
     }
     const g = upsert(`aw:${pl.awakenedId}`, q, r, AWOKIN_FIGURE_H, speed, 0, true, (spr) => {
       if (aw) void composeFigureTexture(aw, p.assets).then((tex) => dressSprite(spr, tex, AWOKIN_FIGURE_H));
     });
     g.lifeZ = lifeZ;
     g.lifeRoad = life ? { fromQ: life.fromQ, fromR: life.fromR, fromZ: life.fromZ,
+      viaQ: life.viaQ ?? null, viaR: life.viaR ?? null, viaZ: life.viaZ ?? null,
       toQ: life.toQ, toR: life.toR, toZ: life.toZ, startedAt: life.startedAt, endsAt: life.endsAt } : null;
     if (life) { g.curQ = q; g.curR = r; g.tgtQ = q; g.tgtR = r; }
     // The carried brick is the MAP brick itself (Nigel,
@@ -3218,7 +3218,7 @@ function updateFigures(rt: Runtime, p: VoxelLand3DProps, enemyArt: EnemyArtMap |
   // TELEKINETIC BRICKS: the true map brick itself — same
   // lattice radius, one edge tall, corners 30°+60k°, the
   // brick's own element skin. No spin, no glow, no
-  // enlargement: only its road curves round the Tender.
+  // enlargement: only its road curves round the focus.
   const seenFlights = new Set<number>();
   for (const f of p.telekineticFlights ?? []) {
     seenFlights.add(f.id);
@@ -3795,7 +3795,8 @@ function buildBastionForm(cx: number, cy: number, baseZ: number, seedKey: string
 /* TELEKINETIC BRICKS in flight: the stored road reckoned
  * per frame on the server's clock — levitating at the
  * source column until its stream moment, orbiting the
- * Tender as nucleus, then released to its destination.
+ * Awokin's focus as nucleus, then released to its
+ * destination.
  * The brick never spins; rotation stays identity. */
 function advanceTelekinetic(rt: Runtime) {
   const now = Date.now();
@@ -3831,6 +3832,37 @@ function advanceTelekinetic(rt: Runtime) {
  * The Tender and the dark keep their own gaits. */
 const AWOKIN_BOB_TRAVEL = 0.55;
 const AWOKIN_BOB_HOVER = 0.22;
+/* The stored road reckoned at a moment — the server's own
+ * piecewise law, via point and all (brick collision bends
+ * the road; the seat draws the bent road, never a dodge
+ * of its own invention for placed bricks). */
+function lifeRoadPosAt(road: { fromQ: number; fromR: number; fromZ: number;
+    viaQ?: number | null; viaR?: number | null; viaZ?: number | null;
+    toQ: number; toR: number; toZ: number; startedAt: number; endsAt: number },
+    atMs: number) {
+  const span = Math.max(1, road.endsAt - road.startedAt);
+  const t = Math.min(1, Math.max(0, (atMs - road.startedAt) / span));
+  if (road.viaQ != null && road.viaR != null && road.viaZ != null) {
+    const seg = (aq: number, ar: number, az: number, bq: number, br: number, bz: number) =>
+      Math.hypot(bq - aq, br - ar) + Math.abs(bz - az) / 17;
+    const d1 = seg(road.fromQ, road.fromR, road.fromZ, road.viaQ, road.viaR, road.viaZ);
+    const d2 = seg(road.viaQ, road.viaR, road.viaZ, road.toQ, road.toR, road.toZ);
+    const split = d1 + d2 > 0 ? d1 / (d1 + d2) : 0.5;
+    if (t <= split) {
+      const u = split > 0 ? t / split : 1;
+      return { q: road.fromQ + (road.viaQ - road.fromQ) * u,
+        r: road.fromR + (road.viaR - road.fromR) * u,
+        z: road.fromZ + (road.viaZ - road.fromZ) * u };
+    }
+    const u = split < 1 ? (t - split) / (1 - split) : 1;
+    return { q: road.viaQ + (road.toQ - road.viaQ) * u,
+      r: road.viaR + (road.toR - road.viaR) * u,
+      z: road.viaZ + (road.toZ - road.viaZ) * u };
+  }
+  return { q: road.fromQ + (road.toQ - road.fromQ) * t,
+    r: road.fromR + (road.toR - road.fromR) * t,
+    z: road.fromZ + (road.toZ - road.fromZ) * t };
+}
 function advanceGlides(rt: Runtime, dt: number) {
   const land = rt.land; if (!land || dt <= 0) return;
   for (const [gkey, g] of rt.glides) {
@@ -3846,12 +3878,9 @@ function advanceGlides(rt: Runtime, dt: number) {
       }
     }
     if (g.lifeRoad) {
-      const road = g.lifeRoad;
-      const span = Math.max(1, road.endsAt - road.startedAt);
-      const t = Math.min(1, Math.max(0, (Date.now() - road.startedAt) / span));
-      g.curQ = road.fromQ + (road.toQ - road.fromQ) * t;
-      g.curR = road.fromR + (road.toR - road.fromR) * t;
-      g.lifeZ = hexZ(road.fromZ + (road.toZ - road.fromZ) * t);
+      const pos = lifeRoadPosAt(g.lifeRoad, Date.now());
+      g.curQ = pos.q; g.curR = pos.r;
+      g.lifeZ = hexZ(pos.z);
       g.tgtQ = g.curQ; g.tgtR = g.curR;
     }
     const dx = g.tgtQ - g.curQ, dy = g.tgtR - g.curR;
@@ -3896,6 +3925,37 @@ function advanceGlides(rt: Runtime, dt: number) {
       }
     }
     const w = axialWorld(g.curQ, g.curR);
+    /* BRICK COLLISION, live half (Nigel, 2026-12-14): each
+     * flying brick carries a small invisible sphere; an
+     * Awokin figure deflects around it as it moves instead
+     * of phasing through. Bounded: the cluster in the air
+     * is bricks-at-once per hand. The hand's own cluster
+     * is exempt (its work, not its obstacle), matching the
+     * server road's law; placed bricks bend the stored
+     * road itself (the via), so no second dodge here. */
+    if (gkey.startsWith("aw:")) {
+      const awId = parseInt(gkey.slice(3), 10);
+      let ox = 0, oy = 0;
+      const figZ = g.lifeZ ?? seatTopAt(land, g.curQ, g.curR) + FIGURE_HOVER;
+      for (const entry of rt.telekineticMeshes.values()) {
+        if (entry.flight.awakenedId === awId) continue;
+        const bp = entry.grp.position;
+        if (Math.abs(bp.z - figZ) > hexZ(2.4)) continue;
+        const sphereR = (entry.flight.sphereRadius ?? 0.14) * TILE_CENTRE_SPACING;
+        const dx = w.x - bp.x, dy = w.y - bp.y;
+        const d = Math.hypot(dx, dy);
+        if (d < sphereR) {
+          const push = sphereR - d + 0.05;
+          if (d > 0.001) { ox += (dx / d) * push; oy += (dy / d) * push; }
+          else { ox += push; }
+        }
+      }
+      const cur = g.collideOff ?? { x: 0, y: 0 };
+      const ease = Math.min(1, dt * 7);
+      g.collideOff = { x: cur.x + (ox - cur.x) * ease,
+        y: cur.y + (oy - cur.y) * ease };
+      w.x += g.collideOff.x; w.y += g.collideOff.y;
+    }
     const surf = seatTopAt(land, g.curQ, g.curR);
     const bob = gkey.startsWith("aw:")
       ? Math.sin(Date.now() / 1000 * Math.PI * 2 * 1.55 +
@@ -4267,6 +4327,21 @@ function readStats(rt: Runtime) {
         h: Math.round(size.z * 1000) / 1000, rotZ: e.grp.rotation.z,
         prismR: Math.round(PRISM_R * 1000) / 1000, hexH: Math.round(HEX_HEIGHT * 1000) / 1000 };
     }),
+    telekineticFocus: [...rt.telekineticMeshes.values()].map((e) => ({
+      flightId: e.flight.id, awakenedId: e.flight.awakenedId,
+      focus: e.flight.focus ?? null, sphereRadius: e.flight.sphereRadius ?? null })),
+    brickCollision: {
+      flyingSpheres: rt.telekineticMeshes.size,
+      sphereRadiusTiles: [...rt.telekineticMeshes.values()][0]?.flight.sphereRadius ?? 0.14,
+      deflectedFigures: [...rt.glides.entries()]
+        .filter(([k, g]) => k.startsWith("aw:") && g.collideOff &&
+          Math.hypot(g.collideOff.x, g.collideOff.y) > 0.05)
+        .map(([k, g]) => ({ k, off: [Math.round(g.collideOff!.x * 100) / 100,
+          Math.round(g.collideOff!.y * 100) / 100] })),
+      viaRoads: [...rt.glides.entries()]
+        .filter(([, g]) => g.lifeRoad?.viaQ != null)
+        .map(([k, g]) => ({ k, via: [g.lifeRoad!.viaQ, g.lifeRoad!.viaR, g.lifeRoad!.viaZ] })),
+    },
     awokinBob: { travel: AWOKIN_BOB_TRAVEL, hover: AWOKIN_BOB_HOVER },
     tenderStride: (_propsRef as any)?.current?.tenderStrideRef?.current ?? null,
     carriedBricksVisible: [...rt.glides.values()].filter((g) => g.carriedMesh?.visible).length,

@@ -1102,18 +1102,27 @@ export interface PassiveLife {
   standing: number; power?: number; telekineticBricks?: number; telekineticRange?: number;
   element: string; note: string | null;
   fromQ: number; fromR: number; fromZ: number;
+  /** brick-collision deflection point, when the road bends
+   *  around a brick's invisible sphere (Nigel, 2026-12-14) */
+  viaQ?: number | null; viaR?: number | null; viaZ?: number | null;
   toQ: number; toR: number; toZ: number;
   startedAt: number; endsAt: number;
 }
 
-/** TELEKINETIC BRICK WORK (Nigel, 2026-12-14): one brick
- *  in the air, moved by mind — its stored road orbits the
- *  Tender as nucleus; the seat draws the true map brick
- *  along it, never spinning the brick itself. */
+/** TELEKINETIC BRICK WORK (Nigel, 2026-12-14, corrected
+ *  the same day): one brick in the air, moved by mind —
+ *  its stored road nucleus-orbits the Awokin's point of
+ *  attention, the focus derived from the arc between its
+ *  start and end (never the Tender); the seat draws the
+ *  true map brick along it, never spinning the brick
+ *  itself. sphereRadius is the brick's invisible
+ *  collision sphere, in tiles. */
 export interface TelekineticFlight {
   id: number; brickId: number; placementId: number; awakenedId: number;
   intent: string; destKind: string; seq: number; element: string;
   waypoints: { q: number; r: number; z: number }[];
+  focus?: { q: number; r: number; z: number } | null;
+  sphereRadius?: number;
   startedAt: number; endsAt: number;
 }
 

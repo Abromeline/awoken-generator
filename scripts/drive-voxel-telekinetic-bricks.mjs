@@ -3,8 +3,12 @@
 // levitate/pull brick out and telepathically move it;
 // bricks at once = 1 per 2 Power (floor, min 1); telepathic
 // range by Power (in range: no moving themselves; beyond:
-// move closer); clusters flowing, orbiting the Tender as
-// nucleus en route; more bob to Awokin movement; WASD
+// move closer); clusters flowing, nucleus-orbiting the
+// Awokin's focus (the arc midpoint raised, shifted around
+// collisions — never the Tender) en route; each brick an
+// item creating collision (invisible sphere; Awokin roads
+// bend around placed and flying bricks, no phasing);
+// more bob to Awokin movement; WASD
 // walks the Tender on game open with no click first, and
 // typing in an input still types.
 // Server phases drive the real tick on a scratch land with
@@ -65,7 +69,9 @@ for (let q = -3; q <= 3; q++) for (let r = -3; r <= 3; r++) {
   tileIds.set(`${q},${r}`, id);
 }
 const T = (q, r) => tileIds.get(`${q},${r}`);
-db.prepare("UPDATE tender_progress SET tender_tile_id=? WHERE owner_key=?").run(T(0, 0), ownerKey);
+// the Tender stands aside at (0,2): the focus proof must
+// show the orbit's heart is NOT the Tender
+db.prepare("UPDATE tender_progress SET tender_tile_id=? WHERE owner_key=?").run(T(0, 2), ownerKey);
 const ART = join(process.env.HOME, "workspace/podcast-animation-proof");
 // Mor-Gul-Dunn: 4 parts x Power 3 = Power 12 -> 6 bricks at
 // once, range 0.9+0.22*12 = 3.54 tiles. Child of Time:
@@ -120,12 +126,26 @@ check("no pickup dwell: every source column already pulled (-1) at launch, strea
 check("energy: standing price per pair (6 pairs x 2)", energy() === 900 - 12, `energy=${energy()}`);
 const totalA = brickTotal();
 const flightBrickIds = t.telekineticFlights.map((f) => f.brickId);
-// nucleus orbit: arc points circle the Tender at (0,0)
+// focus orbit: the arc's heart is the Awokin's point of
+// attention between start and end — not the Tender (0,2)
 {
   const f = t.telekineticFlights[0];
   const world = (pt) => ({ x: pt.q + pt.r / 2, y: Math.sqrt(3) / 2 * pt.r });
-  const radii = f.waypoints.map((pt) => { const w = world(pt); return Math.hypot(w.x, w.y); });
-  const angles = f.waypoints.map((pt) => { const w = world(pt); return Math.atan2(w.y, w.x); });
+  const src = f.waypoints[0], dst = f.waypoints[f.waypoints.length - 1];
+  const focus = f.focus;
+  const sw = world(src), dw = world(dst), fw = world(focus ?? { q: 99, r: 99 });
+  const sep = Math.hypot(dw.x - sw.x, dw.y - sw.y) || 1;
+  const proj = ((fw.x - sw.x) * (dw.x - sw.x) + (fw.y - sw.y) * (dw.y - sw.y)) / (sep * sep);
+  const perp = Math.abs((fw.x - sw.x) * (dw.y - sw.y) - (fw.y - sw.y) * (dw.x - sw.x)) / sep;
+  const tenderDist = Math.hypot(focus.q - 0, focus.r - 2);
+  check("focus between start and end (arc midpoint raised), not the Tender",
+    !!focus && proj > 0.25 && proj < 0.75 && perp < 0.85 && tenderDist > 1 &&
+    focus.z > Math.max(src.z, 1) + 1,
+    `focus=(${focus?.q.toFixed(2)},${focus?.r.toFixed(2)},z${focus?.z.toFixed(1)}) proj=${proj.toFixed(2)} perp=${perp.toFixed(2)} tenderDist=${tenderDist.toFixed(2)}`);
+  // nucleus sweep: the orbit reach of the road circles the focus
+  const arcPts = f.waypoints.slice(2, f.destKind === "bottom" ? -3 : -2);
+  const radii = arcPts.map((pt) => { const w = world(pt); return Math.hypot(w.x - fw.x, w.y - fw.y); });
+  const angles = arcPts.map((pt) => { const w = world(pt); return Math.atan2(w.y - fw.y, w.x - fw.x); });
   let sweep = 0;
   for (let k = 1; k < angles.length; k++) {
     let d = angles[k] - angles[k - 1];
@@ -133,9 +153,13 @@ const flightBrickIds = t.telekineticFlights.map((f) => f.brickId);
     while (d < -Math.PI) d += 2 * Math.PI;
     sweep += d;
   }
-  check("nucleus rotation: road orbits the Tender (sweep > 2 rad, orbit radius ~1.15+)",
-    sweep > 2 && Math.max(...radii) > 1.1 && f.waypoints.some((pt) => pt.z < 0),
+  check("nucleus rotation: road sweeps around the focus (sweep > 2.4 rad, one orbit radius)",
+    Math.abs(sweep) > 2.4 && Math.max(...radii) / Math.min(...radii) < 1.35 &&
+    f.waypoints.some((pt) => pt.z < 0),
     `sweep=${sweep.toFixed(2)} radii=${radii.map((r) => r.toFixed(2)).join(",")} underZ=${Math.min(...f.waypoints.map((pt) => pt.z)).toFixed(1)}`);
+  check("every flight carries its focus and collision sphere",
+    t.telekineticFlights.every((x) => x.focus && x.sphereRadius === 0.14),
+    `foci=${t.telekineticFlights.map((x) => `(${x.focus.q.toFixed(2)},${x.focus.r.toFixed(2)})`).join(" ")}`);
 }
 // clock-forward bottoms -> tops stream
 db.prepare("UPDATE telekinetic_flights SET ends_at=? WHERE owner_key=?").run(Date.now() - 1, ownerKey);
@@ -180,6 +204,64 @@ const lifeB2 = t.lives.find((l) => l.awakenedId === COMPANY[1].id);
 lap(`phaseB2 life ${JSON.stringify(lifeB2)} flights=${t.telekineticFlights?.length} energy=${energy()}`);
 check("arrived in range: cluster of 2 launches, energy spent only now (2 pairs x 2)",
   lifeB2?.phase === "telekinetic" && t.telekineticFlights?.length === 2 && energy() === 900 - 4);
+
+// ── Phase D: brick collision spheres bend the road ──
+// A tall placed column at (0,-4/17) and another hand's
+// flying brick at (0,-0.5) stand on Child of Time's road
+// to range; the stored road must bend (via) and clear both.
+db.prepare("DELETE FROM telekinetic_flights WHERE owner_key=?").run(ownerKey);
+db.prepare("DELETE FROM passive_lives WHERE owner_key=?").run(ownerKey);
+db.prepare("UPDATE territory_column_state SET terraform_mark=NULL WHERE owner_key=?").run(ownerKey);
+db.prepare(`INSERT INTO territory_column_state (owner_key,tile_id,col_i,col_j,offset_cubes)
+  VALUES (?,?,0,-4,8) ON CONFLICT(owner_key,tile_id,col_i,col_j)
+  DO UPDATE SET offset_cubes=8`).run(ownerKey, T(0, 0));
+{
+  const anyBrick = db.prepare("SELECT id FROM brick_entities WHERE owner_key=? LIMIT 1").get(ownerKey).id;
+  const tNow = Date.now();
+  db.prepare(`INSERT INTO telekinetic_flights
+    (owner_key,placement_id,awakened_id,brick_id,intent,dest_kind,seq,
+     source_tile_id,source_i,source_j,target_tile_id,target_i,target_j,
+     waypoints,placer_power,started_at,ends_at,created_at,focus_q,focus_r,focus_z)
+    VALUES (?,?,?,?,?,'bottom',0,?,?,?,?,?,?,?,12,?,?,?,0,-0.5,3.4)`)
+    .run(ownerKey, COMPANY[0].placementId, COMPANY[0].id, anyBrick, "raise",
+      T(2, 0), 34, 0, T(2, -1), 34, -17,
+      JSON.stringify([{ q: -0.5, r: -0.5, z: 3.4 }, { q: 0.5, r: -0.5, z: 3.4 }]),
+      tNow - 300000, tNow + 300000, tNow);
+}
+await call("terraformMark", { mark: "mine", columns: mineFar }, token);
+await call("terraformMark", { mark: "raise", columns: raiseFar }, token);
+t = await tick();
+const lifeD = t.lives.find((l) => l.awakenedId === COMPANY[1].id);
+lap(`phaseD life ${JSON.stringify(lifeD)}`);
+{
+  const R = 0.14, ZS = 0.11;
+  const obstacles = [
+    ...[3.5, 5.5, 7.5, 9.5].map((z) => ({ q: 0, r: -4 / 17, z })), // placed stack
+    { q: 0, r: -0.5, z: 3.4 }, // flying brick
+  ];
+  const clearance = (pts) => {
+    let worst = Infinity;
+    for (let k = 1; k < pts.length; k++)
+      for (let u = 0; u <= 40; u++) {
+        const a = pts[k - 1], b = pts[k], f2 = u / 40;
+        const pt = { q: a.q + (b.q - a.q) * f2, r: a.r + (b.r - a.r) * f2, z: a.z + (b.z - a.z) * f2 };
+        for (const o of obstacles)
+          worst = Math.min(worst, Math.hypot(pt.q - o.q, pt.r - o.r, (pt.z - o.z) * ZS));
+      }
+    return worst;
+  };
+  const from = { q: lifeD.fromQ, r: lifeD.fromR, z: lifeD.fromZ };
+  const to = { q: lifeD.toQ, r: lifeD.toR, z: lifeD.toZ };
+  const via = lifeD.viaQ != null ? { q: lifeD.viaQ, r: lifeD.viaR, z: lifeD.viaZ } : null;
+  const straightClear = clearance([from, to]);
+  const bentClear = via ? clearance([from, via, to]) : 0;
+  check("brick spheres: straight road would phase through, stored road bends and clears",
+    lifeD?.phase === "toRange" && !!via && straightClear < R && bentClear >= R - 0.02,
+    `via=${JSON.stringify(via)} straightClear=${straightClear.toFixed(3)} bentClear=${bentClear.toFixed(3)} R=${R}`);
+}
+db.prepare("DELETE FROM telekinetic_flights WHERE owner_key=?").run(ownerKey);
+db.prepare("UPDATE territory_column_state SET offset_cubes=0 WHERE owner_key=? AND tile_id=? AND col_i=0 AND col_j=-4")
+  .run(ownerKey, T(0, 0));
 
 if (process.env.TELEKINETIC_SERVER_ONLY) {
   const failed = results.filter((r) => !r.ok);
@@ -286,7 +368,7 @@ check("typing in an input types (keys not stolen), no stride spoken",
 await page.evaluate(() => document.getElementById("drive-chat-input")?.remove());
 // cluster picture: camera first, marks laid only now (the
 // seat load must not spend the work before the picture)
-await page.evaluate(() => window.__v08.orbit(35, 42, 18));
+await page.evaluate(() => window.__v08.orbit(35, 42, 14));
 for (let i = 0; i < 6; i++) await stepRaf(10);
 db.prepare("UPDATE tender_resources SET energy=900 WHERE owner_key=?").run(ownerKey);
 db.prepare("DELETE FROM telekinetic_flights WHERE owner_key=?").run(ownerKey);
@@ -307,16 +389,23 @@ check("cluster of true bricks visible in the seat, none spinning",
   shotStats.telekineticBrickMeasure.every((m) => m.rotZ === 0 &&
     Math.abs(m.w - m.prismR * Math.sqrt(3)) < 0.05 && Math.abs(m.h - m.hexH) < 0.05),
   JSON.stringify(shotStats?.telekineticBrickMeasure?.slice(0, 3)));
+check("seat: cluster orbits the focus (not the Tender at 0,2), spheres standing",
+  (shotStats?.telekineticFocus?.length ?? 0) >= 4 &&
+  shotStats.telekineticFocus.every((x) => x.focus && Math.hypot(x.focus.q, x.focus.r - 2) > 1 &&
+    x.sphereRadius === 0.14) &&
+  shotStats?.brickCollision?.flyingSpheres >= 4 &&
+  shotStats?.brickCollision?.sphereRadiusTiles === 0.14,
+  JSON.stringify({ focus: shotStats?.telekineticFocus?.slice(0, 2), collision: shotStats?.brickCollision }));
 check("Awokin bob stands in the seat (travel 0.55 / hover 0.22)",
   shotStats?.awokinBob?.travel === 0.55 && shotStats?.awokinBob?.hover === 0.22,
   JSON.stringify(shotStats?.awokinBob));
 await stepRaf(2);
-await page.screenshot({ path: join(PROOF, "telekinetic-cluster-orbit.png"), timeout: 180000 });
-lap("wrote telekinetic-cluster-orbit.png");
+await page.screenshot({ path: join(PROOF, "telekinetic-focus-orbit.png"), timeout: 180000 });
+lap("wrote telekinetic-focus-orbit.png");
 await sleep(3000);
 await stepRaf(2);
-await page.screenshot({ path: join(PROOF, "telekinetic-cluster-orbit-2.png"), timeout: 180000 });
-lap("wrote telekinetic-cluster-orbit-2.png");
+await page.screenshot({ path: join(PROOF, "telekinetic-focus-orbit-2.png"), timeout: 180000 });
+lap("wrote telekinetic-focus-orbit-2.png");
 await browser.close().catch(() => {});
 const failed = results.filter((r) => !r.ok);
 writeFileSync(join(PROOF, "drive-results.json"), JSON.stringify({ results, at: new Date().toISOString() }, null, 2));
