@@ -4,7 +4,7 @@
 // `ctx.blobs` -> the content-addressed blob store, `ctx.inference.complete`
 // -> the curated naming/flavor pools in naming.ts.
 
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -4637,6 +4637,106 @@ function columnStatesByTile(ownerKey: string): Map<number, ColumnState[]> {
     byTile.set(row.tileId, list);
   }
   return byTile;
+}
+
+/** THE SHAPED COLUMN AS THE SNAPSHOT SERVES IT (smooth-
+ *  running Build 3, Nigel 2026-12-11): the recurring
+ *  territory read carried every shaped column whole —
+ *  ~168 bytes with its four-element bank and placer
+ *  standing — yet no seat reads those fields from the
+ *  snapshot. Verified across every consumer: the voxel
+ *  seat reads i, j, offset, bottom, mark and markOrder
+ *  (VoxelLand3D, voxelGen); the flat face reads i, j and
+ *  ready (Territory's column orb and tap); the Table
+ *  never reads snapshot columns at all (its roads read
+ *  the database itself, table.ts), and a room seat is
+ *  the same Territory face. The bank and the placer
+ *  standing stay server-side, where the passive lives
+ *  and the attunement doors judge them; the one-off
+ *  attune answer still carries its footprint's bank,
+ *  because there the bank IS the act's result. An
+ *  unmarked column omits mark/markOrder rather than
+ *  serving two nulls. ~50 bytes a column unmarked,
+ *  ~80 marked. */
+type ColumnSnapshotView = {
+  i: number; j: number; offset: number; ready: boolean; bottom: number;
+  mark?: "raise" | "mine"; markOrder?: number | null;
+};
+function columnSnapshotView(c: ColumnState): ColumnSnapshotView {
+  const view: ColumnSnapshotView = { i: c.i, j: c.j, offset: c.offset, ready: c.ready, bottom: c.bottom ?? 0 };
+  if (c.mark) { view.mark = c.mark; view.markOrder = c.markOrder ?? null; }
+  return view;
+}
+
+/* ── DELTA SYNC FOR THE TILES (smooth-running Build 3) ──
+ * The territory snapshot re-served every tile whole at
+ * 2.8 s idle / 0.5 s in battle — tiles alone 533 KB on
+ * the audit fixture, 3.82 MB with every column shaped —
+ * though between two reads usually a handful of tiles
+ * move (a brick dug, a mark laid, a lake rising). Now
+ * every getTerritory answer carries a tilesVersion: an
+ * opaque stamp naming the exact tile set it served.
+ * A reader that sends its last stamp back receives only
+ * the tiles whose served record changed since that
+ * stamp, the ids of tiles that left the land, and —
+ * only when membership or order moved — the full tile
+ * order, so the merged land is the full snapshot tile
+ * for tile, in the same order. Every other slice of
+ * the snapshot (placements, wanderers, workings, the
+ * summoning, the pack…) rides whole exactly as before:
+ * the tiles are the measured growth term, and the rest
+ * is left standing rather than risked.
+ *
+ * The stamp is remembered server-side as one hash per
+ * tile (the served record's own JSON, hashed whole —
+ * any field a seat can read is a field the hash sees,
+ * so no change can slip past it). A stamp this server
+ * does not know — first read, a restart, an evicted
+ * stamp, a stamp from another land — is answered with
+ * the FULL snapshot, never an error and never a guess:
+ * delta is an optimisation with a whole-snapshot floor
+ * under it. The cache is bounded (oldest stamps fall
+ * out) and holds hashes only, never tile records. */
+type TilesWire = {
+  tiles: any[];
+  tilesVersion: string;
+  tilesDelta: boolean;
+  removedTileIds: number[];
+  tileOrder?: number[];
+};
+const TILES_VERSION_TTL_MS = 15 * 60 * 1000;
+const TILES_VERSION_CACHE_CAP = 128;
+const tilesVersionCache = new Map<string, { hashes: Map<number, string>; order: number[]; at: number }>();
+function territoryTilesForWire(ownerKey: string, tiles: any[], baseVersion: string | null): TilesWire {
+  const now = Date.now();
+  const hashes = new Map<number, string>();
+  for (const t of tiles)
+    hashes.set(Number(t.id), createHash("sha256").update(JSON.stringify(t)).digest("hex"));
+  const order = tiles.map((t) => Number(t.id));
+  const version = randomUUID();
+  tilesVersionCache.set(`${ownerKey}\n${version}`, { hashes, order, at: now });
+  // Bounded: stale stamps out first, then the oldest.
+  for (const [key, entry] of tilesVersionCache)
+    if (now - entry.at > TILES_VERSION_TTL_MS) tilesVersionCache.delete(key);
+  while (tilesVersionCache.size > TILES_VERSION_CACHE_CAP) {
+    const oldest = tilesVersionCache.keys().next().value;
+    if (oldest === undefined) break;
+    tilesVersionCache.delete(oldest);
+  }
+  const base = baseVersion ? tilesVersionCache.get(`${ownerKey}\n${baseVersion}`) : undefined;
+  if (!base || baseVersion === version) {
+    return { tiles, tilesVersion: version, tilesDelta: false, removedTileIds: [] };
+  }
+  const changed = tiles.filter((t) => base.hashes.get(Number(t.id)) !== hashes.get(Number(t.id)));
+  const removedTileIds = base.order.filter((id) => !hashes.has(id));
+  const sameOrder = base.order.length === order.length && base.order.every((id, i) => id === order[i]);
+  return {
+    tiles: changed,
+    tilesVersion: version,
+    tilesDelta: true,
+    removedTileIds,
+    ...(sameOrder ? {} : { tileOrder: order }),
+  };
 }
 
 
@@ -16085,8 +16185,15 @@ export const handlers = {
     return record;
   },
 
-  async getTerritory(_args: unknown, ctx?: ActionContext) {
+  async getTerritory(args: unknown, ctx?: ActionContext) {
     const ownerKey = landKeyFor(ctx);
+    // DELTA SYNC (Build 3): the reader may name the tile
+    // set it already holds by the stamp the last answer
+    // carried; anything else — no stamp, a torn stamp —
+    // is a full snapshot, exactly as this read always was.
+    const tilesBaseVersion = typeof (args as any)?.tilesVersion === "string"
+      && (args as any).tilesVersion.length <= 64
+      ? (args as any).tilesVersion as string : null;
     // Marches land before the territory is read (War-Ground, 2026-10-16).
     await this.settleMarches(ownerKey);
     // Islands land (and engine-less islands settle where
@@ -16650,7 +16757,10 @@ export const handlers = {
         (t as any).columns = null;
         (t as any).riseBank = emptyRiseBank();
       } else {
-        (t as any).columns = columnMap.get((t as any).id) ?? null;
+        // The snapshot's shaped columns ride slim
+        // (columnSnapshotView): what the seats read,
+        // nothing the bank and placer keep server-side.
+        (t as any).columns = columnMap.get((t as any).id)?.map(columnSnapshotView) ?? null;
         (t as any).riseBank = riseBankOf(t as any);
       }
     }
@@ -16868,7 +16978,13 @@ export const handlers = {
     const landedRow = sqlite.prepare("SELECT flight FROM levitated_rocks WHERE owner_key = ? AND state = 'landed' AND flight IS NOT NULL ORDER BY landed_at DESC LIMIT 1").get(ownerKey) as any;
     let peakFlight: any = null;
     if (landedRow?.flight) { try { const f = JSON.parse(landedRow.flight); if (Date.now() - Number(f.at) < PEAK_FLIGHT_SERVE_MS) peakFlight = f; } catch { peakFlight = null; } }
-    return { guestAwoken, tiles, placements, buildings, mood, workings, islandMarches: this.islandMarchView(ownerKey), bricks: brickViews, levitations, peakFlight, tender: tenderView, wanderers: wandererViews, weaponStrike: weaponStrikeView, weaponStrikes: recentHomelandWeaponStrikes(ownerKey), strikes: recentHomelandStrikes(ownerKey), rainFalls: recentHomelandRainFalls(ownerKey), terrainBank: await terrainBankFor(ownerKey), elsewhere, summoning, battle: await battleStateView(ownerKey), pack: inventoryView(ctx?.room ? actorKeyFor(ctx) : ownerKey), dropNotices: drainDropNotices(ctx?.room ? actorKeyFor(ctx) : ownerKey), loot: homelandPackView(ownerKey), dropEvents: drainDropEvents(ownerKey), buildPieces, moonShrooms, runes, shrubs, purifies, darkGrowth, warding: wardingView(ownerKey, ctx?.room ? actorKeyFor(ctx) : ownerKey, Date.now()), alchemy: alchemyView(ctx?.room ? actorKeyFor(ctx) : ownerKey), defenceWorks: [...(sqlite.prepare("SELECT id, placement_id AS placementId, kind, nodes FROM defence_works WHERE owner_key = ?").all(ownerKey) as any[]).map(w => { let nodes: { q: number; r: number; hp: number; maxHp: number; mote?: number; pq?: number; pr?: number; born?: number; bank?: number }[] = []; try { nodes = JSON.parse(w.nodes ?? "[]"); } catch { nodes = []; } return { id: Number(w.id), placementId: Number(w.placementId), kind: String(w.kind), nodes }; }), ...shrubWorks] };
+    // DELTA SYNC (Build 3): the tiles ride whole or as
+    // the changed few against the reader's stamp — the
+    // merged land is this same snapshot either way
+    // (territoryTilesForWire). Every other slice below
+    // rides whole, untouched.
+    const wireTiles = territoryTilesForWire(ownerKey, tiles as any[], tilesBaseVersion);
+    return { guestAwoken, tiles: wireTiles.tiles, tilesVersion: wireTiles.tilesVersion, tilesDelta: wireTiles.tilesDelta, removedTileIds: wireTiles.removedTileIds, ...(wireTiles.tileOrder ? { tileOrder: wireTiles.tileOrder } : {}), placements, buildings, mood, workings, islandMarches: this.islandMarchView(ownerKey), bricks: brickViews, levitations, peakFlight, tender: tenderView, wanderers: wandererViews, weaponStrike: weaponStrikeView, weaponStrikes: recentHomelandWeaponStrikes(ownerKey), strikes: recentHomelandStrikes(ownerKey), rainFalls: recentHomelandRainFalls(ownerKey), terrainBank: await terrainBankFor(ownerKey), elsewhere, summoning, battle: await battleStateView(ownerKey), pack: inventoryView(ctx?.room ? actorKeyFor(ctx) : ownerKey), dropNotices: drainDropNotices(ctx?.room ? actorKeyFor(ctx) : ownerKey), loot: homelandPackView(ownerKey), dropEvents: drainDropEvents(ownerKey), buildPieces, moonShrooms, runes, shrubs, purifies, darkGrowth, warding: wardingView(ownerKey, ctx?.room ? actorKeyFor(ctx) : ownerKey, Date.now()), alchemy: alchemyView(ctx?.room ? actorKeyFor(ctx) : ownerKey), defenceWorks: [...(sqlite.prepare("SELECT id, placement_id AS placementId, kind, nodes FROM defence_works WHERE owner_key = ?").all(ownerKey) as any[]).map(w => { let nodes: { q: number; r: number; hp: number; maxHp: number; mote?: number; pq?: number; pr?: number; born?: number; bank?: number }[] = []; try { nodes = JSON.parse(w.nodes ?? "[]"); } catch { nodes = []; } return { id: Number(w.id), placementId: Number(w.placementId), kind: String(w.kind), nodes }; }), ...shrubWorks] };
   },
 
   /** The Tender walks his own land: the client reports the hex
