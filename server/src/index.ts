@@ -1,7 +1,7 @@
 import express from "express";
 import { join, resolve } from "node:path";
 import { existsSync } from "node:fs";
-import { blobs, DATA_DIR } from "./store.js";
+import { blobs, DATA_DIR, journalMode, synchronousMode, withWriteContext, writeRateSnapshot } from "./store.js";
 import { handlers, reconcileXpRecurve, reconcileStatEvery3, type ActionContext, type ActionName } from "./actions.js";
 import { convertInventedStacks } from "./drops.js";
 import { stripeConfig, createCheckoutSession, createBetaCheckoutSession, createPortalSession, stripeWebhookHandler } from "./stripe.js";
@@ -161,7 +161,10 @@ for (const name of actionNames) {
         }
       }
       const handler = (handlers[name] as (args: unknown, ctx?: ActionContext) => Promise<unknown>).bind(handlers);
-      const result = await handler(req.body ?? {}, {
+      // Push 148: writes land under the action's own name
+      // in the write-rate log (action:getTerritory, …);
+      // clock steps and passive stretches refine it inside.
+      const result = await withWriteContext(`action:${name}`, () => handler(req.body ?? {}, {
         visitorId: visitorIdFromHeader(req.headers["x-visitor-id"]),
         tender,
         tenderToken,
@@ -169,7 +172,7 @@ for (const name of actionNames) {
         // handlers like saveAwoken can gate their own workshop branch.
         workshopAuthorized: workshopTokenValid(req.headers["x-workshop-token"]),
         room,
-      });
+      }));
       res.json(result);
     } catch (error) {
       sendError(res, error);
@@ -504,7 +507,7 @@ if (existsSync(join(BETA_PLAY_DIR, "index.html"))) {
   }, express.static(BETA_PLAY_DIR, { maxAge: "1d" }));
 }
 
-app.get("/api/health", (_req, res) => res.json({ ok: true, dataDir: DATA_DIR }));
+app.get("/api/health", (_req, res) => res.json({ ok: true, dataDir: DATA_DIR, journalMode, synchronousMode, writeRate: writeRateSnapshot() }));
 
 // THE EXPORT DOOR (2026-10-26): the Keeper's read-only road out for
 // the living world — manifest, a consistent app.db snapshot, and the

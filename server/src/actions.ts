@@ -10,7 +10,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { and, asc, desc, eq, inArray, isNotNull, isNull, like, or, sql } from "drizzle-orm";
 import { z } from "zod";
-import { db, blobs, schema, sqlite } from "./store.js";
+import { db, blobs, schema, sqlite, batchWrites, withWriteContext } from "./store.js";
 import { mysticalPieceName, birthFlavorText } from "./naming.js";
 import { creditBalance, grantCredits, spendWakeCredit, SINGLE_OWNER } from "./credits.js";
 import { awardWakeExp, getTenderProgress, levelForExp } from "./tenderExp.js";
@@ -4938,17 +4938,21 @@ function layGrowthBricks(ownerKey: string, tile: any, count: number, element: st
     const i = COLUMN_LATTICE_STEP * tile.q + o.di, j = COLUMN_LATTICE_STEP * tile.r + o.dj;
     return { i, j, d: columnHexDist(o.di, o.dj), c: byKey.get(`${i},${j}`) ?? null };
   }).sort((a, b) => (a.c?.offset ?? 0) - (b.c?.offset ?? 0) || a.d - b.d);
+  // Push 148: the laid bricks commit once for the whole
+  // laying, not once per brick (synchronous stretch).
   let laid = 0;
-  for (const spot of spots) {
-    if (laid >= count) break;
-    const c = spot.c ?? columnStateOf(ownerKey, tile.id, spot.i, spot.j);
-    c.offset += 1;
-    if (placerPower !== null) { c.placerPower = placerPower; c.placerAwakenedId = placerId; }
-    persistColumnState(ownerKey, tile.id, c);
-    insertBrick(ownerKey, tile.id, spot.i, spot.j, crownHexesOf(tile) + c.offset, "top",
-      element, "placed", placerPower, placerId);
-    laid++;
-  }
+  batchWrites(() => {
+    for (const spot of spots) {
+      if (laid >= count) break;
+      const c = spot.c ?? columnStateOf(ownerKey, tile.id, spot.i, spot.j);
+      c.offset += 1;
+      if (placerPower !== null) { c.placerPower = placerPower; c.placerAwakenedId = placerId; }
+      persistColumnState(ownerKey, tile.id, c);
+      insertBrick(ownerKey, tile.id, spot.i, spot.j, crownHexesOf(tile) + c.offset, "top",
+        element, "placed", placerPower, placerId);
+      laid++;
+    }
+  });
   return laid;
 }
 /** Place: the carried entity itself stands in its new
@@ -5116,8 +5120,14 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     (sqlite.prepare(`SELECT tile_id AS tileId FROM brick_entities
        WHERE owner_key=? AND tile_id IS NOT NULL GROUP BY tile_id`)
       .all(ownerKey) as any[]).map((r) => r.tileId as number));
-  for (const tile of clean)
-    ensureTileBricks(ownerKey, tile, colsByTile.get(tile.id) ?? [], brickTiles.has(tile.id));
+  // Push 148: brick seeding for the whole land commits
+  // once, not once per tile (each tile's seeding was
+  // already its own transaction; nested, they ride
+  // savepoints inside this one).
+  batchWrites(() => {
+    for (const tile of clean)
+      ensureTileBricks(ownerKey, tile, colsByTile.get(tile.id) ?? [], brickTiles.has(tile.id));
+  });
   const colOf = (tileId: number, i: number, j: number): ColumnState => {
     const key = tileColKeyOf(tileId, i, j);
     let c = colIndex.get(key);
@@ -5967,20 +5977,33 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     }
   };
 
-  erode();
-  drainLakes();
-  const darkRows = settleDarkMatter();
-  for (const t of foundingTiles()) completeFoundingIfFull(t);
-  // Island marches settle here too (the 3D seat's beat), so
-  // an Air-whim drift lands even between territory reads.
-  for (const row of islandMarchRows(ownerKey)) {
-    if (now >= row.ends && row.tileIds.length && row.road.length >= 2) {
-      shiftIslandGroup(ownerKey, row.tileIds, row.destQ - row.anchorQ, row.destR - row.anchorR);
-      sqlite.prepare("DELETE FROM island_marches WHERE id=?").run(row.id);
-      changed = true;
-      events.push("The floating island settles on its new hexes.");
-    }
-  }
+  // Push 148: this whole stretch is synchronous — erosion,
+  // lakes, dark matter, founding, island marches — so it
+  // commits as ONE transaction per passive tick instead of
+  // a commit per dug/placed brick and per settled row.
+  // Each named stretch keeps its own write context so the
+  // write-rate log can name erosion apart from the rest.
+  const darkRows = batchWrites(() => {
+    withWriteContext("passive-erosion", () => erode());
+    withWriteContext("passive-lakes", () => drainLakes());
+    const rows = withWriteContext("passive-dark-matter", () => settleDarkMatter());
+    withWriteContext("passive-founding", () => {
+      for (const t of foundingTiles()) completeFoundingIfFull(t);
+    });
+    // Island marches settle here too (the 3D seat's beat), so
+    // an Air-whim drift lands even between territory reads.
+    withWriteContext("passive-island-marches", () => {
+      for (const row of islandMarchRows(ownerKey)) {
+        if (now >= row.ends && row.tileIds.length && row.road.length >= 2) {
+          shiftIslandGroup(ownerKey, row.tileIds, row.destQ - row.anchorQ, row.destR - row.anchorR);
+          sqlite.prepare("DELETE FROM island_marches WHERE id=?").run(row.id);
+          changed = true;
+          events.push("The floating island settles on its new hexes.");
+        }
+      }
+    });
+    return rows;
+  });
   for (const w of workers) {
     if (now >= w.life.ends_at) await completeLeg(w);
     // Write only a life that changed (or is new): rewriting
@@ -26081,7 +26104,10 @@ function alchemyView(actorKey: string): { families: { key: string; name: string;
 }
 
 async function clockStep(land: string, name: string, fn: () => Promise<unknown>): Promise<void> {
-  try { await fn(); } catch (e) { console.error(`[master-clock] ${name} failed for ${land}:`, e); }
+  // Push 148: every clock step writes under its own name,
+  // so the write-rate log names the writing subsystem
+  // (clock:battle, clock:press, clock:away-change, …).
+  try { await withWriteContext(`clock:${name}`, fn); } catch (e) { console.error(`[master-clock] ${name} failed for ${land}:`, e); }
 }
 
 /** Settle ONE land by the clock, in the right order. */
