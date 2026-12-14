@@ -26,7 +26,7 @@ import type { Server } from "node:http";
 import type { Express, Request, Response } from "express";
 import { WebSocketServer, WebSocket } from "ws";
 import { eq } from "drizzle-orm";
-import { db, schema, sqlite } from "./store.js";
+import { db, schema, sqlite, withWriteContext } from "./store.js";
 import { DISCORD_CLIENT_ID, DISCORD_CLIENT_SECRET } from "./config.js";
 import { tenderOwnerKey, hashPassword, verifyPassword, tenderFromToken } from "./tenders.js";
 import { awakenedPayloadById, calculateMaxEnergy, resolveCurrentEnemyArt, handlers, incursionRoster, stagedIdsFor, payFellDrip, addAspectPoints, HOMELAND_CAST_RING, bulwarkShieldCountFor, rockWallHpForLevel, grantDividedXpPot, XP_PER_ATTACK, seedLevelForFed, seedStageForLevel, SEED_FED_FOR_LEVEL_2, SEED_FED_FOR_LEVEL_3, tenderStandingFeedRateFor, LIGHTHOUSE_SHADOW_UPKEEP_PER_MINUTE, PROTECTION_ONLINE_GAP_MS, shadowDropChanceFor, LIGHT_DARK, LIGHT_FAINT, LIGHT_FIGHTING, LIGHT_BEACON_RADIUS, LIGHT_BURN_DIE, LIGHT_BURN_TICK_S, type AttunementElement } from "./actions.js";
@@ -2616,7 +2616,7 @@ async function getRoom(id: string): Promise<Room> {
     // the curse's withering is standing law, owed even when
     // no battle has been called.
     const madeRoom = room;
-    madeRoom.pulseTimer = setInterval(() => { roomPulse(madeRoom); }, 250);
+    madeRoom.pulseTimer = setInterval(() => { withWriteContext("table:pulse", () => roomPulse(madeRoom)); }, 250);
     madeRoom.pulseTimer.unref?.();
   }
   return room;
@@ -5958,7 +5958,7 @@ function startBattleTimer(room: Room): void {
   if (room.battle.timer) return;
   room.battle.lastTick = Date.now();
   room.battle.beatAcc = 0;
-  room.battle.timer = setInterval(() => { void runRound(room); }, 250);
+  room.battle.timer = setInterval(() => { void withWriteContext("table:battle", () => runRound(room)); }, 250);
 }
 
 function endBattle(room: Room): void {

@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -201,7 +202,176 @@ CREATE TABLE IF NOT EXISTS terrain_art (
 mkdirSync(DATA_DIR, { recursive: true });
 mkdirSync(BLOBS_DIR, { recursive: true });
 
+/* ── THE DISK-WRITE FIX (Push 148, Nigel 2026-12-14) ──
+ * awokin.gg wedged with the disk 70–92% saturated: the
+ * database ran in SQLite's default DELETE journal mode
+ * with synchronous=FULL, so EVERY write statement paid
+ * its own fsync-bound commit on the single-threaded
+ * process — 43–88 forced commits a second measured,
+ * each blocking the event loop, a restart re-entering
+ * the same write storm. Two changes stand here, and the
+ * instrumentation below names the writer from now on:
+ *
+ * 1. WAL + synchronous=NORMAL. Writes append to the
+ *    write-ahead log; NORMAL fsyncs at checkpoint, not
+ *    per commit, so a commit costs a buffered append
+ *    instead of a disk flush. The honest trade: on a
+ *    power loss or OS crash the last transactions since
+ *    the last checkpoint can be LOST — the database is
+ *    never corrupted and never torn, it simply reopens
+ *    at the last checkpointed state. A process crash
+ *    loses nothing (the WAL file survives it).
+ * 2. Tick writes batch into one transaction where the
+ *    section is synchronous (batchWrites below, called
+ *    from the passive lives / erosion / brick seeding).
+ *    Async settles are NOT wrapped: a transaction held
+ *    across an await would swallow unrelated interleaved
+ *    writes and roll them back with it — WAL is what
+ *    makes their per-statement commits cheap instead.
+ *
+ * WRITE-RATE INSTRUMENTATION: every write statement
+ * (INSERT/UPDATE/DELETE/REPLACE, drizzle's included —
+ * drizzle prepares through this same handle) is counted
+ * by table and by the subsystem context standing around
+ * it (withWriteContext: clock steps, the war gear, the
+ * passive lives, each action door), split into
+ * autocommit commits vs writes batched inside a
+ * transaction. One line a minute in the log names the
+ * writer; the health door carries the last window. */
+const writeContext = new AsyncLocalStorage<string>();
+export function withWriteContext<T>(name: string, fn: () => T): T {
+  return writeContext.run(name, fn);
+}
+
+type WriteWindow = {
+  writes: number;
+  autocommitCommits: number;
+  batchedWrites: number;
+  transactions: number;
+  byContext: Map<string, number>;
+  byTable: Map<string, number>;
+};
+const freshWriteWindow = (): WriteWindow => ({
+  writes: 0, autocommitCommits: 0, batchedWrites: 0, transactions: 0,
+  byContext: new Map(), byTable: new Map(),
+});
+let writeWindow = freshWriteWindow();
+let lastWriteWindow: (Omit<WriteWindow, "byContext" | "byTable"> & {
+  byContext: Record<string, number>; byTable: Record<string, number>; windowSec: number;
+}) | null = null;
+export function writeRateSnapshot() {
+  return lastWriteWindow;
+}
+function countWrite(table: string, inTransaction: boolean): void {
+  writeWindow.writes++;
+  if (inTransaction) writeWindow.batchedWrites++;
+  else writeWindow.autocommitCommits++;
+  const ctx = writeContext.getStore() ?? "unattributed";
+  writeWindow.byContext.set(ctx, (writeWindow.byContext.get(ctx) ?? 0) + 1);
+  writeWindow.byTable.set(table, (writeWindow.byTable.get(table) ?? 0) + 1);
+}
+const writeTableCache = new Map<string, string | null>();
+function writeTableOf(sql: string): string | null {
+  let table = writeTableCache.get(sql);
+  if (table !== undefined) return table;
+  const m = /^\s*(?:with\b[\s\S]*?\b)?(?:insert(?:\s+or\s+\w+)?\s+into|replace\s+into|update(?:\s+or\s+\w+)?|delete\s+from)\s+"?([\w.]+)"?/i.exec(sql);
+  table = m ? m[1] : null;
+  if (writeTableCache.size > 4096) writeTableCache.clear();
+  writeTableCache.set(sql, table);
+  return table;
+}
+
 export const sqlite = new Database(join(DATA_DIR, "app.db"));
+export const journalMode = (() => {
+  try {
+    const mode = String((sqlite.pragma("journal_mode = WAL") as any)?.[0]?.journal_mode ?? "unknown");
+    sqlite.pragma("synchronous = NORMAL");
+    sqlite.pragma("busy_timeout = 5000");
+    console.log(`[store] journal_mode=${mode} synchronous=NORMAL (WAL: commits append, fsync at checkpoint)`);
+    return mode;
+  } catch (e) {
+    console.error("[store] WAL pragma failed, continuing in the standing journal mode:", e);
+    return "unknown";
+  }
+})();
+/** 1 = NORMAL (fsync at checkpoint under WAL), read back
+ *  from the live connection so health reports the truth. */
+export const synchronousMode = (() => {
+  try { return Number((sqlite.pragma("synchronous") as any)?.[0]?.synchronous ?? -1); }
+  catch { return -1; }
+})();
+
+/** One transaction for a synchronous run of tick writes:
+ *  the whole section commits once. Nested calls ride a
+ *  savepoint (better-sqlite3's own law). Synchronous
+ *  sections only — never hold this across an await. */
+export function batchWrites<T>(fn: () => T): T {
+  return sqlite.transaction(fn)();
+}
+
+// Count writes at the one door every writer walks:
+// prepare. The wrapper only tallies after a statement
+// succeeds; reads pass through untouched, and a write's
+// own result/exception is exactly the statement's.
+{
+  const rawPrepare = sqlite.prepare.bind(sqlite);
+  (sqlite as any).prepare = (sql: string) => {
+    const stmt: any = rawPrepare(sql);
+    const table = typeof sql === "string" ? writeTableOf(sql) : null;
+    if (table) {
+      for (const method of ["run", "get", "all"] as const) {
+        const raw = stmt[method].bind(stmt);
+        stmt[method] = (...args: unknown[]) => {
+          const inTransaction = sqlite.inTransaction;
+          const result = raw(...args);
+          countWrite(table, inTransaction);
+          return result;
+        };
+      }
+    }
+    return stmt;
+  };
+  const rawTransaction = sqlite.transaction.bind(sqlite);
+  (sqlite as any).transaction = (fn: (...args: any[]) => unknown) => {
+    const tx: any = rawTransaction(fn as any);
+    const counted = (inner: any) => (...args: any[]) => {
+      writeWindow.transactions++;
+      return inner(...args);
+    };
+    const wrapped: any = counted(tx);
+    // better-sqlite3's transaction carries its three
+    // locking flavours as properties; keep them standing.
+    wrapped.deferred = counted(tx.deferred);
+    wrapped.immediate = counted(tx.immediate);
+    wrapped.exclusive = counted(tx.exclusive);
+    return wrapped;
+  };
+  const rawExec = sqlite.exec.bind(sqlite);
+  (sqlite as any).exec = (sql: string) => {
+    const result = rawExec(sql);
+    const table = typeof sql === "string" ? writeTableOf(sql) : null;
+    if (table) countWrite(table, sqlite.inTransaction);
+    return result;
+  };
+  const WRITE_LOG_MS = (() => {
+    const v = Number(process.env.WRITE_LOG_MS);
+    return Number.isFinite(v) && v >= 250 ? Math.floor(v) : 60_000;
+  })();
+  const writeLogTimer = setInterval(() => {
+    const w = writeWindow;
+    writeWindow = freshWriteWindow();
+    const top = (m: Map<string, number>, cap: number) =>
+      Object.fromEntries([...m.entries()].sort((a, b) => b[1] - a[1]).slice(0, cap));
+    lastWriteWindow = {
+      writes: w.writes, autocommitCommits: w.autocommitCommits,
+      batchedWrites: w.batchedWrites, transactions: w.transactions,
+      byContext: top(w.byContext, 16), byTable: top(w.byTable, 10),
+      windowSec: WRITE_LOG_MS / 1000,
+    };
+    console.log(`[write-rate] last ${WRITE_LOG_MS / 1000}s writes=${w.writes} autocommitCommits=${w.autocommitCommits} batchedWrites=${w.batchedWrites} transactions=${w.transactions} byContext=${JSON.stringify(lastWriteWindow.byContext)} topTables=${JSON.stringify(lastWriteWindow.byTable)}`);
+  }, WRITE_LOG_MS);
+  writeLogTimer.unref?.();
+}
 
 // Migration: add hp column to territory_tiles
 try {
