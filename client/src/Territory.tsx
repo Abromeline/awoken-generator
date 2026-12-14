@@ -3241,6 +3241,22 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tenderCamKey]);
 
+  // WASD BY DEFAULT ON GAME OPEN (Nigel, 2026-12-14): the
+  // map takes keyboard focus as it stands, no click first —
+  // unless a text field already holds it, whose typing is
+  // never stolen. The 3D seat's host does the same.
+  const territoryMapRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const active = document.activeElement as HTMLElement | null;
+    const typing = !!active && (active.tagName === "INPUT" ||
+      active.tagName === "TEXTAREA" || active.tagName === "SELECT" ||
+      active.isContentEditable);
+    if (!typing) {
+      try { window.focus(); } catch { /* the map focus below is the road */ }
+      territoryMapRef.current?.focus({ preventScroll: true });
+    }
+  }, []);
+
   // Keys: WASD and the arrows walk the body. Text fields keep
   // their keys, and so do the armed orders flows — the body
   // answers only on open ground, only when it stands on the
@@ -10401,6 +10417,9 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
           still drawn on the map itself, where it always was. */}
 
       <div className="territory-map"
+        ref={territoryMapRef}
+        tabIndex={-1}
+        style={{ outline: "none" }}
         onPointerDown={(e) => {
           castPressAtRef.current = Date.now();
           // Modality follows the actual input (#13 refined): a touch

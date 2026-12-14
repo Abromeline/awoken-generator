@@ -2049,6 +2049,19 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
   useEffect(() => {
     const held = new Set<string>();
     const KEYS = new Set(["w", "a", "s", "d", "arrowup", "arrowdown", "arrowleft", "arrowright"]);
+    // WASD BY DEFAULT ON GAME OPEN (Nigel, 2026-12-14): the
+    // game takes keyboard focus as it stands — no click
+    // first. A text field already holding focus keeps it:
+    // typing in inputs/chat is never stolen (the key
+    // handler below also refuses text targets outright).
+    const active = document.activeElement as HTMLElement | null;
+    const typing = !!active && (active.tagName === "INPUT" ||
+      active.tagName === "TEXTAREA" || active.tagName === "SELECT" ||
+      active.isContentEditable);
+    if (!typing) {
+      try { window.focus(); } catch { /* the host focus below is the road */ }
+      hostRef.current?.focus({ preventScroll: true });
+    }
     const isText = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null;
       return !!t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable);
@@ -2130,7 +2143,8 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     <div
       ref={hostRef}
       className="voxel-land-3d"
-      style={{ position: "absolute", inset: 0, overflow: "hidden", touchAction: "none", cursor: "grab" }}
+      tabIndex={-1}
+      style={{ position: "absolute", inset: 0, overflow: "hidden", touchAction: "none", cursor: "grab", outline: "none" }}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={endPointer}
@@ -4254,6 +4268,7 @@ function readStats(rt: Runtime) {
         prismR: Math.round(PRISM_R * 1000) / 1000, hexH: Math.round(HEX_HEIGHT * 1000) / 1000 };
     }),
     awokinBob: { travel: AWOKIN_BOB_TRAVEL, hover: AWOKIN_BOB_HOVER },
+    tenderStride: (_propsRef as any)?.current?.tenderStrideRef?.current ?? null,
     carriedBricksVisible: [...rt.glides.values()].filter((g) => g.carriedMesh?.visible).length,
     carriedBrickMeasure: [...rt.glides.values()].filter((g) => g.carriedMesh?.visible).map((g) => {
       const box = new THREE.Box3().setFromObject(g.carriedMesh!);
