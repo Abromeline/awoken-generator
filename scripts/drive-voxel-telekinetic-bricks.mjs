@@ -143,7 +143,10 @@ const flightBrickIds = t.telekineticFlights.map((f) => f.brickId);
     focus.z > Math.max(src.z, 1) + 1,
     `focus=(${focus?.q.toFixed(2)},${focus?.r.toFixed(2)},z${focus?.z.toFixed(1)}) proj=${proj.toFixed(2)} perp=${perp.toFixed(2)} tenderDist=${tenderDist.toFixed(2)}`);
   // nucleus sweep: the orbit reach of the road circles the focus
-  const arcPts = f.waypoints.slice(2, f.destKind === "bottom" ? -3 : -2);
+  // road shape (carrier collision, 2026-12-14): start,
+  // lifted, source-height, ...orbit, then the proven-clear
+  // rim descent (bottom: 5 tail points; top: 3)
+  const arcPts = f.waypoints.slice(3, f.destKind === "bottom" ? -5 : -3);
   const radii = arcPts.map((pt) => { const w = world(pt); return Math.hypot(w.x - fw.x, w.y - fw.y); });
   const angles = arcPts.map((pt) => { const w = world(pt); return Math.atan2(w.y - fw.y, w.x - fw.x); });
   let sweep = 0;
@@ -253,11 +256,17 @@ lap(`phaseD life ${JSON.stringify(lifeD)}`);
   const from = { q: lifeD.fromQ, r: lifeD.fromR, z: lifeD.fromZ };
   const to = { q: lifeD.toQ, r: lifeD.toR, z: lifeD.toZ };
   const via = lifeD.viaQ != null ? { q: lifeD.viaQ, r: lifeD.viaR, z: lifeD.viaZ } : null;
+  // carrier collision (2026-12-14): a road through the tall
+  // column's mass bends over it as stored waypoints, which
+  // clears the brick spheres by height; a straight-clear
+  // road still bends by via. Either stored road must clear.
+  const road = lifeD.waypoints?.length >= 2 ? lifeD.waypoints
+    : via ? [from, via, to] : null;
   const straightClear = clearance([from, to]);
-  const bentClear = via ? clearance([from, via, to]) : 0;
+  const bentClear = road ? clearance(road) : 0;
   check("brick spheres: straight road would phase through, stored road bends and clears",
-    lifeD?.phase === "toRange" && !!via && straightClear < R && bentClear >= R - 0.02,
-    `via=${JSON.stringify(via)} straightClear=${straightClear.toFixed(3)} bentClear=${bentClear.toFixed(3)} R=${R}`);
+    lifeD?.phase === "toRange" && !!road && straightClear < R && bentClear >= R - 0.02,
+    `via=${JSON.stringify(via)} roadPts=${road?.length ?? 0} straightClear=${straightClear.toFixed(3)} bentClear=${bentClear.toFixed(3)} R=${R}`);
 }
 db.prepare("DELETE FROM telekinetic_flights WHERE owner_key=?").run(ownerKey);
 db.prepare("UPDATE territory_column_state SET offset_cubes=0 WHERE owner_key=? AND tile_id=? AND col_i=0 AND col_j=-4")

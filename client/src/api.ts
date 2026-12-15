@@ -1105,6 +1105,9 @@ export interface PassiveLife {
   /** brick-collision deflection point, when the road bends
    *  around a brick's invisible sphere (Nigel, 2026-12-14) */
   viaQ?: number | null; viaR?: number | null; viaZ?: number | null;
+  /** carrier collision (Nigel, 2026-12-14): the whole clear
+   *  road when the straight leg would mesh through terrain */
+  waypoints?: { q: number; r: number; z: number }[] | null;
   toQ: number; toR: number; toZ: number;
   startedAt: number; endsAt: number;
 }

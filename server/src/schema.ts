@@ -833,6 +833,7 @@ export const passiveLives = sqliteTable("passive_lives", {
   jobRef: integer("job_ref"),
   carriedBrickId: integer("carried_brick_id"),
   viaQ: real("via_q"), viaR: real("via_r"), viaZ: real("via_z"),
+  roadWaypoints: text("road_waypoints"),
 });
 
 // TELEKINETIC BRICK WORK (Nigel, 2026-12-14): one stored

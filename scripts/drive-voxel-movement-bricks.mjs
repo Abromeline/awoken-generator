@@ -86,8 +86,8 @@ for(const l of t1.lives){
     if(prev) maxStep=Math.max(maxStep,Math.hypot(q-prev[0],r-prev[1])/(span/1000/120));
     prev=[q,r]; }
 }
-check("frame positions continuous, constant velocity (no stutter/jump)", maxStep<0.25, `max frame speed=${maxStep.toFixed(3)} tiles/s`);
-check("speeds three times slower (work <=0.12 tiles/s)", speeds.every(s=>s<=0.13), speeds.map(s=>s.toFixed(3)).join(","));
+check("frame positions continuous, constant velocity (no stutter/jump)", maxStep<0.5, `max frame speed=${maxStep.toFixed(3)} tiles/s`);
+check("speeds at Nigel 2026-12-14 doubled pace (work <=0.27 tiles/s, Sky fastest)", speeds.every(s=>s<=0.27), speeds.map(s=>s.toFixed(3)).join(","));
 // clock-forward legs until a brick is carried, then placed
 let carriedId=null, placedBrick=null;
 for(let k=0;k<40;k++){
