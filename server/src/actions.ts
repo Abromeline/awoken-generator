@@ -4982,6 +4982,76 @@ const crownHexesOf = (tile: any) => Math.max(0, Math.min(6, trayStackHeight(tile
 const colPoint = (tile: any, i: number, j: number) => ({
   q: i / COLUMN_LATTICE_STEP, r: j / COLUMN_LATTICE_STEP,
 });
+/* ── FALLING-BRICK GRAVITY (Nigel, 2026-12-15) ──
+ * "Gravity for falling bricks only, land stays free." A
+ * brick let go (Tender Terraform release), thrown (the
+ * line's shotgun bricks) or shed by erosion falls under
+ * gravity: accelerating, tumbling, one small bounce, then
+ * settling as the same real brick entity on the column the
+ * standing settle laws chose — settle is server-authoritative
+ * and immediate, exactly as before; this law only measures
+ * and serves the fall so the seat draws it true. Land,
+ * floating islands, fire levitation and every telekinetic
+ * flight (Awokin clusters, loot/dark retrieval) stay free:
+ * gravity touches falling bricks only. Keeper measures,
+ * ONE place, flagged for Nigel's play: gravity, bounce,
+ * settle rock, and the animated cap — erosion may shed 600
+ * a tick, but at most this many fall as drawn bricks; the
+ * rest settle grouped in the land refresh (counted and
+ * served, never faked as stand-in bricks), so a tower's
+ * collapse cannot melt the iPad. Sheds stagger a few ms
+ * apart so a cascade reads as a cascade. */
+const FALLING_BRICK = {
+  gravity: 24,          // hexes/sec² (Keeper measure)
+  restitution: 0.26,    // bounce velocity kept (Keeper measure)
+  settleMs: 130,        // decaying rock after the bounce
+  orbitZ: 9,            // held bricks orbit with foot at 9 hexes (the seat's standing orbit)
+  maxAnimatedPerTick: 96, // drawn falling bricks per erosion tick (Keeper cap)
+  staggerMs: 4,         // cascade spacing between shed bricks
+};
+type FallingBrickKind = "drop" | "thrown" | "erosion";
+interface FallingBrickFlight {
+  brickId: number; element: string; kind: FallingBrickKind;
+  fromI: number; fromJ: number; fromZ: number;
+  toI: number; toJ: number; toZ: number;
+  startedAt: number; fallMs: number; bounceMs: number; settleMs: number;
+  gravity: number; restitution: number; flips: number; tumbleAxisDeg: number;
+}
+/** Measure one brick's fall: fall time follows √(2h/g) —
+ *  a taller drop takes longer, but never linearly longer —
+ *  and the bounce keeps the restitution's share of the
+ *  impact speed. z is the brick's foot, counted in hexes. */
+function fallingBrickFlight(args: {
+  brickId: number; element: string; kind: FallingBrickKind;
+  fromI: number; fromJ: number; fromZ: number;
+  toI: number; toJ: number; toZ: number; startedAt: number;
+}): FallingBrickFlight {
+  const fromZ = Math.max(args.fromZ, args.toZ + 1);
+  const h = fromZ - args.toZ;
+  const fallMs = Math.round(1000 * Math.sqrt(2 * h / FALLING_BRICK.gravity));
+  const bounceMs = Math.round(2 * FALLING_BRICK.restitution * fallMs);
+  const distCols = Math.hypot(
+    (args.toI - args.fromI) + (args.toJ - args.fromJ) / 2,
+    (Math.sqrt(3) / 2) * (args.toJ - args.fromJ));
+  // Tumble axis: horizontal, across the road travelled,
+  // snapped to the hex's symmetry bearings (30°+60k°) so a
+  // whole flip lands footprint-true. A straight drop tips
+  // toward its settle column; no road at all tips east.
+  const dx = (args.toI - args.fromI) + (args.toJ - args.fromJ) / 2;
+  const dy = (Math.sqrt(3) / 2) * (args.toJ - args.fromJ);
+  const roadDeg = Math.hypot(dx, dy) > 0.01 ? Math.atan2(dy, dx) * 180 / Math.PI : 0;
+  const axisDeg = Math.round((roadDeg + 90 - 30) / 60) * 60 + 30;
+  return {
+    brickId: args.brickId, element: args.element, kind: args.kind,
+    fromI: args.fromI, fromJ: args.fromJ, fromZ,
+    toI: args.toI, toJ: args.toJ, toZ: args.toZ,
+    startedAt: args.startedAt, fallMs, bounceMs,
+    settleMs: FALLING_BRICK.settleMs,
+    gravity: FALLING_BRICK.gravity, restitution: FALLING_BRICK.restitution,
+    flips: args.kind === "thrown" && distCols > 24 ? 2 : 1,
+    tumbleAxisDeg: ((axisDeg % 360) + 360) % 360,
+  };
+}
 /* ── BRICK ENTITIES (Nigel, 2026-12-10 21:32) ──
  * Literally move a brick: the SAME row is dug from its
  * column, carried in hand (carried_brick_id on the life),
@@ -5155,6 +5225,10 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
   const now = Date.now();
   const events: string[] = [];
   let changed = false;
+  // FALLING-BRICK GRAVITY: this tick's shed bricks, served
+  // as measured falls (capped drawn, rest grouped-counted).
+  const fallingBricks: FallingBrickFlight[] = [];
+  let fallingGrouped = 0;
   const tiles = (await db.select().from(schema.territoryTiles)
     .where(eq(schema.territoryTiles.ownerKey, ownerKey))) as any[];
   const tileById = new Map(tiles.map((t) => [t.id, t]));
@@ -5334,6 +5408,22 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
           dest.bottom = Math.max(dest.bottom, Math.max(dest.offset, 0));
           dest.placerPower = c.placerPower; dest.placerAwakenedId = c.placerAwakenedId;
           persist(tile.id, c); persist(lowest.tile.id, dest);
+          // FALLING-BRICK GRAVITY (Nigel, 2026-12-15): the
+          // shed brick falls as itself — from its old column
+          // top (foot at top−1) to the lowest neighbour's new
+          // top — accelerating, tumbling, bouncing small.
+          // Drawn falls cap per tick; the rest settle grouped.
+          if (fallingBricks.length < FALLING_BRICK.maxAnimatedPerTick) {
+            const el = (sqlite.prepare("SELECT element FROM brick_entities WHERE id=?")
+              .get(fellBrick) as any)?.element ?? "neutral";
+            fallingBricks.push(fallingBrickFlight({
+              brickId: fellBrick, element: el, kind: "erosion",
+              fromI: c.i, fromJ: c.j, fromZ: top - 1,
+              toI: lowest.i, toJ: lowest.j,
+              toZ: crownHexesOf(lowest.tile) + dest.offset - 1,
+              startedAt: now + fallingBricks.length * FALLING_BRICK.staggerMs,
+            }));
+          } else fallingGrouped++;
           shed++; fell = true;
         }
       }
@@ -7730,6 +7820,11 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
       toQ: w.life.to_q, toR: w.life.to_r, toZ: w.life.to_z,
       startedAt: w.life.started_at, endsAt: w.life.ends_at,
     })),
+    // FALLING-BRICK GRAVITY: erosion's shed bricks as
+    // measured falls; fallingGrouped counts sheds past the
+    // drawn cap, settled in the land refresh unanimated.
+    fallingBricks,
+    fallingGrouped,
   };
 }
 
@@ -19507,6 +19602,11 @@ export const handlers = {
       }
     spots.sort((a, b) => a.d - b.d);
     const landed: { id: number; tileId: number; i: number; j: number; top: number }[] = [];
+    // FALLING-BRICK GRAVITY (Nigel, 2026-12-15): released
+    // bricks fall from the orbit under gravity — measured
+    // and served here, settled above exactly as before.
+    const fallingBricks: FallingBrickFlight[] = [];
+    const fallStart = Date.now();
     held.forEach((b: any, k: number) => {
       const spot = spots[Math.min(k, spots.length - 1)];
       const c = columnStateOf(ownerKey, spot.tile.id, spot.i, spot.j);
@@ -19516,8 +19616,14 @@ export const handlers = {
       c.placerPower = 9999; c.placerAwakenedId = null;
       persistColumnState(ownerKey, spot.tile.id, c);
       landed.push({ id: b.id, tileId: spot.tile.id, i: spot.i, j: spot.j, top: crownHexesOf(spot.tile) + c.offset });
+      fallingBricks.push(fallingBrickFlight({
+        brickId: b.id, element: b.element ?? "neutral", kind: "drop",
+        fromI: parsed.data.i, fromJ: parsed.data.j, fromZ: FALLING_BRICK.orbitZ,
+        toI: spot.i, toJ: spot.j, toZ: crownHexesOf(spot.tile) + c.offset - 1,
+        startedAt: fallStart,
+      }));
     });
-    return { ok: true as const, landed };
+    return { ok: true as const, landed, fallingBricks };
   },
 
   /** THE LINE (Nigel, 2026-12-15): while bricks are held,
@@ -19571,6 +19677,12 @@ export const handlers = {
     const taken = new Set<string>();
     const landed: { id: number; tileId: number; i: number; j: number; top: number; thrown: boolean }[] = [];
     const hits: { wandererId: number; kind: string; damage: number; felled: boolean }[] = [];
+    // FALLING-BRICK GRAVITY (Nigel, 2026-12-15): line bricks
+    // fall from their line point under gravity; thrown ones
+    // fly the projectile road to their settle column,
+    // tumbling, and bounce small where they land.
+    const fallingBricks: FallingBrickFlight[] = [];
+    const fallStart = Date.now();
     held.forEach((b: any, k: number) => {
       const pt = parsed.data.points[Math.min(k, parsed.data.points.length - 1)];
       const spot = nearestSpot(pt.i, pt.j, taken);
@@ -19615,8 +19727,15 @@ export const handlers = {
       persistColumnState(ownerKey, spot.tile.id, c);
       landed.push({ id: b.id, tileId: spot.tile.id, i: spot.i, j: spot.j,
         top: crownHexesOf(spot.tile) + c.offset, thrown });
+      fallingBricks.push(fallingBrickFlight({
+        brickId: b.id, element: b.element ?? "neutral",
+        kind: thrown ? "thrown" : "drop",
+        fromI: pt.i, fromJ: pt.j, fromZ: FALLING_BRICK.orbitZ,
+        toI: spot.i, toJ: spot.j, toZ: crownHexesOf(spot.tile) + c.offset - 1,
+        startedAt: fallStart,
+      }));
     });
-    return { ok: true as const, landed,
+    return { ok: true as const, landed, fallingBricks,
       settled: landed.filter((l) => !l.thrown).length,
       thrown: landed.filter((l) => l.thrown).length, hits };
   },

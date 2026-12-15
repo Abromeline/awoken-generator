@@ -84,7 +84,8 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
-import type { Awakened, DarkGrowth, DarkMatterView, EnemyArtMap, FieldPlacement, HomelandStrike, LootView, MoonShroom, RuneStanding, Shrub, TerritoryTile, PassiveLife, TelekineticFlight } from "./api";
+import type { Awakened, DarkGrowth, DarkMatterView, EnemyArtMap, FieldPlacement, HomelandStrike, LootView, MoonShroom, RuneStanding, Shrub, TerritoryTile, PassiveLife, TelekineticFlight, FallingBrickFlight } from "./api";
+import { fallingPoseAt, fallingEndsAt } from "./fallingBrickLaw";
 import {
   updateLand, tileStructKey, seatTopAt, tileDeal, hash3, mulberry32, rubbleCubesAt, HEX_HEIGHT, hexZ, TILE_CENTRE_SPACING,
   LATTICE_S, PATCH_RADIUS, type GenColumn, type GenLand, type GenTile, type Skin,
@@ -500,6 +501,10 @@ export interface VoxelLand3DProps {
    *  the air, moved by mind in clusters orbiting the Tender
    *  as nucleus — server-stored roads, drawn as served. */
   telekineticFlights?: TelekineticFlight[];
+  /** FALLING-BRICK GRAVITY (Nigel, 2026-12-15): erosion's
+   *  shed bricks as server-measured falls — drawn falling,
+   *  tumbling and bouncing; land and telekinesis stay free. */
+  fallingBricks?: FallingBrickFlight[];
   /** REMAINDER: dark matter orbiting/coalescing and loot
    *  lying where it fell — server rows, drawn as served. */
   darkMatter?: DarkMatterView[];
@@ -585,12 +590,12 @@ export interface VoxelLand3DProps {
    *  draws the held bricks orbiting the pointer point. */
   tenderTerraformArmed?: boolean;
   onTenderTerraformLift?: (i: number, j: number) => Promise<{ id: number; element: string; i: number; j: number; top: number }[]>;
-  onTenderTerraformDrop?: (brickIds: number[], i: number, j: number) => Promise<void>;
+  onTenderTerraformDrop?: (brickIds: number[], i: number, j: number) => Promise<FallingBrickFlight[]>;
   /** THE LINE (Nigel, 2026-12-15): while bricks are held, a
    *  right-drag draws the line they stand evenly across —
    *  settle on the drawn hexes, or thrown shotgun-fashion
    *  where the line runs through air/outside territory. */
-  onTenderTerraformLine?: (brickIds: number[], points: { i: number; j: number }[]) => Promise<void>;
+  onTenderTerraformLine?: (brickIds: number[], points: { i: number; j: number }[]) => Promise<FallingBrickFlight[]>;
   onTerraformTap?: (tile: TerritoryTile, tap: { q: number; r: number; colI?: number; colJ?: number }, mods: { shift: boolean; ctrl: boolean }) => void;
   onTerraformLasso?: (cols: { tileId: number; i: number; j: number }[], mods: { shift: boolean; ctrl: boolean }, refused?: string[]) => void;
   /** The compass's road to this camera (Territory's buttons). */
@@ -716,7 +721,13 @@ interface Runtime {
   telekineticMeshes: Map<number, { grp: THREE.Group; skin: string; flight: TelekineticFlight; lens: number[]; total: number }>;
   /** TENDER TERRAFORM hold: bricks orbiting the pointer
    *  point (column coords), or falling after release. */
-  tenderHold: { bricks: { id: number; grp: THREE.Group; phase: number }[]; i: number; j: number; fallingUntil: number } | null;
+  tenderHold: { bricks: { id: number; grp: THREE.Group; phase: number }[]; i: number; j: number; loosed?: boolean } | null;
+  /** FALLING-BRICK GRAVITY: bricks falling under gravity
+   *  from served flights, by brick+start. Fire-and-forget:
+   *  a mesh lives until its own settle ends, whatever the
+   *  next snapshot serves. Capped drawn (iPad): past the cap
+   *  a shed settles grouped in the land refresh. */
+  fallingMeshes: Map<string, { grp: THREE.Group; flight: FallingBrickFlight; axis: THREE.Vector3; offI: number; offJ: number; offZ: number }>;
   ringGroup: THREE.Group;
   rings: Map<number, THREE.Mesh>;
   flights: Flight[];
@@ -826,7 +837,8 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     (props.darkMatter ?? []).map((d) => `${d.id}:${d.state}:${d.bits}:${d.q.toFixed(1)},${d.r.toFixed(1)}`).join("|"),
     (props.lootWaiting ?? []).map((l) => `${l.id}:${l.state}`).join("|"),
     (props.telekineticFlights ?? []).map((f) => `${f.id}:${f.brickId}:${f.startedAt}:${f.endsAt}`).join("|"),
-  ].join("#"), [props.placements, props.wanderers, props.tenderStand, props.seeds, props.passiveLives, props.darkMatter, props.lootWaiting, props.telekineticFlights]);
+    (props.fallingBricks ?? []).map((f) => `${f.brickId}:${f.startedAt}`).join("|"),
+  ].join("#"), [props.placements, props.wanderers, props.tenderStand, props.seeds, props.passiveLives, props.darkMatter, props.lootWaiting, props.telekineticFlights, props.fallingBricks]);
   const stillSig = useMemo(() => [
     props.buildings.map((b) => `${b.tileId}:${b.buildingType}`).join("|"),
     props.seeds.map((s) => `${s.tileId}:${s.stage}:${s.level ?? ""}:${Math.round((s.fedEnergy ?? 0) / 25)}`).join("|"),
@@ -1426,7 +1438,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     const rt: Runtime = {
       renderer, scene, camera, worldGroup, figureGroup, stillGroup, flightGroup, rockGroup,
       peaks: new Map(), flownPeaks: new Set(),
-      glides: new Map(), remainderMeshes: new Map(), telekineticMeshes: new Map(), tenderHold: null, ringGroup, rings: new Map(), flights: [], glowLights: [], beaconLight, glowMat, glowBarkMat,
+      glides: new Map(), remainderMeshes: new Map(), telekineticMeshes: new Map(), tenderHold: null, fallingMeshes: new Map(), ringGroup, rings: new Map(), flights: [], glowLights: [], beaconLight, glowMat, glowBarkMat,
       shroomLights: [], shroomStemMat, shroomCapMat,
       shardTex: shardTexture(), hemi, keyLight: key, rain: null,
       tileKeys: null, strikesInit: false, lastStrikeId: 0, lastWeaponAt: 0,
@@ -1468,6 +1480,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
       advanceRemainder(rt);
       advanceTelekinetic(rt);
       advanceTenderHold(rt);
+      advanceFalling(rt);
       syncSelectionRings(rt);
       advanceFlights(rt, dt);
       advancePeaks(rt, dt);
@@ -1854,7 +1867,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
             if (bricks?.length) void propsRef.current.onTenderTerraformDrop?.(bricks.map((b) => b.id), ci, cj);
             return;
           }
-          const hold = { bricks: [] as { id: number; grp: THREE.Group; phase: number }[], i: ci, j: cj, fallingUntil: 0 };
+          const hold = { bricks: [] as { id: number; grp: THREE.Group; phase: number }[], i: ci, j: cj };
           bricks.forEach((b, k) => {
             const skin: Skin = b.element === "root" ? "grass" : b.element === "stone" ? "rock"
               : b.element === "sky" ? "skyrock" : b.element === "tide" ? "wetrock"
@@ -1915,7 +1928,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
         setOverlay({ kind: "line", x0: terraformLine.current.sx, y0: terraformLine.current.sy,
           x1: hp.x, y1: hp.y, n: rt.tenderHold?.bricks.length ?? 1 });
       }
-      if (rt.tenderHold && hostRef.current) {
+      if (rt.tenderHold && !rt.tenderHold.loosed && hostRef.current) {
         const hp = hostPoint(e.clientX, e.clientY);
         const axial = groundAxial(rt, hostRef.current, hp.x, hp.y);
         if (axial) { rt.tenderHold.i = axial.q * 17; rt.tenderHold.j = axial.r * 17; }
@@ -1976,10 +1989,13 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
         const t = bricks.length === 1 ? 0.5 : k / (bricks.length - 1);
         return { i: (a.q + (b.q - a.q) * t) * 17, j: (a.r + (b.r - a.r) * t) * 17 };
       });
-      rt.tenderHold.fallingUntil = Date.now() + 450;
       (window as unknown as Record<string, unknown>).__v08TenderTerraform = { held: 0, line: points.length, at: Date.now() };
-      void propsRef.current.onTenderTerraformLine?.(bricks.map((x) => x.id), points);
-      rt.tenderHold = { ...rt.tenderHold, bricks: [] };
+      // FALLING-BRICK GRAVITY: the bricks orbit until the
+      // server settles them, then fall on its served flights.
+      const loose = propsRef.current.onTenderTerraformLine?.(bricks.map((x) => x.id), points);
+      rt.tenderHold.loosed = true; // orbit stands; left release drops none
+      void loose?.then((flights) => { if (rt.tenderHold?.bricks === bricks) rt.tenderHold = null; looseHeldBricks(rt, bricks, flights ?? []); })
+        .catch(() => { if (rt.tenderHold?.bricks === bricks) rt.tenderHold = null; looseHeldBricks(rt, bricks, []); });
       return;
     }
     if (e.pointerType === "mouse" && e.button === 2 && gesture.current?.kind === "terraform") return;
@@ -1997,10 +2013,14 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
         const axial = groundAxial(rt, host, hp.x, hp.y);
         const ci = axial ? axial.q * 17 : (rt.tenderHold?.i ?? 0);
         const cj = axial ? axial.r * 17 : (rt.tenderHold?.j ?? 0);
-        if (rt.tenderHold && rt.tenderHold.bricks.length) {
+        if (rt.tenderHold && rt.tenderHold.bricks.length && !rt.tenderHold.loosed) {
           rt.tenderHold.i = ci; rt.tenderHold.j = cj;
-          rt.tenderHold.fallingUntil = Date.now() + 450;
-          void p.onTenderTerraformDrop?.(rt.tenderHold.bricks.map((b) => b.id), ci, cj);
+          const bricks = rt.tenderHold.bricks;
+          const loose = p.onTenderTerraformDrop?.(bricks.map((b) => b.id), ci, cj);
+          // orbit stands until the served flights land, then
+          // gravity takes the same bricks (advanceFalling)
+          void loose?.then((flights) => { if (rt.tenderHold?.bricks === bricks) rt.tenderHold = null; looseHeldBricks(rt, bricks, flights ?? []); })
+            .catch(() => { if (rt.tenderHold?.bricks === bricks) rt.tenderHold = null; looseHeldBricks(rt, bricks, []); });
         }
       } else if (gst.kind === "band" && gst.active) {
         // The wardens inside the band are chosen, where they
@@ -3410,7 +3430,12 @@ function updateFigures(rt: Runtime, p: VoxelLand3DProps, enemyArt: EnemyArtMap |
       rt.telekineticMeshes.delete(id);
     }
   }
+  // FALLING-BRICK GRAVITY: erosion's shed bricks join the
+  // air as served; each mesh lives to its own settle end
+  // (advanceFalling), never cut by the next snapshot.
+  for (const f of p.fallingBricks ?? []) addFallingFlight(rt, f);
   advanceTelekinetic(rt);
+  advanceFalling(rt);
 }
 
 /* The standing stills: buildings, seeds, the growth rows —
@@ -3986,26 +4011,120 @@ function advanceTelekinetic(rt: Runtime) {
 /* TENDER TERRAFORM (Nigel, 2026-12-15): held bricks orbit
  * the pointer point — nucleus orbit round the Tender's
  * point of attention, as the Awokin's clusters orbit
- * theirs — and fall where released. The server settled
- * them on release; the fall drawn here is that settling. */
+ * theirs. On release the orbit stands until the server
+ * settles the bricks and serves their falls; then gravity
+ * takes them (advanceFalling). Telekinesis holds them;
+ * gravity only ever takes a brick that was let go. */
 function advanceTenderHold(rt: Runtime) {
   const hold = rt.tenderHold;
   if (!hold) return;
   const now = Date.now();
   const cx = LATTICE_S * (hold.i + hold.j / 2), cy = LATTICE_S * (Math.sqrt(3) / 2) * hold.j;
-  const falling = hold.fallingUntil > 0;
-  const fallT = falling ? Math.min(1, 1 - (hold.fallingUntil - now) / 450) : 0;
   hold.bricks.forEach((b, k) => {
     const ang = now / 1000 * 1.6 + b.phase;
-    const rad = (1.7 + (k % 3) * 0.8) * (1 - fallT * 0.4);
-    const z = hexZ(9) + Math.sin(now / 1000 * 2.2 + b.phase) * 0.22 - fallT * fallT * hexZ(9);
-    b.grp.position.set(cx + Math.cos(ang) * rad, cy + Math.sin(ang) * rad, Math.max(hexZ(0.2), z));
+    const rad = 1.7 + (k % 3) * 0.8;
+    const z = hexZ(9) + Math.sin(now / 1000 * 2.2 + b.phase) * 0.22;
+    b.grp.position.set(cx + Math.cos(ang) * rad, cy + Math.sin(ang) * rad, z);
     b.grp.rotation.set(0, 0, 0);
   });
-  if (falling && now >= hold.fallingUntil) {
-    for (const b of hold.bricks) { rt.figureGroup.remove(b.grp); disposeGroup(b.grp); }
-    rt.tenderHold = null;
+}
+/* FALLING-BRICK GRAVITY (Nigel, 2026-12-15): "Gravity for
+ * falling bricks only, land stays free." A let-go, thrown
+ * or erosion-shed brick falls on the server's served
+ * flight — accelerating (z = fromZ − ½gt²), tumbling a
+ * whole flip about its served axis, bouncing once small,
+ * rocking to rest on its settled column. The mesh pivots
+ * at the brick's heart so the tumble is the brick's own.
+ * Drawn falls cap at 96 concurrent (Keeper cap, iPad):
+ * past it a shed settles grouped in the land refresh, as
+ * the server counted it — never a stand-in brick. */
+const MAX_FALLING_DRAWN = 96;
+function brickSkinOf(element: string): Skin {
+  return element === "root" ? "grass" : element === "stone" ? "rock"
+    : element === "sky" ? "skyrock" : element === "tide" ? "wetrock"
+    : element === "fire" ? "clay" : "dirt";
+}
+function addFallingFlight(rt: Runtime, flight: FallingBrickFlight, heldGrp?: THREE.Group) {
+  const key = `${flight.brickId}:${flight.startedAt}`;
+  if (rt.fallingMeshes.has(key) || fallingEndsAt(flight) <= Date.now()) {
+    if (heldGrp) { rt.figureGroup.remove(heldGrp); disposeGroup(heldGrp); }
+    return;
   }
+  if (rt.fallingMeshes.size >= MAX_FALLING_DRAWN) {
+    if (heldGrp) { rt.figureGroup.remove(heldGrp); disposeGroup(heldGrp); }
+    return;
+  }
+  let grp = heldGrp;
+  // Continuity offset: a held brick falls from its orbit
+  // seat, blending onto the served road through the fall.
+  let offI = 0, offJ = 0, offZ = 0;
+  if (grp) {
+    const j = grp.position.y / (LATTICE_S * (Math.sqrt(3) / 2));
+    const i = grp.position.x / LATTICE_S - j / 2;
+    offI = i - flight.fromI; offJ = j - flight.fromJ;
+    offZ = grp.position.z / HEX_HEIGHT - flight.fromZ;
+  } else {
+    const skin = brickSkinOf(flight.element);
+    grp = new THREE.Group();
+    const topB = new Bucket(), sideB = new Bucket();
+    addPrism(topB, skin === "grass" ? sideB : topB, 0, 0, 1, PRISM_R, MATTER[skin].span);
+    const tm = topB.build(rt.mats[skin]); if (tm) grp.add(tm);
+    if (skin === "grass") { const sm = sideB.build(rt.mats.dirt); if (sm) grp.add(sm); }
+    rt.figureGroup.add(grp);
+  }
+  // pivot at the brick's heart for the tumble
+  for (const child of grp.children) child.position.z = -HEX_HEIGHT / 2;
+  const axisRad = flight.tumbleAxisDeg * Math.PI / 180;
+  rt.fallingMeshes.set(key, {
+    grp, flight, offI, offJ, offZ,
+    axis: new THREE.Vector3(Math.cos(axisRad), Math.sin(axisRad), 0),
+  });
+}
+/** Held bricks loosed: each falls on its served flight;
+ *  a brick the server did not settle leaves the air. */
+function looseHeldBricks(rt: Runtime,
+    bricks: { id: number; grp: THREE.Group; phase: number }[],
+    flights: FallingBrickFlight[]) {
+  const byId = new Map(flights.map((f) => [f.brickId, f]));
+  for (const b of bricks) {
+    const f = byId.get(b.id);
+    if (f) addFallingFlight(rt, f, b.grp);
+    else { rt.figureGroup.remove(b.grp); disposeGroup(b.grp); }
+  }
+}
+function advanceFalling(rt: Runtime) {
+  if (!rt.fallingMeshes.size) return;
+  const now = Date.now();
+  const sample: { brickId: number; kind: string; z: number; phase: string }[] = [];
+  for (const [key, entry] of rt.fallingMeshes) {
+    const pose = fallingPoseAt(entry.flight, now);
+    if (pose.phase === "done") {
+      rt.figureGroup.remove(entry.grp); disposeGroup(entry.grp);
+      rt.fallingMeshes.delete(key);
+      continue;
+    }
+    const u = entry.flight.fallMs > 0
+      ? Math.min(1, Math.max(0, (now - entry.flight.startedAt) / entry.flight.fallMs)) : 1;
+    const blend = pose.phase === "falling" ? (1 - u) * (1 - u) : 0;
+    const i = pose.i + entry.offI * blend;
+    const j = pose.j + entry.offJ * blend;
+    const z = pose.z + entry.offZ * blend;
+    entry.grp.position.set(
+      LATTICE_S * (i + j / 2), LATTICE_S * (Math.sqrt(3) / 2) * j,
+      hexZ(z) + HEX_HEIGHT / 2);
+    entry.grp.quaternion.setFromAxisAngle(entry.axis, pose.pitch);
+    entry.grp.visible = pose.phase !== "waiting";
+    if (sample.length < 8)
+      sample.push({ brickId: entry.flight.brickId, kind: entry.flight.kind,
+        z: Math.round(z * 100) / 100, phase: pose.phase });
+  }
+  const w = window as unknown as Record<string, unknown>;
+  const prev = (w.__v08Falling ?? {}) as { maxCount?: number; phasesSeen?: string[] };
+  const phasesSeen = new Set(prev.phasesSeen ?? []);
+  for (const s of sample) phasesSeen.add(s.phase);
+  w.__v08Falling = { count: rt.fallingMeshes.size, sample, at: now,
+    maxCount: Math.max(prev.maxCount ?? 0, rt.fallingMeshes.size),
+    phasesSeen: [...phasesSeen] };
 }
 /* AWOKIN BOB (Nigel, 2026-12-14: more bob to Awokin
  * movement): a travelling Awokin rides a clear bob;
