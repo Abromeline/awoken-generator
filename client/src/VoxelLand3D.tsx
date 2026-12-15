@@ -586,6 +586,11 @@ export interface VoxelLand3DProps {
   tenderTerraformArmed?: boolean;
   onTenderTerraformLift?: (i: number, j: number) => Promise<{ id: number; element: string; i: number; j: number; top: number }[]>;
   onTenderTerraformDrop?: (brickIds: number[], i: number, j: number) => Promise<void>;
+  /** THE LINE (Nigel, 2026-12-15): while bricks are held, a
+   *  right-drag draws the line they stand evenly across —
+   *  settle on the drawn hexes, or thrown shotgun-fashion
+   *  where the line runs through air/outside territory. */
+  onTenderTerraformLine?: (brickIds: number[], points: { i: number; j: number }[]) => Promise<void>;
   onTerraformTap?: (tile: TerritoryTile, tap: { q: number; r: number; colI?: number; colJ?: number }, mods: { shift: boolean; ctrl: boolean }) => void;
   onTerraformLasso?: (cols: { tileId: number; i: number; j: number }[], mods: { shift: boolean; ctrl: boolean }, refused?: string[]) => void;
   /** The compass's road to this camera (Territory's buttons). */
@@ -1787,6 +1792,9 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
      build's editing selection (Nigel, 2026-12-10), and
      nothing here may stand in their road. */
   const pointers = useRef(new Map<number, { x: number; y: number }>());
+  // The Terraform line being drawn with the right hand while
+  // the left holds the bricks (Nigel, 2026-12-15).
+  const terraformLine = useRef<{ a: { q: number; r: number }; b: { q: number; r: number }; sx: number; sy: number } | null>(null);
   const gesture = useRef<{
     kind: "band" | "orbit" | "right" | "line" | "pinch" | "terraform";
     downX: number; downY: number; moved: boolean; active: boolean;
@@ -1811,6 +1819,15 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     (e.target as HTMLElement).setPointerCapture?.(e.pointerId);
     pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     const rt = rtRef.current;
+    // THE LINE: right press while the left hand holds bricks
+    // begins the drawn line; the hold itself is untouched.
+    if (e.pointerType === "mouse" && e.button === 2 && gesture.current?.kind === "terraform"
+        && rt?.tenderHold && hostRef.current) {
+      const hp = hostPoint(e.clientX, e.clientY);
+      const axial = groundAxial(rt, hostRef.current, hp.x, hp.y);
+      if (axial) terraformLine.current = { a: axial, b: axial, sx: hp.x, sy: hp.y };
+      return;
+    }
     if (pointers.current.size === 2) {
       const [a, b] = [...pointers.current.values()];
       gesture.current = { kind: "pinch", downX: e.clientX, downY: e.clientY, moved: true, active: false, pinchD: Math.hypot(a.x - b.x, a.y - b.y), lineA: null, shift: false, ctrl: false, path: [] };
@@ -1888,6 +1905,13 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     const gst = gesture.current; if (!gst || !prev) return;
     if (gst.kind === "terraform") {
       gst.moved = true;
+      if (terraformLine.current && hostRef.current) {
+        const hp = hostPoint(e.clientX, e.clientY);
+        const axial = groundAxial(rt, hostRef.current, hp.x, hp.y);
+        if (axial) terraformLine.current.b = axial;
+        setOverlay({ kind: "line", x0: terraformLine.current.sx, y0: terraformLine.current.sy,
+          x1: hp.x, y1: hp.y, n: rt.tenderHold?.bricks.length ?? 1 });
+      }
       if (rt.tenderHold && hostRef.current) {
         const hp = hostPoint(e.clientX, e.clientY);
         const axial = groundAxial(rt, hostRef.current, hp.x, hp.y);
@@ -1937,6 +1961,25 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
   const endPointer = (e: React.PointerEvent, cancelled = false) => {
     e.stopPropagation();
     const rt = rtRef.current;
+    // Right release looses the line: bricks stand evenly
+    // across it. The left hand still holds the gesture; its
+    // later release finds the bricks settled and drops none.
+    if (e.pointerType === "mouse" && e.button === 2 && terraformLine.current && rt?.tenderHold) {
+      const { a, b } = terraformLine.current;
+      terraformLine.current = null;
+      setOverlay(null);
+      const bricks = rt.tenderHold.bricks;
+      const points = bricks.map((_, k) => {
+        const t = bricks.length === 1 ? 0.5 : k / (bricks.length - 1);
+        return { i: (a.q + (b.q - a.q) * t) * 17, j: (a.r + (b.r - a.r) * t) * 17 };
+      });
+      rt.tenderHold.fallingUntil = Date.now() + 450;
+      (window as unknown as Record<string, unknown>).__v08TenderTerraform = { held: 0, line: points.length, at: Date.now() };
+      void propsRef.current.onTenderTerraformLine?.(bricks.map((x) => x.id), points);
+      rt.tenderHold = { ...rt.tenderHold, bricks: [] };
+      return;
+    }
+    if (e.pointerType === "mouse" && e.button === 2 && gesture.current?.kind === "terraform") return;
     const gst = gesture.current;
     const wasSingle = pointers.current.size === 1;
     pointers.current.delete(e.pointerId);
@@ -1951,7 +1994,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
         const axial = groundAxial(rt, host, hp.x, hp.y);
         const ci = axial ? axial.q * 17 : (rt.tenderHold?.i ?? 0);
         const cj = axial ? axial.r * 17 : (rt.tenderHold?.j ?? 0);
-        if (rt.tenderHold) {
+        if (rt.tenderHold && rt.tenderHold.bricks.length) {
           rt.tenderHold.i = ci; rt.tenderHold.j = cj;
           rt.tenderHold.fallingUntil = Date.now() + 450;
           void p.onTenderTerraformDrop?.(rt.tenderHold.bricks.map((b) => b.id), ci, cj);

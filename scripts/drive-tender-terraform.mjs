@@ -92,6 +92,31 @@ check("stranded hold settled home, new lift stands",
   `held=${held()} offsetSum=${offsetSum()}`);
 await call("tenderTerraformDrop", { brickIds: lift3.bricks.map((b) => b.id), i: 17, j: 0 }, token);
 check("conserved after stranded cycle", offsetSum() === 0 && held() === 0, `offsetSum=${offsetSum()}`);
+// THE LINE over hexes: bricks settle evenly along drawn line.
+const liftLine = await call("tenderTerraformLift", { i: 0, j: 0 }, token);
+const nLine = liftLine.bricks.length;
+const linePts = liftLine.bricks.map((_, k) => ({ i: -17 + (34 * k) / Math.max(1, nLine - 1), j: 0 }));
+const lineRes = await call("tenderTerraformLine", { brickIds: liftLine.bricks.map((b) => b.id), points: linePts }, token);
+check("line over hexes settles all, throws none", lineRes.settled === nLine && lineRes.thrown === 0 && held() === 0,
+  `settled=${lineRes.settled} thrown=${lineRes.thrown} held=${held()}`);
+check("line settle conserved", offsetSum() === 0, `offsetSum=${offsetSum()}`);
+// THE LINE in air/outside: shotgun throw, 1d6 per brick hit.
+db.prepare("INSERT INTO homeland_wanderers (owner_key,tile_id,kind,spawned_at,hp,pos_q,pos_r,power,lvl) VALUES (?,?,?, ?,200,8,0,1,1)")
+  .run(ownerKey, tileIds.get("0,0"), "tangle", now);
+const foeId = db.prepare("SELECT id FROM homeland_wanderers WHERE owner_key=?").get(ownerKey).id;
+const liftThrow = await call("tenderTerraformLift", { i: 0, j: 0 }, token);
+const throwPts = liftThrow.bricks.map(() => ({ i: 8 * 17, j: 0 }));
+const throwRes = await call("tenderTerraformLine", { brickIds: liftThrow.bricks.map((b) => b.id), points: throwPts }, token);
+const foeHp = db.prepare("SELECT hp FROM homeland_wanderers WHERE id=?").get(foeId)?.hp;
+check("line outside territory throws all", throwRes.thrown === liftThrow.bricks.length && throwRes.settled === 0,
+  `thrown=${throwRes.thrown} settled=${throwRes.settled}`);
+check("each thrown brick hits for 1d6", throwRes.hits.length === liftThrow.bricks.length &&
+  throwRes.hits.every((h) => h.damage >= 1 && h.damage <= 6) &&
+  foeHp === 200 - throwRes.hits.reduce((n, h) => n + h.damage, 0),
+  `hits=${JSON.stringify(throwRes.hits.map((h) => h.damage))} foeHp=${foeHp}`);
+check("thrown bricks conserved on nearest clean ground", held() === 0 && offsetSum() === 0,
+  `held=${held()} offsetSum=${offsetSum()}`);
+db.prepare("DELETE FROM homeland_wanderers WHERE owner_key=?").run(ownerKey);
 // Energy gate: empty pool refuses plainly.
 db.prepare("UPDATE tender_resources SET energy=0 WHERE owner_key=?").run(ownerKey);
 let refused = "";
@@ -166,6 +191,27 @@ await page.mouse.up({ button: "left" });
 await sleep(2500);
 check("release settles held bricks server-side", held() === 0, `held=${held()} offsetSum=${offsetSum()}`);
 await page.screenshot({ path: join(PROOF, "tender-terraform-released.png"), timeout: 180000 });
+// THE LINE in the seat: hold left, right-drag a line, loose it.
+db.prepare("UPDATE tender_resources SET energy=500 WHERE owner_key=?").run(ownerKey);
+await page.mouse.move(512, 340);
+await page.mouse.down({ button: "left" });
+let held2 = 0;
+for (let i = 0; i < 30; i++) {
+  held2 = await page.evaluate(() => window.__v08TenderTerraform?.held ?? 0).catch(() => 0);
+  if (held2 > 0) break;
+  await sleep(500);
+}
+check("second hold lifts for the line", held2 > 0, `held=${held2}`);
+await page.mouse.down({ button: "right" });
+await page.mouse.move(700, 260, { steps: 12 });
+await sleep(800);
+await page.screenshot({ path: join(PROOF, "tender-terraform-line.png"), timeout: 180000 });
+await page.mouse.up({ button: "right" });
+await sleep(2000);
+await page.mouse.up({ button: "left" });
+await sleep(2000);
+check("line loosed in seat, bricks settled/thrown server-side", held() === 0 && offsetSum() === 0,
+  `held=${held()} offsetSum=${offsetSum()}`);
 await browser.close().catch(() => {});
 const failed = results.filter((r) => !r.ok);
 writeFileSync(join(PROOF, "drive-results.json"), JSON.stringify({ results, at: new Date().toISOString() }, null, 2));

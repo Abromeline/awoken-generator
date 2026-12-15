@@ -1472,6 +1472,9 @@ export const api = {
     post<{ ok: true; bricks: { id: number; element: string; i: number; j: number; top: number }[]; cap: number; level: number; energySpent: number; energy: number }>("tenderTerraformLift", args),
   tenderTerraformDrop: (args: { brickIds: number[]; i: number; j: number }) =>
     post<{ ok: true; landed: { id: number; tileId: number; i: number; j: number; top: number }[] }>("tenderTerraformDrop", args),
+  tenderTerraformLine: (args: { brickIds: number[]; points: { i: number; j: number }[] }) =>
+    post<{ ok: true; settled: number; thrown: number;
+      hits: { wandererId: number; kind: string; damage: number; felled: boolean }[] }>("tenderTerraformLine", args),
   /** PASSIVE LIVES (step 4): the 3D seat's tick. Server
    *  authority — intent, the one carried hex, and the road
    *  (fractional axial + z in hexes; z below the crown is

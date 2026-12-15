@@ -1257,6 +1257,13 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
   const tenderTargetRef = useRef<{ x: number; y: number } | null>(null);
   const tenderFacingRef = useRef<TenderDir>("S");
   const tenderWasMovingRef = useRef(false);
+  // Movement mirrors for the stride clock (2026-12-15): the
+  // warding's standing and the face, read by clocks bound on
+  // the first render — state alone would stand stale there.
+  const wardingRef = useRef<WardingView>({ raised: false, veil: null, keptTileIds: [] });
+  const face3dRef = useRef(!!face3d);
+  face3dRef.current = !!face3d;
+  const strideRefusalAtRef = useRef(0);
   const tenderReportRef = useRef(0);
   // THE SEQUENCED ANCHOR (2026-12-03): every anchor report
   // carries this client's rising sequence — seeded upward
@@ -3055,6 +3062,7 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
     tenderPanRef.current = pan;
     tenderZoomRef.current = zoom;
     tenderStandRef.current = tenderStand;
+    wardingRef.current = warding;
     tenderInputBlockedRef.current = !!(
       moveTargeting || purifyTargeting ||
       patrolSettingFor !== null || pendingMarch !== null ||
@@ -3079,6 +3087,16 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
     (Math.abs(a.q - b.q) + Math.abs(a.q + a.r - b.q - b.r) + Math.abs(a.r - b.r)) / 2;
   const crossingBlocked = (a: TerritoryTile, b: TerritoryTile, now: number): boolean => {
     const eng = tenderJumpRef.current;
+    // THE ROAD RULE, client half (2026-12-15, Nigel could not
+    // move): cursed ground is entered under the warding or
+    // not at all, and stage-1 stone cannot hold him — the
+    // server's setTenderTile law, judged here BEFORE the step.
+    // Without this the body walked in, the report was refused
+    // in silence, and the next read snapped him back to his
+    // old hex centre: rubber-band, read as "cannot move".
+    if ((b as any).buildStage === 1) return true;
+    if (b.cursed && a.id !== b.id && !wardingRef.current.raised &&
+        !wardingRef.current.keptTileIds.includes(b.id)) return true;
     if (tileFloats(b)) return !jumpApex(eng, now);
     if (hexDistOf(a, b) === 1) {
       if (((b.height ?? 1) - (a.height ?? 1)) >= 2 && !jumpAirborne(eng, now)) return true;
@@ -3164,7 +3182,17 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
       reported.push(best.id);
       if (reported.length > 64) reported.splice(0, reported.length - 64);
     }
-    void api.setTenderTile({ tileId: best.id, seq, ...(airborne ? { airborne: true } : {}) }).catch(() => {});
+    void api.setTenderTile({ tileId: best.id, seq, ...(airborne ? { airborne: true } : {}) }).catch((err) => {
+      // A refused report is spoken, never silent (2026-12-15):
+      // the anchor returns to the server's stand so the next
+      // read does not drag the body back without a word.
+      const stand = tenderStandRef.current;
+      if (stand) tenderAnchorRef.current = stand.tileId;
+      if (Date.now() - strideRefusalAtRef.current > 4000) {
+        strideRefusalAtRef.current = Date.now();
+        showHexNotice(err instanceof Error ? err.message : "That ground will not hold you.");
+      }
+    });
     if (tenderRefreshTimerRef.current) clearTimeout(tenderRefreshTimerRef.current);
     tenderRefreshTimerRef.current = setTimeout(() => { void refreshTerritory(); }, 800);
   };
@@ -3205,7 +3233,8 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
       return;
     }
     if (tenderStand.tileId === tenderAnchorRef.current) return;
-    const midGlide = tenderKeysRef.current.size > 0 || tenderTargetRef.current !== null;
+    const midGlide = tenderKeysRef.current.size > 0 || tenderTargetRef.current !== null ||
+      tenderStrideVecRef.current !== null || tenderWasMovingRef.current;
     const ownReport = tenderReportedTilesRef.current.includes(tenderStand.tileId);
     if (ownReport && midGlide) return;
     if (!ownReport) tenderTargetRef.current = null;
@@ -3301,7 +3330,7 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
       // move the view (Nigel, 2026-12-11) — the voxel face
       // keeps that hand and speaks the direction through
       // tenderStrideVecRef, so the one key never walks twice.
-      if (face3d) return;
+      if (face3dRef.current) return;
       if (isTextTarget(e) || tenderInputBlockedRef.current || !tenderStandRef.current) return;
       e.preventDefault();
       tenderKeysRef.current.add(k);
@@ -4097,6 +4126,13 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
       // tap-road dies at the barrier it cannot cross.
       const there = tileUnderPoint(nx, ny, now);
       if (here && there && there.id !== here.id && crossingBlocked(here, there, now)) {
+        if (now - strideRefusalAtRef.current > 4000) {
+          strideRefusalAtRef.current = now;
+          if ((there as any).buildStage === 1) showHexNotice("The stone has not finished gathering — that ground cannot hold you yet.");
+          else if (there.cursed && !wardingRef.current.raised) showHexNotice("Cursed ground — raise the Warding before you walk into the curse.");
+          else if (tileFloats(there)) showHexNotice("No road climbs to the floating isle — leap, and land at its height.");
+          else showHexNotice("That rise stands two trays tall — no walking climbs it. Leap.");
+        }
         tenderTargetRef.current = null;
         setTenderFig(f => (f ? { ...f, walking: false, jh, flipU: jpose.flipU } : f));
         return;
@@ -10580,6 +10616,16 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
                   await refreshTerritory();
                 } catch (e) { showHexNotice(refusalText(e, "The bricks would not settle.")); }
               }}
+              onTenderTerraformLine={async (brickIds, points) => {
+                try {
+                  const r = await api.tenderTerraformLine({ brickIds, points });
+                  await refreshTerritory();
+                  const dmg = r.hits.reduce((n, h) => n + h.damage, 0);
+                  const felled = r.hits.filter((h) => h.felled).length;
+                  if (r.thrown > 0) showHexNotice(`The line throws ${r.thrown} brick${r.thrown === 1 ? "" : "s"} shotgun-fashion${r.hits.length ? ` — ${dmg} harm struck${felled ? `, ${felled} felled` : ""}` : " — nothing dark was hit"}.`);
+                  else showHexNotice(`The bricks settle along the line — ${r.settled} set on top of the drawn hexes.`);
+                } catch (e) { showHexNotice(refusalText(e, "The line would not take the bricks.")); }
+              }}
               onTerraformTap={(t, tap, mods) => { void tfTap(t, tap, mods); }}
               onTerraformLasso={(cols, mods, refused) => { tfApplySelection(cols.map((c) => c.tileId === 0 ? `ghost:${c.i}:${c.j}` : `${c.tileId}:${c.i}:${c.j}`), mods);
                 if (refused?.length) showHexNotice(`Some ground was left out: ${refused.join("; ")}.`); }}
@@ -10620,6 +10666,11 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
                 // where he was touched.
                 if (attuneElement || purifyTargeting || moveTargeting || patrolSettingFor !== null || pendingMarch || islandMarchFor !== null || moonShroomFor !== null || runeFor !== null || shrubFor !== null || cutFor !== null || peakThrowFor !== null) { void handleHexTap(t, tap); return; }
                 if (readyColumnAt(t, tap)) { void handleHexTap(t, tap); return; }
+                // Touch hands (2026-12-15): as on the flat face,
+                // a tap on the Tender pops his controller — the
+                // pad is the touch road to movement in 3D, where
+                // no WASD stands; the wheel rides the pad's ✦.
+                if (touchForm) { setTenderCtl(true); return; }
                 setTenderRadial({ x: cx, y: cy });
               }}
               onTileTap={(t, pt) => { void handleHexTap(t, pt); }}
