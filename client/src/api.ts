@@ -1091,7 +1091,8 @@ export interface DarkMatterView {
   orbitSpeed?: number; orbitRing?: number;
 }
 export interface LootView {
-  id: number; kind: string; qty: number; name: string; q: number; r: number; state: string;
+  id: number; kind: string; itemKey?: string; element?: string;
+  qty: number; name: string; q: number; r: number; state: string;
 }
 export interface FoundingView {
   tileId: number; q: number; r: number; element: string; placed: number; total: number;
@@ -1129,6 +1130,7 @@ export interface TelekineticFlight {
   waypoints: { q: number; r: number; z: number }[];
   focus?: { q: number; r: number; z: number } | null;
   sphereRadius?: number;
+  loot?: { kind: string; itemKey?: string; element?: string; qty: number };
   startedAt: number; endsAt: number;
 }
 

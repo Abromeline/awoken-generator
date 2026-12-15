@@ -232,7 +232,7 @@ const observe = (tt) => {
   if (tt.lives.some((l) => CARRIER.has(l.phase))) sawCarrier = true;
 };
 observe(t);
-for (rounds = 0; rounds < 60 && (darkLeft() > 0 || lootLeft() > 0); rounds++) {
+for (rounds = 0; rounds < 160 && (darkLeft() > 0 || lootLeft() > 0); rounds++) {
   // clock-forward every leg and flight (named): the next
   // tick settles landings and hands re-choose at once
   db.prepare("UPDATE telekinetic_flights SET ends_at=? WHERE owner_key=?").run(Date.now() - 1, ownerKey);
@@ -249,8 +249,8 @@ check("dark retrieval clusters: >1 dark hex airborne for one Awokin", maxAirborn
   `max dark airborne per Awokin=${maxAirborne.dark}`);
 check("loot retrieval clusters: >1 loot piece airborne for one Awokin", maxAirborne.loot > 1,
   `max loot airborne per Awokin=${maxAirborne.loot}`);
-check("retrieval capped at 1 hand in 3 (9 hands -> at most 3), brick hands cluster alongside the backlog",
-  maxRetrievalHands <= 3 && maxBrickHands >= 2,
+check("retrieval minority behind building (9 hands -> at most 1 retrieval hand), most hands build land",
+  maxRetrievalHands <= 1 && maxBrickHands >= 5,
   `maxRetrievalHands=${maxRetrievalHands} maxBrickHandsInOneTick=${maxBrickHands}`);
 check("no carrier phase ever stood", !sawCarrier);
 check("backlog drained: 18 dark hexes and 44 loot pieces all retrieved",

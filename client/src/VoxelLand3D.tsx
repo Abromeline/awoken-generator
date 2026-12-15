@@ -93,6 +93,7 @@ import { loadImage } from "./wakeShared";
 import { TENDER_CLASSES, tenderPose, tenderDirOf, type TenderClassId, type TenderDir } from "./tenderArt";
 import { enemyImgFor, useEnemyArt, FRAY_WALK_FRAMES, frayWalkFrameAt } from "./enemyArt";
 import { buildingImage, wheatStageImage, dreamWeedStageImage } from "./BuildingMenu";
+import { faceForDrop, orbDiameter } from "./dropFaces";
 import { detailDistance, getDetailLevel, onDetailChange, setDetailLevel } from "./voxelDetail";
 import shrubArt from "./assets/shrubs/shrub.png";
 import seedBeaconArt from "./assets/starseed/beacon.png";
@@ -578,7 +579,7 @@ export interface VoxelLand3DProps {
   terraformMode?: boolean;
   terraformSelection?: string[];
   onTerraformTap?: (tile: TerritoryTile, tap: { q: number; r: number; colI?: number; colJ?: number }, mods: { shift: boolean; ctrl: boolean }) => void;
-  onTerraformLasso?: (cols: { tileId: number; i: number; j: number }[], mods: { shift: boolean; ctrl: boolean }) => void;
+  onTerraformLasso?: (cols: { tileId: number; i: number; j: number }[], mods: { shift: boolean; ctrl: boolean }, refused?: string[]) => void;
   /** The compass's road to this camera (Territory's buttons). */
   cameraCtlRef?: { current: ((act: string) => void) | null };
   /** WASD walks the Tender (Nigel, 2026-12-11): this face
@@ -694,7 +695,7 @@ interface Runtime {
    *  is flown once, never re-flown on the next snapshot. */
   flownPeaks: Set<number>;
   glides: Map<string, Glide>;
-  remainderMeshes: Map<string, THREE.Mesh>;
+  remainderMeshes: Map<string, THREE.Object3D>;
   /** telekinetic bricks in the air, by flight id */
   telekineticMeshes: Map<number, { grp: THREE.Group; skin: string; flight: TelekineticFlight; lens: number[]; total: number }>;
   ringGroup: THREE.Group;
@@ -1966,29 +1967,38 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
             }
             return false;
           };
+          const refused = new Set<string>();
           for (const c of rt.land.columns.values()) {
             const t = tileById.get(c.tileId);
-            if (!t || t.cursed || (t.buildStage ?? 0) >= 1 && (t.buildStage ?? 0) <= 4) continue;
-            if (inShape(projectWorld(rt, host, new THREE.Vector3(c.x, c.y, hexZ(c.top)))) && !occluded(c))
-              candidates.push({ tileId: c.tileId, i: c.i, j: c.j, top: c.top });
+            if (!t) continue;
+            if (!inShape(projectWorld(rt, host, new THREE.Vector3(c.x, c.y, hexZ(c.top))))) continue;
+            if (t.cursed) { refused.add("cursed ground takes no orders — win it first"); continue; }
+            if ((t.buildStage ?? 0) >= 1 && (t.buildStage ?? 0) <= 4) { refused.add("territory still building takes no orders until it stands complete"); continue; }
+            if ((t as any).founding) { refused.add("founding territory takes no orders until its columns stand complete"); continue; }
+            if ((t as any).baked) { refused.add("baked-sealed ground takes no orders"); continue; }
+            if (occluded(c)) { refused.add("ground hidden behind the island was left out — turn the view to reach it"); continue; }
+            candidates.push({ tileId: c.tileId, i: c.i, j: c.j, top: c.top });
           }
-          const topLayer = candidates.reduce((m, c) => Math.max(m, c.top), -Infinity);
+          // TOP HEX OF EACH COLUMN (Nigel, 2026-12-15: "why
+          // can't some tiles select"): top-layer law means
+          // each column's own top hex — NOT only columns at
+          // the shape's single highest top, which silently
+          // excluded most varied land.
           const seen = new Set<string>();
           for (const c of candidates) {
-            if (c.top !== topLayer) continue;
             const key = `${c.tileId}:${c.i}:${c.j}`;
             if (seen.has(key)) continue;
             seen.add(key);
             cols.push({ tileId: c.tileId, i: c.i, j: c.j });
           }
-          for (const g of (candidates.length && topLayer > 0 ? [] : ghostHexes(p))) {
+          for (const g of ghostHexes(p)) {
             const wpt = axialWorld(g.q, g.r);
             if (inShape(projectWorld(rt, host, new THREE.Vector3(wpt.x, wpt.y, hexZ(0)))) &&
                 !occluded({ x: wpt.x, y: wpt.y, top: 0, i: Number.MAX_SAFE_INTEGER, j: g.r }))
               cols.push({ tileId: 0, i: g.q, j: g.r });
           }
           (window as unknown as Record<string, unknown>).__v08LastTerraformLasso = { cols, pts: pts.length, at: Date.now() };
-          p.onTerraformLasso?.(cols, { shift: gst.shift, ctrl: gst.ctrl });
+          p.onTerraformLasso?.(cols, { shift: gst.shift, ctrl: gst.ctrl }, [...refused]);
         } else {
           p.onBandSelect?.(ids, e.clientX, e.clientY);
         }
@@ -3190,7 +3200,7 @@ function updateFigures(rt: Runtime, p: VoxelLand3DProps, enemyArt: EnemyArtMap |
   // where it fell, gold, waiting for its retriever.
   const seenRemainder = new Set<string>();
   const upsertRemainder = (key: string, q: number, r: number, zHexes: number,
-      make: () => THREE.Mesh, scale = 1) => {
+      make: () => THREE.Object3D, scale = 1) => {
     seenRemainder.add(key);
     let m = rt.remainderMeshes.get(key);
     if (!m) { m = make(); rt.figureGroup.add(m); rt.remainderMeshes.set(key, m); }
@@ -3215,16 +3225,29 @@ function updateFigures(rt: Runtime, p: VoxelLand3DProps, enemyArt: EnemyArtMap |
     }
   }
   for (const d of p.darkMatter ?? []) if (d.state !== "claimed") { const m = rt.remainderMeshes.get(`dark:${d.id}`); if (m) m.userData.orbit = d; }
+  // LOOT WEARS ITS OWN FACE (Nigel, 2026-12-15): a loot
+  // piece is its item art — reagent face, energy orb sized
+  // by amount, attunement sap — never a hex/gold stand-in.
+  // Dark matter above stays the dark hex it is.
+  const lootSprite = (drop: { kind: string; itemKey?: string; element?: string; qty: number }) => {
+    const h = drop.kind === "energy" ? 0.55 + orbDiameter(drop.qty) / 48 : 1.15;
+    const spr = makeSprite(h, 1);
+    spr.center.set(0.5, 0.5);
+    const url = faceForDrop({ kind: drop.kind as any, itemKey: drop.itemKey,
+      element: drop.element, qty: drop.qty });
+    faceTexture(url, (tex) => { if (spr.parent) dressSprite(spr, tex, h); });
+    return spr;
+  };
   for (const l of p.lootWaiting ?? []) {
     if (l.state !== "waiting") continue;
-    upsertRemainder(`loot:${l.id}`, l.q, l.r, 2.2, () =>
-      new THREE.Mesh(new THREE.OctahedronGeometry(0.42, 0),
-        new THREE.MeshStandardMaterial({ color: 0xd9a83c, roughness: 0.35, emissive: 0x6a4a08 })));
+    upsertRemainder(`loot:${l.id}`, l.q, l.r, 2.2, () => lootSprite(l));
   }
   for (const [key, m] of rt.remainderMeshes) {
     if (!seenRemainder.has(key)) {
-      rt.figureGroup.remove(m); m.geometry.dispose();
-      (m.material as THREE.Material).dispose(); rt.remainderMeshes.delete(key);
+      rt.figureGroup.remove(m);
+      if (m instanceof THREE.Mesh) { m.geometry.dispose(); (m.material as THREE.Material).dispose(); }
+      if (m instanceof THREE.Sprite) (m.material as THREE.Material).dispose();
+      rt.remainderMeshes.delete(key);
     }
   }
   // TELEKINETIC BRICKS: the true map brick itself — same
@@ -3233,8 +3256,8 @@ function updateFigures(rt: Runtime, p: VoxelLand3DProps, enemyArt: EnemyArtMap |
   // enlargement: only its road curves round the focus.
   // ALL WORK TELEKINETIC (Nigel, 2026-12-15): dark hexes
   // fly as the neutral brick they are; a loot piece flies
-  // as the same gold body it waited as — drawn on the
-  // server's stored road, never decided here.
+  // wearing its own item face, as it waited — drawn on
+  // the server's stored road, never decided here.
   const seenFlights = new Set<number>();
   for (const f of p.telekineticFlights ?? []) {
     seenFlights.add(f.id);
@@ -3242,14 +3265,13 @@ function updateFigures(rt: Runtime, p: VoxelLand3DProps, enemyArt: EnemyArtMap |
     const skin: Skin = f.element === "root" ? "grass" : f.element === "stone" ? "rock"
       : f.element === "sky" ? "skyrock" : f.element === "tide" ? "wetrock"
       : f.element === "fire" ? "clay" : "dirt";
-    const skinKey = isLoot ? "loot" : skin;
+    const skinKey = isLoot ? `loot:${f.loot?.kind}:${f.loot?.itemKey ?? f.loot?.element ?? ""}` : skin;
     let entry = rt.telekineticMeshes.get(f.id);
     if (!entry || entry.skin !== skinKey) {
       if (entry) { rt.figureGroup.remove(entry.grp); disposeGroup(entry.grp); }
       const grp = new THREE.Group();
       if (isLoot) {
-        grp.add(new THREE.Mesh(new THREE.OctahedronGeometry(0.42, 0),
-          new THREE.MeshStandardMaterial({ color: 0xd9a83c, roughness: 0.35, emissive: 0x6a4a08 })));
+        grp.add(lootSprite(f.loot ?? { kind: "item", qty: 1 }));
       } else {
         const topB = new Bucket(), sideB = new Bucket();
         addPrism(topB, skin === "grass" ? sideB : topB, 0, 0, 1, PRISM_R, MATTER[skin].span);
@@ -4001,12 +4023,16 @@ function advanceGlides(rt: Runtime, dt: number) {
       w.x += g.collideOff.x; w.y += g.collideOff.y;
     }
     const surf = seatTopAt(land, g.curQ, g.curR);
+    // BOB PACE (Nigel, 2026-12-15: "the bob is too
+    // fast"): amplitude stands, frequency slowed from
+    // 1.55 Hz to a calm 0.6 Hz travelling / 0.4 Hz hover.
+    const bobTravelling = (g.lifeRoad && Date.now() < g.lifeRoad.endsAt &&
+      Math.hypot(g.lifeRoad.toQ - g.lifeRoad.fromQ, g.lifeRoad.toR - g.lifeRoad.fromR) > 0.05)
+      || dist > 0.02;
     const bob = gkey.startsWith("aw:")
-      ? Math.sin(Date.now() / 1000 * Math.PI * 2 * 1.55 +
+      ? Math.sin(Date.now() / 1000 * Math.PI * 2 * (bobTravelling ? 0.6 : 0.4) +
           (parseInt(gkey.slice(3), 10) || 0) * 1.93) *
-        ((g.lifeRoad && Date.now() < g.lifeRoad.endsAt &&
-          Math.hypot(g.lifeRoad.toQ - g.lifeRoad.fromQ, g.lifeRoad.toR - g.lifeRoad.fromR) > 0.05)
-          || dist > 0.02 ? AWOKIN_BOB_TRAVEL : AWOKIN_BOB_HOVER)
+        (bobTravelling ? AWOKIN_BOB_TRAVEL : AWOKIN_BOB_HOVER)
       : 0;
     if (g.lifeZ !== null) {
       // passive lives: the stored road's height — under the
