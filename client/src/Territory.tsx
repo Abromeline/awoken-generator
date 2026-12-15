@@ -3287,16 +3287,24 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
   // unless a text field already holds it, whose typing is
   // never stolen. The 3D seat's host does the same.
   const territoryMapRef = useRef<HTMLDivElement | null>(null);
+  // Re-asked when the land and the Tender stand (2026-12-15,
+  // Nigel: WASD did nothing on his home map): the mount ask
+  // alone lost to the login/gate/gift-code field that held
+  // focus while the map opened — typing there was protected
+  // and WASD stayed dead until a map click. A text field
+  // OUTSIDE the map (the door he came through) yields when
+  // the Tender stands; a field inside the map keeps typing.
   useEffect(() => {
     const active = document.activeElement as HTMLElement | null;
     const typing = !!active && (active.tagName === "INPUT" ||
       active.tagName === "TEXTAREA" || active.tagName === "SELECT" ||
       active.isContentEditable);
-    if (!typing) {
+    const typingInMap = typing && !!territoryMapRef.current?.contains(active);
+    if (!typingInMap) {
       try { window.focus(); } catch { /* the map focus below is the road */ }
       territoryMapRef.current?.focus({ preventScroll: true });
     }
-  }, []);
+  }, [territoryLoaded, tenderStand?.tileId]);
 
   // Keys: WASD and the arrows walk the body. Text fields keep
   // their keys, and so do the armed orders flows — the body
@@ -3324,7 +3332,11 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
         if (!e.repeat) pressTenderJump();
         return;
       }
-      const k = e.key.toLowerCase();
+      // Physical codes too (2026-12-15): an iPad hardware
+      // keyboard / shifted layout may report a key name the
+      // WASD letters never match; the code is the key itself.
+      const CODE_KEYS: Record<string, string> = { KeyW: "w", KeyA: "a", KeyS: "s", KeyD: "d" };
+      const k = CODE_KEYS[e.code] ?? e.key.toLowerCase();
       if (!MOVE_KEYS.has(k)) return;
       // In the 3D seat WASD walks the Tender and the arrows
       // move the view (Nigel, 2026-12-11) — the voxel face
@@ -3338,7 +3350,8 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
     };
     const up = (e: KeyboardEvent) => {
       if (e.key === " ") spaceHeldRef.current = false;
-      tenderKeysRef.current.delete(e.key.toLowerCase());
+      const CODE_KEYS: Record<string, string> = { KeyW: "w", KeyA: "a", KeyS: "s", KeyD: "d" };
+      tenderKeysRef.current.delete(CODE_KEYS[e.code] ?? e.key.toLowerCase());
     };
     const blur = () => { spaceHeldRef.current = false; tenderKeysRef.current.clear(); };
     window.addEventListener("keydown", down);
@@ -4124,7 +4137,17 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
       // refuses the step — the body stops at the wall, the
       // ward, the tall rise, the isle's empty air — and a
       // tap-road dies at the barrier it cannot cross.
-      const there = tileUnderPoint(nx, ny, now);
+      let there = tileUnderPoint(nx, ny, now);
+      // Slide along a closed crossing (2026-12-15): a diagonal
+      // stride into a tall/cursed neighbour keeps its free
+      // axis instead of dying whole — WASD never reads dead
+      // against a mountain's foot.
+      if (here && there && there.id !== here.id && crossingBlocked(here, there, now) && vx && vy) {
+        for (const [sx, sy] of [[pos.x + vx * stepLen, pos.y], [pos.x, pos.y + vy * stepLen]] as const) {
+          const st = tileUnderPoint(sx, sy, now);
+          if (!st || st.id === here.id || !crossingBlocked(here, st, now)) { nx = sx; ny = sy; there = st; break; }
+        }
+      }
       if (here && there && there.id !== here.id && crossingBlocked(here, there, now)) {
         if (now - strideRefusalAtRef.current > 4000) {
           strideRefusalAtRef.current = now;
@@ -8602,14 +8625,14 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
           <ellipse cx={tenderFig.x} cy={tenderFig.y + 2} rx={13 * zoom * (1 - 0.32 * hRatio)} ry={3.5 * zoom * (1 - 0.32 * hRatio)} fill="rgba(0,0,0,0.35)" fillOpacity={1 - 0.35 * hRatio} />
           {pose.flip ? <g transform={`translate(${2 * tenderFig.x} 0) scale(-1 1)`}>{imgTurned}</g> : imgTurned}
           {bodyBar}
-          {/* THE TENDER'S OWN TAP (touch hands): the figure
-              takes the tap itself, and his controller pops —
-              the tap never becomes a road through him. */}
-          {touchForm && (
-            <circle cx={tenderFig.x} cy={tenderFig.y - 26 * zoom} r={30 * zoom} fill="transparent" pointerEvents="all"
-              style={{ cursor: "pointer" }}
-              onClick={(e) => { e.stopPropagation(); setTenderCtl(true); }} />
-          )}
+          {/* THE TENDER'S OWN TAP (every hand, 2026-12-15 —
+              Nigel could not click him with a mouse): the
+              figure takes the tap itself, and his controller
+              pops — the tap never becomes a road through him.
+              Was touch-only; the mouse fell through to the tile. */}
+          <circle cx={tenderFig.x} cy={tenderFig.y - 26 * zoom} r={34 * zoom} fill="transparent" pointerEvents="all"
+            style={{ cursor: "pointer" }}
+            onClick={(e) => { e.stopPropagation(); territoryMapRef.current?.focus({ preventScroll: true }); setTenderCtl(true); }} />
           {trail.length > 1 && (
             <g pointerEvents="none" strokeLinecap="round">
               {trail.slice(1).map((p, i) => {
@@ -10476,6 +10499,11 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
         tabIndex={-1}
         style={{ outline: "none" }}
         onPointerDown={(e) => {
+          // Any hand on the map takes the keyboard with it
+          // (2026-12-15): WASD answers from that moment.
+          if (!(e.target as HTMLElement)?.closest?.("input,textarea,select,[contenteditable]")) {
+            territoryMapRef.current?.focus({ preventScroll: true });
+          }
           castPressAtRef.current = Date.now();
           // Modality follows the actual input (#13 refined): a touch
           // raises mist + confirm; a mouse glows on hover and commits
@@ -10666,12 +10694,11 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
                 // where he was touched.
                 if (attuneElement || purifyTargeting || moveTargeting || patrolSettingFor !== null || pendingMarch || islandMarchFor !== null || moonShroomFor !== null || runeFor !== null || shrubFor !== null || cutFor !== null || peakThrowFor !== null) { void handleHexTap(t, tap); return; }
                 if (readyColumnAt(t, tap)) { void handleHexTap(t, tap); return; }
-                // Touch hands (2026-12-15): as on the flat face,
-                // a tap on the Tender pops his controller — the
-                // pad is the touch road to movement in 3D, where
-                // no WASD stands; the wheel rides the pad's ✦.
-                if (touchForm) { setTenderCtl(true); return; }
-                setTenderRadial({ x: cx, y: cy });
+                // Every hand (2026-12-15, Nigel could not click
+                // him to move): a tap on the Tender pops his
+                // controller — pad to move, wheel on its ✦.
+                territoryMapRef.current?.focus({ preventScroll: true });
+                setTenderCtl(true);
               }}
               onTileTap={(t, pt) => { void handleHexTap(t, pt); }}
               onEmptyTap={() => {

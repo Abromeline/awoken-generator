@@ -2192,13 +2192,14 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
       const t = e.target as HTMLElement | null;
       return !!t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable);
     };
+    const CODE_KEYS: Record<string, string> = { KeyW: "w", KeyA: "a", KeyS: "s", KeyD: "d" };
     const down = (e: KeyboardEvent) => {
-      const k = e.key.toLowerCase();
+      const k = CODE_KEYS[e.code] ?? e.key.toLowerCase();
       if (!KEYS.has(k) || e.ctrlKey || e.metaKey || e.altKey || isText(e)) return;
       e.preventDefault();
       held.add(k);
     };
-    const up = (e: KeyboardEvent) => held.delete(e.key.toLowerCase());
+    const up = (e: KeyboardEvent) => held.delete(CODE_KEYS[e.code] ?? e.key.toLowerCase());
     const blur = () => { held.clear(); const r = propsRef.current.tenderStrideRef; if (r) r.current = null; };
     const iv = window.setInterval(() => {
       const rt = rtRef.current;
