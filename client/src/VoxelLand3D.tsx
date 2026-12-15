@@ -602,6 +602,9 @@ export interface VoxelLand3DProps {
    *  reports the anchor sequenced, exactly as on the flat
    *  face. Null at rest. */
   tenderStrideRef?: { current: { x: number; y: number } | null };
+  /** Mobile joystick screen vector (x right, y down), read
+   *  camera-relative alongside WASD (Nigel, 2026-12-15). */
+  tenderJoystickRef?: { current: { x: number; y: number } | null };
   /** A tap on the Tender's own tile — his wheel blooms at
    *  the point, as it does at home. */
   onTenderTap: (tile: TerritoryTile, clientX: number, clientY: number, tap?: { q: number; r: number; colI?: number; colJ?: number }) => void;
@@ -2207,8 +2210,9 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
       const aRight = (held.has("arrowright") ? 1 : 0) - (held.has("arrowleft") ? 1 : 0);
       const aFwd = (held.has("arrowup") ? 1 : 0) - (held.has("arrowdown") ? 1 : 0);
       if (aRight || aFwd) { moveView(rt, aRight, aFwd, rt.goal.radius * 0.025); scheduleTierCheck(rt); }
-      const right = (held.has("d") ? 1 : 0) - (held.has("a") ? 1 : 0);
-      const fwd = (held.has("w") ? 1 : 0) - (held.has("s") ? 1 : 0);
+      const joy = propsRef.current.tenderJoystickRef?.current;
+      const right = (held.has("d") ? 1 : 0) - (held.has("a") ? 1 : 0) + (joy?.x ?? 0);
+      const fwd = (held.has("w") ? 1 : 0) - (held.has("s") ? 1 : 0) - (joy?.y ?? 0);
       const strideRef = propsRef.current.tenderStrideRef;
       if (!right && !fwd) { if (strideRef) strideRef.current = null; return; }
       // camera-relative ground direction, as moveView reckons it
