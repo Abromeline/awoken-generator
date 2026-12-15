@@ -622,7 +622,14 @@ interface Glide {
   lifeZ: number | null;
   /** the stored road itself, reckoned per frame — never a
    *  target chased between ticks (the stutter, 2026-12-10) */
-  lifeRoad: { fromQ: number; fromR: number; fromZ: number; viaQ: number | null; viaR: number | null; viaZ: number | null; toQ: number; toR: number; toZ: number; startedAt: number; endsAt: number } | null;
+  lifeRoad: { fromQ: number; fromR: number; fromZ: number; viaQ: number | null; viaR: number | null; viaZ: number | null; waypoints?: { q: number; r: number; z: number }[] | null; toQ: number; toR: number; toZ: number; startedAt: number; endsAt: number } | null;
+  /** passive lives: the leg's phase, and how far the figure
+   *  hangs below its road point (0 upright, 1 top-anchored
+   *  under the island — carrier collision, Nigel 2026-12-14:
+   *  a bottom-anchored sprite under the island extends its
+   *  whole 4.2-world body UP through the terrain) */
+  lifePhase: string | null;
+  hangBelow: number;
   /** brick-collision deflection, world units, eased */
   collideOff?: { x: number; y: number };
   carriedMesh: THREE.Group | null;
@@ -3067,7 +3074,7 @@ function updateFigures(rt: Runtime, p: VoxelLand3DProps, enemyArt: EnemyArtMap |
       // ray happens to meet behind it (Nigel, 2026-12-06)
       spr.userData.glideKey = key;
       rt.figureGroup.add(spr);
-      g = { spr, kind: "", faceUrl: "", curQ: q, curR: r, tgtQ: q, tgtR: r, speed, climb, dispZ: null, floater, buriedUntil: 0, lifeZ: null, lifeRoad: null, carriedMesh: null, carriedSkin: "", tenderDir: "S", strideAccum: 0, velEase: 0 };
+      g = { spr, kind: "", faceUrl: "", curQ: q, curR: r, tgtQ: q, tgtR: r, speed, climb, dispZ: null, floater, buriedUntil: 0, lifeZ: null, lifeRoad: null, lifePhase: null, hangBelow: 0, carriedMesh: null, carriedSkin: "", tenderDir: "S", strideAccum: 0, velEase: 0 };
       rt.glides.set(key, g);
       dress(spr);
     } else {
@@ -3092,7 +3099,10 @@ function updateFigures(rt: Runtime, p: VoxelLand3DProps, enemyArt: EnemyArtMap |
     const el = aspectElementOf(aw);
     // air floats fastest (the float law); every Awokin's pace
     // is its own, and no slope anywhere in this travel gates it
-    let speed = el === "sky" ? 3.2 : 1.7;
+    // Nigel 2026-12-14 23:40: Awokin movement twice as fast
+    // (the server's passive paces doubled with it; element
+    // ratio kept — Air still floats fastest)
+    let speed = el === "sky" ? 6.4 : 3.4;
     // PASSIVE LIVES: the server's stored road, interpolated
     // on the same clock the server reckons it by. The figure
     // remains selectable and orderable exactly as before —
@@ -3109,7 +3119,9 @@ function updateFigures(rt: Runtime, p: VoxelLand3DProps, enemyArt: EnemyArtMap |
     g.lifeZ = lifeZ;
     g.lifeRoad = life ? { fromQ: life.fromQ, fromR: life.fromR, fromZ: life.fromZ,
       viaQ: life.viaQ ?? null, viaR: life.viaR ?? null, viaZ: life.viaZ ?? null,
+      waypoints: life.waypoints ?? null,
       toQ: life.toQ, toR: life.toR, toZ: life.toZ, startedAt: life.startedAt, endsAt: life.endsAt } : null;
+    g.lifePhase = life?.phase ?? null;
     if (life) { g.curQ = q; g.curR = r; g.tgtQ = q; g.tgtR = r; }
     // The carried brick is the MAP brick itself (Nigel,
     // 2026-12-10 23:47: no pale spinning stand-in): same
@@ -3838,10 +3850,31 @@ const AWOKIN_BOB_HOVER = 0.22;
  * of its own invention for placed bricks). */
 function lifeRoadPosAt(road: { fromQ: number; fromR: number; fromZ: number;
     viaQ?: number | null; viaR?: number | null; viaZ?: number | null;
+    waypoints?: { q: number; r: number; z: number }[] | null;
     toQ: number; toR: number; toZ: number; startedAt: number; endsAt: number },
     atMs: number) {
   const span = Math.max(1, road.endsAt - road.startedAt);
   const t = Math.min(1, Math.max(0, (atMs - road.startedAt) / span));
+  // carrier collision (2026-12-14): the stored clear road,
+  // reckoned piecewise at constant pace like the server's
+  if (road.waypoints && road.waypoints.length >= 2) {
+    const pts = road.waypoints;
+    const seg = (a: { q: number; r: number; z: number }, b: { q: number; r: number; z: number }) =>
+      Math.hypot(b.q - a.q, b.r - a.r) + Math.abs(b.z - a.z) / 17;
+    let total = 0; const lens: number[] = [];
+    for (let k = 1; k < pts.length; k++) { const d = seg(pts[k - 1], pts[k]); lens.push(d); total += d; }
+    let want = t * total;
+    for (let k = 0; k < lens.length; k++) {
+      if (want <= lens[k] || k === lens.length - 1) {
+        const u = lens[k] > 0 ? Math.min(1, want / lens[k]) : 1;
+        const a = pts[k], b = pts[k + 1];
+        return { q: a.q + (b.q - a.q) * u, r: a.r + (b.r - a.r) * u,
+          z: a.z + (b.z - a.z) * u };
+      }
+      want -= lens[k];
+    }
+    return pts[pts.length - 1];
+  }
   if (road.viaQ != null && road.viaR != null && road.viaZ != null) {
     const seg = (aq: number, ar: number, az: number, bq: number, br: number, bz: number) =>
       Math.hypot(bq - aq, br - ar) + Math.abs(bz - az) / 17;
@@ -3968,8 +4001,28 @@ function advanceGlides(rt: Runtime, dt: number) {
       // passive lives: the stored road's height — under the
       // island on the dive, under and rise legs, so the
       // lower block is seen placed from underneath.
-      g.spr.position.set(w.x, w.y, g.lifeZ + bob);
+      // CARRIER COLLISION (Nigel, 2026-12-14): on the under
+      // legs the figure HANGS below its road point — the
+      // sprite top-anchors (center y 0 -> 1, eased so the
+      // turn under the rim reads as a swing, not a pop), so
+      // its whole body stands below the road the server
+      // proved clear of the bottom faces instead of meshing
+      // up through the island. The bob shrinks and biases
+      // down while hanging, never lifting the head into the
+      // underside. Phase is the server's; a road point far
+      // below the surface is the fallback for older rows.
+      const underPhase = g.lifePhase === "diveDown" || g.lifePhase === "toUnder" ||
+        g.lifePhase === "riseOut" || g.lifePhase === "dive";
+      const hangWant = underPhase || g.lifeZ < surf - hexZ(2.5) ? 1 : 0;
+      g.hangBelow += (hangWant - g.hangBelow) * Math.min(1, dt * 2.2);
+      if (Math.abs(hangWant - g.hangBelow) < 0.01) g.hangBelow = hangWant;
+      g.spr.center.set(0.5, g.hangBelow);
+      const hangBob = bob * (1 - g.hangBelow * 0.85) - g.hangBelow * 0.2;
+      g.spr.position.set(w.x, w.y, g.lifeZ + hangBob);
       g.dispZ = g.lifeZ;
+    } else if (g.hangBelow !== 0) {
+      g.hangBelow = 0;
+      g.spr.center.set(0.5, 0);
     } else if (g.floater) {
       g.spr.position.set(w.x, w.y, surf + FIGURE_HOVER + bob);
       g.dispZ = surf;
@@ -3990,7 +4043,13 @@ function advanceGlides(rt: Runtime, dt: number) {
       g.spr.position.set(w.x, w.y, g.dispZ);
     }
     if (g.carriedMesh && g.carriedMesh.visible)
-      { const cm = g.carriedMesh; cm.position.set(g.spr.position.x, g.spr.position.y - PRISM_R * 1.4, g.spr.position.z + AWOKIN_FIGURE_H * 0.38); cm.rotation.set(0, 0, 0); }
+      // held at the hands: chest height upright; while
+      // hanging under the island the brick rides just below
+      // the road point, in front of the upper body, its top
+      // still clear of the bottom face it will join
+      { const cm = g.carriedMesh; cm.position.set(g.spr.position.x, g.spr.position.y - PRISM_R * 1.4,
+        g.spr.position.z + AWOKIN_FIGURE_H * 0.38 * (1 - g.hangBelow) - g.hangBelow * 0.55);
+        cm.rotation.set(0, 0, 0); }
   }
 }
 
@@ -4343,6 +4402,12 @@ function readStats(rt: Runtime) {
         .map(([k, g]) => ({ k, via: [g.lifeRoad!.viaQ, g.lifeRoad!.viaR, g.lifeRoad!.viaZ] })),
     },
     awokinBob: { travel: AWOKIN_BOB_TRAVEL, hover: AWOKIN_BOB_HOVER },
+    carrierCollision: [...rt.glides.entries()]
+      .filter(([k]) => k.startsWith("aw:"))
+      .map(([k, g]) => ({ k, phase: g.lifePhase,
+        hangBelow: Math.round(g.hangBelow * 100) / 100,
+        centreY: g.spr.center.y,
+        roadPts: g.lifeRoad?.waypoints?.length ?? 0 })),
     tenderStride: (_propsRef as any)?.current?.tenderStrideRef?.current ?? null,
     carriedBricksVisible: [...rt.glides.values()].filter((g) => g.carriedMesh?.visible).length,
     carriedBrickMeasure: [...rt.glides.values()].filter((g) => g.carriedMesh?.visible).map((g) => {

@@ -4785,9 +4785,13 @@ const PASSIVE = {
   mineJobEnergy: 1,    // Keeper-set: one hex dug and placed underneath
   whimEnergy: 1,       // Keeper-set: one element whim worked
   minOffset: -2,       // Keeper-set dig bound, as the hand's
-  workSpeed: 0.34 / 3, // Nigel 2026-12-10 21:31: three times slower, smooth
-  wanderSpeed: 0.11 / 3,
-  airSpeed: 0.62 / 3,  // Air floats fastest (the float law)
+  // Nigel 2026-12-14 23:40: Awokin movement twice as fast.
+  // Every pace below doubles together, so the element ratios
+  // (Sky fastest, Rock slowest, by the march ladder paceSpeed
+  // reads) and the wander/work ratio stand exactly as ruled.
+  workSpeed: (0.34 / 3) * 2, // was 0.34/3 (2026-12-10: three times slower, smooth)
+  wanderSpeed: (0.11 / 3) * 2,
+  airSpeed: (0.62 / 3) * 2,  // Air floats fastest (the float law)
   erosionOver: 3,      // Nigel: stacks over three unsupported fall
   // ── remainder prices/paces, Keeper-set, ONE place ──
   foundingJobEnergy: 2,   // dig one surface hex, carry it, found a column
@@ -4828,7 +4832,7 @@ const PASSIVE = {
   telekineticRangePerPower: 0.22, // tiles per point of Power
   telekineticStaggerMs: 170,    // stream spacing between bricks
   telekineticSpeedMult: 10,      // brick pace = worker pace x this
-  telekineticMinFlightMs: 700,  // a short hop still reads as flight
+  telekineticMinFlightMs: 350,  // a short hop still reads as flight (halved with the 2x pace, 2026-12-14)
   // ── BRICK COLLISION SPHERES (Nigel, 2026-12-14) ──
   // Each brick is an item creating collision: a small
   // invisible sphere rides every flying cluster brick and
@@ -4860,6 +4864,12 @@ type LifeRow = {
   to_q: number; to_r: number; to_z: number;
   started_at: number; ends_at: number; note: string | null; job_ref: number | null; carried_brick_id?: number | null;
   via_q?: number | null; via_r?: number | null; via_z?: number | null;
+  // CARRIER COLLISION (Nigel, 2026-12-14): a leg whose straight
+  // road would mesh through terrain stores its whole clear
+  // road as waypoints (up, across, down — or down, under,
+  // up), the telekinetic flights' own precedent. Null on a
+  // straight or brick-via road; old rows read straight.
+  road_waypoints?: string | null;
 };
 const lifePosAt = (l: LifeRow, now: number) => {
   const span = Math.max(1, l.ends_at - l.started_at);
@@ -4869,6 +4879,25 @@ const lifePosAt = (l: LifeRow, now: number) => {
   // A brick-collision via bends the road into two straight
   // reaches at the same constant pace (the via's moment is
   // its share of the road's length).
+  if (l.road_waypoints) {
+    let pts: { q: number; r: number; z: number }[] = [];
+    try { pts = JSON.parse(l.road_waypoints); } catch { pts = []; }
+    if (pts.length >= 2) {
+      const segLen = (a: any, b: any) => Math.hypot(b.q - a.q, b.r - a.r) + Math.abs(b.z - a.z) / 17;
+      let total = 0; const lens: number[] = [];
+      for (let k = 1; k < pts.length; k++) { const d = segLen(pts[k - 1], pts[k]); lens.push(d); total += d; }
+      let want = t * total;
+      for (let k = 0; k < lens.length; k++) {
+        if (want <= lens[k] || k === lens.length - 1) {
+          const u = lens[k] > 0 ? Math.min(1, want / lens[k]) : 1;
+          const a = pts[k], b = pts[k + 1];
+          return { q: a.q + (b.q - a.q) * u, r: a.r + (b.r - a.r) * u, z: a.z + (b.z - a.z) * u };
+        }
+        want -= lens[k];
+      }
+      return pts[pts.length - 1];
+    }
+  }
   if (l.via_q != null && l.via_r != null && l.via_z != null) {
     const seg = (aq: number, ar: number, az: number, bq: number, br: number, bz: number) =>
       Math.hypot(bq - aq, br - ar) + Math.abs(bz - az) / 17;
@@ -4896,8 +4925,8 @@ function saveLife(l: LifeRow) {
   sqlite.prepare(`INSERT INTO passive_lives
     (owner_key, placement_id, awakened_id, intent, phase, carried,
      source_tile_id, source_i, source_j, target_tile_id, target_i, target_j,
-     from_q, from_r, from_z, to_q, to_r, to_z, started_at, ends_at, note, job_ref, carried_brick_id, via_q, via_r, via_z)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+     from_q, from_r, from_z, to_q, to_r, to_z, started_at, ends_at, note, job_ref, carried_brick_id, via_q, via_r, via_z, road_waypoints)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
     ON CONFLICT (owner_key, placement_id) DO UPDATE SET
      awakened_id=excluded.awakened_id, intent=excluded.intent, phase=excluded.phase,
      carried=excluded.carried, source_tile_id=excluded.source_tile_id,
@@ -4905,11 +4934,11 @@ function saveLife(l: LifeRow) {
      target_tile_id=excluded.target_tile_id, target_i=excluded.target_i, target_j=excluded.target_j,
      from_q=excluded.from_q, from_r=excluded.from_r, from_z=excluded.from_z,
      to_q=excluded.to_q, to_r=excluded.to_r, to_z=excluded.to_z,
-     started_at=excluded.started_at, ends_at=excluded.ends_at, note=excluded.note, job_ref=excluded.job_ref, carried_brick_id=excluded.carried_brick_id, via_q=excluded.via_q, via_r=excluded.via_r, via_z=excluded.via_z`)
+     started_at=excluded.started_at, ends_at=excluded.ends_at, note=excluded.note, job_ref=excluded.job_ref, carried_brick_id=excluded.carried_brick_id, via_q=excluded.via_q, via_r=excluded.via_r, via_z=excluded.via_z, road_waypoints=excluded.road_waypoints`)
     .run(l.owner_key, l.placement_id, l.awakened_id, l.intent, l.phase, l.carried,
       l.source_tile_id, l.source_i, l.source_j, l.target_tile_id, l.target_i, l.target_j,
       l.from_q, l.from_r, l.from_z, l.to_q, l.to_r, l.to_z, l.started_at, l.ends_at, l.note, l.job_ref ?? null, l.carried_brick_id ?? null,
-      l.via_q ?? null, l.via_r ?? null, l.via_z ?? null);
+      l.via_q ?? null, l.via_r ?? null, l.via_z ?? null, l.road_waypoints ?? null);
 }
 /* The persisted fields of a life, as one comparable string:
  * the tick writes a life back only when it actually changed
@@ -4919,7 +4948,7 @@ const LIFE_PERSISTED_FIELDS = [
   "source_tile_id", "source_i", "source_j",
   "target_tile_id", "target_i", "target_j",
   "from_q", "from_r", "from_z", "to_q", "to_r", "to_z",
-  "started_at", "ends_at", "note", "job_ref", "carried_brick_id", "via_q", "via_r", "via_z",
+  "started_at", "ends_at", "note", "job_ref", "carried_brick_id", "via_q", "via_r", "via_z", "road_waypoints",
 ] as const;
 const lifeSnapshot = (l: LifeRow) =>
   JSON.stringify(LIFE_PERSISTED_FIELDS.map((f) => (l as any)[f] ?? null));
@@ -5261,25 +5290,417 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
   const centroid = clean.length
     ? { q: clean.reduce((a, t) => a + t.q, 0) / clean.length, r: clean.reduce((a, t) => a + t.r, 0) / clean.length }
     : { q: 0, r: 0 };
-  const rimFurthest = { cleanCount: -1, value: 0 };
-  const rimPoint = (from: { q: number; r: number }) => {
-    let dq = from.q - centroid.q, dr = from.r - centroid.r;
-    // a centre target has no outward direction of its own —
-    // take the east road out rather than rising through it
-    if (Math.hypot(dq, dr) < 0.5) { dq = 1; dr = 0; }
-    const d = Math.hypot(dq, dr) || 1;
-    // clear of the whole island mass, not just the carrier's
-    // own ground: beyond the furthest clean tile, plus room
-    if (rimFurthest.cleanCount !== clean.length) {
-      rimFurthest.cleanCount = clean.length;
-      rimFurthest.value = clean.reduce((m, t) =>
-        Math.max(m, Math.hypot(t.q - centroid.q, t.r - centroid.r)), 0);
-    }
-    const furthest = rimFurthest.value;
-    const reach = Math.max(furthest + 1.6, d + 1.4);
-    return { q: centroid.q + (dq / d) * reach, r: centroid.r + (dr / d) * reach };
+  /* ── CARRIER COLLISION: THE TRUE MASS (Nigel, 2026-12-14
+   * 23:39 — "fly to the edge of the map, down a bit, come
+   * back and mesh through terrain, no collision") ──
+   * The old road reckoned the underside at crown-7-bottom
+   * and the rim by axial distance from the centroid of ALL
+   * clean tiles. Both were wrong against the drawn land:
+   * the approved underside (voxelGen) stands straight 2
+   * below the surface, then tapers to 9 deep at the island
+   * centre, a raised column's bottom pushed down by its
+   * raise, cliff faces closing to a lower neighbour's top
+   * — so crown-7 ran INSIDE the taper mass on any large
+   * island, and on non-convex land the rim/descent point
+   * could stand over another arm entirely. This model is
+   * voxelGen's law restated server-side, column by column,
+   * built lazily once per tick only when a road asks:
+   * every column's top face and bottom face, islands dealt
+   * as the seat deals them (clean tiles touching, centre
+   * column nearest the owned columns' centroid). Roads
+   * below are then clearance-checked against it segment by
+   * segment — sampled at half-column grain with the
+   * neighbour ring read too, so a corner clip still bends
+   * the road — and a road that would mesh through bends
+   * up over the highest top it crosses or down under the
+   * deepest bottom face, never through. */
+  type Mass = { top: number; bottomFace: number };
+  type Pt = { q: number; r: number; z: number };
+  const toWorldPt = (pt: { q: number; r: number }) =>
+    ({ x: pt.q + pt.r / 2, y: (Math.sqrt(3) / 2) * pt.r });
+  const worldDist = (a: { q: number; r: number }, b: { q: number; r: number }) => {
+    const wa = toWorldPt(a), wb = toWorldPt(b);
+    return Math.hypot(wa.x - wb.x, wa.y - wb.y);
   };
-  const underZ = (tile: any, c: ColumnState) => crownHexesOf(tile) - 7 - c.bottom;
+  let massModel: {
+    islandOf: Map<number, { centreI: number; centreJ: number; maxDist: number }>;
+    shaped: Map<number, ColumnState>;
+    foundingPlaced: Set<number>;
+    bastions: { q: number; r: number }[];
+    cache: Map<number, Mass | null>;
+  } | null = null;
+  const buildMassModel = () => {
+    if (massModel) return massModel;
+    const shaped = new Map<number, ColumnState>();
+    for (const [tileId, list] of colsByTile)
+      for (const c of list) shaped.set(tileColKeyOf(tileId, c.i, c.j), c);
+    // founding ground draws only its placed base hexes —
+    // placed means a stored row, never an in-memory default
+    const foundingPlaced = new Set<number>();
+    const foundingIds = tiles.filter((t) => foundingIncomplete(t) && !t.cursed).map((t) => t.id);
+    if (foundingIds.length) {
+      const rows = sqlite.prepare(
+        `SELECT tile_id AS tileId, col_i AS i, col_j AS j FROM territory_column_state
+         WHERE owner_key=? AND tile_id IN (${foundingIds.map(() => "?").join(",")})`)
+        .all(ownerKey, ...foundingIds) as any[];
+      for (const r of rows) foundingPlaced.add(tileColKeyOf(r.tileId, r.i, r.j));
+    }
+    // islands as voxelGen deals them: clean tiles touching
+    // by the six axial directions (cursed ground breaks the
+    // island; a floater's plane does not)
+    const islandOf = new Map<number, { centreI: number; centreJ: number; maxDist: number }>();
+    const cleanTiles = tiles.filter((t) => !t.cursed);
+    const byCoordAll = new Map<string, any[]>();
+    for (const t of cleanTiles) {
+      const k = `${t.q},${t.r}`;
+      const list = byCoordAll.get(k) ?? []; list.push(t); byCoordAll.set(k, list);
+    }
+    const ownedCentroid = {
+      di: COLUMN_OWNED_OFFSETS.reduce((a, o) => a + o.di, 0) / COLUMN_OWNED_OFFSETS.length,
+      dj: COLUMN_OWNED_OFFSETS.reduce((a, o) => a + o.dj, 0) / COLUMN_OWNED_OFFSETS.length,
+    };
+    const maxOwnedDist = COLUMN_OWNED_OFFSETS.reduce(
+      (m, o) => Math.max(m, columnHexDist(o.di, o.dj)), 0);
+    const seen = new Set<number>();
+    for (const start of cleanTiles) {
+      if (seen.has(start.id)) continue;
+      const members: any[] = []; const stack = [start]; seen.add(start.id);
+      while (stack.length) {
+        const m = stack.pop()!; members.push(m);
+        for (const [dq, dr] of COLUMN_AXIAL_DIRS)
+          for (const n of byCoordAll.get(`${m.q + dq},${m.r + dr}`) ?? [])
+            if (!seen.has(n.id)) { seen.add(n.id); stack.push(n); }
+        for (const n of byCoordAll.get(`${m.q},${m.r}`) ?? [])
+          if (!seen.has(n.id)) { seen.add(n.id); stack.push(n); }
+      }
+      // centre column: the owned column nearest the owned
+      // columns' centroid (voxelGen's exact reckoning; the
+      // owned offsets' own centroid carries the wedge)
+      const ci = members.reduce((a, t) => a + COLUMN_LATTICE_STEP * t.q, 0) / members.length + ownedCentroid.di;
+      const cj = members.reduce((a, t) => a + COLUMN_LATTICE_STEP * t.r, 0) / members.length + ownedCentroid.dj;
+      let centreI = Math.round(ci), centreJ = Math.round(cj), bestD = Infinity;
+      if (members.length <= 8) {
+        for (const m of members)
+          for (const o of COLUMN_OWNED_OFFSETS) {
+            const i = COLUMN_LATTICE_STEP * m.q + o.di;
+            const j = COLUMN_LATTICE_STEP * m.r + o.dj;
+            const d = (i - ci) ** 2 + (j - cj) ** 2;
+            if (d < bestD) { bestD = d; centreI = i; centreJ = j; }
+          }
+      }
+      for (let radius = 24; radius <= 240 && bestD === Infinity; radius *= 2) {
+        for (let i = Math.floor(ci) - radius; i <= Math.ceil(ci) + radius; i++)
+          for (let j = Math.floor(cj) - radius; j <= Math.ceil(cj) + radius; j++) {
+            const d = (i - ci) ** 2 + (j - cj) ** 2;
+            if (d >= bestD) continue;
+            // owned by a member tile?
+            let ownedHere = false;
+            const q0 = Math.floor(i / COLUMN_LATTICE_STEP), r0 = Math.floor(j / COLUMN_LATTICE_STEP);
+            for (let q = q0 - 1; q <= q0 + 1 && !ownedHere; q++)
+              for (let r = r0 - 1; r <= r0 + 1 && !ownedHere; r++)
+                if (byCoordAll.has(`${q},${r}`) &&
+                    COLUMN_OWNED_KEYS.has(`${i - COLUMN_LATTICE_STEP * q},${j - COLUMN_LATTICE_STEP * r}`))
+                  ownedHere = true;
+            if (ownedHere) { bestD = d; centreI = i; centreJ = j; }
+          }
+      }
+      // farthest column, as an upper bound: a deeper taper
+      // estimate than the seat's is the safe side to err on
+      const maxDist = members.reduce((m, t) => Math.max(m,
+        columnHexDist(COLUMN_LATTICE_STEP * t.q - centreI, COLUMN_LATTICE_STEP * t.r - centreJ)), 0)
+        + maxOwnedDist;
+      for (const m of members) islandOf.set(m.id, { centreI, centreJ, maxDist });
+    }
+    massModel = {
+      islandOf, shaped, foundingPlaced,
+      bastions: tiles.filter((t) => t.building === "bastion").map((t) => ({ q: t.q, r: t.r })),
+      cache: new Map(),
+    };
+    return massModel;
+  };
+  /* Column mutations within a tick (a bottom placed, a
+   * source dug) deepen/raise the mass under roads computed
+   * later in the same tick — the cache stands only within
+   * one road's reckoning, cleared at each road's start. */
+  const clearMassCache = () => {
+    if (!massModel) return;
+    massModel.cache.clear();
+    const foundingIds = tiles.filter((t) => foundingIncomplete(t) && !t.cursed).map((t) => t.id);
+    if (foundingIds.length) {
+      massModel.foundingPlaced.clear();
+      const rows = sqlite.prepare(
+        `SELECT tile_id AS tileId, col_i AS i, col_j AS j FROM territory_column_state
+         WHERE owner_key=? AND tile_id IN (${foundingIds.map(() => "?").join(",")})`)
+        .all(ownerKey, ...foundingIds) as any[];
+      for (const r of rows)
+        massModel.foundingPlaced.add(tileColKeyOf(r.tileId, r.i, r.j));
+    }
+  };
+  const taperDepthOf = (dist: number, maxDist: number) => {
+    let depth = 2; // STRAIGHT_EDGE_HEXES
+    for (let t = 1; t <= 7; t++) { // TAPER_DEPTH_CUBES
+      const thresh = maxDist - Math.ceil((t * maxDist) / 7);
+      if (dist <= thresh) depth = 2 + t;
+    }
+    return depth;
+  };
+  const rubbleAt = (tile: any, dist: number) => {
+    const levels = Math.max(0, Math.floor(Number(tile.rubbleHeight) || 0));
+    return levels <= 0 ? 0 : Math.max(0, Math.round(levels * (1 - dist / 9)));
+  };
+  /* One column's drawn mass, union over every drawn tile
+   * owning it (a floater over ground is two masses), cliff
+   * closure included. Null where no matter is drawn. */
+  const massAtColumn = (i: number, j: number): Mass | null => {
+    const model = buildMassModel();
+    const key = colKeyOf(i, j);
+    const hit = model.cache.get(key);
+    if (hit !== undefined) return hit;
+    let out: Mass | null = null;
+    const q0 = Math.floor(i / COLUMN_LATTICE_STEP), r0 = Math.floor(j / COLUMN_LATTICE_STEP);
+    for (let q = q0 - 1; q <= q0 + 1; q++)
+      for (let r = r0 - 1; r <= r0 + 1; r++)
+        for (const tile of tilesByCoord.get(tileCoordKeyOf(q, r)) ?? []) {
+          if (!COLUMN_OWNED_KEYS.has(`${i - COLUMN_LATTICE_STEP * q},${j - COLUMN_LATTICE_STEP * r}`))
+            continue;
+          const distOff = columnHexDist(i - COLUMN_LATTICE_STEP * q, j - COLUMN_LATTICE_STEP * r);
+          let top: number, bottomFace: number;
+          if (tile.cursed) {
+            // cursed ground draws nothing but settled rubble
+            const rubble = rubbleAt(tile, distOff);
+            if (rubble <= 0 || distOff > 8) continue;
+            top = rubble;
+            bottomFace = Math.min(-taperDepthOf(distOff, 8) - rubble, rubble - 2);
+          } else if (foundingIncomplete(tile)) {
+            if (!model.foundingPlaced.has(tileColKeyOf(tile.id, i, j))) continue;
+            top = crownHexesOf(tile) + Math.max(0, tile.z ?? 0);
+            bottomFace = top - 1;
+          } else {
+            const crown = crownHexesOf(tile) + Math.max(0, tile.z ?? 0);
+            const c = model.shaped.get(tileColKeyOf(tile.id, i, j));
+            const offset = c?.offset ?? 0;
+            const rubble = rubbleAt(tile, distOff);
+            const raise = (c ? c.bottom : Math.max(0, offset)) + rubble;
+            top = crown + offset + rubble;
+            const island = model.islandOf.get(tile.id);
+            const depth = island
+              ? taperDepthOf(columnHexDist(i - island.centreI, j - island.centreJ), island.maxDist)
+              : 9;
+            bottomFace = Math.min(crown - depth - raise, top - 2);
+          }
+          out = out
+            ? { top: Math.max(out.top, top), bottomFace: Math.min(out.bottomFace, bottomFace) }
+            : { top, bottomFace };
+        }
+    if (out) {
+      // cliff closure: the bottom extends down to a lower
+      // drawn neighbour's top, no air band under the face
+      for (const [di, dj] of COLUMN_AXIAL_DIRS) {
+        const n = massTopAtColumn(i + di, j + dj);
+        if (n !== null) out.bottomFace = Math.min(out.bottomFace, n);
+      }
+    }
+    model.cache.set(key, out);
+    return out;
+  };
+  const massTopAtColumn = (i: number, j: number): number | null => {
+    // top only, no cliff recursion (the neighbour's own top)
+    const model = buildMassModel();
+    let top: number | null = null;
+    const q0 = Math.floor(i / COLUMN_LATTICE_STEP), r0 = Math.floor(j / COLUMN_LATTICE_STEP);
+    for (let q = q0 - 1; q <= q0 + 1; q++)
+      for (let r = r0 - 1; r <= r0 + 1; r++)
+        for (const tile of tilesByCoord.get(tileCoordKeyOf(q, r)) ?? []) {
+          if (!COLUMN_OWNED_KEYS.has(`${i - COLUMN_LATTICE_STEP * q},${j - COLUMN_LATTICE_STEP * r}`))
+            continue;
+          const distOff = columnHexDist(i - COLUMN_LATTICE_STEP * q, j - COLUMN_LATTICE_STEP * r);
+          let t: number | null = null;
+          if (tile.cursed) {
+            const rubble = rubbleAt(tile, distOff);
+            if (rubble > 0 && distOff <= 8) t = rubble;
+          } else if (foundingIncomplete(tile)) {
+            if (model.foundingPlaced.has(tileColKeyOf(tile.id, i, j)))
+              t = crownHexesOf(tile) + Math.max(0, tile.z ?? 0);
+          } else {
+            const c = model.shaped.get(tileColKeyOf(tile.id, i, j));
+            t = crownHexesOf(tile) + Math.max(0, tile.z ?? 0) + (c?.offset ?? 0) + rubbleAt(tile, distOff);
+          }
+          if (t !== null) top = top === null ? t : Math.max(top, t);
+        }
+    return top;
+  };
+  /* Segment extremes against the mass, sampled at
+   * column grain, neighbour ring read at every sample
+   * so a road clipping a column's corner still clears it. */
+  const segExtremes = (a: { q: number; r: number }, b: { q: number; r: number }) => {
+    let topMax = -Infinity, bottomMin = Infinity;
+    const steps = Math.max(2, Math.ceil(worldDist(a, b) * COLUMN_LATTICE_STEP));
+    for (let s = 0; s <= steps; s++) {
+      const u = s / steps;
+      const i = Math.round((a.q + (b.q - a.q) * u) * COLUMN_LATTICE_STEP);
+      const j = Math.round((a.r + (b.r - a.r) * u) * COLUMN_LATTICE_STEP);
+      for (const [di, dj] of [[0, 0], ...COLUMN_AXIAL_DIRS] as [number, number][]) {
+        const m = massAtColumn(i + di, j + dj);
+        if (m) { topMax = Math.max(topMax, m.top); bottomMin = Math.min(bottomMin, m.bottomFace); }
+      }
+    }
+    return { topMax, bottomMin };
+  };
+  const segThroughMass = (a: Pt, b: Pt) => {
+    const steps = Math.max(2, Math.ceil(worldDist(a, b) * COLUMN_LATTICE_STEP));
+    for (let s = 0; s <= steps; s++) {
+      const u = s / steps;
+      const q = a.q + (b.q - a.q) * u, r = a.r + (b.r - a.r) * u, z = a.z + (b.z - a.z) * u;
+      const i = Math.round(q * COLUMN_LATTICE_STEP), j = Math.round(r * COLUMN_LATTICE_STEP);
+      for (const [di, dj] of [[0, 0], ...COLUMN_AXIAL_DIRS] as [number, number][]) {
+        const m = massAtColumn(i + di, j + dj);
+        if (m && z > m.bottomFace + 1e-9 && z < m.top - 1e-9) return true;
+      }
+    }
+    return false;
+  };
+  /* The clear road from a to b, or null when the straight
+   * road already clears the mass. A through road bends up
+   * over the highest top it crosses (vertical at each end,
+   * level across) — or down under the deepest bottom face
+   * when both ends already travel underneath. A destination
+   * standing inside the mass is lifted clear of its top. */
+  const clearRoute = (from: Pt, toIn: Pt): { to: Pt; pts: Pt[] | null } => {
+    let to = toIn;
+    const destMass = massAtColumn(Math.round(to.q * COLUMN_LATTICE_STEP),
+      Math.round(to.r * COLUMN_LATTICE_STEP));
+    if (destMass && to.z > destMass.bottomFace && to.z < destMass.top)
+      to = { ...to, z: destMass.top + 2.2 };
+    // a bastion's trunk stands ~55 hexes over its tile —
+    // no road rises over it; a crossing road bends around
+    // its disc instead (the rim search does the same)
+    const model = buildMassModel();
+    const segPointDist = (a: Pt, b: Pt, c: { q: number; r: number }) => {
+      const aw = toWorldPt(a), bw = toWorldPt(b), cw = toWorldPt(c);
+      const vx = bw.x - aw.x, vy = bw.y - aw.y;
+      const len2 = vx * vx + vy * vy;
+      const u = len2 > 0 ? Math.min(1, Math.max(0,
+        ((cw.x - aw.x) * vx + (cw.y - aw.y) * vy) / len2)) : 0;
+      return Math.hypot(aw.x + vx * u - cw.x, aw.y + vy * u - cw.y);
+    };
+    const bastion = model.bastions.find((b) =>
+      segPointDist(from, to, b) < 0.45 && Math.min(from.z, to.z) < 40);
+    if (bastion && from.z > segExtremes(from, to).bottomMin) {
+      const bw = toWorldPt(bastion);
+      const fw = toWorldPt(from), tw2 = toWorldPt(to);
+      const vx = tw2.x - fw.x, vy = tw2.y - fw.y;
+      const len = Math.hypot(vx, vy) || 1;
+      let bestSide: Pt | null = null, bestClear = -Infinity;
+      for (const off of [0.75, 1.1, 1.5]) {
+        for (const sign of [1, -1]) {
+          const sx = bw.x + (-vy / len) * off * sign;
+          const sy = bw.y + (vx / len) * off * sign;
+          const sr = sy / (Math.sqrt(3) / 2);
+          const side = { q: sx - sr / 2, r: sr, z: Math.max(from.z, to.z) };
+          const clear = Math.min(segPointDist(from, side, bastion),
+            segPointDist(side, to, bastion));
+          if (clear > bestClear) { bestClear = clear; bestSide = side; }
+        }
+        if (bestClear >= 0.5) break;
+      }
+      const side = bestSide!;
+      const zHigh = Math.max(from.z, to.z,
+        segExtremes(from, side).topMax + 2.2,
+        segExtremes(side, to).topMax + 2.2);
+      return { to, pts: [from, { q: from.q, r: from.r, z: zHigh },
+        { ...side, z: zHigh }, { q: to.q, r: to.r, z: zHigh }, to] };
+    }
+    if (!segThroughMass(from, to)) return { to, pts: null };
+    const { topMax, bottomMin } = segExtremes(from, to);
+    if (from.z <= bottomMin + 0.01 && to.z <= bottomMin + 0.01) {
+      const zLow = bottomMin - 1.7;
+      return { to, pts: [from, { q: from.q, r: from.r, z: zLow },
+        { q: to.q, r: to.r, z: zLow }, to] };
+    }
+    const zHigh = Math.max(topMax + 2.2, from.z, to.z);
+    return { to, pts: [from, { q: from.q, r: from.r, z: zHigh },
+      { q: to.q, r: to.r, z: zHigh }, to] };
+  };
+  /* The rim/descent point for underside work: marched out
+   * from the target in 72 world-metric directions to the
+   * first point standing clear of ALL mass (0.80 tiles from
+   * every drawn tile centre, so the hanging figure's body
+   * clears the
+   * edge too), then scored by the whole journey — source
+   * to rim to target — with a heavy penalty for a high leg
+   * crossing a bastion's trunk and a light one for height
+   * the road must climb. On a long chain or a bent island
+   * the descent therefore stands in open sky beside the
+   * nearest edge, never over another arm. Cached per tick
+   * by target+source, so a cluster shares one rim and the
+   * carrier's return finds the same point it descended by. */
+  const rimCache = new Map<string, { q: number; r: number }>();
+  const clearOfMass = (pt: { q: number; r: number }) => {
+    // 0.80 tiles from every drawn tile centre: the tile's
+    // own circumradius (0.577) plus the hanging figure's
+    // half-width (~0.2) plus margin — descent in open sky
+    const q0 = Math.round(pt.q), r0 = Math.round(pt.r);
+    for (let q = q0 - 2; q <= q0 + 2; q++)
+      for (let r = r0 - 2; r <= r0 + 2; r++)
+        for (const tile of tilesByCoord.get(tileCoordKeyOf(q, r)) ?? []) {
+          if (tile.cursed && !(Number(tile.rubbleHeight) > 0)) continue;
+          if (worldDist(pt, tile) < 0.8) return false;
+        }
+    return true;
+  };
+  const rimPoint = (target: { q: number; r: number }, also?: { q: number; r: number }) => {
+    const from = also ?? target;
+    const key = `${target.q.toFixed(3)},${target.r.toFixed(3)}|${from.q.toFixed(3)},${from.r.toFixed(3)}`;
+    const hit = rimCache.get(key);
+    if (hit) return hit;
+    const model = buildMassModel();
+    const tw = toWorldPt(target);
+    const maxReach = tiles.reduce((m, t) => Math.max(m, worldDist(target, t)), 0) + 1.6;
+    let best: { q: number; r: number } | null = null, bestScore = Infinity;
+    for (let k = 0; k < 72; k++) {
+      const ang = (k / 72) * Math.PI * 2;
+      const dx = Math.cos(ang), dy = Math.sin(ang);
+      for (let reach = 0.55; reach <= maxReach; reach += 0.15) {
+        const wx = tw.x + dx * reach, wy = tw.y + dy * reach;
+        const r = wy / (Math.sqrt(3) / 2);
+        const pt = { q: wx - r / 2, r };
+        if (!clearOfMass(pt)) continue;
+        let score = worldDist(from, pt) + worldDist(pt, target);
+        for (const b of model.bastions) {
+          // the high leg must not cross the bastion's trunk
+          const bw = toWorldPt(b), fw = toWorldPt(from), pw = toWorldPt(pt);
+          const vx = pw.x - fw.x, vy = pw.y - fw.y;
+          const len2 = vx * vx + vy * vy;
+          const u = len2 > 0 ? Math.min(1, Math.max(0,
+            ((bw.x - fw.x) * vx + (bw.y - fw.y) * vy) / len2)) : 0;
+          if (Math.hypot(fw.x + vx * u - bw.x, fw.y + vy * u - bw.y) < 0.45) score += 8;
+        }
+        const { topMax } = segExtremes(from, pt);
+        if (topMax > -Infinity) score += Math.max(0, topMax - 3) * 0.02;
+        if (score < bestScore) { bestScore = score; best = pt; }
+        break; // first clear point in this direction only
+      }
+    }
+    const rim = best ?? { q: target.q + maxReach, r: target.r };
+    rimCache.set(key, rim);
+    return rim;
+  };
+  /* Underside heights from the true mass: the transit road
+   * under the island stands 1.7 hexes below the deepest
+   * bottom face it passes (the hanging figure's top and
+   * the carried brick both clear, even after the placed
+   * bottom deepens the column by one), never crown-7. */
+  const underTransitZ = (rim: { q: number; r: number }, targetPt: { q: number; r: number },
+      tile: any, c: ColumnState) => {
+    const { bottomMin } = segExtremes(rim, targetPt);
+    const face = massAtColumn(c.i, c.j)?.bottomFace
+      ?? crownHexesOf(tile) - 9 - c.bottom;
+    return Math.min(bottomMin, face) - 1.7;
+  };
+  const underFaceOf = (tile: any, c: ColumnState) =>
+    massAtColumn(c.i, c.j)?.bottomFace ?? crownHexesOf(tile) - 9 - c.bottom;
+  const highRoadZ = (a: { q: number; r: number }, b: { q: number; r: number }, base: number) =>
+    Math.max(base, segExtremes(a, b).topMax + 2.2);
   /* TELEKINETIC FLIGHTS (Nigel, 2026-12-14): the stored
    * roads of bricks in the air. Loaded once per tick and
    * refreshed whenever this tick launches or settles any,
@@ -5398,7 +5819,7 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
       // (bounded: at most five a column, and only columns
       // the road crosses are ever read)
       const top = topOf(tile, i, j);
-      const floor = Math.max(top - 8, crownHexesOf(tile) - 7 - (c?.bottom ?? 0) + 0.5);
+      const floor = Math.max(top - 8, (massAtColumn(i, j)?.bottomFace ?? crownHexesOf(tile) - 9 - (c?.bottom ?? 0)) + 0.5);
       for (let z = top - 0.5; z >= floor; z -= 2)
         out.push({ ...pt, z, kind: "placed" });
     }
@@ -5471,18 +5892,56 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     }
     return best;
   };
-  const leg = (w: Worker, phase: string, to: { q: number; r: number; z: number }, speed = w.paceSpeed) => {
+  /* One leg of a life's road. The straight road stands
+   * only when it clears the true mass; a road that would
+   * mesh through terrain bends over/under it as stored
+   * waypoints (clearRoute), and an explicit route from the
+   * caller (the carrier's out-down-under road) stands as
+   * given. Brick-sphere vias bend the straight roads that
+   * remain; a routed road already stands clear of placed
+   * bricks by its height/depth, and flying bricks deflect
+   * the figure live in the seat. Duration is the pace's
+   * own truth — the old 60s cap hurried every long leg to
+   * one speed whatever the element, breaking the pace
+   * ratios Nigel's 2x preserves; the cap now stands at
+   * 600s as a stuck-leg safety only. */
+  const leg = (w: Worker, phase: string, toIn: Pt, speed = w.paceSpeed,
+      route?: Pt[]) => {
+    clearMassCache();
     const from = lifePosAt(w.life, now);
-    const straight = Math.hypot(to.q - from.q, to.r - from.r) + Math.abs(to.z - from.z) / 17;
-    const via = brickCollisionVia(w, from, to, (straight / speed) * 1000);
-    const dist = via
-      ? Math.hypot(via.q - from.q, via.r - from.r) + Math.abs(via.z - from.z) / 17 +
-        Math.hypot(to.q - via.q, to.r - via.r) + Math.abs(to.z - via.z) / 17
-      : straight;
-    const ms = Math.min(60000, Math.max(500, (dist / speed) * 1000)); // cap no longer truncates long legs into a hurry
+    let to = toIn;
+    let pts: Pt[] | null = route ? [from, ...route, toIn] : null;
+    if (!pts) {
+      const cleared = clearRoute(from, toIn);
+      to = cleared.to; pts = cleared.pts;
+    }
+    const segDist = (a: Pt, b: Pt) =>
+      Math.hypot(b.q - a.q, b.r - a.r) + Math.abs(b.z - a.z) / 17;
+    let via: Pt | null = null;
+    let dist: number;
+    if (pts) {
+      dist = 0;
+      for (let k = 1; k < pts.length; k++) dist += segDist(pts[k - 1], pts[k]);
+    } else {
+      const straight = segDist(from, to);
+      via = brickCollisionVia(w, from, to, (straight / speed) * 1000);
+      // a brick via must not bend the road into the mass
+      if (via && (segThroughMass(from, via) || segThroughMass(via, to))) {
+        const cleared = clearRoute(from, to);
+        to = cleared.to; pts = cleared.pts; via = null;
+      }
+      if (pts) {
+        dist = 0;
+        for (let k = 1; k < pts.length; k++) dist += segDist(pts[k - 1], pts[k]);
+      } else {
+        dist = via ? segDist(from, via) + segDist(via, to) : straight;
+      }
+    }
+    const ms = Math.min(600000, Math.max(500, (dist / speed) * 1000));
     w.life.phase = phase;
     w.life.from_q = from.q; w.life.from_r = from.r; w.life.from_z = from.z;
     w.life.via_q = via?.q ?? null; w.life.via_r = via?.r ?? null; w.life.via_z = via?.z ?? null;
+    w.life.road_waypoints = pts ? JSON.stringify(pts) : null;
     w.life.to_q = to.q; w.life.to_r = to.r; w.life.to_z = to.z;
     w.life.started_at = now; w.life.ends_at = now + ms;
   };
@@ -5631,11 +6090,14 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
    * underside road still leaves the orbit out past the
    * rim and down outside the mass. */
   const flightWaypoints = (intent: string, destKind: string, pair: BrickPair, seq = 0) => {
+    clearMassCache();
     const srcPt = colPoint(pair.srcTile, pair.src.i, pair.src.j);
     const tgtPt = colPoint(pair.tgtTile, pair.tgt.i, pair.tgt.j);
-    const srcTop = topOf(pair.srcTile, pair.src.i, pair.src.j);
+    const srcTop = massAtColumn(pair.src.i, pair.src.j)?.top
+      ?? topOf(pair.srcTile, pair.src.i, pair.src.j);
     const destTop = destKind === "founding" ? 0
-      : crownHexesOf(pair.tgtTile) + pair.tgt.offset;
+      : massAtColumn(pair.tgt.i, pair.tgt.j)?.top
+        ?? crownHexesOf(pair.tgtTile) + pair.tgt.offset;
     // pulled out of place: the brick levitates clear of
     // its column the moment the work starts
     const start = { ...srcPt, z: srcTop - 0.45 };
@@ -5678,56 +6140,69 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
       }
       return { pts, sweep };
     };
-    const arcPenalty = (pts: { q: number; r: number; z: number }[]) => {
+    const airbornePenalty = (pts: Pt[]) => {
       let penalty = 0;
-      for (const pt of pts) {
-        // island mass: the column under the arc, one grid read
-        const i = Math.round(pt.q * COLUMN_LATTICE_STEP);
-        const j = Math.round(pt.r * COLUMN_LATTICE_STEP);
-        const tile = ownerTileOfColumn(i, j);
-        if (tile) {
-          const top = topOf(tile, i, j);
-          if (pt.z < top + 0.8) penalty += (top + 0.8 - pt.z) * 3;
-        }
-        // other bricks: keep the sphere's clearance
+      for (const pt of pts)
         for (const o of airborne) {
           const d = Math.hypot(pt.q - o.q, pt.r - o.r,
             (pt.z - o.z) * PASSIVE.brickSphereZScale);
           if (d < PASSIVE.brickSphereRadius * 2)
             penalty += (PASSIVE.brickSphereRadius * 2 - d) * 4;
         }
-      }
       return penalty;
     };
-    let best: { focus: { q: number; r: number; z: number };
-      pts: { q: number; r: number; z: number }[]; score: number } | null = null;
+    /* CARRIER COLLISION (2026-12-14): the arc's height is
+     * not a soft penalty any more — each candidate arc is
+     * LIFTED until its whole polyline stands 1.6 hexes over
+     * the highest true top it crosses (mountains included),
+     * so no candidate can mesh through the mass; candidates
+     * then compete on lift, aside-shift and airborne bricks. */
+    let best: { focus: Pt; pts: Pt[]; score: number } | null = null;
     for (const aside of [0, 0.35, -0.35, 0.7, -0.7]) {
-      for (const raise of [0, 0.9, 1.8]) {
-        for (const dir of [1, -1] as const) {
-          const fx = baseFocus.x + px * aside, fy = baseFocus.y + py * aside;
-          const fz = baseZ + raise;
-          const { pts } = arcFor(fx, fy, fz, dir);
-          // clearest arc wins; ties keep the truest midpoint,
-          // the lowest raise, and the first sweep direction
-          const score = arcPenalty(pts) + Math.abs(aside) * 0.35 + raise * 0.22 +
-            (dir < 0 ? 0.01 : 0);
-          if (!best || score < best.score)
-            best = { focus: { ...toAxial(fx, fy), z: fz }, pts, score };
-        }
+      for (const dir of [1, -1] as const) {
+        const fx = baseFocus.x + px * aside, fy = baseFocus.y + py * aside;
+        const { pts: flat } = arcFor(fx, fy, 0, dir);
+        let topMax = -Infinity;
+        for (let k = 1; k < flat.length; k++)
+          topMax = Math.max(topMax, segExtremes(flat[k - 1], flat[k]).topMax);
+        const fz = Math.max(baseZ, topMax + 1.6);
+        const pts = flat.map((pt) => ({ ...pt, z: pt.z + fz }));
+        let bastionPenalty = 0;
+        for (const b of buildMassModel().bastions)
+          for (const pt of pts)
+            if (worldDist(pt, b) < 0.45) bastionPenalty += 6;
+        const score = airbornePenalty(pts) + bastionPenalty + Math.abs(aside) * 0.35 +
+          (fz - baseZ) * 0.22 + (dir < 0 ? 0.01 : 0);
+        if (!best || score < best.score)
+          best = { focus: { ...toAxial(fx, fy), z: fz }, pts, score };
       }
     }
     const focus = best!.focus;
     const orbit = best!.pts;
+    const orbitEnd = orbit[orbit.length - 1];
+    // rise vertically out of the source column to the
+    // orbit's own height before crossing any ground
+    const head = [start, lifted, { ...srcPt, z: focus.z }, ...orbit];
     if (destKind === "bottom") {
-      const rim = rimPoint(tgtPt);
-      const under = underZ(pair.tgtTile, pair.tgt);
-      return { focus, pts: [start, lifted, ...orbit,
-        { ...rim, z: Math.max(srcTop, crownHexesOf(pair.tgtTile)) + 2.2 },
+      // out past a descent point proven clear of all mass,
+      // down outside it, under at a depth below the deepest
+      // bottom face crossed, then up under the target column
+      // to just below its face — never through the island
+      const rim = rimPoint(tgtPt, srcPt);
+      const zHigh = highRoadZ(orbitEnd, rim, focus.z);
+      const under = underTransitZ(rim, tgtPt, pair.tgtTile, pair.tgt);
+      const face = underFaceOf(pair.tgtTile, pair.tgt);
+      return { focus, pts: [...head,
+        { q: orbitEnd.q, r: orbitEnd.r, z: zHigh },
+        { ...rim, z: zHigh },
         { ...rim, z: under },
-        { ...tgtPt, z: under }] };
+        { ...tgtPt, z: under },
+        { ...tgtPt, z: face - 1.05 }] };
     }
-    return { focus, pts: [start, lifted, ...orbit,
-      { ...tgtPt, z: Math.max(srcTop, destTop) + 1.6 },
+    const zHigh = highRoadZ(orbitEnd, tgtPt, Math.max(focus.z, destTop + 1.6));
+    return { focus, pts: [...head,
+      { q: orbitEnd.q, r: orbitEnd.r, z: zHigh },
+      { ...tgtPt, z: zHigh },
       { ...tgtPt, z: destTop }] };
   };
   const flightMs = (w: { paceSpeed: number }, pts: { q: number; r: number; z: number }[]) => {
@@ -5934,13 +6409,22 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     } else {
       w.life.to_q = pos.q; w.life.to_r = pos.r; w.life.to_z = pos.z;
     }
-    // the escort road bends around other bricks' spheres
-    // like any road (its own cluster is exempt)
-    const escortVia = brickCollisionVia(w, pos,
-      { q: w.life.to_q, r: w.life.to_r, z: w.life.to_z }, Math.max(0, endsAt - now));
+    // the escort road clears the true mass like any road
+    // (carrier collision, 2026-12-14), and bends around
+    // other bricks' spheres when it runs straight (its own
+    // cluster is exempt)
+    clearMassCache();
+    const escortDest = { q: w.life.to_q, r: w.life.to_r, z: w.life.to_z };
+    const escortCleared = clearRoute(pos, escortDest);
+    w.life.to_q = escortCleared.to.q; w.life.to_r = escortCleared.to.r;
+    w.life.to_z = escortCleared.to.z;
+    const escortVia = escortCleared.pts ? null : brickCollisionVia(w, pos,
+      escortCleared.to, Math.max(0, endsAt - now));
     w.life.via_q = escortVia?.q ?? null;
     w.life.via_r = escortVia?.r ?? null;
     w.life.via_z = escortVia?.z ?? null;
+    w.life.road_waypoints = escortCleared.pts
+      ? JSON.stringify(escortCleared.pts) : null;
     w.life.started_at = now; w.life.ends_at = endsAt;
     w.life.note = note;
     events.push(note);
@@ -6472,12 +6956,18 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
             l.target_j ?? COLUMN_LATTICE_STEP * tgtTile.r);
           leg(w, "toFound", { ...pt, z: 2.5 });
         } else if (l.phase === "toMine") {
-          // COLLISION (Nigel, 2026-12-11): never phase through
-          // the island. Fly OUT past the rim at surface height
-          // first, then down outside the mass, then under.
+          // COLLISION (Nigel, 2026-12-11; true mass 2026-12-14):
+          // never phase through the island. Rise clear of every
+          // top the road crosses, fly OUT to a descent point
+          // proven clear of all mass, then down outside it and
+          // under below the deepest bottom face.
           const pos = lifePosAt(l, now);
-          const rim = rimPoint(pos);
-          leg(w, "diveOut", { ...rim, z: Math.max(pos.z, tgtTile ? crownHexesOf(tgtTile) + 3 : 3) });
+          const tgtPt = tgtTile && tgt ? colPoint(tgtTile, tgt.i, tgt.j) : pos;
+          const rim = rimPoint(tgtPt, pos);
+          const zHigh = highRoadZ(pos, rim,
+            Math.max(pos.z, tgtTile ? crownHexesOf(tgtTile) + 3 : 3));
+          leg(w, "diveOut", { ...rim, z: zHigh }, w.paceSpeed,
+            [{ q: pos.q, r: pos.r, z: zHigh }]);
         } else if (tgtTile && tgt) {
           const pt = colPoint(tgtTile, tgt.i, tgt.j);
           leg(w, "toTop", { ...pt, z: topOf(tgtTile, tgt.i, tgt.j) + 2 });
@@ -6485,15 +6975,20 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
         return;
       }
       case "diveOut": {
-        // outside the rim now: descend clear of the mass
+        // at the proven-clear descent point: go down outside
+        // the mass to the under-transit depth
         const pos = lifePosAt(l, now);
-        leg(w, "diveDown", { q: pos.q, r: pos.r, z: tgtTile && tgt ? underZ(tgtTile, tgt) : -6 });
+        const under = tgtTile && tgt
+          ? underTransitZ(pos, colPoint(tgtTile, tgt.i, tgt.j), tgtTile, tgt) : -10;
+        leg(w, "diveDown", { q: pos.q, r: pos.r, z: under });
         return;
       }
       case "dive": case "diveDown": {
         if (tgtTile && tgt) {
           const pt = colPoint(tgtTile, tgt.i, tgt.j);
-          leg(w, "toUnder", { ...pt, z: underZ(tgtTile, tgt) });
+          const srcPt = srcTile && src ? colPoint(srcTile, src.i, src.j) : pt;
+          const rim = rimPoint(pt, srcPt);
+          leg(w, "toUnder", { ...pt, z: underTransitZ(rim, pt, tgtTile, tgt) });
         } else await chooseNext(w);
         return;
       }
@@ -6504,23 +6999,38 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
         l.carried_brick_id = null;
         tgt.placerPower = w.standing; tgt.placerAwakenedId = w.aw.id;
         persist(tgtTile.id, tgt);
+        clearMassCache(); // the column just deepened by one
         l.carried = 0;
         events.push(`${w.aw.name} places the lower hex underneath — the island thickens.`);
         if (l.intent === "mine") { await chooseNext(w); return; }
-        const pos = lifePosAt(l, now);
-        const rim = rimPoint(pos);
-        leg(w, "riseOut", { ...rim, z: underZ(tgtTile, tgt) });
+        // back out underneath to the same proven-clear rim
+        // the descent used (rim cache: target+source), at the
+        // under-transit depth — the return Nigel filmed
+        // meshing through the terrain
+        const pt = colPoint(tgtTile, tgt.i, tgt.j);
+        const srcPt = srcTile && src ? colPoint(srcTile, src.i, src.j) : pt;
+        const rim = rimPoint(pt, srcPt);
+        leg(w, "riseOut", { ...rim, z: underTransitZ(rim, pt, tgtTile, tgt) });
         return;
       }
       case "riseOut": {
+        // up outside the mass, high enough for the road home
         const pos = lifePosAt(l, now);
-        leg(w, "riseUp", { q: pos.q, r: pos.r, z: (srcTile ? crownHexesOf(srcTile) : 1) + 3 });
+        const srcPt = srcTile && src ? colPoint(srcTile, src.i, src.j) : pos;
+        const zHigh = highRoadZ(pos, srcPt,
+          (srcTile ? crownHexesOf(srcTile) : 1) + 3);
+        leg(w, "riseUp", { q: pos.q, r: pos.r, z: zHigh });
         return;
       }
       case "rise": case "riseUp": {
         if (srcTile && src) {
+          const pos = lifePosAt(l, now);
           const pt = colPoint(srcTile, src.i, src.j);
-          leg(w, "toMine2", { ...pt, z: topOf(srcTile, src.i, src.j) + 2 });
+          const zHigh = highRoadZ(pos, pt,
+            Math.max(pos.z, topOf(srcTile, src.i, src.j) + 2));
+          leg(w, "toMine2", { ...pt, z: topOf(srcTile, src.i, src.j) + 2 },
+            w.paceSpeed,
+            [{ q: pos.q, r: pos.r, z: zHigh }, { ...pt, z: zHigh }]);
         } else await chooseNext(w);
         return;
       }
@@ -6754,6 +7264,8 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
       element: w.element, note: w.life.note,
       fromQ: w.life.from_q, fromR: w.life.from_r, fromZ: w.life.from_z,
       viaQ: w.life.via_q ?? null, viaR: w.life.via_r ?? null, viaZ: w.life.via_z ?? null,
+      waypoints: w.life.road_waypoints
+        ? JSON.parse(w.life.road_waypoints) as { q: number; r: number; z: number }[] : null,
       toQ: w.life.to_q, toR: w.life.to_r, toZ: w.life.to_z,
       startedAt: w.life.started_at, endsAt: w.life.ends_at,
     })),

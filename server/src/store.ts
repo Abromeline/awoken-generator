@@ -823,6 +823,11 @@ sqlite.exec(`CREATE TABLE IF NOT EXISTS passive_lives (
   if (!lifeCols.some((c) => c.name === "via_z")) {
     sqlite.exec(`ALTER TABLE passive_lives ADD COLUMN via_z REAL`);
   }
+  // CARRIER COLLISION (Nigel, 2026-12-14): a leg that would
+  // mesh through terrain stores its whole clear road.
+  if (!lifeCols.some((c) => c.name === "road_waypoints")) {
+    sqlite.exec(`ALTER TABLE passive_lives ADD COLUMN road_waypoints TEXT`);
+  }
 }
 // DARK MATTER + LOOT RETRIEVAL (Nigel, 2026-12-10): the
 // remainder's stored rows — orbiting bits/clumps and loot
