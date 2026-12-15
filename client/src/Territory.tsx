@@ -1257,6 +1257,13 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
   const tenderTargetRef = useRef<{ x: number; y: number } | null>(null);
   const tenderFacingRef = useRef<TenderDir>("S");
   const tenderWasMovingRef = useRef(false);
+  // Movement mirrors for the stride clock (2026-12-15): the
+  // warding's standing and the face, read by clocks bound on
+  // the first render — state alone would stand stale there.
+  const wardingRef = useRef<WardingView>({ raised: false, veil: null, keptTileIds: [] });
+  const face3dRef = useRef(!!face3d);
+  face3dRef.current = !!face3d;
+  const strideRefusalAtRef = useRef(0);
   const tenderReportRef = useRef(0);
   // THE SEQUENCED ANCHOR (2026-12-03): every anchor report
   // carries this client's rising sequence — seeded upward
@@ -1364,6 +1371,11 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
   // columns by "tileId:i:j"; a lifted hex waits for its
   // placing tap. Shift adds, Ctrl toggles, plain is fresh.
   const [terraformMode, setTerraformMode] = useState(false);
+  // TENDER TERRAFORM (Nigel, 2026-12-15): the Tender's own
+  // telekinesis, armed from the zodiac wheel's Ability
+  // branch — hold a point, nearest top bricks orbit it,
+  // release and they fall where let go.
+  const [tenderTerraformArmed, setTenderTerraformArmed] = useState(false);
   const [tfSelection, setTfSelection] = useState<string[]>([]);
   const [tfHeld, setTfHeld] = useState<string | null>(null);
   const tfApplySelection = (keys: string[], mods: { shift: boolean; ctrl: boolean }) => {
@@ -3050,6 +3062,7 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
     tenderPanRef.current = pan;
     tenderZoomRef.current = zoom;
     tenderStandRef.current = tenderStand;
+    wardingRef.current = warding;
     tenderInputBlockedRef.current = !!(
       moveTargeting || purifyTargeting ||
       patrolSettingFor !== null || pendingMarch !== null ||
@@ -3074,6 +3087,16 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
     (Math.abs(a.q - b.q) + Math.abs(a.q + a.r - b.q - b.r) + Math.abs(a.r - b.r)) / 2;
   const crossingBlocked = (a: TerritoryTile, b: TerritoryTile, now: number): boolean => {
     const eng = tenderJumpRef.current;
+    // THE ROAD RULE, client half (2026-12-15, Nigel could not
+    // move): cursed ground is entered under the warding or
+    // not at all, and stage-1 stone cannot hold him — the
+    // server's setTenderTile law, judged here BEFORE the step.
+    // Without this the body walked in, the report was refused
+    // in silence, and the next read snapped him back to his
+    // old hex centre: rubber-band, read as "cannot move".
+    if ((b as any).buildStage === 1) return true;
+    if (b.cursed && a.id !== b.id && !wardingRef.current.raised &&
+        !wardingRef.current.keptTileIds.includes(b.id)) return true;
     if (tileFloats(b)) return !jumpApex(eng, now);
     if (hexDistOf(a, b) === 1) {
       if (((b.height ?? 1) - (a.height ?? 1)) >= 2 && !jumpAirborne(eng, now)) return true;
@@ -3159,7 +3182,17 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
       reported.push(best.id);
       if (reported.length > 64) reported.splice(0, reported.length - 64);
     }
-    void api.setTenderTile({ tileId: best.id, seq, ...(airborne ? { airborne: true } : {}) }).catch(() => {});
+    void api.setTenderTile({ tileId: best.id, seq, ...(airborne ? { airborne: true } : {}) }).catch((err) => {
+      // A refused report is spoken, never silent (2026-12-15):
+      // the anchor returns to the server's stand so the next
+      // read does not drag the body back without a word.
+      const stand = tenderStandRef.current;
+      if (stand) tenderAnchorRef.current = stand.tileId;
+      if (Date.now() - strideRefusalAtRef.current > 4000) {
+        strideRefusalAtRef.current = Date.now();
+        showHexNotice(err instanceof Error ? err.message : "That ground will not hold you.");
+      }
+    });
     if (tenderRefreshTimerRef.current) clearTimeout(tenderRefreshTimerRef.current);
     tenderRefreshTimerRef.current = setTimeout(() => { void refreshTerritory(); }, 800);
   };
@@ -3200,7 +3233,8 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
       return;
     }
     if (tenderStand.tileId === tenderAnchorRef.current) return;
-    const midGlide = tenderKeysRef.current.size > 0 || tenderTargetRef.current !== null;
+    const midGlide = tenderKeysRef.current.size > 0 || tenderTargetRef.current !== null ||
+      tenderStrideVecRef.current !== null || tenderWasMovingRef.current;
     const ownReport = tenderReportedTilesRef.current.includes(tenderStand.tileId);
     if (ownReport && midGlide) return;
     if (!ownReport) tenderTargetRef.current = null;
@@ -3253,16 +3287,24 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
   // unless a text field already holds it, whose typing is
   // never stolen. The 3D seat's host does the same.
   const territoryMapRef = useRef<HTMLDivElement | null>(null);
+  // Re-asked when the land and the Tender stand (2026-12-15,
+  // Nigel: WASD did nothing on his home map): the mount ask
+  // alone lost to the login/gate/gift-code field that held
+  // focus while the map opened — typing there was protected
+  // and WASD stayed dead until a map click. A text field
+  // OUTSIDE the map (the door he came through) yields when
+  // the Tender stands; a field inside the map keeps typing.
   useEffect(() => {
     const active = document.activeElement as HTMLElement | null;
     const typing = !!active && (active.tagName === "INPUT" ||
       active.tagName === "TEXTAREA" || active.tagName === "SELECT" ||
       active.isContentEditable);
-    if (!typing) {
+    const typingInMap = typing && !!territoryMapRef.current?.contains(active);
+    if (!typingInMap) {
       try { window.focus(); } catch { /* the map focus below is the road */ }
       territoryMapRef.current?.focus({ preventScroll: true });
     }
-  }, []);
+  }, [territoryLoaded, tenderStand?.tileId]);
 
   // Keys: WASD and the arrows walk the body. Text fields keep
   // their keys, and so do the armed orders flows — the body
@@ -3290,13 +3332,17 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
         if (!e.repeat) pressTenderJump();
         return;
       }
-      const k = e.key.toLowerCase();
+      // Physical codes too (2026-12-15): an iPad hardware
+      // keyboard / shifted layout may report a key name the
+      // WASD letters never match; the code is the key itself.
+      const CODE_KEYS: Record<string, string> = { KeyW: "w", KeyA: "a", KeyS: "s", KeyD: "d" };
+      const k = CODE_KEYS[e.code] ?? e.key.toLowerCase();
       if (!MOVE_KEYS.has(k)) return;
       // In the 3D seat WASD walks the Tender and the arrows
       // move the view (Nigel, 2026-12-11) — the voxel face
       // keeps that hand and speaks the direction through
       // tenderStrideVecRef, so the one key never walks twice.
-      if (face3d) return;
+      if (face3dRef.current) return;
       if (isTextTarget(e) || tenderInputBlockedRef.current || !tenderStandRef.current) return;
       e.preventDefault();
       tenderKeysRef.current.add(k);
@@ -3304,7 +3350,8 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
     };
     const up = (e: KeyboardEvent) => {
       if (e.key === " ") spaceHeldRef.current = false;
-      tenderKeysRef.current.delete(e.key.toLowerCase());
+      const CODE_KEYS: Record<string, string> = { KeyW: "w", KeyA: "a", KeyS: "s", KeyD: "d" };
+      tenderKeysRef.current.delete(CODE_KEYS[e.code] ?? e.key.toLowerCase());
     };
     const blur = () => { spaceHeldRef.current = false; tenderKeysRef.current.clear(); };
     window.addEventListener("keydown", down);
@@ -3464,6 +3511,13 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
       const out: WheelEntry[] = [
         { key: "nav-weapon", sigil: "weapon", label: "Weapon", nav: "weapon" as WheelTabId },
         { key: "nav-attune", sigil: "ability", label: "Attune", nav: "attune" as WheelTabId },
+        { key: "tender-terraform", emoji: "⛏", label: "Terraform", lit: tenderTerraformArmed,
+          act: () => {
+            if (tenderTerraformArmed) { setTenderTerraformArmed(false); showHexNotice("Terraform set down."); return; }
+            endMapCastRun(); setAttuneElement(null); setTerraformMode(false);
+            setTenderTerraformArmed(true);
+            showHexNotice("Terraform — hold a point on your land: the nearest top bricks pull out and orbit it. Drag to carry them, release and they fall where you let go. 1 energy per brick; more bricks as your level grows.");
+          } },
         { key: "findme", emoji: "🧭", label: "Find me", pinKey: "findme", dragKey: "findme", act: () => findMyTender() },
       ];
       for (const p of placements.slice(0, 5)) {
@@ -4083,8 +4137,25 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
       // refuses the step — the body stops at the wall, the
       // ward, the tall rise, the isle's empty air — and a
       // tap-road dies at the barrier it cannot cross.
-      const there = tileUnderPoint(nx, ny, now);
+      let there = tileUnderPoint(nx, ny, now);
+      // Slide along a closed crossing (2026-12-15): a diagonal
+      // stride into a tall/cursed neighbour keeps its free
+      // axis instead of dying whole — WASD never reads dead
+      // against a mountain's foot.
+      if (here && there && there.id !== here.id && crossingBlocked(here, there, now) && vx && vy) {
+        for (const [sx, sy] of [[pos.x + vx * stepLen, pos.y], [pos.x, pos.y + vy * stepLen]] as const) {
+          const st = tileUnderPoint(sx, sy, now);
+          if (!st || st.id === here.id || !crossingBlocked(here, st, now)) { nx = sx; ny = sy; there = st; break; }
+        }
+      }
       if (here && there && there.id !== here.id && crossingBlocked(here, there, now)) {
+        if (now - strideRefusalAtRef.current > 4000) {
+          strideRefusalAtRef.current = now;
+          if ((there as any).buildStage === 1) showHexNotice("The stone has not finished gathering — that ground cannot hold you yet.");
+          else if (there.cursed && !wardingRef.current.raised) showHexNotice("Cursed ground — raise the Warding before you walk into the curse.");
+          else if (tileFloats(there)) showHexNotice("No road climbs to the floating isle — leap, and land at its height.");
+          else showHexNotice("That rise stands two trays tall — no walking climbs it. Leap.");
+        }
         tenderTargetRef.current = null;
         setTenderFig(f => (f ? { ...f, walking: false, jh, flipU: jpose.flipU } : f));
         return;
@@ -4609,7 +4680,7 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
   // cancel, tapping the readied working again, readying
   // another working, or readying the Attune ability — ends
   // the run: changing workings is its one true end.
-  const endMapCastRun = () => { setCastMode(false); setCastSpellKey(null); setAttuneElement(null); };
+  const endMapCastRun = () => { setCastMode(false); setCastSpellKey(null); setAttuneElement(null); setTenderTerraformArmed(false); };
   // The mount-once Escape handler reaches the run's end
   // through this ref, kept current every render.
   const endMapCastRunRef = useRef<() => void>(() => {});
@@ -8554,14 +8625,14 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
           <ellipse cx={tenderFig.x} cy={tenderFig.y + 2} rx={13 * zoom * (1 - 0.32 * hRatio)} ry={3.5 * zoom * (1 - 0.32 * hRatio)} fill="rgba(0,0,0,0.35)" fillOpacity={1 - 0.35 * hRatio} />
           {pose.flip ? <g transform={`translate(${2 * tenderFig.x} 0) scale(-1 1)`}>{imgTurned}</g> : imgTurned}
           {bodyBar}
-          {/* THE TENDER'S OWN TAP (touch hands): the figure
-              takes the tap itself, and his controller pops —
-              the tap never becomes a road through him. */}
-          {touchForm && (
-            <circle cx={tenderFig.x} cy={tenderFig.y - 26 * zoom} r={30 * zoom} fill="transparent" pointerEvents="all"
-              style={{ cursor: "pointer" }}
-              onClick={(e) => { e.stopPropagation(); setTenderCtl(true); }} />
-          )}
+          {/* THE TENDER'S OWN TAP (every hand, 2026-12-15 —
+              Nigel could not click him with a mouse): the
+              figure takes the tap itself, and his controller
+              pops — the tap never becomes a road through him.
+              Was touch-only; the mouse fell through to the tile. */}
+          <circle cx={tenderFig.x} cy={tenderFig.y - 26 * zoom} r={34 * zoom} fill="transparent" pointerEvents="all"
+            style={{ cursor: "pointer" }}
+            onClick={(e) => { e.stopPropagation(); territoryMapRef.current?.focus({ preventScroll: true }); setTenderCtl(true); }} />
           {trail.length > 1 && (
             <g pointerEvents="none" strokeLinecap="round">
               {trail.slice(1).map((p, i) => {
@@ -10428,6 +10499,11 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
         tabIndex={-1}
         style={{ outline: "none" }}
         onPointerDown={(e) => {
+          // Any hand on the map takes the keyboard with it
+          // (2026-12-15): WASD answers from that moment.
+          if (!(e.target as HTMLElement)?.closest?.("input,textarea,select,[contenteditable]")) {
+            territoryMapRef.current?.focus({ preventScroll: true });
+          }
           castPressAtRef.current = Date.now();
           // Modality follows the actual input (#13 refined): a touch
           // raises mist + confirm; a mouse glows on hover and commits
@@ -10554,6 +10630,30 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
               onMarchLine={marchLine3d}
               terraformMode={terraformMode}
               terraformSelection={tfSelection}
+              tenderTerraformArmed={tenderTerraformArmed}
+              onTenderTerraformLift={async (i, j) => {
+                try {
+                  const r = await api.tenderTerraformLift({ i, j });
+                  await refreshTerritory();
+                  return r.bricks;
+                } catch (e) { showHexNotice(refusalText(e, "The bricks would not lift.")); return []; }
+              }}
+              onTenderTerraformDrop={async (brickIds, i, j) => {
+                try {
+                  await api.tenderTerraformDrop({ brickIds, i, j });
+                  await refreshTerritory();
+                } catch (e) { showHexNotice(refusalText(e, "The bricks would not settle.")); }
+              }}
+              onTenderTerraformLine={async (brickIds, points) => {
+                try {
+                  const r = await api.tenderTerraformLine({ brickIds, points });
+                  await refreshTerritory();
+                  const dmg = r.hits.reduce((n, h) => n + h.damage, 0);
+                  const felled = r.hits.filter((h) => h.felled).length;
+                  if (r.thrown > 0) showHexNotice(`The line throws ${r.thrown} brick${r.thrown === 1 ? "" : "s"} shotgun-fashion${r.hits.length ? ` — ${dmg} harm struck${felled ? `, ${felled} felled` : ""}` : " — nothing dark was hit"}.`);
+                  else showHexNotice(`The bricks settle along the line — ${r.settled} set on top of the drawn hexes.`);
+                } catch (e) { showHexNotice(refusalText(e, "The line would not take the bricks.")); }
+              }}
               onTerraformTap={(t, tap, mods) => { void tfTap(t, tap, mods); }}
               onTerraformLasso={(cols, mods, refused) => { tfApplySelection(cols.map((c) => c.tileId === 0 ? `ghost:${c.i}:${c.j}` : `${c.tileId}:${c.i}:${c.j}`), mods);
                 if (refused?.length) showHexNotice(`Some ground was left out: ${refused.join("; ")}.`); }}
@@ -10594,7 +10694,11 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
                 // where he was touched.
                 if (attuneElement || purifyTargeting || moveTargeting || patrolSettingFor !== null || pendingMarch || islandMarchFor !== null || moonShroomFor !== null || runeFor !== null || shrubFor !== null || cutFor !== null || peakThrowFor !== null) { void handleHexTap(t, tap); return; }
                 if (readyColumnAt(t, tap)) { void handleHexTap(t, tap); return; }
-                setTenderRadial({ x: cx, y: cy });
+                // Every hand (2026-12-15, Nigel could not click
+                // him to move): a tap on the Tender pops his
+                // controller — pad to move, wheel on its ✦.
+                territoryMapRef.current?.focus({ preventScroll: true });
+                setTenderCtl(true);
               }}
               onTileTap={(t, pt) => { void handleHexTap(t, pt); }}
               onEmptyTap={() => {

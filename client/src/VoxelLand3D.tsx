@@ -578,6 +578,19 @@ export interface VoxelLand3DProps {
    *  panning is untouched. Keeper reading, flagged. */
   terraformMode?: boolean;
   terraformSelection?: string[];
+  /** TENDER TERRAFORM (Nigel, 2026-12-15): armed from the
+   *  zodiac wheel's Ability branch — hold a point, bricks
+   *  pull out and orbit it; release, they fall. Territory
+   *  owns the server calls; this face owns the gesture and
+   *  draws the held bricks orbiting the pointer point. */
+  tenderTerraformArmed?: boolean;
+  onTenderTerraformLift?: (i: number, j: number) => Promise<{ id: number; element: string; i: number; j: number; top: number }[]>;
+  onTenderTerraformDrop?: (brickIds: number[], i: number, j: number) => Promise<void>;
+  /** THE LINE (Nigel, 2026-12-15): while bricks are held, a
+   *  right-drag draws the line they stand evenly across —
+   *  settle on the drawn hexes, or thrown shotgun-fashion
+   *  where the line runs through air/outside territory. */
+  onTenderTerraformLine?: (brickIds: number[], points: { i: number; j: number }[]) => Promise<void>;
   onTerraformTap?: (tile: TerritoryTile, tap: { q: number; r: number; colI?: number; colJ?: number }, mods: { shift: boolean; ctrl: boolean }) => void;
   onTerraformLasso?: (cols: { tileId: number; i: number; j: number }[], mods: { shift: boolean; ctrl: boolean }, refused?: string[]) => void;
   /** The compass's road to this camera (Territory's buttons). */
@@ -698,6 +711,9 @@ interface Runtime {
   remainderMeshes: Map<string, THREE.Object3D>;
   /** telekinetic bricks in the air, by flight id */
   telekineticMeshes: Map<number, { grp: THREE.Group; skin: string; flight: TelekineticFlight; lens: number[]; total: number }>;
+  /** TENDER TERRAFORM hold: bricks orbiting the pointer
+   *  point (column coords), or falling after release. */
+  tenderHold: { bricks: { id: number; grp: THREE.Group; phase: number }[]; i: number; j: number; fallingUntil: number } | null;
   ringGroup: THREE.Group;
   rings: Map<number, THREE.Mesh>;
   flights: Flight[];
@@ -1407,7 +1423,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     const rt: Runtime = {
       renderer, scene, camera, worldGroup, figureGroup, stillGroup, flightGroup, rockGroup,
       peaks: new Map(), flownPeaks: new Set(),
-      glides: new Map(), remainderMeshes: new Map(), telekineticMeshes: new Map(), ringGroup, rings: new Map(), flights: [], glowLights: [], beaconLight, glowMat, glowBarkMat,
+      glides: new Map(), remainderMeshes: new Map(), telekineticMeshes: new Map(), tenderHold: null, ringGroup, rings: new Map(), flights: [], glowLights: [], beaconLight, glowMat, glowBarkMat,
       shroomLights: [], shroomStemMat, shroomCapMat,
       shardTex: shardTexture(), hemi, keyLight: key, rain: null,
       tileKeys: null, strikesInit: false, lastStrikeId: 0, lastWeaponAt: 0,
@@ -1448,6 +1464,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
       advanceGlides(rt, dt);
       advanceRemainder(rt);
       advanceTelekinetic(rt);
+      advanceTenderHold(rt);
       syncSelectionRings(rt);
       advanceFlights(rt, dt);
       advancePeaks(rt, dt);
@@ -1775,8 +1792,11 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
      build's editing selection (Nigel, 2026-12-10), and
      nothing here may stand in their road. */
   const pointers = useRef(new Map<number, { x: number; y: number }>());
+  // The Terraform line being drawn with the right hand while
+  // the left holds the bricks (Nigel, 2026-12-15).
+  const terraformLine = useRef<{ a: { q: number; r: number }; b: { q: number; r: number }; sx: number; sy: number } | null>(null);
   const gesture = useRef<{
-    kind: "band" | "orbit" | "right" | "line" | "pinch";
+    kind: "band" | "orbit" | "right" | "line" | "pinch" | "terraform";
     downX: number; downY: number; moved: boolean; active: boolean;
     shift: boolean; ctrl: boolean;
     pinchD: number; lineA: { q: number; r: number } | null;
@@ -1799,6 +1819,15 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     (e.target as HTMLElement).setPointerCapture?.(e.pointerId);
     pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     const rt = rtRef.current;
+    // THE LINE: right press while the left hand holds bricks
+    // begins the drawn line; the hold itself is untouched.
+    if (e.pointerType === "mouse" && e.button === 2 && gesture.current?.kind === "terraform"
+        && rt?.tenderHold && hostRef.current) {
+      const hp = hostPoint(e.clientX, e.clientY);
+      const axial = groundAxial(rt, hostRef.current, hp.x, hp.y);
+      if (axial) terraformLine.current = { a: axial, b: axial, sx: hp.x, sy: hp.y };
+      return;
+    }
     if (pointers.current.size === 2) {
       const [a, b] = [...pointers.current.values()];
       gesture.current = { kind: "pinch", downX: e.clientX, downY: e.clientY, moved: true, active: false, pinchD: Math.hypot(a.x - b.x, a.y - b.y), lineA: null, shift: false, ctrl: false, path: [] };
@@ -1807,6 +1836,40 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     }
     if (pointers.current.size !== 1) return;
     const base = { downX: e.clientX, downY: e.clientY, moved: false, active: false, pinchD: 0, lineA: null as { q: number; r: number } | null, shift: e.shiftKey, ctrl: e.ctrlKey || e.metaKey, path: [] as { x: number; y: number }[] };
+    // TENDER TERRAFORM: armed, the left hand / finger holds
+    // the point — bricks pull out and orbit it until release.
+    if (propsRef.current.tenderTerraformArmed && rt && hostRef.current
+        && (e.pointerType !== "mouse" || e.button === 0)) {
+      gesture.current = { ...base, kind: "terraform", active: true };
+      const hp = hostPoint(e.clientX, e.clientY);
+      const axial = groundAxial(rt, hostRef.current, hp.x, hp.y);
+      if (axial) {
+        const ci = axial.q * 17, cj = axial.r * 17;
+        void propsRef.current.onTenderTerraformLift?.(ci, cj).then((bricks) => {
+          if (!bricks?.length || gesture.current?.kind !== "terraform") {
+            // released before the lift answered: settle at once
+            if (bricks?.length) void propsRef.current.onTenderTerraformDrop?.(bricks.map((b) => b.id), ci, cj);
+            return;
+          }
+          const hold = { bricks: [] as { id: number; grp: THREE.Group; phase: number }[], i: ci, j: cj, fallingUntil: 0 };
+          bricks.forEach((b, k) => {
+            const skin: Skin = b.element === "root" ? "grass" : b.element === "stone" ? "rock"
+              : b.element === "sky" ? "skyrock" : b.element === "tide" ? "wetrock"
+              : b.element === "fire" ? "clay" : "dirt";
+            const grp = new THREE.Group();
+            const topB = new Bucket(), sideB = new Bucket();
+            addPrism(topB, skin === "grass" ? sideB : topB, 0, 0, 1, PRISM_R, MATTER[skin].span);
+            const tm = topB.build(rt.mats[skin]); if (tm) grp.add(tm);
+            if (skin === "grass") { const sm = sideB.build(rt.mats.dirt); if (sm) grp.add(sm); }
+            rt.figureGroup.add(grp);
+            hold.bricks.push({ id: b.id, grp, phase: (k / Math.max(1, bricks.length)) * Math.PI * 2 });
+          });
+          rt.tenderHold = hold;
+          (window as unknown as Record<string, unknown>).__v08TenderTerraform = { held: bricks.length, at: Date.now() };
+        }).catch(() => { /* Territory speaks the refusal */ });
+      }
+      return;
+    }
     if (e.pointerType === "mouse") {
       if (e.button === 1) {
         e.preventDefault(); // a middle press must not wake the browser's autoscroll
@@ -1840,6 +1903,22 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     const prev = pointers.current.get(e.pointerId);
     pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     const gst = gesture.current; if (!gst || !prev) return;
+    if (gst.kind === "terraform") {
+      gst.moved = true;
+      if (terraformLine.current && hostRef.current) {
+        const hp = hostPoint(e.clientX, e.clientY);
+        const axial = groundAxial(rt, hostRef.current, hp.x, hp.y);
+        if (axial) terraformLine.current.b = axial;
+        setOverlay({ kind: "line", x0: terraformLine.current.sx, y0: terraformLine.current.sy,
+          x1: hp.x, y1: hp.y, n: rt.tenderHold?.bricks.length ?? 1 });
+      }
+      if (rt.tenderHold && hostRef.current) {
+        const hp = hostPoint(e.clientX, e.clientY);
+        const axial = groundAxial(rt, hostRef.current, hp.x, hp.y);
+        if (axial) { rt.tenderHold.i = axial.q * 17; rt.tenderHold.j = axial.r * 17; }
+      }
+      return;
+    }
     const dx = e.clientX - prev.x, dy = e.clientY - prev.y;
     const dist = Math.hypot(e.clientX - gst.downX, e.clientY - gst.downY);
     if (gst.kind === "pinch" && pointers.current.size === 2) {
@@ -1882,6 +1961,25 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
   const endPointer = (e: React.PointerEvent, cancelled = false) => {
     e.stopPropagation();
     const rt = rtRef.current;
+    // Right release looses the line: bricks stand evenly
+    // across it. The left hand still holds the gesture; its
+    // later release finds the bricks settled and drops none.
+    if (e.pointerType === "mouse" && e.button === 2 && terraformLine.current && rt?.tenderHold) {
+      const { a, b } = terraformLine.current;
+      terraformLine.current = null;
+      setOverlay(null);
+      const bricks = rt.tenderHold.bricks;
+      const points = bricks.map((_, k) => {
+        const t = bricks.length === 1 ? 0.5 : k / (bricks.length - 1);
+        return { i: (a.q + (b.q - a.q) * t) * 17, j: (a.r + (b.r - a.r) * t) * 17 };
+      });
+      rt.tenderHold.fallingUntil = Date.now() + 450;
+      (window as unknown as Record<string, unknown>).__v08TenderTerraform = { held: 0, line: points.length, at: Date.now() };
+      void propsRef.current.onTenderTerraformLine?.(bricks.map((x) => x.id), points);
+      rt.tenderHold = { ...rt.tenderHold, bricks: [] };
+      return;
+    }
+    if (e.pointerType === "mouse" && e.button === 2 && gesture.current?.kind === "terraform") return;
     const gst = gesture.current;
     const wasSingle = pointers.current.size === 1;
     pointers.current.delete(e.pointerId);
@@ -1892,7 +1990,16 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
       const host = hostRef.current;
       const hp = hostPoint(e.clientX, e.clientY);
       const p = propsRef.current;
-      if (gst.kind === "band" && gst.active) {
+      if (gst.kind === "terraform") {
+        const axial = groundAxial(rt, host, hp.x, hp.y);
+        const ci = axial ? axial.q * 17 : (rt.tenderHold?.i ?? 0);
+        const cj = axial ? axial.r * 17 : (rt.tenderHold?.j ?? 0);
+        if (rt.tenderHold && rt.tenderHold.bricks.length) {
+          rt.tenderHold.i = ci; rt.tenderHold.j = cj;
+          rt.tenderHold.fallingUntil = Date.now() + 450;
+          void p.onTenderTerraformDrop?.(rt.tenderHold.bricks.map((b) => b.id), ci, cj);
+        }
+      } else if (gst.kind === "band" && gst.active) {
         // The wardens inside the band are chosen, where they
         // are DRAWN standing (the glide's own place): feet or
         // mid-body inside the box, so a box drawn round the
@@ -2085,13 +2192,14 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
       const t = e.target as HTMLElement | null;
       return !!t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable);
     };
+    const CODE_KEYS: Record<string, string> = { KeyW: "w", KeyA: "a", KeyS: "s", KeyD: "d" };
     const down = (e: KeyboardEvent) => {
-      const k = e.key.toLowerCase();
+      const k = CODE_KEYS[e.code] ?? e.key.toLowerCase();
       if (!KEYS.has(k) || e.ctrlKey || e.metaKey || e.altKey || isText(e)) return;
       e.preventDefault();
       held.add(k);
     };
-    const up = (e: KeyboardEvent) => held.delete(e.key.toLowerCase());
+    const up = (e: KeyboardEvent) => held.delete(CODE_KEYS[e.code] ?? e.key.toLowerCase());
     const blur = () => { held.clear(); const r = propsRef.current.tenderStrideRef; if (r) r.current = null; };
     const iv = window.setInterval(() => {
       const rt = rtRef.current;
@@ -3869,6 +3977,30 @@ function advanceTelekinetic(rt: Runtime) {
     entry.grp.position.set(w.x, w.y, hexZ(pt.z) + hover);
     entry.grp.rotation.set(0, 0, 0);
     entry.grp.visible = true;
+  }
+}
+/* TENDER TERRAFORM (Nigel, 2026-12-15): held bricks orbit
+ * the pointer point — nucleus orbit round the Tender's
+ * point of attention, as the Awokin's clusters orbit
+ * theirs — and fall where released. The server settled
+ * them on release; the fall drawn here is that settling. */
+function advanceTenderHold(rt: Runtime) {
+  const hold = rt.tenderHold;
+  if (!hold) return;
+  const now = Date.now();
+  const cx = LATTICE_S * (hold.i + hold.j / 2), cy = LATTICE_S * (Math.sqrt(3) / 2) * hold.j;
+  const falling = hold.fallingUntil > 0;
+  const fallT = falling ? Math.min(1, 1 - (hold.fallingUntil - now) / 450) : 0;
+  hold.bricks.forEach((b, k) => {
+    const ang = now / 1000 * 1.6 + b.phase;
+    const rad = (1.7 + (k % 3) * 0.8) * (1 - fallT * 0.4);
+    const z = hexZ(9) + Math.sin(now / 1000 * 2.2 + b.phase) * 0.22 - fallT * fallT * hexZ(9);
+    b.grp.position.set(cx + Math.cos(ang) * rad, cy + Math.sin(ang) * rad, Math.max(hexZ(0.2), z));
+    b.grp.rotation.set(0, 0, 0);
+  });
+  if (falling && now >= hold.fallingUntil) {
+    for (const b of hold.bricks) { rt.figureGroup.remove(b.grp); disposeGroup(b.grp); }
+    rt.tenderHold = null;
   }
 }
 /* AWOKIN BOB (Nigel, 2026-12-14: more bob to Awokin
