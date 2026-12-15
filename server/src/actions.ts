@@ -4773,7 +4773,19 @@ function territoryTilesForWire(ownerKey: string, tiles: any[], baseVersion: stri
  * floating islands by the island-march law, dark matter
  * orbiting/coalescing (30 bits = 1 neutral hex) with Air
  * retrieval, and loot retrieved and tossed to the Tender
- * before it joins the inventory. TABLE PARITY FLAG: the
+ * before it joins the inventory. ALL WORK TELEKINETIC
+ * (Nigel, 2026-12-15, "still moving one brick, not
+ * telekinesis"): dark-hex and loot retrieval fly in
+ * Power-sized clusters on the same focus-orbit roads as
+ * brick work, only a capped share of hands retrieve at
+ * once so backlogs cannot starve brick work, and any
+ * persisted pre-149 one-at-a-time carrier life converts
+ * on tick into a telekinetic flight or re-choice — no
+ * carrier leg remains reachable. EXEMPT, named: the
+ * Tender's own Terraform hand-move (terraformMoveHex) is
+ * the Tender's hand, not an Awokin's mind; erosion is a
+ * gravity slide of an unsupported stack, not a carry.
+ * TABLE PARITY FLAG: the
  * Table's own fell/loot roads (table.ts) do NOT yet drop
  * dark matter or wait for retrieval — homeland only, loud.
  * 2D FLAG: loot/dark rows are shared homeland state; the
@@ -4781,8 +4793,8 @@ function territoryTilesForWire(ownerKey: string, tiles: any[], baseVersion: stri
  * Awokin in the 3D seat (or a room's round-robin dealing,
  * which stands untouched). */
 const PASSIVE = {
-  carryJobEnergy: 2,   // Keeper-set: two hexes carried, one at a time
-  mineJobEnergy: 1,    // Keeper-set: one hex dug and placed underneath
+  carryJobEnergy: 2,   // Keeper-set: per Raise pair (bottom+top), flown by mind
+  mineJobEnergy: 1,    // Keeper-set: per hex dug and streamed underneath
   whimEnergy: 1,       // Keeper-set: one element whim worked
   minOffset: -2,       // Keeper-set dig bound, as the hand's
   // Nigel 2026-12-14 23:40: Awokin movement twice as fast.
@@ -4794,9 +4806,18 @@ const PASSIVE = {
   airSpeed: (0.62 / 3) * 2,  // Air floats fastest (the float law)
   erosionOver: 3,      // Nigel: stacks over three unsupported fall
   // ── remainder prices/paces, Keeper-set, ONE place ──
-  foundingJobEnergy: 2,   // dig one surface hex, carry it, found a column
-  lootJobEnergy: 1,       // retrieve one loot piece and toss it home
-  darkJobEnergy: 2,       // Air flies out for a coalesced hex, brings it home
+  foundingJobEnergy: 2,   // per base brick streamed out to found a column
+  lootJobEnergy: 1,       // per loot piece flown by mind to the Tender
+  darkJobEnergy: 2,       // per coalesced hex flown by mind to founding ground
+  // ALL WORK TELEKINETIC (Nigel, 2026-12-15): retrieval
+  // backlogs (18 dark hexes, 441 loot on his land) starved
+  // every brick whim because every free hand took the
+  // single-carrier dark/loot road before founding/mountain.
+  // Now dark/loot fly in clusters like all brick work, AND
+  // only a share of hands retrieve at once — one hand in
+  // three, at least one — so the rest visibly cluster
+  // bricks (Raise/Mine marks still stand first for all).
+  retrievalHandsShare: 3, // Keeper-set: 1 retrieval hand per this many hands
   islandWhimEnergyPerTile: 3, // Air sets a floating island drifting, per tile
   lakeWaterPerRain: 0.25, // hexes of standing water per Tide rain
   lakeCapHexes: 2,        // deepest a lake stands, rim permitting
@@ -5253,6 +5274,11 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
   const ownerTileOfColumn = (i: number, j: number) =>
     ownerByColumn.get(colKeyOf(i, j)) ?? null;
 
+  // EROSION IS EXEMPT from telekinetic work, named
+  // (2026-12-15): an unsupported stack's top SLIDES
+  // sideways by gravity to the lowest neighbour — no
+  // Awokin moves it, by hand or by mind, and the erosion
+  // law stands exactly as ruled.
   const erode = () => {
     for (let guard = 0; guard < 24; guard++) {
       let fell = false;
@@ -5709,10 +5735,15 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
    * pair whose bottom has landed and whose top is owed —
    * it reserves its columns and is never drawn. */
   type FlightRow = {
-    id: number; placement_id: number; awakened_id: number; brick_id: number;
+    id: number; placement_id: number; awakened_id: number;
+    // brick_id stands null on a loot flight (the piece is
+    // not a brick entity); job_ref names the dark_matter /
+    // loot_retrievals row in the air; target_* stand null
+    // when the destination is the Tender, not a column.
+    brick_id: number | null; job_ref: number | null;
     intent: string; dest_kind: string; seq: number;
     source_tile_id: number | null; source_i: number | null; source_j: number | null;
-    target_tile_id: number; target_i: number; target_j: number;
+    target_tile_id: number | null; target_i: number | null; target_j: number | null;
     waypoints: string; placer_power: number | null;
     focus_q: number | null; focus_r: number | null; focus_z: number | null;
     started_at: number; ends_at: number;
@@ -6213,6 +6244,137 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     const speed = Math.max(0.02, w.paceSpeed * PASSIVE.telekineticSpeedMult);
     return Math.max(PASSIVE.telekineticMinFlightMs, Math.round((dist / speed) * 1000));
   };
+  /* The focus-orbit road between two free points — the
+   * same nucleus rotation flightWaypoints builds between
+   * columns, for work whose ends are not columns: a dark
+   * hex in orbit, loot where it fell, the Tender, a brick
+   * already in a legacy carrier's hand. The focus is the
+   * arc's midpoint raised clear of the mass the arc crosses
+   * (lifted until the whole polyline stands over the true
+   * tops), shifted aside around bastion trunks and other
+   * bricks in the air; lanes by stream order. */
+  const focusOrbitRoad = (start: Pt, end: Pt, seq = 0) => {
+    clearMassCache();
+    const toWorld = (pt: { q: number; r: number }) =>
+      ({ x: pt.q + pt.r / 2, y: (Math.sqrt(3) / 2) * pt.r });
+    const toAxial = (x: number, y: number) => {
+      const r = y / (Math.sqrt(3) / 2);
+      return { q: x - r / 2, r };
+    };
+    const sw = toWorld(start), tw = toWorld(end);
+    const sep = Math.hypot(tw.x - sw.x, tw.y - sw.y);
+    const lane = seq % 3;
+    const orbitR = Math.max(0.38, Math.min(0.95, sep * 0.3)) + lane * 0.16;
+    const baseFocus = { x: (sw.x + tw.x) / 2, y: (sw.y + tw.y) / 2 };
+    const baseZ = Math.max(start.z, end.z) + 2.0 + lane * 0.45;
+    const px = sep > 0.001 ? -(tw.y - sw.y) / sep : 0;
+    const py = sep > 0.001 ? (tw.x - sw.x) / sep : 1;
+    const airborne: Pt[] = [];
+    for (const f of flightRows) {
+      if (f.dest_kind === "top-pending") continue;
+      const pos = flightPosAt(f, now);
+      if (pos) airborne.push(pos);
+    }
+    const arcFor = (fx: number, fy: number, dir: 1 | -1) => {
+      const a0 = Math.atan2(sw.y - fy, sw.x - fx);
+      const a1 = Math.atan2(tw.y - fy, tw.x - fx);
+      let sweep = dir > 0 ? a1 - a0 : a0 - a1;
+      while (sweep <= 0.9) sweep += Math.PI * 2;
+      const steps = Math.max(6, Math.round(sweep / (Math.PI / 7)));
+      const pts: Pt[] = [];
+      for (let k = 0; k <= steps; k++) {
+        const a = a0 + dir * (sweep * k) / steps;
+        pts.push({ ...toAxial(fx + Math.cos(a) * orbitR, fy + Math.sin(a) * orbitR),
+          z: Math.sin((Math.PI * k) / steps) * 0.35 });
+      }
+      return pts;
+    };
+    let best: { focus: Pt; pts: Pt[]; score: number } | null = null;
+    for (const aside of [0, 0.35, -0.35, 0.7, -0.7]) {
+      for (const dir of [1, -1] as const) {
+        const fx = baseFocus.x + px * aside, fy = baseFocus.y + py * aside;
+        const flat = arcFor(fx, fy, dir);
+        let topMax = -Infinity;
+        for (let k = 1; k < flat.length; k++)
+          topMax = Math.max(topMax, segExtremes(flat[k - 1], flat[k]).topMax);
+        const fz = Math.max(baseZ, topMax + 1.6);
+        const pts = flat.map((pt) => ({ ...pt, z: pt.z + fz }));
+        let penalty = 0;
+        for (const pt of pts) {
+          for (const o of airborne) {
+            const d = Math.hypot(pt.q - o.q, pt.r - o.r,
+              (pt.z - o.z) * PASSIVE.brickSphereZScale);
+            if (d < PASSIVE.brickSphereRadius * 2)
+              penalty += (PASSIVE.brickSphereRadius * 2 - d) * 4;
+          }
+          for (const b of buildMassModel().bastions)
+            if (worldDist(pt, b) < 0.45) penalty += 6;
+        }
+        const score = penalty + Math.abs(aside) * 0.35 +
+          (fz - baseZ) * 0.22 + (dir < 0 ? 0.01 : 0);
+        if (!best || score < best.score)
+          best = { focus: { ...toAxial(fx, fy), z: fz }, pts, score };
+      }
+    }
+    const focus = best!.focus;
+    const orbit = best!.pts;
+    const orbitEnd = orbit[orbit.length - 1];
+    const zHigh = highRoadZ(orbitEnd, end, Math.max(focus.z, end.z + 1.6));
+    return { focus, pts: [start,
+      { q: start.q, r: start.r, z: Math.max(start.z + 1.6, focus.z) },
+      ...orbit,
+      { q: orbitEnd.q, r: orbitEnd.r, z: zHigh },
+      { q: end.q, r: end.r, z: zHigh },
+      end] as Pt[] };
+  };
+  /* One stored flight row, whatever it carries — a brick
+   * entity, a dark hex, a loot piece. The stagger is the
+   * stream's spacing in the air, never a pickup delay. */
+  const insertFlight = (w: Worker, intent: string, destKind: string, seq: number,
+      brickId: number | null, jobRef: number | null,
+      source: { tileId: number; i: number; j: number } | null,
+      target: { tileId: number; i: number; j: number } | null,
+      pts: Pt[], focus: Pt, streamStartAt: number) => {
+    const startedAt = streamStartAt + seq * PASSIVE.telekineticStaggerMs;
+    const endsAt = startedAt + flightMs(w, pts);
+    sqlite.prepare(`INSERT INTO telekinetic_flights
+      (owner_key, placement_id, awakened_id, brick_id, intent, dest_kind, seq,
+       source_tile_id, source_i, source_j, target_tile_id, target_i, target_j,
+       waypoints, placer_power, started_at, ends_at, created_at, focus_q, focus_r, focus_z, job_ref)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+      .run(ownerKey, w.p.id, w.aw.id, brickId, intent, destKind, seq,
+        source?.tileId ?? null, source?.i ?? null, source?.j ?? null,
+        target?.tileId ?? null, target?.i ?? null, target?.j ?? null,
+        JSON.stringify(pts), w.standing, startedAt, endsAt, now,
+        focus.q, focus.r, focus.z, jobRef);
+    return { brickId, endsAt };
+  };
+  /* The escort road: in range the Awokin stands still and
+   * works by mind; beyond range it glides to the
+   * destination side as the cluster flows, arriving with
+   * the last piece. The road clears the true mass and
+   * bends around other bricks' spheres (its own cluster
+   * is exempt). */
+  const setEscortRoad = (w: Worker, pos: Pt, destPt: { q: number; r: number },
+      destZ: number, endsAt: number) => {
+    const range = telekineticRangeTiles(w.power);
+    const dist = Math.hypot(pos.q - destPt.q, pos.r - destPt.r);
+    let dest: Pt = { q: pos.q, r: pos.r, z: pos.z };
+    if (dist > range) {
+      const step = Math.min(range * 0.85, dist / 2);
+      dest = { q: destPt.q - ((destPt.q - pos.q) / (dist || 1)) * step,
+        r: destPt.r - ((destPt.r - pos.r) / (dist || 1)) * step, z: destZ };
+    }
+    clearMassCache();
+    const cleared = clearRoute(pos, dest);
+    const via = cleared.pts ? null : brickCollisionVia(w, pos, cleared.to,
+      Math.max(0, endsAt - now));
+    w.life.from_q = pos.q; w.life.from_r = pos.r; w.life.from_z = pos.z;
+    w.life.to_q = cleared.to.q; w.life.to_r = cleared.to.r; w.life.to_z = cleared.to.z;
+    w.life.via_q = via?.q ?? null; w.life.via_r = via?.r ?? null; w.life.via_z = via?.z ?? null;
+    w.life.road_waypoints = cleared.pts ? JSON.stringify(cleared.pts) : null;
+    w.life.started_at = now; w.life.ends_at = endsAt;
+  };
   /* Dig one stream: every brick pulled out at once (the
    * stagger is the stream's spacing in the air, not a
    * pickup delay — each brick levitates at its column
@@ -6261,16 +6423,70 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
    * the last bottom of its stream has landed, the tops
    * stream launches — bricks-at-once again, never more
    * in the air — digging the same source columns a second
-   * time, exactly as the carrier road did. */
-  const settleFlights = () => {
+   * time, exactly as the carrier road did.
+   * ALL WORK TELEKINETIC (2026-12-15): a dark flight lands
+   * its neutral hex on founding ground (or the hex returns
+   * to orbit whole if no ground takes it — never lost,
+   * never conjured onto complete land); a loot flight
+   * lands its piece with the Tender and only then does it
+   * join inventory/purse/pools. Loot landing touches the
+   * purse, so it runs after the synchronous batch: the
+   * batch marks the piece 'landed' and deletes its flight,
+   * and any 'landed' piece a crash left behind is landed
+   * whole at the next settle — counts conserve. */
+  const settleFlights = async () => {
+    for (const row of sqlite.prepare(
+      "SELECT * FROM loot_retrievals WHERE owner_key=? AND state='landed' ORDER BY id")
+      .all(ownerKey) as any[]) {
+      const landed = await landLootWithTender(row);
+      sqlite.prepare("DELETE FROM loot_retrievals WHERE id=?").run(row.id);
+      changed = true;
+      events.push(`Loot flown home by mind reaches the Tender. ${landed}`);
+    }
     const due = flightRows.filter((f) => f.dest_kind !== "top-pending" && f.ends_at <= now);
     const pending = flightRows.filter((f) => f.dest_kind === "top-pending");
     if (!due.length && !pending.length) return;
     let topped = false;
+    const lootLanded: any[] = [];
     batchWrites(() => {
       for (const f of due) {
-        const tgtTile = tileById.get(f.target_tile_id);
-        if (tgtTile) {
+        if (f.dest_kind === "dark-founding") {
+          const row = f.job_ref ? sqlite.prepare(
+            "SELECT * FROM dark_matter WHERE id=? AND owner_key=?").get(f.job_ref, ownerKey) as any : null;
+          const hand = { p: { id: f.placement_id }, aw: { id: f.awakened_id },
+            standing: f.placer_power ?? 0 } as unknown as Worker;
+          let founding = (f.target_tile_id ? tileById.get(f.target_tile_id) : undefined);
+          if (!founding || !foundingIncomplete(founding) || !unplacedColumn(founding, hand))
+            founding = foundingTiles().find((t) => unplacedColumn(t, hand)) ?? startFounding("neutral");
+          if (row && founding && placeFoundingHex(hand, founding, f.brick_id)) {
+            sqlite.prepare("DELETE FROM dark_matter WHERE id=?").run(row.id);
+            events.push("A dark hex flown home by mind stands on the founding ground.");
+          } else if (row) {
+            // no ground takes it: the hex returns to orbit
+            // whole, its brick stray again — no hand is held
+            sqlite.prepare("UPDATE dark_matter SET state='hex' WHERE id=?").run(row.id);
+            if (f.brick_id)
+              sqlite.prepare("UPDATE brick_entities SET state='stray', carrier_placement_id=NULL, updated_at=? WHERE id=?")
+                .run(brickNow(), f.brick_id);
+            events.push("No ground beside the main island takes the dark hex — it keeps its orbit.");
+          }
+          sqlite.prepare("DELETE FROM telekinetic_flights WHERE id=?").run(f.id);
+          changed = true;
+          continue;
+        }
+        if (f.dest_kind === "loot-tender") {
+          const row = f.job_ref ? sqlite.prepare(
+            "SELECT * FROM loot_retrievals WHERE id=? AND owner_key=?").get(f.job_ref, ownerKey) as any : null;
+          if (row) {
+            sqlite.prepare("UPDATE loot_retrievals SET state='landed' WHERE id=?").run(row.id);
+            lootLanded.push(row);
+          }
+          sqlite.prepare("DELETE FROM telekinetic_flights WHERE id=?").run(f.id);
+          changed = true;
+          continue;
+        }
+        const tgtTile = f.target_tile_id ? tileById.get(f.target_tile_id) : undefined;
+        if (tgtTile && f.target_i !== null && f.target_j !== null) {
           const tgt = colOf(tgtTile.id, f.target_i, f.target_j);
           if (f.dest_kind === "bottom") {
             tgt.bottom += 1;
@@ -6313,8 +6529,9 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
         const pairs: BrickPair[] = [];
         for (const f of owed) {
           const srcTile = f.source_tile_id ? tileById.get(f.source_tile_id) : undefined;
-          const tgtTile = tileById.get(f.target_tile_id);
-          if (srcTile && tgtTile && f.source_i !== null && f.source_j !== null)
+          const tgtTile = f.target_tile_id ? tileById.get(f.target_tile_id) : undefined;
+          if (srcTile && tgtTile && f.source_i !== null && f.source_j !== null &&
+              f.target_i !== null && f.target_j !== null)
             pairs.push({ srcTile, src: colOf(srcTile.id, f.source_i, f.source_j),
               tgtTile, tgt: colOf(tgtTile.id, f.target_i, f.target_j) });
           sqlite.prepare("DELETE FROM telekinetic_flights WHERE id=?").run(f.id);
@@ -6337,6 +6554,12 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
       }
       flightRows = loadFlights();
     });
+    for (const row of lootLanded) {
+      const landed = await landLootWithTender(row);
+      sqlite.prepare("DELETE FROM loot_retrievals WHERE id=?").run(row.id);
+      changed = true;
+      events.push(`Loot flown home by mind reaches the Tender. ${landed}`);
+    }
     if (topped) batchWrites(() => erode());
   };
   /* Range, judged before any energy is spent: source and
@@ -6347,7 +6570,9 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
    * the cluster, gliding from the source side to the
    * destination side while the bricks flow. */
   const tryLaunchBrickWork = async (w: Worker, intent: string, pairs: BrickPair[],
-      costPerPair: number, note: string, arrived = false): Promise<boolean> => {
+      costPerPair: number, note: string, arrived = false, prepaid = 0): Promise<boolean> => {
+    // prepaid: pairs a legacy carrier life already paid for
+    // before conversion (2026-12-15) — charged once, ever.
     const range = telekineticRangeTiles(w.power);
     const pos = lifePosAt(w.life, now);
     const ptDist = (a: { q: number; r: number }, b: { q: number; r: number }) =>
@@ -6371,15 +6596,28 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
       leg(w, "toRange", { ...staging, z: topOf(first.srcTile, first.src.i, first.src.j) + 2 });
       return true;
     }
-    const chosen = (inRange.length ? inRange : pairs);
+    // Only pairs whose source column truly holds a surface
+    // brick can launch; spending first and re-choosing on
+    // an empty launch would re-pick the same marks and
+    // drain the pool one cluster-price at a time.
+    const chosen = (inRange.length ? inRange : pairs).filter((pair) =>
+      pair.src.offset > PASSIVE.minOffset && mayTouch(w, pair.src) &&
+      sqlite.prepare(`SELECT id FROM brick_entities WHERE owner_key=? AND tile_id=?
+        AND col_i=? AND col_j=? AND state='placed' AND side IN ('top','founding') LIMIT 1`)
+        .get(ownerKey, pair.srcTile.id, pair.src.i, pair.src.j));
+    if (!chosen.length) {
+      chooseWander(w, "No surface brick stands where the work names — none is conjured.");
+      return true;
+    }
     const energy = await getEnergyFor(purse);
-    const affordable = Math.floor(energy / Math.max(1, costPerPair));
+    const affordable = prepaid + Math.floor(energy / Math.max(1, costPerPair));
     if (affordable < 1) {
       chooseWander(w, "The pool is spent — work eases off to wandering.");
       return true;
     }
     const batch = chosen.slice(0, affordable);
-    if (!(await spendEnergy(purse, costPerPair * batch.length))) {
+    const charge = costPerPair * Math.max(0, batch.length - prepaid);
+    if (charge > 0 && !(await spendEnergy(purse, charge))) {
       chooseWander(w, "The pool is spent — work eases off to wandering.");
       return true;
     }
@@ -6396,36 +6634,7 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     w.life.target_tile_id = first.tgtTile.id; w.life.target_i = first.tgt.i; w.life.target_j = first.tgt.j;
     const endsAt = Math.max(...launched.map((l) => l.endsAt));
     const tgtPt = colPoint(first.tgtTile, first.tgt.i, first.tgt.j);
-    w.life.from_q = pos.q; w.life.from_r = pos.r; w.life.from_z = pos.z;
-    if (ptDist(pos, tgtPt) > range) {
-      // escort: glide to the destination side as the
-      // cluster flows, arriving with the last brick
-      const srcPt = colPoint(first.srcTile, first.src.i, first.src.j);
-      const sep = ptDist(srcPt, tgtPt) || 1;
-      const step = Math.min(range * 0.85, sep / 2);
-      w.life.to_q = tgtPt.q - ((tgtPt.q - srcPt.q) / sep) * step;
-      w.life.to_r = tgtPt.r - ((tgtPt.r - srcPt.r) / sep) * step;
-      w.life.to_z = topOf(first.tgtTile, first.tgt.i, first.tgt.j) + 2;
-    } else {
-      w.life.to_q = pos.q; w.life.to_r = pos.r; w.life.to_z = pos.z;
-    }
-    // the escort road clears the true mass like any road
-    // (carrier collision, 2026-12-14), and bends around
-    // other bricks' spheres when it runs straight (its own
-    // cluster is exempt)
-    clearMassCache();
-    const escortDest = { q: w.life.to_q, r: w.life.to_r, z: w.life.to_z };
-    const escortCleared = clearRoute(pos, escortDest);
-    w.life.to_q = escortCleared.to.q; w.life.to_r = escortCleared.to.r;
-    w.life.to_z = escortCleared.to.z;
-    const escortVia = escortCleared.pts ? null : brickCollisionVia(w, pos,
-      escortCleared.to, Math.max(0, endsAt - now));
-    w.life.via_q = escortVia?.q ?? null;
-    w.life.via_r = escortVia?.r ?? null;
-    w.life.via_z = escortVia?.z ?? null;
-    w.life.road_waypoints = escortCleared.pts
-      ? JSON.stringify(escortCleared.pts) : null;
-    w.life.started_at = now; w.life.ends_at = endsAt;
+    setEscortRoad(w, pos, tgtPt, topOf(first.tgtTile, first.tgt.i, first.tgt.j) + 2, endsAt);
     w.life.note = note;
     events.push(note);
     changed = true;
@@ -6594,10 +6803,14 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
 
   const chooseWander = (w: Worker, note: string | null) => {
     // A charge set down waits again: loot back to waiting,
-    // a claimed dark hex back to orbit-ready.
-    if (w.life.intent === "loot" && w.life.job_ref)
+    // a claimed dark hex back to orbit-ready — unless the
+    // piece is already in the air on a stored flight, when
+    // the flight itself is the claim and lands it whole.
+    const flying = (intent: string, id: number) =>
+      flightRows.some((f) => f.intent === intent && f.job_ref === id);
+    if (w.life.intent === "loot" && w.life.job_ref && !flying("loot", w.life.job_ref))
       sqlite.prepare("UPDATE loot_retrievals SET state='waiting' WHERE id=? AND state='carried'").run(w.life.job_ref);
-    if (w.life.intent === "dark" && w.life.job_ref)
+    if (w.life.intent === "dark" && w.life.job_ref && !flying("dark", w.life.job_ref))
       sqlite.prepare("UPDATE dark_matter SET state='hex' WHERE id=? AND state='claimed'").run(w.life.job_ref);
     w.life.intent = "wander"; w.life.carried = 0; w.life.job_ref = null;
     w.life.source_tile_id = w.life.target_tile_id = null;
@@ -6704,7 +6917,192 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     return pairs;
   };
 
-  const chooseNext = async (w: Worker): Promise<void> => {
+  /* ── ALL WORK TELEKINETIC: RETRIEVAL CLUSTERS (Nigel,
+   * 2026-12-15) ── Dark hexes and loot fly by mind in
+   * Power-sized clusters (1 per 2 Power) on focus-orbit
+   * roads, exactly as bricks do — no hand carries one
+   * piece home at a time. Standing prices per piece, the
+   * pool still the throttle. Range stands: beyond
+   * telepathic range the hand first moves closer (no
+   * energy spent), then the cluster flows and the hand
+   * escorts it home. Settle laws stand: a dark hex lands
+   * only on founding ground (no ground, it keeps its
+   * orbit and no hand is consumed); loot lands only with
+   * the Tender, then inventory/purse/pools. */
+  const retrievalClaimed = (w: Worker, intent: string, id: number) =>
+    flightRows.some((f) => f.intent === intent && f.job_ref === id) ||
+    workers.some((o) => o !== w && o.life.intent === intent && o.life.job_ref === id &&
+      (o.life.phase === "toRange" || o.life.phase === "telekinetic"));
+  const darkCandidates = (w: Worker) => {
+    const pos = lifePosAt(w.life, now);
+    return (sqlite.prepare(
+      "SELECT * FROM dark_matter WHERE owner_key=? AND state='hex' ORDER BY id")
+      .all(ownerKey) as DarkRow[])
+      .filter((r) => !retrievalClaimed(w, "dark", r.id))
+      .map((r) => ({ row: r, at: darkPosAt(r, mainCentre, now) }))
+      .sort((a, b) => Math.hypot(a.at.q - pos.q, a.at.r - pos.r) -
+        Math.hypot(b.at.q - pos.q, b.at.r - pos.r));
+  };
+  const lootCandidates = (w: Worker) => {
+    const pos = lifePosAt(w.life, now);
+    return (sqlite.prepare(
+      "SELECT * FROM loot_retrievals WHERE owner_key=? AND state='waiting' ORDER BY id")
+      .all(ownerKey) as any[])
+      .filter((r) => !retrievalClaimed(w, "loot", r.id))
+      .map((r) => ({ row: r, at: { q: r.q, r: r.r, z: 2.2 } }))
+      .sort((a, b) => Math.hypot(a.at.q - pos.q, a.at.r - pos.r) -
+        Math.hypot(b.at.q - pos.q, b.at.r - pos.r));
+  };
+  /* Founding spots for a dark cluster, reserved against
+   * the columns airborne flights already claim. One
+   * founding ground at a time: a fresh neutral founding
+   * starts only when none stands; if the standing ground's
+   * free spots run short, the cluster flies smaller. */
+  const reserveFoundingSpots = (w: Worker, count: number) => {
+    const spots: { tile: any; i: number; j: number }[] = [];
+    const reserved = new Set<string>();
+    for (const f of flightRows)
+      if (f.target_tile_id !== null && f.target_i !== null && f.target_j !== null)
+        reserved.add(`${f.target_tile_id}:${f.target_i}:${f.target_j}`);
+    const tried = new Set<number>();
+    while (spots.length < count) {
+      let tile = foundingTiles().find((t) => !tried.has(t.id) && unplacedColumn(t, w));
+      if (!tile) tile = startFounding("neutral") ?? undefined;
+      if (!tile || tried.has(tile.id)) break;
+      tried.add(tile.id);
+      const placed = new Set<string>((sqlite.prepare(
+        "SELECT col_i AS i, col_j AS j FROM territory_column_state WHERE owner_key=? AND tile_id=?")
+        .all(ownerKey, tile.id) as any[]).map((r) => `${r.i},${r.j}`));
+      const centreI = COLUMN_LATTICE_STEP * tile.q, centreJ = COLUMN_LATTICE_STEP * tile.r;
+      for (const o of FOUNDING_OFFSET_ORDER) {
+        if (spots.length >= count) break;
+        const i = centreI + o.di, j = centreJ + o.dj;
+        if (placed.has(`${i},${j}`) || reserved.has(`${tile.id}:${i}:${j}`) ||
+            claimed("target", tile.id, i, j, w)) continue;
+        reserved.add(`${tile.id}:${i}:${j}`);
+        spots.push({ tile, i, j });
+      }
+      // A founding ground near full must not trim a dark
+      // cluster to one hex: the next founding ground
+      // starts and the cluster flies whole (2026-12-15).
+    }
+    return spots;
+  };
+  const darkGroundAvailable = (w: Worker) =>
+    foundingTiles().some((t) => unplacedColumn(t, w)) || !!foundingSiteCandidate();
+  /* Launch one retrieval cluster. Returns true when the
+   * hand is committed (moving closer, escorting a cluster,
+   * or wandering on a spent pool); false when there is no
+   * such work for this hand — no pieces, or dark hexes
+   * with no founding ground to take them — so chooseNext
+   * falls through to brick work and whims instead of
+   * consuming the hand. prepaid: pieces a legacy carrier
+   * life already paid for before conversion. */
+  const tryLaunchRetrieval = async (w: Worker, kind: "dark" | "loot",
+      arrived = false, prepaid = 0): Promise<boolean> => {
+    const cands = kind === "dark" ? darkCandidates(w) : lootCandidates(w);
+    if (!cands.length) return false;
+    if (kind === "dark" && !darkGroundAvailable(w)) return false;
+    const pos = lifePosAt(w.life, now);
+    const range = telekineticRangeTiles(w.power);
+    const atOnce = telekineticBricksAtOnce(w.power);
+    const inRange = cands.filter((c) =>
+      Math.hypot(c.at.q - pos.q, c.at.r - pos.r) <= range);
+    // A cluster's worth waits: move closer first rather
+    // than launch a single piece because only one stood
+    // inside range — on arrival the nearest full cluster
+    // flows, however the pieces lie scattered.
+    const want = Math.min(atOnce, cands.length);
+    if (inRange.length < want && !arrived) {
+      const first = cands[0];
+      const dist = Math.hypot(first.at.q - pos.q, first.at.r - pos.r) || 1;
+      const step = Math.min(range * 0.7, dist / 2);
+      const staging = { q: first.at.q - ((first.at.q - pos.q) / dist) * step,
+        r: first.at.r - ((first.at.r - pos.r) / dist) * step };
+      w.life.intent = kind; w.life.carried = 0; w.life.job_ref = first.row.id;
+      w.life.source_tile_id = w.life.target_tile_id = null;
+      w.life.source_i = w.life.source_j = w.life.target_i = w.life.target_j = null;
+      w.life.note = kind === "dark"
+        ? `${w.aw.name} moves out toward the coalesced dark hexes — beyond telepathic range yet.`
+        : `${w.aw.name} moves out toward the loot where it fell — beyond telepathic range yet.`;
+      events.push(w.life.note);
+      leg(w, "toRange", { ...staging, z: kind === "dark" ? first.at.z : 3 });
+      return true;
+    }
+    const perPiece = kind === "dark" ? PASSIVE.darkJobEnergy : PASSIVE.lootJobEnergy;
+    const energy = await getEnergyFor(purse);
+    const affordable = prepaid + Math.floor(energy / Math.max(1, perPiece));
+    if (affordable < 1) {
+      chooseWander(w, kind === "dark"
+        ? "The pool is spent — the dark hexes keep their orbit."
+        : "The pool is spent — the loot lies where it fell.");
+      return true;
+    }
+    // On arrival the nearest full cluster flows, even if
+    // only its first piece stood inside range at staging.
+    let batch = (arrived || inRange.length >= want ? cands : inRange)
+      .slice(0, Math.min(atOnce, affordable));
+    const spots = kind === "dark" ? reserveFoundingSpots(w, batch.length) : [];
+    if (kind === "dark") {
+      if (!spots.length) return false; // ground vanished: orbit stands, hand free
+      batch = batch.slice(0, spots.length);
+    }
+    const charge = perPiece * Math.max(0, batch.length - prepaid);
+    if (charge > 0 && !(await spendEnergy(purse, charge))) {
+      chooseWander(w, "The pool is spent — work eases off to wandering.");
+      return true;
+    }
+    const tender = tenderPoint();
+    const launched: { brickId: number | null; endsAt: number }[] = [];
+    batchWrites(() => {
+      batch.forEach((c, seq) => {
+        if (kind === "dark") {
+          const spot = spots[seq];
+          const brickId = (c.row as any).brick_id
+            ?? insertBrick(ownerKey, null, null, null, 0, "top", "neutral", "carried", w.standing, w.aw.id);
+          sqlite.prepare("UPDATE dark_matter SET state='claimed' WHERE id=?").run(c.row.id);
+          sqlite.prepare("UPDATE brick_entities SET state='carried', carrier_placement_id=?, updated_at=? WHERE id=?")
+            .run(w.p.id, brickNow(), brickId);
+          const dest = { ...colPoint(spot.tile, spot.i, spot.j), z: 0 };
+          const { pts, focus } = focusOrbitRoad(
+            { q: c.at.q, r: c.at.r, z: c.at.z }, dest, seq);
+          launched.push(insertFlight(w, "dark", "dark-founding", seq, brickId, c.row.id,
+            null, { tileId: spot.tile.id, i: spot.i, j: spot.j }, pts, focus, now));
+        } else {
+          sqlite.prepare("UPDATE loot_retrievals SET state='flying' WHERE id=?").run(c.row.id);
+          const { pts, focus } = focusOrbitRoad(
+            { q: c.at.q, r: c.at.r, z: c.at.z }, tender, seq);
+          launched.push(insertFlight(w, "loot", "loot-tender", seq, null, c.row.id,
+            null, null, pts, focus, now));
+        }
+      });
+    });
+    flightRows = loadFlights();
+    if (!launched.length) return false;
+    const endsAt = Math.max(...launched.map((l) => l.endsAt));
+    w.life.intent = kind; w.life.phase = "telekinetic";
+    w.life.carried = launched.length;
+    w.life.carried_brick_id = launched.find((l) => l.brickId)?.brickId ?? null;
+    w.life.job_ref = batch[0].row.id;
+    w.life.source_tile_id = null; w.life.source_i = w.life.source_j = null;
+    if (kind === "dark") {
+      w.life.target_tile_id = spots[0].tile.id;
+      w.life.target_i = spots[0].i; w.life.target_j = spots[0].j;
+      setEscortRoad(w, pos, colPoint(spots[0].tile, spots[0].i, spots[0].j), 3, endsAt);
+      w.life.note = `${w.aw.name} pulls ${launched.length} dark hex${launched.length > 1 ? "es" : ""} out of orbit by mind — flowing home to the founding ground.`;
+    } else {
+      w.life.target_tile_id = null; w.life.target_i = w.life.target_j = null;
+      setEscortRoad(w, pos, tender, tender.z, endsAt);
+      w.life.note = `${w.aw.name} lifts ${launched.length} loot piece${launched.length > 1 ? "s" : ""} by mind — flowing to the Tender.`;
+    }
+    events.push(w.life.note);
+    changed = true;
+    return true;
+  };
+
+  const chooseNext = async (w: Worker, prepaid = 0): Promise<void> => {
+    // prepaid: one pair/piece a legacy carrier life already
+    // paid for before conversion (2026-12-15).
     const raiseMarks = marks("raise").filter((m) => !claimed("target", m.tile.id, m.c.i, m.c.j, w));
     const mineMarks = marks("mine").filter((m) =>
       !claimed("source", m.tile.id, m.c.i, m.c.j, w) && mayTouch(w, m.c) && m.c.offset > PASSIVE.minOffset);
@@ -6724,7 +7122,8 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
       const pairs = raisePairs(w);
       if (pairs.length) {
         await tryLaunchBrickWork(w, "raise", pairs, PASSIVE.carryJobEnergy,
-          `${w.aw.name} pulls ${pairs.length} mined brick${pairs.length > 1 ? "s" : ""} out by mind — bottoms stream underneath the Raise, tops to follow.`);
+          `${w.aw.name} pulls ${pairs.length} mined brick${pairs.length > 1 ? "s" : ""} out by mind — bottoms stream underneath the Raise, tops to follow.`,
+          false, prepaid);
         return;
       }
     }
@@ -6732,47 +7131,32 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
       const pairs = minePairs(w);
       if (pairs.length) {
         await tryLaunchBrickWork(w, "mine", pairs, PASSIVE.mineJobEnergy,
-          `${w.aw.name} mines ${pairs.length} marked brick${pairs.length > 1 ? "s" : ""} by mind and streams them underneath, deepening the basin.`);
+          `${w.aw.name} mines ${pairs.length} marked brick${pairs.length > 1 ? "s" : ""} by mind and streams them underneath, deepening the basin.`,
+          false, prepaid);
         return;
       }
     }
-    // ── REMAINDER standing work, before whims ──
-    const jobClaimed = (intent: string, id: number) =>
-      workers.some((o) => o !== w && o.life.intent === intent && o.life.job_ref === id);
-    // Air retrieves a coalesced dark hex first — its own work.
-    {
-      const hex = (sqlite.prepare(
-        "SELECT * FROM dark_matter WHERE owner_key=? AND state='hex' ORDER BY id").all(ownerKey) as DarkRow[])
-        .find((r) => !jobClaimed("dark", r.id));
-      if (hex) {
-        if (!(await spendEnergy(purse, PASSIVE.darkJobEnergy))) {
-          chooseWander(w, "The pool is spent — the dark hex keeps its orbit."); return;
-        }
-        const pos = darkPosAt(hex, mainCentre, now);
-        w.life.intent = "dark"; w.life.carried = 0; w.life.job_ref = hex.id;
-        w.life.source_tile_id = w.life.target_tile_id = null;
-        w.life.note = `${w.aw.name} of Air flies out for the coalesced dark hex.`;
-        events.push(w.life.note);
-        leg(w, "toDark", { q: pos.q, r: pos.r, z: pos.z });
-        return;
-      }
-    }
-    // Loot lies where it fell until retrieved and tossed.
-    {
-      const loot = (sqlite.prepare(
-        "SELECT * FROM loot_retrievals WHERE owner_key=? AND state='waiting' ORDER BY id").all(ownerKey) as any[])
-        .find((r) => !jobClaimed("loot", r.id));
-      if (loot) {
-        if (!(await spendEnergy(purse, PASSIVE.lootJobEnergy))) {
-          chooseWander(w, "The pool is spent — the loot lies where it fell."); return;
-        }
-        w.life.intent = "loot"; w.life.carried = 0; w.life.job_ref = loot.id;
-        w.life.source_tile_id = w.life.target_tile_id = null;
-        w.life.note = `${w.aw.name} goes out to retrieve the loot where it fell.`;
-        events.push(w.life.note);
-        leg(w, "toLoot", { q: loot.q, r: loot.r, z: 3 });
-        return;
-      }
+    // ── REMAINDER standing work, before whims — CAPPED
+    // (Nigel, 2026-12-15): dark/loot backlogs starved all
+    // brick work when every hand took retrieval before
+    // founding/mountain. Only a share of hands retrieve at
+    // once (PASSIVE.retrievalHandsShare); the rest fall
+    // through to founding, mountain and whims, so brick
+    // clusters stay visible however deep the backlog.
+    // Air keeps first claim on dark hexes (its own work;
+    // any Awokin retrieves when no Air hand stands free,
+    // Push 141); loot is any hand's work. Both fly in
+    // Power-sized clusters by mind. Raise/Mine marks above
+    // still stand first for every hand.
+    const retrievalCap = Math.max(1,
+      Math.ceil(workers.length / PASSIVE.retrievalHandsShare));
+    const retrievalHands = workers.filter((o) => o !== w &&
+      (o.life.intent === "dark" || o.life.intent === "loot") &&
+      (o.life.phase === "telekinetic" || o.life.phase === "toRange")).length;
+    if (retrievalHands < retrievalCap) {
+      if ((w.element === "sky" || !airFree) &&
+          await tryLaunchRetrieval(w, "dark", false, prepaid)) return;
+      if (await tryLaunchRetrieval(w, "loot", false, prepaid)) return;
     }
     // Root founding: spread the territory out at base
     // level — a cluster of base bricks flowing out by mind.
@@ -6780,7 +7164,7 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
       const site = foundingTiles().find((t) => unplacedColumn(t, w)) ??
         (foundingSiteCandidate() ? "new" as const : null);
       if (site) {
-        if ((await getEnergyFor(purse)) < PASSIVE.foundingJobEnergy) {
+        if (!prepaid && (await getEnergyFor(purse)) < PASSIVE.foundingJobEnergy) {
           chooseWander(w, "The pool is spent — the founding waits."); return;
         }
         const founding = site === "new" ? startFounding("root") : site;
@@ -6788,7 +7172,8 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
           const pairs = foundingPairs(w, founding);
           if (pairs.length) {
             await tryLaunchBrickWork(w, "founding", pairs, PASSIVE.foundingJobEnergy,
-              `${w.aw.name} of Root streams ${pairs.length} base brick${pairs.length > 1 ? "s" : ""} out by mind — new territory grows column by column.`);
+              `${w.aw.name} of Root streams ${pairs.length} base brick${pairs.length > 1 ? "s" : ""} out by mind — new territory grows column by column.`,
+              false, prepaid);
             return;
           }
         }
@@ -6854,7 +7239,8 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
       const pairs = mountainPairs(w);
       if (pairs.length) {
         await tryLaunchBrickWork(w, "mountain", pairs, PASSIVE.whimEnergy,
-          `${w.aw.name} of Rock raises a mountain by mind — ${pairs.length} brick${pairs.length > 1 ? "s" : ""} flowing at once.`);
+          `${w.aw.name} of Rock raises a mountain by mind — ${pairs.length} brick${pairs.length > 1 ? "s" : ""} flowing at once.`,
+          false, prepaid);
         return;
       }
     }
@@ -6890,6 +7276,187 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     leg(w, "toWhim", { q: tile.q, r: tile.r, z: crownHexesOf(tile) + 2.5 });
   };
 
+  /* ── LEGACY CARRIER CONVERSION (Nigel, 2026-12-15) ──
+   * A persisted pre-149 life still walking a one-at-a-time
+   * carrier leg (toMine/dive/toUnder/rise/toTop/toFound/
+   * toLoot/toTender/toDark/toDarkHome, or any life holding
+   * a carried brick/loot outside a telekinetic stream)
+   * converts on tick, wherever its clock stands: a brick
+   * or loot piece already in hand is launched
+   * telekinetically to the destination its job named —
+   * the same entity, counts conserved, energy already
+   * paid — and an outbound leg with empty hands is
+   * abandoned into a telekinetic re-choice with its paid
+   * pair/piece prepaid. No carrier leg remains reachable
+   * for brick work; completeLeg below knows only
+   * toRange / telekinetic / toWhim / toIsland / wander. */
+  const LEGACY_CARRIER_PHASES = new Set([
+    "toMine", "toMine2", "diveOut", "diveDown", "dive", "toUnder",
+    "riseOut", "riseUp", "rise", "toTop", "toFound",
+    "toLoot", "toTender", "toDark", "toDarkHome",
+  ]);
+  const convertLegacyCarrier = async (w: Worker): Promise<boolean> => {
+    const l = w.life;
+    if (l.phase === "telekinetic") return false;
+    const brickRow = l.carried_brick_id ? sqlite.prepare(
+      "SELECT * FROM brick_entities WHERE id=? AND owner_key=?")
+      .get(l.carried_brick_id, ownerKey) as any : null;
+    const carryingBrick = !!(brickRow && brickRow.state === "carried");
+    const lootRow = l.intent === "loot" && l.job_ref ? sqlite.prepare(
+      "SELECT * FROM loot_retrievals WHERE id=? AND owner_key=?")
+      .get(l.job_ref, ownerKey) as any : null;
+    const carryingLoot = !!(lootRow && lootRow.state === "carried");
+    if (!LEGACY_CARRIER_PHASES.has(l.phase) && !carryingBrick && !carryingLoot)
+      return false;
+    const pos = lifePosAt(l, now);
+    const launchCarried = (intent: string, destKind: string,
+        brickId: number | null, jobRef: number | null,
+        target: { tileId: number; i: number; j: number } | null,
+        pts: Pt[], focus: Pt, destPt: { q: number; r: number }, destZ: number,
+        note: string) => {
+      const launched = batchWrites(() => insertFlight(w, intent, destKind, 0,
+        brickId, jobRef,
+        l.source_tile_id && l.source_i !== null && l.source_j !== null
+          ? { tileId: l.source_tile_id, i: l.source_i, j: l.source_j } : null,
+        target, pts, focus, now));
+      flightRows = loadFlights();
+      l.intent = intent; l.phase = "telekinetic"; l.carried = 1;
+      l.carried_brick_id = brickId; l.job_ref = jobRef;
+      if (target) {
+        l.target_tile_id = target.tileId; l.target_i = target.i; l.target_j = target.j;
+      }
+      setEscortRoad(w, pos, destPt, destZ, launched.endsAt);
+      l.note = note;
+      events.push(note);
+      changed = true;
+    };
+    if (carryingLoot) {
+      sqlite.prepare("UPDATE loot_retrievals SET state='flying' WHERE id=?").run(lootRow.id);
+      const tender = tenderPoint();
+      const { pts, focus } = focusOrbitRoad(
+        { q: lootRow.q, r: lootRow.r, z: 2.2 }, tender, 0);
+      launchCarried("loot", "loot-tender", null, lootRow.id, null, pts, focus,
+        tender, tender.z,
+        `${w.aw.name} sets the loot flying by mind — no more carrying one piece at a time.`);
+      return true;
+    }
+    if (carryingBrick) {
+      const brickId = brickRow.id as number;
+      const tgtTile = l.target_tile_id ? tileById.get(l.target_tile_id) : undefined;
+      const hasTarget = !!(tgtTile && l.target_i !== null && l.target_j !== null);
+      const note = `${w.aw.name} sets the brick in its hand flying by mind — no more carrying one at a time.`;
+      if (l.intent === "dark") {
+        const spots = reserveFoundingSpots(w, 1);
+        if (spots.length) {
+          const spot = spots[0];
+          const dest = { ...colPoint(spot.tile, spot.i, spot.j), z: 0 };
+          const { pts, focus } = focusOrbitRoad(pos, dest, 0);
+          launchCarried("dark", "dark-founding", brickId, l.job_ref,
+            { tileId: spot.tile.id, i: spot.i, j: spot.j }, pts, focus, dest, 3, note);
+        } else {
+          // no founding ground: the hex returns to orbit
+          // whole and the hand re-chooses — nothing lost
+          if (l.job_ref)
+            sqlite.prepare("UPDATE dark_matter SET state='hex' WHERE id=? AND state='claimed'")
+              .run(l.job_ref);
+          sqlite.prepare("UPDATE brick_entities SET state='stray', carrier_placement_id=NULL, updated_at=? WHERE id=?")
+            .run(brickNow(), brickId);
+          l.carried = 0; l.carried_brick_id = null; l.job_ref = null;
+          l.phase = "wander"; l.from_q = l.to_q = pos.q; l.from_r = l.to_r = pos.r;
+          l.from_z = l.to_z = pos.z; l.started_at = l.ends_at = now;
+          await chooseNext(w);
+        }
+        return true;
+      }
+      if ((l.intent === "founding" || l.phase === "toFound") && hasTarget &&
+          foundingIncomplete(tgtTile)) {
+        const dest = { ...colPoint(tgtTile, l.target_i!, l.target_j!), z: 0 };
+        const { pts, focus } = focusOrbitRoad(pos, dest, 0);
+        launchCarried("founding", "founding", brickId, null,
+          { tileId: tgtTile.id, i: l.target_i!, j: l.target_j! }, pts, focus, dest, 3, note);
+        return true;
+      }
+      const bottomLeg = ["diveOut", "diveDown", "dive", "toUnder"].includes(l.phase) ||
+        l.intent === "mine";
+      if (hasTarget && bottomLeg) {
+        // underneath, by the collision law: out past a
+        // proven-clear rim, down outside the mass, under
+        // below the deepest bottom face — flown, not carried
+        const tgt = colOf(tgtTile.id, l.target_i!, l.target_j!);
+        const tgtPt = colPoint(tgtTile, tgt.i, tgt.j);
+        const rim = rimPoint(tgtPt, pos);
+        const zHigh = highRoadZ(pos, rim, Math.max(pos.z, crownHexesOf(tgtTile) + 3));
+        const under = underTransitZ(rim, tgtPt, tgtTile, tgt);
+        const face = underFaceOf(tgtTile, tgt);
+        const { pts: orbitPts, focus } = focusOrbitRoad(pos, { ...rim, z: zHigh }, 0);
+        const pts = [...orbitPts, { ...rim, z: under },
+          { ...tgtPt, z: under }, { ...tgtPt, z: face - 1.05 }];
+        launchCarried(l.intent === "mine" ? "mine" : l.intent, "bottom",
+          brickId, null, { tileId: tgtTile.id, i: tgt.i, j: tgt.j },
+          pts, focus, tgtPt, crownHexesOf(tgtTile) + 2, note);
+        return true;
+      }
+      if (hasTarget) {
+        const tgt = colOf(tgtTile.id, l.target_i!, l.target_j!);
+        const dest = { ...colPoint(tgtTile, tgt.i, tgt.j),
+          z: crownHexesOf(tgtTile) + tgt.offset };
+        const { pts, focus } = focusOrbitRoad(pos, dest, 0);
+        launchCarried(l.intent, "top", brickId, null,
+          { tileId: tgtTile.id, i: tgt.i, j: tgt.j }, pts, focus, dest, dest.z + 2, note);
+        return true;
+      }
+      // No destination named: the brick flies honestly
+      // back onto its source column, or the home column —
+      // placed, never deleted, never conjured.
+      const homeTile = (l.source_tile_id ? tileById.get(l.source_tile_id) : undefined) ??
+        cleanById.get(w.p.tileId) ?? clean[0];
+      if (homeTile) {
+        const i = l.source_tile_id === homeTile.id && l.source_i !== null
+          ? l.source_i : COLUMN_LATTICE_STEP * homeTile.q;
+        const j = l.source_tile_id === homeTile.id && l.source_j !== null
+          ? l.source_j : COLUMN_LATTICE_STEP * homeTile.r;
+        const c = colOf(homeTile.id, i, j);
+        const dest = { ...colPoint(homeTile, i, j), z: crownHexesOf(homeTile) + c.offset };
+        const { pts, focus } = focusOrbitRoad(pos, dest, 0);
+        launchCarried("raise", "top", brickId, null,
+          { tileId: homeTile.id, i, j }, pts, focus, dest, dest.z + 2, note);
+      }
+      return true;
+    }
+    // Empty hands on an outbound carrier leg: abandon the
+    // leg, release its claim, and re-choose telekinetically
+    // with the pair/piece it already paid for prepaid.
+    const intent = l.intent;
+    if (intent === "dark" && l.job_ref &&
+        !flightRows.some((f) => f.intent === "dark" && f.job_ref === l.job_ref))
+      sqlite.prepare("UPDATE dark_matter SET state='hex' WHERE id=? AND state='claimed'")
+        .run(l.job_ref);
+    if (intent === "loot" && l.job_ref &&
+        !flightRows.some((f) => f.intent === "loot" && f.job_ref === l.job_ref))
+      sqlite.prepare("UPDATE loot_retrievals SET state='waiting' WHERE id=? AND state='carried'")
+        .run(l.job_ref);
+    l.carried = 0; l.carried_brick_id = null; l.job_ref = null;
+    l.phase = "wander";
+    l.from_q = l.to_q = pos.q; l.from_r = l.to_r = pos.r;
+    l.from_z = l.to_z = pos.z; l.started_at = l.ends_at = now;
+    l.via_q = l.via_r = l.via_z = null; l.road_waypoints = null;
+    events.push(`${w.aw.name} leaves the old one-at-a-time road — its work flies by mind now.`);
+    if (intent === "dark" || intent === "loot") {
+      // the retrieval cap stands even here: a converted
+      // hand does not jump the share that keeps brick work
+      // visible; chooseNext falls through to whims instead
+      const cap = Math.max(1, Math.ceil(workers.length / PASSIVE.retrievalHandsShare));
+      const hands = workers.filter((o) => o !== w &&
+        (o.life.intent === "dark" || o.life.intent === "loot") &&
+        (o.life.phase === "telekinetic" || o.life.phase === "toRange")).length;
+      if (hands < cap && await tryLaunchRetrieval(w, intent, false, 1)) return true;
+      await chooseNext(w, 1);
+      return true;
+    }
+    await chooseNext(w, 1);
+    return true;
+  };
+
   const completeLeg = async (w: Worker): Promise<void> => {
     const l = w.life;
     const srcTile = l.source_tile_id ? cleanById.get(l.source_tile_id) : undefined;
@@ -6903,6 +7470,12 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
         // the cluster if the destination still lies beyond
         // range from here. No energy was spent moving closer.
         const intent = l.intent;
+        if (intent === "dark" || intent === "loot") {
+          // Arrived within telepathic range of the pieces:
+          // the cluster flows home and the hand escorts it.
+          if (!(await tryLaunchRetrieval(w, intent, true))) await chooseNext(w);
+          return;
+        }
         let pairs: BrickPair[] = [];
         if (intent === "raise") pairs = raisePairs(w);
         else if (intent === "mine") pairs = minePairs(w);
@@ -6940,114 +7513,6 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
         await chooseNext(w);
         return;
       }
-      case "toMine": case "toMine2": {
-        if (!srcTile || !src || src.offset <= PASSIVE.minOffset || !mayTouch(w, src)) {
-          l.carried = 0; await chooseNext(w); return;
-        }
-        l.carried_brick_id = digBrick(ownerKey, srcTile, src, w.p.id, true);
-        src.offset -= 1; // surface hex only, carried one at a time — the same brick entity
-        if (l.phase === "toMine2" && src.mark === "mine") { src.mark = null; src.markOrder = null; }
-        if (l.intent === "mine" && src.mark === "mine") { src.mark = null; src.markOrder = null; }
-        persist(srcTile.id, src);
-        l.carried = 1;
-        events.push(`${w.aw.name} lifts one hex and carries it.`);
-        if (l.intent === "founding" && tgtTile) {
-          const pt = colPoint(tgtTile, l.target_i ?? COLUMN_LATTICE_STEP * tgtTile.q,
-            l.target_j ?? COLUMN_LATTICE_STEP * tgtTile.r);
-          leg(w, "toFound", { ...pt, z: 2.5 });
-        } else if (l.phase === "toMine") {
-          // COLLISION (Nigel, 2026-12-11; true mass 2026-12-14):
-          // never phase through the island. Rise clear of every
-          // top the road crosses, fly OUT to a descent point
-          // proven clear of all mass, then down outside it and
-          // under below the deepest bottom face.
-          const pos = lifePosAt(l, now);
-          const tgtPt = tgtTile && tgt ? colPoint(tgtTile, tgt.i, tgt.j) : pos;
-          const rim = rimPoint(tgtPt, pos);
-          const zHigh = highRoadZ(pos, rim,
-            Math.max(pos.z, tgtTile ? crownHexesOf(tgtTile) + 3 : 3));
-          leg(w, "diveOut", { ...rim, z: zHigh }, w.paceSpeed,
-            [{ q: pos.q, r: pos.r, z: zHigh }]);
-        } else if (tgtTile && tgt) {
-          const pt = colPoint(tgtTile, tgt.i, tgt.j);
-          leg(w, "toTop", { ...pt, z: topOf(tgtTile, tgt.i, tgt.j) + 2 });
-        } else await chooseNext(w);
-        return;
-      }
-      case "diveOut": {
-        // at the proven-clear descent point: go down outside
-        // the mass to the under-transit depth
-        const pos = lifePosAt(l, now);
-        const under = tgtTile && tgt
-          ? underTransitZ(pos, colPoint(tgtTile, tgt.i, tgt.j), tgtTile, tgt) : -10;
-        leg(w, "diveDown", { q: pos.q, r: pos.r, z: under });
-        return;
-      }
-      case "dive": case "diveDown": {
-        if (tgtTile && tgt) {
-          const pt = colPoint(tgtTile, tgt.i, tgt.j);
-          const srcPt = srcTile && src ? colPoint(srcTile, src.i, src.j) : pt;
-          const rim = rimPoint(pt, srcPt);
-          leg(w, "toUnder", { ...pt, z: underTransitZ(rim, pt, tgtTile, tgt) });
-        } else await chooseNext(w);
-        return;
-      }
-      case "toUnder": {
-        if (!tgtTile || !tgt || l.carried !== 1) { l.carried = 0; await chooseNext(w); return; }
-        tgt.bottom += 1; // the lower block, placed from underneath
-        placeBrick(l.carried_brick_id, tgtTile, tgt.i, tgt.j, -tgt.bottom, "bottom", w.standing, w.aw.id);
-        l.carried_brick_id = null;
-        tgt.placerPower = w.standing; tgt.placerAwakenedId = w.aw.id;
-        persist(tgtTile.id, tgt);
-        clearMassCache(); // the column just deepened by one
-        l.carried = 0;
-        events.push(`${w.aw.name} places the lower hex underneath — the island thickens.`);
-        if (l.intent === "mine") { await chooseNext(w); return; }
-        // back out underneath to the same proven-clear rim
-        // the descent used (rim cache: target+source), at the
-        // under-transit depth — the return Nigel filmed
-        // meshing through the terrain
-        const pt = colPoint(tgtTile, tgt.i, tgt.j);
-        const srcPt = srcTile && src ? colPoint(srcTile, src.i, src.j) : pt;
-        const rim = rimPoint(pt, srcPt);
-        leg(w, "riseOut", { ...rim, z: underTransitZ(rim, pt, tgtTile, tgt) });
-        return;
-      }
-      case "riseOut": {
-        // up outside the mass, high enough for the road home
-        const pos = lifePosAt(l, now);
-        const srcPt = srcTile && src ? colPoint(srcTile, src.i, src.j) : pos;
-        const zHigh = highRoadZ(pos, srcPt,
-          (srcTile ? crownHexesOf(srcTile) : 1) + 3);
-        leg(w, "riseUp", { q: pos.q, r: pos.r, z: zHigh });
-        return;
-      }
-      case "rise": case "riseUp": {
-        if (srcTile && src) {
-          const pos = lifePosAt(l, now);
-          const pt = colPoint(srcTile, src.i, src.j);
-          const zHigh = highRoadZ(pos, pt,
-            Math.max(pos.z, topOf(srcTile, src.i, src.j) + 2));
-          leg(w, "toMine2", { ...pt, z: topOf(srcTile, src.i, src.j) + 2 },
-            w.paceSpeed,
-            [{ q: pos.q, r: pos.r, z: zHigh }, { ...pt, z: zHigh }]);
-        } else await chooseNext(w);
-        return;
-      }
-      case "toTop": {
-        if (!tgtTile || !tgt || l.carried !== 1) { l.carried = 0; await chooseNext(w); return; }
-        tgt.offset += 1; // +top only ever after +bottom
-        placeBrick(l.carried_brick_id, tgtTile, tgt.i, tgt.j, crownHexesOf(tgtTile) + tgt.offset, "top", w.standing, w.aw.id);
-        l.carried_brick_id = null;
-        tgt.placerPower = w.standing; tgt.placerAwakenedId = w.aw.id;
-        if (l.intent === "raise" && tgt.mark === "raise") { tgt.mark = null; tgt.markOrder = null; }
-        persist(tgtTile.id, tgt);
-        l.carried = 0;
-        events.push(`${w.aw.name} sets the hex on top. Raise grows centre-out.`);
-        erode();
-        await chooseNext(w);
-        return;
-      }
       case "toWhim": {
         if (tgtTile && tgt) {
           if (l.intent === "plant") {
@@ -7078,74 +7543,6 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
           }
         }
         chooseWander(w, null);
-        return;
-      }
-      case "toFound": {
-        // tgtTile is founding (not in cleanById) — read it whole
-        const founding = l.target_tile_id ? tileById.get(l.target_tile_id) : undefined;
-        if (!founding || l.carried !== 1) { l.carried = 0; await chooseNext(w); return; }
-        if (placeFoundingHex(w, founding, l.carried_brick_id))
-          events.push(`${w.aw.name} sets a base hex — the new territory grows column by column.`);
-        l.carried = 0; l.carried_brick_id = null;
-        await chooseNext(w);
-        return;
-      }
-      case "toLoot": {
-        const row = l.job_ref ? sqlite.prepare(
-          "SELECT * FROM loot_retrievals WHERE id=? AND owner_key=?").get(l.job_ref, ownerKey) as any : null;
-        if (!row || row.state !== "waiting") { l.carried = 0; l.job_ref = null; await chooseNext(w); return; }
-        sqlite.prepare("UPDATE loot_retrievals SET state='carried' WHERE id=?").run(row.id);
-        l.carried = 1;
-        events.push(`${w.aw.name} picks up the loot and turns for the island.`);
-        leg(w, "toTender", tenderPoint());
-        return;
-      }
-      case "toTender": {
-        const row = l.job_ref ? sqlite.prepare(
-          "SELECT * FROM loot_retrievals WHERE id=? AND owner_key=?").get(l.job_ref, ownerKey) as any : null;
-        if (!row) { l.carried = 0; l.job_ref = null; await chooseNext(w); return; }
-        const landed = await landLootWithTender(row);
-        sqlite.prepare("DELETE FROM loot_retrievals WHERE id=?").run(row.id);
-        l.carried = 0; l.job_ref = null; changed = true;
-        events.push(`${w.aw.name} tosses the loot to the Tender. ${landed}`);
-        await chooseNext(w);
-        return;
-      }
-      case "toDark": {
-        const row = l.job_ref ? sqlite.prepare(
-          "SELECT * FROM dark_matter WHERE id=? AND owner_key=?").get(l.job_ref, ownerKey) as DarkRow | undefined : undefined;
-        if (!row || row.state !== "hex") { l.carried = 0; l.job_ref = null; await chooseNext(w); return; }
-        sqlite.prepare("UPDATE dark_matter SET state='claimed' WHERE id=?").run(row.id);
-        l.carried_brick_id = (row as any).brick_id
-          ?? insertBrick(ownerKey, null, null, null, 0, "top", "neutral", "carried", w.standing, w.aw.id);
-        sqlite.prepare("UPDATE brick_entities SET state='carried' WHERE id=?").run(l.carried_brick_id);
-        sqlite.prepare("UPDATE brick_entities SET carrier_placement_id=? WHERE id=?").run(w.p.id, l.carried_brick_id);
-        l.carried = 1;
-        events.push(`${w.aw.name} takes the neutral hex from its orbit.`);
-        const founding = foundingTiles()[0];
-        const home = founding ?? mainIsland[0] ?? { q: mainCentre.q, r: mainCentre.r };
-        leg(w, "toDarkHome", { q: home.q, r: home.r, z: 3 });
-        return;
-      }
-      case "toDarkHome": {
-        const row = l.job_ref ? sqlite.prepare(
-          "SELECT * FROM dark_matter WHERE id=? AND owner_key=?").get(l.job_ref, ownerKey) as any : null;
-        if (!row || l.carried !== 1) { l.carried = 0; l.job_ref = null; await chooseNext(w); return; }
-        // one neutral hex into a new or incomplete column of
-        // the biggest/main island's founding ground — never
-        // a full column, never conjured onto complete land
-        let founding = foundingTiles().find((t) => unplacedColumn(t, w)) ?? startFounding("neutral");
-        if (!founding) {
-          sqlite.prepare("UPDATE dark_matter SET state='hex' WHERE id=?").run(row.id);
-          l.carried = 0; l.job_ref = null;
-          chooseWander(w, "No ground beside the main island takes the dark hex — it keeps its orbit.");
-          return;
-        }
-        placeFoundingHex(w, founding, l.carried_brick_id);
-        sqlite.prepare("DELETE FROM dark_matter WHERE id=?").run(row.id);
-        l.carried = 0; l.job_ref = null; l.carried_brick_id = null;
-        events.push(`${w.aw.name} brings the dark hex home to the main island's founding ground.`);
-        await chooseNext(w);
         return;
       }
       case "toIsland": {
@@ -7205,9 +7602,13 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
   // Telekinetic landings settle before hands choose, so a
   // cluster that just landed flows into the next cluster
   // in the same beat — no dwell between streams.
-  withWriteContext("passive-telekinetic", () => settleFlights());
+  await withWriteContext("passive-telekinetic", () => settleFlights());
   for (const w of workers) {
-    if (now >= w.life.ends_at) await completeLeg(w);
+    // Legacy carrier lives convert before any leg completes
+    // (2026-12-15): the brick in hand flies, or the hand
+    // re-chooses — a one-at-a-time leg never completes.
+    if (!(await convertLegacyCarrier(w)) && now >= w.life.ends_at)
+      await completeLeg(w);
     // Write only a life that changed (or is new): rewriting
     // the row just read stores the same values at write cost.
     if (w.lifeSaved === null || lifeSnapshot(w.life) !== w.lifeSaved) saveLife(w.life);
@@ -7243,11 +7644,13 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     telekineticFlights: flightRows
       .filter((f) => f.dest_kind !== "top-pending")
       .map((f) => ({
-        id: f.id, brickId: f.brick_id, placementId: f.placement_id,
+        id: f.id, brickId: f.brick_id, jobRef: f.job_ref,
+        placementId: f.placement_id,
         awakenedId: f.awakened_id, intent: f.intent, destKind: f.dest_kind,
         seq: f.seq,
-        element: (sqlite.prepare("SELECT element FROM brick_entities WHERE id=?")
-          .get(f.brick_id) as any)?.element ?? "neutral",
+        element: f.brick_id ? ((sqlite.prepare("SELECT element FROM brick_entities WHERE id=?")
+          .get(f.brick_id) as any)?.element ?? "neutral")
+          : f.intent === "loot" ? "loot" : "neutral",
         waypoints: JSON.parse(f.waypoints) as { q: number; r: number; z: number }[],
         focus: f.focus_q != null && f.focus_r != null && f.focus_z != null
           ? { q: f.focus_q, r: f.focus_r, z: f.focus_z } : null,
@@ -18784,7 +19187,11 @@ export const handlers = {
    * are standing work stored per column for the passive
    * lives (step 4) — this build does not fake Awokin
    * carrying; simultaneous marks feed each other when the
-   * Awokin work them. Keeper-set, named for Nigel's play:
+   * Awokin work them. EXEMPT from telekinetic work, named
+   * (2026-12-15): this is the Tender's OWN hand moving
+   * one hex at the Tender's order and price — not an
+   * Awokin moving bricks, which is always by mind in
+   * Power-sized clusters. Keeper-set, named for Nigel's play:
    * the hand price and the offset bounds below. Marking is
    * an order and costs nothing; the work spends energy. */
   async terraformMoveHex(args: unknown, ctx?: ActionContext) {

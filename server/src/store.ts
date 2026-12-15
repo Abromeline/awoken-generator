@@ -886,22 +886,31 @@ sqlite.exec(`CREATE INDEX IF NOT EXISTS idx_brick_entities_owner ON brick_entiti
 // its clock ends; the client only draws the stored road.
 // One row per brick in the air, so a cluster is many rows
 // flying staggered streams, and a restart loses none.
+// ALL WORK TELEKINETIC (Nigel, 2026-12-15): dark-hex and
+// loot retrieval fly the same stored roads in clusters —
+// job_ref names the dark_matter / loot_retrievals row in
+// the air. A loot piece is not a brick entity and its
+// destination is the Tender, not a column, so brick_id
+// and target_* stand nullable; counts conserve because
+// the named row itself is what lands.
 sqlite.exec(`CREATE TABLE IF NOT EXISTS telekinetic_flights (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   owner_key TEXT NOT NULL,
   placement_id INTEGER NOT NULL,
   awakened_id INTEGER NOT NULL,
-  brick_id INTEGER NOT NULL,
+  brick_id INTEGER,
   intent TEXT NOT NULL,
   dest_kind TEXT NOT NULL,
   seq INTEGER NOT NULL DEFAULT 0,
   source_tile_id INTEGER, source_i INTEGER, source_j INTEGER,
-  target_tile_id INTEGER NOT NULL, target_i INTEGER NOT NULL, target_j INTEGER NOT NULL,
+  target_tile_id INTEGER, target_i INTEGER, target_j INTEGER,
   waypoints TEXT NOT NULL,
   placer_power REAL,
   started_at INTEGER NOT NULL DEFAULT 0,
   ends_at INTEGER NOT NULL DEFAULT 0,
-  created_at INTEGER NOT NULL DEFAULT 0
+  created_at INTEGER NOT NULL DEFAULT 0,
+  focus_q REAL, focus_r REAL, focus_z REAL,
+  job_ref INTEGER
 )`);
 sqlite.exec(`CREATE INDEX IF NOT EXISTS idx_telekinetic_flights_owner ON telekinetic_flights (owner_key, ends_at)`);
 { const flightCols = sqlite.prepare(`PRAGMA table_info(telekinetic_flights)`).all() as { name: string }[];
@@ -917,6 +926,51 @@ sqlite.exec(`CREATE INDEX IF NOT EXISTS idx_telekinetic_flights_owner ON telekin
   }
   if (!flightCols.some((c) => c.name === "focus_z")) {
     sqlite.exec(`ALTER TABLE telekinetic_flights ADD COLUMN focus_z REAL`);
+  }
+  if (!flightCols.some((c) => c.name === "job_ref")) {
+    sqlite.exec(`ALTER TABLE telekinetic_flights ADD COLUMN job_ref INTEGER`);
+  }
+  // ALL WORK TELEKINETIC (2026-12-15): a loot flight holds
+  // no brick and names no target column, so the old NOT
+  // NULLs on brick_id / target_* must fall. SQLite cannot
+  // drop a NOT NULL in place — rebuild the table once,
+  // every stored flight carried across whole.
+  const colsNow = sqlite.prepare(`PRAGMA table_info(telekinetic_flights)`)
+    .all() as { name: string; notnull: number }[];
+  if (colsNow.some((c) => c.name === "brick_id" && c.notnull === 1)) {
+    sqlite.exec(`
+      CREATE TABLE telekinetic_flights_new (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        owner_key TEXT NOT NULL,
+        placement_id INTEGER NOT NULL,
+        awakened_id INTEGER NOT NULL,
+        brick_id INTEGER,
+        intent TEXT NOT NULL,
+        dest_kind TEXT NOT NULL,
+        seq INTEGER NOT NULL DEFAULT 0,
+        source_tile_id INTEGER, source_i INTEGER, source_j INTEGER,
+        target_tile_id INTEGER, target_i INTEGER, target_j INTEGER,
+        waypoints TEXT NOT NULL,
+        placer_power REAL,
+        started_at INTEGER NOT NULL DEFAULT 0,
+        ends_at INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL DEFAULT 0,
+        focus_q REAL, focus_r REAL, focus_z REAL,
+        job_ref INTEGER
+      );
+      INSERT INTO telekinetic_flights_new
+        (id, owner_key, placement_id, awakened_id, brick_id, intent, dest_kind, seq,
+         source_tile_id, source_i, source_j, target_tile_id, target_i, target_j,
+         waypoints, placer_power, started_at, ends_at, created_at, focus_q, focus_r, focus_z, job_ref)
+        SELECT id, owner_key, placement_id, awakened_id, brick_id, intent, dest_kind, seq,
+         source_tile_id, source_i, source_j, target_tile_id, target_i, target_j,
+         waypoints, placer_power, started_at, ends_at, created_at, focus_q, focus_r, focus_z, job_ref
+        FROM telekinetic_flights;
+      DROP TABLE telekinetic_flights;
+      ALTER TABLE telekinetic_flights_new RENAME TO telekinetic_flights;
+      CREATE INDEX IF NOT EXISTS idx_telekinetic_flights_owner
+        ON telekinetic_flights (owner_key, ends_at);
+    `);
   } }
 sqlite.exec(`CREATE INDEX IF NOT EXISTS idx_territory_column_state_owner ON territory_column_state (owner_key);`);
 // THE BUILDING SYSTEM (Nigel, 2026-10-19): the creation stages on
