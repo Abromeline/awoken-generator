@@ -1465,6 +1465,13 @@ export const api = {
     post<{ ok: true; mark: "raise" | "mine" | null; marked: number; centre: { tileId: number; i: number; j: number } | null; territories: number }>("terraformMark", args),
   terraformFound: (args: { coords: { q: number; r: number }[] }) =>
     post<{ ok: true; founded: { id: number; q: number; r: number }[] }>("terraformFound", args),
+  /** TENDER TERRAFORM (Nigel, 2026-12-15): hold a point and
+   *  the nearest top bricks pull out to orbit it; release
+   *  and they fall where let go. Column coords (i, j). */
+  tenderTerraformLift: (args: { i: number; j: number }) =>
+    post<{ ok: true; bricks: { id: number; element: string; i: number; j: number; top: number }[]; cap: number; level: number; energySpent: number; energy: number }>("tenderTerraformLift", args),
+  tenderTerraformDrop: (args: { brickIds: number[]; i: number; j: number }) =>
+    post<{ ok: true; landed: { id: number; tileId: number; i: number; j: number; top: number }[] }>("tenderTerraformDrop", args),
   /** PASSIVE LIVES (step 4): the 3D seat's tick. Server
    *  authority — intent, the one carried hex, and the road
    *  (fractional axial + z in hexes; z below the crown is

@@ -19353,6 +19353,127 @@ export const handlers = {
     return { ok: true as const, founded };
   },
 
+  /* ── TENDER TERRAFORM (Nigel, 2026-12-15): the Tender's
+   *  own telekinesis, an Ability on the zodiac wheel.
+   *  Hold a point: the nearest top bricks within reach pull
+   *  out of their columns and orbit the point; release and
+   *  they fall where they are let go, settling as the same
+   *  real bricks on the nearest clean columns. Count grows
+   *  with Tender level — 5 + level (Keeper measure, flagged
+   *  for Nigel's play) — within a radius of 6 columns
+   *  (Keeper measure), at 1 energy per brick lifted (Keeper
+   *  price). Own clean complete unbaked land only; dig
+   *  bound -2 as the hand's. Held bricks are stored state
+   *  'tender-held' with their source column still named, so
+   *  a stranded hold returns home on the next lift. */
+  async tenderTerraformLift(args: unknown, ctx?: ActionContext) {
+    const parsed = z.object({ i: z.number().finite(), j: z.number().finite() }).safeParse(args);
+    if (!parsed.success) badRequest("Point at the ground you would lift.");
+    if (!ctx?.tender) throw Object.assign(new Error("Claim your secret code first."), { status: 403 });
+    const ownerKey = landKeyFor(ctx);
+    const purse = actorKeyFor(ctx);
+    const tiles = (await db.select().from(schema.territoryTiles)
+      .where(eq(schema.territoryTiles.ownerKey, ownerKey))) as any[];
+    const clean = tiles.filter((t) => !t.cursed && !buildUnderway(t) && !foundingIncomplete(t) && !t.baked);
+    if (!clean.length) badRequest("No finished clean ground stands to lift from.");
+    const byId = new Map(clean.map((t) => [t.id, t]));
+    // A stranded hold settles home first — matter never waits lost.
+    const stranded = sqlite.prepare(
+      "SELECT id, tile_id AS tileId, col_i AS i, col_j AS j FROM brick_entities WHERE owner_key=? AND state='tender-held'")
+      .all(ownerKey) as any[];
+    for (const b of stranded) {
+      const tile = byId.get(b.tileId) ?? tiles.find((t) => t.id === b.tileId);
+      if (!tile) continue;
+      const c = columnStateOf(ownerKey, tile.id, b.i, b.j);
+      c.offset += 1;
+      placeBrick(b.id, tile, b.i, b.j, crownHexesOf(tile) + c.offset, "top", 9999, 0);
+      c.bottom = Math.max(c.bottom, Math.max(c.offset, 0));
+      c.placerPower = 9999; c.placerAwakenedId = null;
+      persistColumnState(ownerKey, tile.id, c);
+    }
+    const progress = await getTenderProgress(purse);
+    const cap = 5 + Math.max(1, progress.level);
+    const RADIUS = 6; // columns, Keeper measure
+    const px = parsed.data.i + parsed.data.j / 2, py = (Math.sqrt(3) / 2) * parsed.data.j;
+    const colsByTile = columnStatesByTile(ownerKey);
+    const candidates: { tile: any; c: ColumnState; d: number; top: number }[] = [];
+    for (const tile of clean) {
+      const byKey = new Map((colsByTile.get(tile.id) ?? []).map((c) => [`${c.i},${c.j}`, c]));
+      for (const o of COLUMN_OWNED_OFFSETS) {
+        const i = COLUMN_LATTICE_STEP * tile.q + o.di, j = COLUMN_LATTICE_STEP * tile.r + o.dj;
+        const x = i + j / 2, y = (Math.sqrt(3) / 2) * j;
+        const d = Math.hypot(x - px, y - py);
+        if (d > RADIUS) continue;
+        const c = byKey.get(`${i},${j}`) ?? columnStateOf(ownerKey, tile.id, i, j);
+        if (c.offset - 1 < -2) continue;
+        candidates.push({ tile, c, d, top: crownHexesOf(tile) + c.offset });
+      }
+    }
+    candidates.sort((a, b) => a.d - b.d || b.top - a.top);
+    if (!candidates.length)
+      badRequest("No bricks within reach of that point on your finished clean ground.");
+    const energy = await getEnergyFor(purse);
+    const count = Math.min(cap, candidates.length, Math.floor(energy));
+    if (count < 1)
+      badRequest(`Terraform costs 1 energy per brick lifted — your pool holds ${Math.floor(energy)}.`);
+    if (!(await spendEnergy(purse, count)))
+      badRequest("Your energy would not carry that lift.");
+    const bricks: { id: number; element: string; i: number; j: number; top: number }[] = [];
+    for (const cand of candidates.slice(0, count)) {
+      const brickId = digBrick(ownerKey, cand.tile, cand.c, 0);
+      if (!brickId) continue;
+      cand.c.offset -= 1;
+      persistColumnState(ownerKey, cand.tile.id, cand.c);
+      sqlite.prepare("UPDATE brick_entities SET state='tender-held', carrier_placement_id=NULL, updated_at=? WHERE id=?")
+        .run(brickNow(), brickId);
+      const row = sqlite.prepare("SELECT element FROM brick_entities WHERE id=?").get(brickId) as any;
+      bricks.push({ id: brickId, element: row?.element ?? "neutral", i: cand.c.i, j: cand.c.j, top: cand.top });
+    }
+    return { ok: true as const, bricks, cap, level: progress.level,
+      energySpent: count, energy: await getEnergyFor(purse) };
+  },
+
+  /** Release the held bricks: each falls where it is let go
+   *  and settles on the nearest clean column not already
+   *  taking one — the same brick entity, matter conserved. */
+  async tenderTerraformDrop(args: unknown, ctx?: ActionContext) {
+    const parsed = z.object({
+      brickIds: z.array(z.number().int().positive()).min(1).max(200),
+      i: z.number().finite(), j: z.number().finite(),
+    }).safeParse(args);
+    if (!parsed.success) badRequest("Name the held bricks and where they fall.");
+    if (!ctx?.tender) throw Object.assign(new Error("Claim your secret code first."), { status: 403 });
+    const ownerKey = landKeyFor(ctx);
+    const held = parsed.data.brickIds.map((id) =>
+      sqlite.prepare("SELECT id, element FROM brick_entities WHERE id=? AND owner_key=? AND state='tender-held'")
+        .get(id, ownerKey) as any).filter(Boolean);
+    if (!held.length) badRequest("No held bricks answer to that release.");
+    const tiles = (await db.select().from(schema.territoryTiles)
+      .where(eq(schema.territoryTiles.ownerKey, ownerKey))) as any[];
+    const clean = tiles.filter((t) => !t.cursed && !buildUnderway(t) && !foundingIncomplete(t) && !t.baked);
+    if (!clean.length) badRequest("No finished clean ground stands to catch them.");
+    const px = parsed.data.i + parsed.data.j / 2, py = (Math.sqrt(3) / 2) * parsed.data.j;
+    const spots: { tile: any; i: number; j: number; d: number }[] = [];
+    for (const tile of clean)
+      for (const o of COLUMN_OWNED_OFFSETS) {
+        const i = COLUMN_LATTICE_STEP * tile.q + o.di, j = COLUMN_LATTICE_STEP * tile.r + o.dj;
+        spots.push({ tile, i, j, d: Math.hypot(i + j / 2 - px, (Math.sqrt(3) / 2) * j - py) });
+      }
+    spots.sort((a, b) => a.d - b.d);
+    const landed: { id: number; tileId: number; i: number; j: number; top: number }[] = [];
+    held.forEach((b: any, k: number) => {
+      const spot = spots[Math.min(k, spots.length - 1)];
+      const c = columnStateOf(ownerKey, spot.tile.id, spot.i, spot.j);
+      c.offset += 1;
+      placeBrick(b.id, spot.tile, spot.i, spot.j, crownHexesOf(spot.tile) + c.offset, "top", 9999, 0);
+      c.bottom = Math.max(c.bottom, Math.max(c.offset, 0));
+      c.placerPower = 9999; c.placerAwakenedId = null;
+      persistColumnState(ownerKey, spot.tile.id, c);
+      landed.push({ id: b.id, tileId: spot.tile.id, i: spot.i, j: spot.j, top: crownHexesOf(spot.tile) + c.offset });
+    });
+    return { ok: true as const, landed };
+  },
+
   /** PASSIVE LIVES tick (step 4): called only by the 3D
    *  seat while it stands open. Server authority — intent,
    *  carried hex, placer standing and the road travelled

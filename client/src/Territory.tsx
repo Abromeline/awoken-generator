@@ -1364,6 +1364,11 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
   // columns by "tileId:i:j"; a lifted hex waits for its
   // placing tap. Shift adds, Ctrl toggles, plain is fresh.
   const [terraformMode, setTerraformMode] = useState(false);
+  // TENDER TERRAFORM (Nigel, 2026-12-15): the Tender's own
+  // telekinesis, armed from the zodiac wheel's Ability
+  // branch — hold a point, nearest top bricks orbit it,
+  // release and they fall where let go.
+  const [tenderTerraformArmed, setTenderTerraformArmed] = useState(false);
   const [tfSelection, setTfSelection] = useState<string[]>([]);
   const [tfHeld, setTfHeld] = useState<string | null>(null);
   const tfApplySelection = (keys: string[], mods: { shift: boolean; ctrl: boolean }) => {
@@ -3464,6 +3469,13 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
       const out: WheelEntry[] = [
         { key: "nav-weapon", sigil: "weapon", label: "Weapon", nav: "weapon" as WheelTabId },
         { key: "nav-attune", sigil: "ability", label: "Attune", nav: "attune" as WheelTabId },
+        { key: "tender-terraform", emoji: "⛏", label: "Terraform", lit: tenderTerraformArmed,
+          act: () => {
+            if (tenderTerraformArmed) { setTenderTerraformArmed(false); showHexNotice("Terraform set down."); return; }
+            endMapCastRun(); setAttuneElement(null); setTerraformMode(false);
+            setTenderTerraformArmed(true);
+            showHexNotice("Terraform — hold a point on your land: the nearest top bricks pull out and orbit it. Drag to carry them, release and they fall where you let go. 1 energy per brick; more bricks as your level grows.");
+          } },
         { key: "findme", emoji: "🧭", label: "Find me", pinKey: "findme", dragKey: "findme", act: () => findMyTender() },
       ];
       for (const p of placements.slice(0, 5)) {
@@ -4609,7 +4621,7 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
   // cancel, tapping the readied working again, readying
   // another working, or readying the Attune ability — ends
   // the run: changing workings is its one true end.
-  const endMapCastRun = () => { setCastMode(false); setCastSpellKey(null); setAttuneElement(null); };
+  const endMapCastRun = () => { setCastMode(false); setCastSpellKey(null); setAttuneElement(null); setTenderTerraformArmed(false); };
   // The mount-once Escape handler reaches the run's end
   // through this ref, kept current every render.
   const endMapCastRunRef = useRef<() => void>(() => {});
@@ -10554,6 +10566,20 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
               onMarchLine={marchLine3d}
               terraformMode={terraformMode}
               terraformSelection={tfSelection}
+              tenderTerraformArmed={tenderTerraformArmed}
+              onTenderTerraformLift={async (i, j) => {
+                try {
+                  const r = await api.tenderTerraformLift({ i, j });
+                  await refreshTerritory();
+                  return r.bricks;
+                } catch (e) { showHexNotice(refusalText(e, "The bricks would not lift.")); return []; }
+              }}
+              onTenderTerraformDrop={async (brickIds, i, j) => {
+                try {
+                  await api.tenderTerraformDrop({ brickIds, i, j });
+                  await refreshTerritory();
+                } catch (e) { showHexNotice(refusalText(e, "The bricks would not settle.")); }
+              }}
               onTerraformTap={(t, tap, mods) => { void tfTap(t, tap, mods); }}
               onTerraformLasso={(cols, mods, refused) => { tfApplySelection(cols.map((c) => c.tileId === 0 ? `ghost:${c.i}:${c.j}` : `${c.tileId}:${c.i}:${c.j}`), mods);
                 if (refused?.length) showHexNotice(`Some ground was left out: ${refused.join("; ")}.`); }}
