@@ -1254,6 +1254,12 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
   // below walks it with the same collision and sequenced
   // anchor reports as the flat face. Null at rest.
   const tenderStrideVecRef = useRef<{ x: number; y: number } | null>(null);
+  // THE MOBILE JOYSTICK (Nigel, 2026-12-15): a digital thumb
+  // stick standing on the left of the screen on touch hands.
+  // Screen vector (x right, y down); VoxelLand3D reads it
+  // camera-relative in 3D, the flat face walks it as drawn.
+  const tenderJoystickRef = useRef<{ x: number; y: number } | null>(null);
+  const [joyKnob, setJoyKnob] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const tenderTargetRef = useRef<{ x: number; y: number } | null>(null);
   const tenderFacingRef = useRef<TenderDir>("S");
   const tenderWasMovingRef = useRef(false);
@@ -3421,6 +3427,28 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
     const DIRS: string[][] = [["d"], ["d", "s"], ["s"], ["s", "a"], ["a"], ["a", "w"], ["w"], ["w", "d"]];
     padApply(DIRS[((Math.round(a / (Math.PI / 4)) % 8) + 8) % 8]);
     setPadKnob({ x: Math.cos(a) * 26, y: Math.sin(a) * 26 });
+  };
+  const joyClear = () => {
+    tenderJoystickRef.current = null;
+    if (!face3dRef.current) tenderStrideVecRef.current = null;
+    setJoyKnob({ x: 0, y: 0 });
+  };
+  const onJoyVec = (e: ReactPointerEvent<HTMLDivElement>) => {
+    e.stopPropagation();
+    if (tenderInputBlockedRef.current || !tenderStandRef.current) { joyClear(); return; }
+    const rect = e.currentTarget.getBoundingClientRect();
+    let dx = e.clientX - (rect.left + rect.width / 2);
+    let dy = e.clientY - (rect.top + rect.height / 2);
+    const d = Math.hypot(dx, dy), max = rect.width / 2 - 8;
+    if (d < 9) { tenderJoystickRef.current = null; if (!face3dRef.current) tenderStrideVecRef.current = null; setJoyKnob({ x: 0, y: 0 }); return; }
+    if (d > max) { dx = dx / d * max; dy = dy / d * max; }
+    setJoyKnob({ x: dx, y: dy });
+    tenderJoystickRef.current = { x: dx / max, y: dy / max };
+    // Flat face: the stick walks as drawn, through the same
+    // stride vector the 3D seat writes. In 3D VoxelLand3D
+    // converts camera-relative, so leave its vector to it.
+    if (!face3dRef.current) tenderStrideVecRef.current = { x: dx, y: dy };
+    tenderTargetRef.current = null;
   };
 
   /** Wield on the homeland: the arsenal's own server law,
@@ -10659,6 +10687,7 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
                 if (refused?.length) showHexNotice(`Some ground was left out: ${refused.join("; ")}.`); }}
               cameraCtlRef={camera3dCtlRef}
               tenderStrideRef={tenderStrideVecRef}
+              tenderJoystickRef={tenderJoystickRef}
               onFigureTap={(t, cx, cy, tap, awakenedId) => {
                 // A tap on a fielded Awokin's ground is a tap
                 // on the Awokin. An armed order takes the tap
@@ -11129,6 +11158,15 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
             own held-keys, the wheel's button beside it. A
             separate overlay, so the compass zoom and the map
             stay live under the other hand while he walks. */}
+        {touchForm && tenderStand && (
+          <div className="tender-joystick" role="group" aria-label="Move your Tender"
+            onPointerDown={(e) => { try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* courtesy */ } onJoyVec(e); }}
+            onPointerMove={(e) => { if (e.buttons & 1) onJoyVec(e); }}
+            onPointerUp={(e) => { e.stopPropagation(); joyClear(); }}
+            onPointerCancel={joyClear}>
+            <div className="tender-joystick-knob" style={{ transform: `translate(${joyKnob.x}px, ${joyKnob.y}px)` }} />
+          </div>
+        )}
         {tenderCtl && tenderStand && (
           <div className="tender-controller" role="group" aria-label="Tender controller">
             <div className="tender-pad"

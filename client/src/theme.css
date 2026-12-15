@@ -3601,10 +3601,25 @@ body.defeat-flash {
    tapped, the wheel's button at its side, and the belt of
    locked entries along the bottom. The compass keeps its
    own post; none of this touches it. */
+.tender-joystick {
+  position: fixed; left: max(16px, env(safe-area-inset-left)); bottom: calc(236px + env(safe-area-inset-bottom)); z-index: 55;
+  width: 124px; height: 124px; border-radius: 50%;
+  border: 1px solid rgba(201,162,39,.75); background: rgba(10,8,16,.45);
+  backdrop-filter: blur(2px); touch-action: none;
+  display: flex; align-items: center; justify-content: center;
+  box-shadow: inset 0 0 0 1px rgba(255,217,119,.12), 0 4px 18px rgba(0,0,0,.35);
+}
+.tender-joystick-knob {
+  width: 52px; height: 52px; border-radius: 50%;
+  border: 1px solid #ffd977; background: rgba(255,217,119,.22);
+  pointer-events: none;
+}
 .tender-controller {
   position: absolute; left: 14px; bottom: 14px; z-index: 30;
   display: flex; align-items: flex-end; gap: 10px;
 }
+@media (pointer: coarse) and (max-height: 700px) { .tender-joystick { bottom: calc(96px + env(safe-area-inset-bottom)); width: 104px; height: 104px; } }
+@media (pointer: coarse) { .tender-controller { left: 152px; } .tender-controller .tender-pad { display: none; } }
 .tender-pad {
   width: 112px; height: 112px; border-radius: 50%;
   border: 1px solid #c9a227; background: rgba(10, 8, 16, .82);
