@@ -1121,7 +1121,10 @@ export interface PassiveLife {
  *  itself. sphereRadius is the brick's invisible
  *  collision sphere, in tiles. */
 export interface TelekineticFlight {
-  id: number; brickId: number; placementId: number; awakenedId: number;
+  // brickId stands null on a loot flight (the piece is not
+  // a brick entity); jobRef names the dark/loot row in the air.
+  id: number; brickId: number | null; jobRef?: number | null;
+  placementId: number; awakenedId: number;
   intent: string; destKind: string; seq: number; element: string;
   waypoints: { q: number; r: number; z: number }[];
   focus?: { q: number; r: number; z: number } | null;

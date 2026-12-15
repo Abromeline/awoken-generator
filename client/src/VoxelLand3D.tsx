@@ -3231,23 +3231,34 @@ function updateFigures(rt: Runtime, p: VoxelLand3DProps, enemyArt: EnemyArtMap |
   // lattice radius, one edge tall, corners 30°+60k°, the
   // brick's own element skin. No spin, no glow, no
   // enlargement: only its road curves round the focus.
+  // ALL WORK TELEKINETIC (Nigel, 2026-12-15): dark hexes
+  // fly as the neutral brick they are; a loot piece flies
+  // as the same gold body it waited as — drawn on the
+  // server's stored road, never decided here.
   const seenFlights = new Set<number>();
   for (const f of p.telekineticFlights ?? []) {
     seenFlights.add(f.id);
+    const isLoot = f.destKind === "loot-tender";
     const skin: Skin = f.element === "root" ? "grass" : f.element === "stone" ? "rock"
       : f.element === "sky" ? "skyrock" : f.element === "tide" ? "wetrock"
       : f.element === "fire" ? "clay" : "dirt";
+    const skinKey = isLoot ? "loot" : skin;
     let entry = rt.telekineticMeshes.get(f.id);
-    if (!entry || entry.skin !== skin) {
+    if (!entry || entry.skin !== skinKey) {
       if (entry) { rt.figureGroup.remove(entry.grp); disposeGroup(entry.grp); }
-      const topB = new Bucket(), sideB = new Bucket();
-      addPrism(topB, skin === "grass" ? sideB : topB, 0, 0, 1, PRISM_R, MATTER[skin].span);
       const grp = new THREE.Group();
-      const tm = topB.build(rt.mats[skin]); if (tm) grp.add(tm);
-      if (skin === "grass") { const sm = sideB.build(rt.mats.dirt); if (sm) grp.add(sm); }
+      if (isLoot) {
+        grp.add(new THREE.Mesh(new THREE.OctahedronGeometry(0.42, 0),
+          new THREE.MeshStandardMaterial({ color: 0xd9a83c, roughness: 0.35, emissive: 0x6a4a08 })));
+      } else {
+        const topB = new Bucket(), sideB = new Bucket();
+        addPrism(topB, skin === "grass" ? sideB : topB, 0, 0, 1, PRISM_R, MATTER[skin].span);
+        const tm = topB.build(rt.mats[skin]); if (tm) grp.add(tm);
+        if (skin === "grass") { const sm = sideB.build(rt.mats.dirt); if (sm) grp.add(sm); }
+      }
       grp.rotation.set(0, 0, 0);
       rt.figureGroup.add(grp);
-      entry = { grp, skin, flight: f, lens: [], total: 0 };
+      entry = { grp, skin: skinKey, flight: f, lens: [], total: 0 };
       rt.telekineticMeshes.set(f.id, entry);
     }
     entry.flight = f;

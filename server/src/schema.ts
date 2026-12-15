@@ -847,22 +847,27 @@ export const telekineticFlights = sqliteTable("telekinetic_flights", {
   ownerKey: text("owner_key").notNull(),
   placementId: integer("placement_id").notNull(),
   awakenedId: integer("awakened_id").notNull(),
-  brickId: integer("brick_id").notNull(),
+  // ALL WORK TELEKINETIC (Nigel, 2026-12-15): a loot flight
+  // holds no brick entity and names no target column (the
+  // Tender is its destination); jobRef names the
+  // dark_matter / loot_retrievals row in the air.
+  brickId: integer("brick_id"),
   intent: text("intent").notNull(),
   destKind: text("dest_kind").notNull(),
   seq: integer("seq").notNull().default(0),
   sourceTileId: integer("source_tile_id"),
   sourceI: integer("source_i"),
   sourceJ: integer("source_j"),
-  targetTileId: integer("target_tile_id").notNull(),
-  targetI: integer("target_i").notNull(),
-  targetJ: integer("target_j").notNull(),
+  targetTileId: integer("target_tile_id"),
+  targetI: integer("target_i"),
+  targetJ: integer("target_j"),
   waypoints: text("waypoints").notNull(),
   focusQ: real("focus_q"), focusR: real("focus_r"), focusZ: real("focus_z"),
   placerPower: real("placer_power"),
   startedAt: integer("started_at").notNull().default(0),
   endsAt: integer("ends_at").notNull().default(0),
   createdAt: integer("created_at").notNull().default(0),
+  jobRef: integer("job_ref"),
 });
 
 // DARK MATTER (Nigel, 2026-12-10 10:08/10:10): bits fall
