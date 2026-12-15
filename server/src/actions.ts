@@ -4817,7 +4817,7 @@ const PASSIVE = {
   // only a share of hands retrieve at once — one hand in
   // three, at least one — so the rest visibly cluster
   // bricks (Raise/Mine marks still stand first for all).
-  retrievalHandsShare: 3, // Keeper-set: 1 retrieval hand per this many hands
+  retrievalHandsShare: 6, // Keeper-set: 1 retrieval hand per this many hands
   islandWhimEnergyPerTile: 3, // Air sets a floating island drifting, per tile
   lakeWaterPerRain: 0.25, // hexes of standing water per Tide rain
   lakeCapHexes: 2,        // deepest a lake stands, rim permitting
@@ -7136,8 +7136,9 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
         return;
       }
     }
-    // ── REMAINDER standing work, before whims — CAPPED
-    // (Nigel, 2026-12-15): dark/loot backlogs starved all
+    // ── REMAINDER standing work, before whims — CAPPED AND
+    // BEHIND BUILDING (Nigel, 2026-12-15: "why are they
+    // all just bringing hexes back to the Tender?"): dark/loot backlogs starved all
     // brick work when every hand took retrieval before
     // founding/mountain. Only a share of hands retrieve at
     // once (PASSIVE.retrievalHandsShare); the rest fall
@@ -7149,11 +7150,16 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     // Power-sized clusters by mind. Raise/Mine marks above
     // still stand first for every hand.
     const retrievalCap = Math.max(1,
-      Math.ceil(workers.length / PASSIVE.retrievalHandsShare));
+      Math.floor(workers.length / PASSIVE.retrievalHandsShare));
     const retrievalHands = workers.filter((o) => o !== w &&
       (o.life.intent === "dark" || o.life.intent === "loot") &&
       (o.life.phase === "telekinetic" || o.life.phase === "toRange")).length;
-    if (retrievalHands < retrievalCap) {
+    // One rotating designated hand retrieves (minute
+    // rotation, so no Awokin is the permanent porter);
+    // every other hand builds. A sole hand retrieves.
+    const designated = [...workers].sort((a, b) => a.p.id - b.p.id)[
+      Math.floor(now / 60000) % Math.max(1, workers.length)];
+    if (w === designated && retrievalHands < retrievalCap) {
       if ((w.element === "sky" || !airFree) &&
           await tryLaunchRetrieval(w, "dark", false, prepaid)) return;
       if (await tryLaunchRetrieval(w, "loot", false, prepaid)) return;
@@ -7222,27 +7228,28 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     // coin flip — bricks flowing in the first minute is the
     // life Nigel asked to see (2026-12-10); only the quiet
     // whims (plant/rain/imbue) pace against wandering.
-    if (w.element === "sky" || (w.element !== "stone" && Math.random() > 0.5)) {
+    const home = cleanById.get(w.p.tileId) ?? clean[0];
+    if (!home) { chooseWander(w, null); return; }
+    {
+      // EVERY HAND BUILDS (Nigel, 2026-12-15): land-tending
+      // brick clusters are every element's whim, not Rock's
+      // alone — low surface bricks pulled out in a cluster,
+      // bottoms streamed underneath the high columns, tops
+      // after. Building stands BEFORE retrieval, so most
+      // hands shape land and loot-to-Tender is background.
+      const pairs = mountainPairs(w);
+      if (pairs.length) {
+        await tryLaunchBrickWork(w, "mountain", pairs, PASSIVE.whimEnergy,
+          `${w.aw.name} tends the land by mind — ${pairs.length} brick${pairs.length > 1 ? "s" : ""} flowing at once.`,
+          false, prepaid);
+        return;
+      }
+    }
+    if (w.element === "sky" || Math.random() > 0.5) {
       chooseWander(w, raiseMarks.length
         ? "Raise waits — no mined matter feeds it, and none is conjured."
         : null);
       return;
-    }
-    const home = cleanById.get(w.p.tileId) ?? clean[0];
-    if (!home) { chooseWander(w, null); return; }
-    if (w.element === "stone") {
-      // Rock builds mountains from real matter, by mind:
-      // low surface bricks pulled out in a cluster, bottoms
-      // streamed underneath the high columns, tops after.
-      // The whim price stands per pair, as it stood per
-      // carried pair.
-      const pairs = mountainPairs(w);
-      if (pairs.length) {
-        await tryLaunchBrickWork(w, "mountain", pairs, PASSIVE.whimEnergy,
-          `${w.aw.name} of Rock raises a mountain by mind — ${pairs.length} brick${pairs.length > 1 ? "s" : ""} flowing at once.`,
-          false, prepaid);
-        return;
-      }
     }
     if (!(await spendEnergy(purse, PASSIVE.whimEnergy))) {
       chooseWander(w, "The pool is spent — work eases off to wandering.");
@@ -7445,7 +7452,7 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
       // the retrieval cap stands even here: a converted
       // hand does not jump the share that keeps brick work
       // visible; chooseNext falls through to whims instead
-      const cap = Math.max(1, Math.ceil(workers.length / PASSIVE.retrievalHandsShare));
+      const cap = Math.max(1, Math.floor(workers.length / PASSIVE.retrievalHandsShare));
       const hands = workers.filter((o) => o !== w &&
         (o.life.intent === "dark" || o.life.intent === "loot") &&
         (o.life.phase === "telekinetic" || o.life.phase === "toRange")).length;
@@ -7631,7 +7638,8 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
           fromQ: r.from_q, fromR: r.from_r, centreQ: mainCentre.q, centreR: mainCentre.r,
           orbitSpeed: PASSIVE.darkOrbitSpeed, orbitRing };
       }),
-    loot: lootRows.map((r) => ({ id: r.id, kind: r.kind, qty: Number(r.qty),
+    loot: lootRows.map((r) => ({ id: r.id, kind: r.kind, itemKey: r.item_key ?? undefined,
+      element: r.element ?? undefined, qty: Number(r.qty),
       name: r.kind === "item" ? itemDisplayName(r.item_key ?? "") : r.kind,
       q: r.q, r: r.r, state: r.state })),
     bricks: (() => { const r = sqlite.prepare(`SELECT COUNT(*) AS total,
@@ -7655,6 +7663,10 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
         focus: f.focus_q != null && f.focus_r != null && f.focus_z != null
           ? { q: f.focus_q, r: f.focus_r, z: f.focus_z } : null,
         sphereRadius: PASSIVE.brickSphereRadius,
+        loot: f.intent === "loot" && f.job_ref ? (() => { const r = sqlite.prepare(
+          "SELECT kind, item_key, element, qty FROM loot_retrievals WHERE id=?").get(f.job_ref) as any;
+          return r ? { kind: r.kind, itemKey: r.item_key ?? undefined,
+            element: r.element ?? undefined, qty: Number(r.qty) } : undefined; })() : undefined,
         startedAt: f.started_at, endsAt: f.ends_at,
       })),
     lives: workers.map((w) => ({
