@@ -93,6 +93,8 @@ check("element pace: Rock slowest at Push137 pace, Root faster (march law)", spe
 let carriedId=null, placedBrick=null;
 for(let k=0;k<40;k++){
   db.prepare("UPDATE passive_lives SET ends_at=? WHERE owner_key=?").run(Date.now()-1,ownerKey);
+  // telekinetic brick work (2026-12-14): flights carry their own clock
+  try { db.prepare("UPDATE telekinetic_flights SET ends_at=? WHERE owner_key=?").run(Date.now()-1,ownerKey); } catch {}
   const t=await tick();
   const carrying=t.lives.find(l=>l.carriedBrickId);
   if(carrying && !carriedId){ carriedId=carrying.carriedBrickId;

@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, lazy, Suspense, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { api, type Awakened, type TerritoryTile, type FieldPlacement, type IslandMarchView, type BrickStandView, type LevitationView, type PeakFlightView, type PassiveLife, type DarkMatterView, type LootView } from "./api";
+import { api, type Awakened, type TerritoryTile, type FieldPlacement, type IslandMarchView, type BrickStandView, type LevitationView, type PeakFlightView, type PassiveLife, type TelekineticFlight, type DarkMatterView, type LootView } from "./api";
 import { useTerrainArt, terrainImgFor, stageForTile, TERRAIN_LAYER_ORDER, TERRAIN_LAYER_ART, mixLayerOpacity, mixStands, blendedMixFace, cliffSide, floatGroupBody, onMixLayersReady, primeMixLayers, mixLayersReady, type TileMix } from "./terrainArt";
 import { triangleFaceFor, squareFaceFor, affineFor, wallSeatFor, FLOOR_FRAME_W, FLOOR_FRAME_H } from "./buildingFaces";
 import { PiecesMenu, isWallKind, type PieceTool, type WallKind } from "./PiecesMenu";
@@ -603,6 +603,7 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
   const [showBuildingMenu, setShowBuildingMenu] = useState(false);
   // PASSIVE LIVES (step 4): the server-stored roads, 3D only.
   const [passiveLives, setPassiveLives] = useState<PassiveLife[]>([]);
+  const [telekineticFlights, setTelekineticFlights] = useState<TelekineticFlight[]>([]);
   const [darkMatter, setDarkMatter] = useState<DarkMatterView[]>([]);
   const [lootWaiting, setLootWaiting] = useState<LootView[]>([]);
   const [demoMode, setDemoMode] = useState(false);
@@ -2756,6 +2757,7 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
         const r = await api.passiveLivesTick();
         if (!alive) return;
         setPassiveLives(r.lives);
+        setTelekineticFlights(r.telekineticFlights ?? []);
         setDarkMatter(r.darkMatter ?? []);
         setLootWaiting(r.loot ?? []);
         setEnergy(r.energy);
@@ -3238,6 +3240,22 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
     if (pos) setTenderFig(f => (f ? { ...f, x: pos.x, y: pos.y } : f));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tenderCamKey]);
+
+  // WASD BY DEFAULT ON GAME OPEN (Nigel, 2026-12-14): the
+  // map takes keyboard focus as it stands, no click first —
+  // unless a text field already holds it, whose typing is
+  // never stolen. The 3D seat's host does the same.
+  const territoryMapRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const active = document.activeElement as HTMLElement | null;
+    const typing = !!active && (active.tagName === "INPUT" ||
+      active.tagName === "TEXTAREA" || active.tagName === "SELECT" ||
+      active.isContentEditable);
+    if (!typing) {
+      try { window.focus(); } catch { /* the map focus below is the road */ }
+      territoryMapRef.current?.focus({ preventScroll: true });
+    }
+  }, []);
 
   // Keys: WASD and the arrows walk the body. Text fields keep
   // their keys, and so do the armed orders flows — the body
@@ -10399,6 +10417,9 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
           still drawn on the map itself, where it always was. */}
 
       <div className="territory-map"
+        ref={territoryMapRef}
+        tabIndex={-1}
+        style={{ outline: "none" }}
         onPointerDown={(e) => {
           castPressAtRef.current = Date.now();
           // Modality follows the actual input (#13 refined): a touch
@@ -10500,6 +10521,7 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
               buildings={buildings}
               placements={placements}
               passiveLives={passiveLives}
+              telekineticFlights={telekineticFlights}
               darkMatter={darkMatter}
               lootWaiting={lootWaiting}
               tenderItems={tenderItems}

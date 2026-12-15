@@ -4746,7 +4746,9 @@ function territoryTilesForWire(ownerKey: string, tiles: any[], baseVersion: stri
  * selects) rather than steering every step. Wandering is
  * free; work spends energy like an ordered act and eases
  * off to wandering when the pool is spent — the pool is the
- * Tender's throttle. An Awokin carries ONE hex at a time.
+ * Tender's throttle. Brick work is TELEKINETIC (Nigel,
+ * 2026-12-14): bricks pulled straight out and moved by
+ * mind in Power-sized clusters (see PASSIVE below).
  * Mine feeds Raise: one block on top requires one block
  * underneath, and the lower block is placed by flying
  * UNDER the island, never from the top. Surface blocks
@@ -4802,7 +4804,53 @@ const PASSIVE = {
   darkOrbitSpeed: 0.55,   // radians/sec at radius 1 (slower farther out)
   darkCoalesceDist: 0.55, // tiles: closer than this, gravity joins clumps
   darkFallMs: 4000,       // bits lie where they fell, then take orbit
+  // ── TELEKINETIC BRICK WORK (Nigel, 2026-12-14) ──
+  // No delay picking up: the brick is levitated / pulled
+  // straight out of its column and moved by mind to its
+  // destination, in clusters flowing in staggered streams.
+  // Bricks at once = 1 per 2 Power (Nigel's rule, floor;
+  // Keeper reading flagged: minimum 1, so a Power 0-1 hand
+  // still moves one brick telekinetically, never none).
+  // Telepathic range in tiles also scales with Power
+  // (Keeper reading flagged: 0.9 + 0.22 per Power — Power 3
+  // reaches ~1.6 tiles, Power 14 ~4.0): source AND
+  // destination inside range, the Awokin does not move;
+  // beyond range it first moves closer, then works.
+  // A Raise/Mountain pair still places its bottom before
+  // its top: the bottoms stream first (bricks-at-once of
+  // them), the tops stream after they land — never more
+  // than bricks-at-once in the air. Energy prices are the
+  // standing ones, per pair/brick exactly as before, so a
+  // cluster costs what the same bricks cost one at a time;
+  // the pool stays the throttle. Brick flight pace keeps
+  // element character: the worker's own pace, multiplied.
+  telekineticRangeBase: 0.9,    // tiles, before Power
+  telekineticRangePerPower: 0.22, // tiles per point of Power
+  telekineticStaggerMs: 170,    // stream spacing between bricks
+  telekineticSpeedMult: 10,      // brick pace = worker pace x this
+  telekineticMinFlightMs: 700,  // a short hop still reads as flight
+  // ── BRICK COLLISION SPHERES (Nigel, 2026-12-14) ──
+  // Each brick is an item creating collision: a small
+  // invisible sphere rides every flying cluster brick and
+  // every placed surface/bottom brick, and an Awokin's road
+  // bends around it instead of phasing through. Keeper
+  // measures, flagged: radius in tiles (a brick prism is
+  // ~0.034 tile across its radius; the sphere also stands
+  // for the figure's own body), z counted at 0.11 tile per
+  // hex (a sphere ~1.3 hexes tall) so a road two-plus
+  // hexes over a brick clears it and a road at its level
+  // does not.
+  brickSphereRadius: 0.14,   // tiles, horizontal
+  brickSphereZScale: 0.11,   // tiles per hex of height
 };
+/** Bricks one Awokin effects at once (Nigel, 2026-12-14):
+ *  1 per 2 Power, floor, minimum 1 (flagged reading). */
+const telekineticBricksAtOnce = (power: number) =>
+  Math.max(1, Math.floor(Math.max(0, power) / 2));
+/** Telepathic range in tiles (Keeper reading, flagged):
+ *  how far a brick may be moved without the Awokin moving. */
+const telekineticRangeTiles = (power: number) =>
+  PASSIVE.telekineticRangeBase + PASSIVE.telekineticRangePerPower * Math.max(0, power);
 type LifeRow = {
   id: number; owner_key: string; placement_id: number; awakened_id: number;
   intent: string; phase: string; carried: number;
@@ -4811,12 +4859,33 @@ type LifeRow = {
   from_q: number; from_r: number; from_z: number;
   to_q: number; to_r: number; to_z: number;
   started_at: number; ends_at: number; note: string | null; job_ref: number | null; carried_brick_id?: number | null;
+  via_q?: number | null; via_r?: number | null; via_z?: number | null;
 };
 const lifePosAt = (l: LifeRow, now: number) => {
   const span = Math.max(1, l.ends_at - l.started_at);
   const t = Math.min(1, Math.max(0, (now - l.started_at) / span));
   // Constant velocity along the stored road: smoothstep made
   // every leg stop and start again — the stutter Nigel saw.
+  // A brick-collision via bends the road into two straight
+  // reaches at the same constant pace (the via's moment is
+  // its share of the road's length).
+  if (l.via_q != null && l.via_r != null && l.via_z != null) {
+    const seg = (aq: number, ar: number, az: number, bq: number, br: number, bz: number) =>
+      Math.hypot(bq - aq, br - ar) + Math.abs(bz - az) / 17;
+    const d1 = seg(l.from_q, l.from_r, l.from_z, l.via_q, l.via_r, l.via_z);
+    const d2 = seg(l.via_q, l.via_r, l.via_z, l.to_q, l.to_r, l.to_z);
+    const split = d1 + d2 > 0 ? d1 / (d1 + d2) : 0.5;
+    if (t <= split) {
+      const u = split > 0 ? t / split : 1;
+      return { q: l.from_q + (l.via_q - l.from_q) * u,
+        r: l.from_r + (l.via_r - l.from_r) * u,
+        z: l.from_z + (l.via_z - l.from_z) * u };
+    }
+    const u = split < 1 ? (t - split) / (1 - split) : 1;
+    return { q: l.via_q + (l.to_q - l.via_q) * u,
+      r: l.via_r + (l.to_r - l.via_r) * u,
+      z: l.via_z + (l.to_z - l.via_z) * u };
+  }
   return {
     q: l.from_q + (l.to_q - l.from_q) * t,
     r: l.from_r + (l.to_r - l.from_r) * t,
@@ -4827,8 +4896,8 @@ function saveLife(l: LifeRow) {
   sqlite.prepare(`INSERT INTO passive_lives
     (owner_key, placement_id, awakened_id, intent, phase, carried,
      source_tile_id, source_i, source_j, target_tile_id, target_i, target_j,
-     from_q, from_r, from_z, to_q, to_r, to_z, started_at, ends_at, note, job_ref, carried_brick_id)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+     from_q, from_r, from_z, to_q, to_r, to_z, started_at, ends_at, note, job_ref, carried_brick_id, via_q, via_r, via_z)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
     ON CONFLICT (owner_key, placement_id) DO UPDATE SET
      awakened_id=excluded.awakened_id, intent=excluded.intent, phase=excluded.phase,
      carried=excluded.carried, source_tile_id=excluded.source_tile_id,
@@ -4836,10 +4905,11 @@ function saveLife(l: LifeRow) {
      target_tile_id=excluded.target_tile_id, target_i=excluded.target_i, target_j=excluded.target_j,
      from_q=excluded.from_q, from_r=excluded.from_r, from_z=excluded.from_z,
      to_q=excluded.to_q, to_r=excluded.to_r, to_z=excluded.to_z,
-     started_at=excluded.started_at, ends_at=excluded.ends_at, note=excluded.note, job_ref=excluded.job_ref, carried_brick_id=excluded.carried_brick_id`)
+     started_at=excluded.started_at, ends_at=excluded.ends_at, note=excluded.note, job_ref=excluded.job_ref, carried_brick_id=excluded.carried_brick_id, via_q=excluded.via_q, via_r=excluded.via_r, via_z=excluded.via_z`)
     .run(l.owner_key, l.placement_id, l.awakened_id, l.intent, l.phase, l.carried,
       l.source_tile_id, l.source_i, l.source_j, l.target_tile_id, l.target_i, l.target_j,
-      l.from_q, l.from_r, l.from_z, l.to_q, l.to_r, l.to_z, l.started_at, l.ends_at, l.note, l.job_ref ?? null, l.carried_brick_id ?? null);
+      l.from_q, l.from_r, l.from_z, l.to_q, l.to_r, l.to_z, l.started_at, l.ends_at, l.note, l.job_ref ?? null, l.carried_brick_id ?? null,
+      l.via_q ?? null, l.via_r ?? null, l.via_z ?? null);
 }
 /* The persisted fields of a life, as one comparable string:
  * the tick writes a life back only when it actually changed
@@ -4849,7 +4919,7 @@ const LIFE_PERSISTED_FIELDS = [
   "source_tile_id", "source_i", "source_j",
   "target_tile_id", "target_i", "target_j",
   "from_q", "from_r", "from_z", "to_q", "to_r", "to_z",
-  "started_at", "ends_at", "note", "job_ref", "carried_brick_id",
+  "started_at", "ends_at", "note", "job_ref", "carried_brick_id", "via_q", "via_r", "via_z",
 ] as const;
 const lifeSnapshot = (l: LifeRow) =>
   JSON.stringify(LIFE_PERSISTED_FIELDS.map((f) => (l as any)[f] ?? null));
@@ -5036,7 +5106,7 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
         .where(inArray(schema.awakened.id, [...new Set(free.map((p) => p.awakenedId))])) ) as any[]
     : [];
   const awById = new Map(awRows.map((a) => [a.id, a]));
-  type Worker = { p: any; aw: any; standing: number; element: string; life: LifeRow; lifeSaved: string | null; paceSpeed: number; wanderSpeed: number };
+  type Worker = { p: any; aw: any; standing: number; power: number; element: string; life: LifeRow; lifeSaved: string | null; paceSpeed: number; wanderSpeed: number };
   const workers: Worker[] = [];
   const sumsByAwakened = new Map<number, Awaited<ReturnType<typeof elementSumsOf>>>();
   for (const p of free) {
@@ -5072,7 +5142,16 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
       : MARCH_SECONDS_PER_HEX.neutral;
     const lumber = Math.sqrt(Math.pow(1.0848077, Math.max(1, awokenLevelOf(aw.experience ?? 0)) - 1));
     const paceSpeed = PASSIVE.workSpeed * MARCH_SECONDS_PER_HEX.stone / (paceSec * lumber);
-    workers.push({ p, aw, standing, element, life, lifeSaved, paceSpeed,
+    // POWER, the payload's own reckoning (layer power +
+    // stories + bonus; empowerment's family count is not
+    // read here — a Keeper reading, flagged): it sizes the
+    // telekinetic cluster and its range.
+    let power = (aw.storyCount ?? 0) + (aw.bonusPower ?? 0);
+    try {
+      const layers = JSON.parse(aw.compositionJson || "[]");
+      power += layers.reduce((a: number, l: any) => a + (Number(l?.power) || 0), 0);
+    } catch { /* a torn composition reads as its stories alone */ }
+    workers.push({ p, aw, standing, power, element, life, lifeSaved, paceSpeed,
       wanderSpeed: paceSpeed * PASSIVE.wanderSpeed / PASSIVE.workSpeed });
   }
   // Hierarchy: strongest hands choose first, centre-out.
@@ -5201,20 +5280,35 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     return { q: centroid.q + (dq / d) * reach, r: centroid.r + (dr / d) * reach };
   };
   const underZ = (tile: any, c: ColumnState) => crownHexesOf(tile) - 7 - c.bottom;
-  const leg = (w: Worker, phase: string, to: { q: number; r: number; z: number }, speed = w.paceSpeed) => {
-    const from = lifePosAt(w.life, now);
-    const dist = Math.hypot(to.q - from.q, to.r - from.r) + Math.abs(to.z - from.z) / 17;
-    const ms = Math.min(60000, Math.max(500, (dist / speed) * 1000)); // cap no longer truncates long legs into a hurry
-    w.life.phase = phase;
-    w.life.from_q = from.q; w.life.from_r = from.r; w.life.from_z = from.z;
-    w.life.to_q = to.q; w.life.to_r = to.r; w.life.to_z = to.z;
-    w.life.started_at = now; w.life.ends_at = now + ms;
+  /* TELEKINETIC FLIGHTS (Nigel, 2026-12-14): the stored
+   * roads of bricks in the air. Loaded once per tick and
+   * refreshed whenever this tick launches or settles any,
+   * so claims, settling and the served answer all read
+   * the same rows. A 'top-pending' row is a Raise/Mountain
+   * pair whose bottom has landed and whose top is owed —
+   * it reserves its columns and is never drawn. */
+  type FlightRow = {
+    id: number; placement_id: number; awakened_id: number; brick_id: number;
+    intent: string; dest_kind: string; seq: number;
+    source_tile_id: number | null; source_i: number | null; source_j: number | null;
+    target_tile_id: number; target_i: number; target_j: number;
+    waypoints: string; placer_power: number | null;
+    focus_q: number | null; focus_r: number | null; focus_z: number | null;
+    started_at: number; ends_at: number;
   };
+  const loadFlights = (): FlightRow[] => sqlite.prepare(
+    "SELECT * FROM telekinetic_flights WHERE owner_key=? ORDER BY ends_at, seq, id")
+    .all(ownerKey) as FlightRow[];
+  let flightRows: FlightRow[] = loadFlights();
   const claimed = (kind: "source" | "target", tileId: number, i: number, j: number, self: Worker) =>
     workers.some((o) => o !== self && o.life.intent !== "wander" && o.life.phase !== "wander" &&
       (kind === "source"
         ? o.life.source_tile_id === tileId && o.life.source_i === i && o.life.source_j === j
-        : o.life.target_tile_id === tileId && o.life.target_i === i && o.life.target_j === j));
+        : o.life.target_tile_id === tileId && o.life.target_i === i && o.life.target_j === j)) ||
+    flightRows.some((f) => f.placement_id !== self.p.id &&
+      (kind === "source"
+        ? f.source_tile_id === tileId && f.source_i === i && f.source_j === j
+        : f.target_tile_id === tileId && f.target_i === i && f.target_j === j));
   const marks = (mark: "raise" | "mine") => {
     const out: { tile: any; c: ColumnState }[] = [];
     for (const tile of clean)
@@ -5224,6 +5318,174 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
   };
   const mayTouch = (w: Worker, c: ColumnState) =>
     c.placerPower === null || c.placerPower <= w.standing;
+
+  /* ── BRICK COLLISION SPHERES (Nigel, 2026-12-14) ──
+   * Each brick is an item creating collision; Awokin used
+   * to pass through them. A small invisible sphere rides
+   * every flying cluster brick and every placed surface /
+   * bottom brick, and a road that would phase through one
+   * bends through a stored via point around it. Bounded
+   * work: flying spheres are the tick's flight rows (a
+   * cluster is bricks-at-once per hand), placed spheres
+   * are read only for columns the road actually crosses,
+   * through the spatial grid (ownerByColumn/topOf) — never
+   * a sweep of the land's tens of thousands of bricks.
+   * The hand's own cluster is exempt (it escorts its own
+   * bricks; they are its work, not its obstacle) and a
+   * sphere the figure already stands inside does not bar
+   * the road out of it. The seat adds the live half:
+   * figures deflect per frame around flying spheres as
+   * they move (VoxelLand3D advanceGlides). */
+  type BrickSphere = { q: number; r: number; z: number; kind: "flying" | "placed" };
+  const sphereDist = (a: { q: number; r: number; z: number }, b: BrickSphere) =>
+    Math.hypot(a.q - b.q, a.r - b.r, (a.z - b.z) * PASSIVE.brickSphereZScale);
+  const flightPosAt = (f: FlightRow, atMs: number) => {
+    let pts: { q: number; r: number; z: number }[] = [];
+    try { pts = JSON.parse(f.waypoints); } catch { return null; }
+    if (!pts.length) return null;
+    const span = Math.max(1, f.ends_at - f.started_at);
+    const t = Math.min(1, Math.max(0, (atMs - f.started_at) / span));
+    let total = 0; const lens: number[] = [];
+    for (let k = 1; k < pts.length; k++) {
+      const d = Math.hypot(pts[k].q - pts[k - 1].q, pts[k].r - pts[k - 1].r) +
+        Math.abs(pts[k].z - pts[k - 1].z) / 17;
+      lens.push(d); total += d;
+    }
+    let want = t * total;
+    for (let k = 0; k < lens.length; k++) {
+      if (want <= lens[k] || k === lens.length - 1) {
+        const u = lens[k] > 0 ? Math.min(1, want / lens[k]) : 1;
+        const a = pts[k], b = pts[k + 1];
+        return { q: a.q + (b.q - a.q) * u, r: a.r + (b.r - a.r) * u, z: a.z + (b.z - a.z) * u };
+      }
+      want -= lens[k];
+    }
+    return pts[pts.length - 1];
+  };
+  const brickSpheresNear = (self: Worker,
+      from: { q: number; r: number; z: number }, to: { q: number; r: number; z: number },
+      roadMs: number): BrickSphere[] => {
+    const out: BrickSphere[] = [];
+    // flying cluster bricks: where each stands now and
+    // where it will stand mid-road (they move; the seat's
+    // per-frame deflection covers the rest of the motion)
+    for (const f of flightRows) {
+      if (f.dest_kind === "top-pending" || f.placement_id === self.p.id) continue;
+      for (const at of [now, now + roadMs / 2]) {
+        const pos = flightPosAt(f, at);
+        if (pos) out.push({ ...pos, kind: "flying" });
+      }
+    }
+    // placed bricks: the surface brick (and the bottom
+    // brick, for underside roads) of each column the road
+    // crosses, sampled at column grain through the grid
+    const len = Math.hypot(to.q - from.q, to.r - from.r);
+    const steps = Math.min(400, Math.max(1, Math.ceil(len * COLUMN_LATTICE_STEP)));
+    const seenCols = new Set<number>();
+    for (let k = 0; k <= steps; k++) {
+      const u = k / steps;
+      const q = from.q + (to.q - from.q) * u, r = from.r + (to.r - from.r) * u;
+      const i = Math.round(q * COLUMN_LATTICE_STEP), j = Math.round(r * COLUMN_LATTICE_STEP);
+      const key = colKeyOf(i, j);
+      if (seenCols.has(key)) continue;
+      seenCols.add(key);
+      const tile = ownerTileOfColumn(i, j);
+      if (!tile) continue;
+      const pt = colPoint(tile, i, j);
+      const c = colIndex.get(tileColKeyOf(tile.id, i, j));
+      // the column is a stack of placed bricks — surface,
+      // sides, bottom — so its spheres step down the stack
+      // (bounded: at most five a column, and only columns
+      // the road crosses are ever read)
+      const top = topOf(tile, i, j);
+      const floor = Math.max(top - 8, crownHexesOf(tile) - 7 - (c?.bottom ?? 0) + 0.5);
+      for (let z = top - 0.5; z >= floor; z -= 2)
+        out.push({ ...pt, z, kind: "placed" });
+    }
+    return out;
+  };
+  /* The via a road bends through, or null when the straight
+   * road already clears every sphere. Candidates step
+   * aside either way or rise over the first blocking
+   * sphere; each is scored against ALL spheres near the
+   * road (clearance first, then the shorter detour), so
+   * one via answers the whole crossing where it can. */
+  const brickCollisionVia = (self: Worker,
+      from: { q: number; r: number; z: number }, to: { q: number; r: number; z: number },
+      roadMs: number): { q: number; r: number; z: number } | null => {
+    const R = PASSIVE.brickSphereRadius;
+    const spheres = brickSpheresNear(self, from, to, roadMs)
+      .filter((sp) => sphereDist(from, sp) > R * 0.6);
+    if (!spheres.length) return null;
+    const segClearance = (a: { q: number; r: number; z: number },
+        b: { q: number; r: number; z: number }) => {
+      let worst = Infinity;
+      for (const sp of spheres) {
+        // closest point on a-b to the sphere, in sphere measure
+        const az = a.z * PASSIVE.brickSphereZScale, bz = b.z * PASSIVE.brickSphereZScale;
+        const sz = sp.z * PASSIVE.brickSphereZScale;
+        const dq = b.q - a.q, dr = b.r - a.r, dz = bz - az;
+        const len2 = dq * dq + dr * dr + dz * dz;
+        const u = len2 > 0 ? Math.min(1, Math.max(0,
+          ((sp.q - a.q) * dq + (sp.r - a.r) * dr + (sz - az) * dz) / len2)) : 0;
+        worst = Math.min(worst, Math.hypot(
+          a.q + dq * u - sp.q, a.r + dr * u - sp.r, az + dz * u - sz));
+      }
+      return worst;
+    };
+    if (segClearance(from, to) >= R) return null;
+    // the first blocking sphere along the road
+    let blocker: BrickSphere | null = null, blockerU = Infinity;
+    for (const sp of spheres) {
+      const dq = to.q - from.q, dr = to.r - from.r;
+      const len2 = dq * dq + dr * dr;
+      const u = len2 > 0 ? Math.min(1, Math.max(0,
+        ((sp.q - from.q) * dq + (sp.r - from.r) * dr) / len2)) : 0;
+      const at = { q: from.q + dq * u, r: from.r + dr * u,
+        z: from.z + (to.z - from.z) * u };
+      if (sphereDist(at, sp) < R && u < blockerU) { blocker = sp; blockerU = u; }
+    }
+    if (!blocker) return null;
+    const b = blocker as BrickSphere;
+    const dq = to.q - from.q, dr = to.r - from.r;
+    const len = Math.hypot(dq, dr) || 1;
+    const px = -dr / len, pr = dq / len; // road's left hand
+    const mid = { q: from.q + dq * blockerU, r: from.r + dr * blockerU,
+      z: from.z + (to.z - from.z) * blockerU };
+    const aside = R + 0.09;
+    const candidates = [
+      { q: b.q + px * aside, r: b.r + pr * aside, z: mid.z },
+      { q: b.q - px * aside, r: b.r - pr * aside, z: mid.z },
+      { q: mid.q, r: mid.r, z: b.z + (R + 0.05) / PASSIVE.brickSphereZScale },
+      { q: b.q + px * aside * 1.7, r: b.r + pr * aside * 1.7, z: mid.z + 1 },
+      { q: b.q - px * aside * 1.7, r: b.r - pr * aside * 1.7, z: mid.z + 1 },
+    ];
+    let best: { q: number; r: number; z: number } | null = null;
+    let bestScore = -Infinity;
+    for (const via of candidates) {
+      const clearance = Math.min(segClearance(from, via), segClearance(via, to));
+      const detour = Math.hypot(via.q - from.q, via.r - from.r) +
+        Math.hypot(to.q - via.q, to.r - via.r) - len;
+      const score = Math.min(clearance, R + 0.04) * 10 - detour;
+      if (score > bestScore) { bestScore = score; best = via; }
+    }
+    return best;
+  };
+  const leg = (w: Worker, phase: string, to: { q: number; r: number; z: number }, speed = w.paceSpeed) => {
+    const from = lifePosAt(w.life, now);
+    const straight = Math.hypot(to.q - from.q, to.r - from.r) + Math.abs(to.z - from.z) / 17;
+    const via = brickCollisionVia(w, from, to, (straight / speed) * 1000);
+    const dist = via
+      ? Math.hypot(via.q - from.q, via.r - from.r) + Math.abs(via.z - from.z) / 17 +
+        Math.hypot(to.q - via.q, to.r - via.r) + Math.abs(to.z - via.z) / 17
+      : straight;
+    const ms = Math.min(60000, Math.max(500, (dist / speed) * 1000)); // cap no longer truncates long legs into a hurry
+    w.life.phase = phase;
+    w.life.from_q = from.q; w.life.from_r = from.r; w.life.from_z = from.z;
+    w.life.via_q = via?.q ?? null; w.life.via_r = via?.r ?? null; w.life.via_z = via?.z ?? null;
+    w.life.to_q = to.q; w.life.to_r = to.r; w.life.to_z = to.z;
+    w.life.started_at = now; w.life.ends_at = now + ms;
+  };
 
   /* ── REMAINDER helpers (Nigel, 2026-12-10) ── */
   // The main island: largest connected clean ground — dark
@@ -5336,6 +5598,353 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     if (n % 50 === 0 || n >= FOUNDING_TOTAL)
       events.push(`The founding territory stands at ${n} of ${FOUNDING_TOTAL} columns.`);
     completeFoundingIfFull(tile);
+    return true;
+  };
+  /* ── TELEKINETIC BRICK WORK (Nigel, 2026-12-14) ──
+   * The brick is pulled straight out of its column — no
+   * pickup dwell, no carrier road — and flown by mind to
+   * its destination in a staggered cluster stream. The
+   * SAME brick entity is dug, flown and placed; counts
+   * conserve. Underside destinations keep the collision
+   * law: the brick flies OUT past the rim at surface
+   * height, down outside the mass, then under — never
+   * through the island. Air still takes the bottom work
+   * first (deferBottom in chooseNext, untouched). */
+  type BrickPair = { srcTile: any; src: ColumnState; tgtTile: any; tgt: ColumnState };
+  /* NUCLEUS ROTATION AROUND THE FOCUS (Nigel, 2026-12-14,
+   * corrected the same day): a brick moved telekinetically
+   * orbits the Awokin's point of attention — its
+   * telekinetic focus — NOT the Tender. The focus is
+   * derived from the arc between the brick's start and
+   * end points: the arc's midpoint, raised clear of both
+   * columns, then adjusted around collisions — candidate
+   * foci shifted aside / raised higher / swept the other
+   * way are scored against the island mass under the arc
+   * (column tops through the spatial grid) and the other
+   * bricks already in the air, and the clearest stands.
+   * The brick is drawn into the focus's orbit, sweeps
+   * around it, and is released to its destination; the
+   * brick itself never spins, glows or grows — only its
+   * road curves round the focus. Keeper readings flagged:
+   * concentric lanes by stream order so a cluster reads
+   * as rings flowing round one attention, and the
+   * underside road still leaves the orbit out past the
+   * rim and down outside the mass. */
+  const flightWaypoints = (intent: string, destKind: string, pair: BrickPair, seq = 0) => {
+    const srcPt = colPoint(pair.srcTile, pair.src.i, pair.src.j);
+    const tgtPt = colPoint(pair.tgtTile, pair.tgt.i, pair.tgt.j);
+    const srcTop = topOf(pair.srcTile, pair.src.i, pair.src.j);
+    const destTop = destKind === "founding" ? 0
+      : crownHexesOf(pair.tgtTile) + pair.tgt.offset;
+    // pulled out of place: the brick levitates clear of
+    // its column the moment the work starts
+    const start = { ...srcPt, z: srcTop - 0.45 };
+    const lifted = { ...srcPt, z: srcTop + 1.6 };
+    const toWorld = (pt: { q: number; r: number }) =>
+      ({ x: pt.q + pt.r / 2, y: (Math.sqrt(3) / 2) * pt.r });
+    const toAxial = (x: number, y: number) => {
+      const r = y / (Math.sqrt(3) / 2);
+      return { q: x - r / 2, r };
+    };
+    const sw = toWorld(srcPt), tw = toWorld(tgtPt);
+    const sep = Math.hypot(tw.x - sw.x, tw.y - sw.y);
+    const lane = seq % 3;
+    const orbitR = Math.max(0.38, Math.min(0.95, sep * 0.3)) + lane * 0.16;
+    const baseFocus = { x: (sw.x + tw.x) / 2, y: (sw.y + tw.y) / 2 };
+    const baseZ = Math.max(srcTop, destTop) + 2.0 + lane * 0.45;
+    // the arc's own perpendicular, for shifting the focus
+    // aside around a tall column or another brick's road
+    const px = sep > 0.001 ? -(tw.y - sw.y) / sep : 0;
+    const py = sep > 0.001 ? (tw.x - sw.x) / sep : 1;
+    // other bricks in the air: their standing points now,
+    // bounded by the flight rows (own stream lanes apart)
+    const airborne: { q: number; r: number; z: number }[] = [];
+    for (const f of flightRows) {
+      if (f.dest_kind === "top-pending") continue;
+      const pos = flightPosAt(f, now);
+      if (pos) airborne.push(pos);
+    }
+    const arcFor = (fx: number, fy: number, fz: number, dir: 1 | -1) => {
+      const a0 = Math.atan2(sw.y - fy, sw.x - fx);
+      const a1 = Math.atan2(tw.y - fy, tw.x - fx);
+      let sweep = dir > 0 ? a1 - a0 : a0 - a1;
+      while (sweep <= 0.9) sweep += Math.PI * 2; // always the rotation, never a chord
+      const steps = Math.max(6, Math.round(sweep / (Math.PI / 7)));
+      const pts: { q: number; r: number; z: number }[] = [];
+      for (let k = 0; k <= steps; k++) {
+        const a = a0 + dir * (sweep * k) / steps;
+        pts.push({ ...toAxial(fx + Math.cos(a) * orbitR, fy + Math.sin(a) * orbitR),
+          z: fz + Math.sin((Math.PI * k) / steps) * 0.35 });
+      }
+      return { pts, sweep };
+    };
+    const arcPenalty = (pts: { q: number; r: number; z: number }[]) => {
+      let penalty = 0;
+      for (const pt of pts) {
+        // island mass: the column under the arc, one grid read
+        const i = Math.round(pt.q * COLUMN_LATTICE_STEP);
+        const j = Math.round(pt.r * COLUMN_LATTICE_STEP);
+        const tile = ownerTileOfColumn(i, j);
+        if (tile) {
+          const top = topOf(tile, i, j);
+          if (pt.z < top + 0.8) penalty += (top + 0.8 - pt.z) * 3;
+        }
+        // other bricks: keep the sphere's clearance
+        for (const o of airborne) {
+          const d = Math.hypot(pt.q - o.q, pt.r - o.r,
+            (pt.z - o.z) * PASSIVE.brickSphereZScale);
+          if (d < PASSIVE.brickSphereRadius * 2)
+            penalty += (PASSIVE.brickSphereRadius * 2 - d) * 4;
+        }
+      }
+      return penalty;
+    };
+    let best: { focus: { q: number; r: number; z: number };
+      pts: { q: number; r: number; z: number }[]; score: number } | null = null;
+    for (const aside of [0, 0.35, -0.35, 0.7, -0.7]) {
+      for (const raise of [0, 0.9, 1.8]) {
+        for (const dir of [1, -1] as const) {
+          const fx = baseFocus.x + px * aside, fy = baseFocus.y + py * aside;
+          const fz = baseZ + raise;
+          const { pts } = arcFor(fx, fy, fz, dir);
+          // clearest arc wins; ties keep the truest midpoint,
+          // the lowest raise, and the first sweep direction
+          const score = arcPenalty(pts) + Math.abs(aside) * 0.35 + raise * 0.22 +
+            (dir < 0 ? 0.01 : 0);
+          if (!best || score < best.score)
+            best = { focus: { ...toAxial(fx, fy), z: fz }, pts, score };
+        }
+      }
+    }
+    const focus = best!.focus;
+    const orbit = best!.pts;
+    if (destKind === "bottom") {
+      const rim = rimPoint(tgtPt);
+      const under = underZ(pair.tgtTile, pair.tgt);
+      return { focus, pts: [start, lifted, ...orbit,
+        { ...rim, z: Math.max(srcTop, crownHexesOf(pair.tgtTile)) + 2.2 },
+        { ...rim, z: under },
+        { ...tgtPt, z: under }] };
+    }
+    return { focus, pts: [start, lifted, ...orbit,
+      { ...tgtPt, z: Math.max(srcTop, destTop) + 1.6 },
+      { ...tgtPt, z: destTop }] };
+  };
+  const flightMs = (w: { paceSpeed: number }, pts: { q: number; r: number; z: number }[]) => {
+    let dist = 0;
+    for (let k = 1; k < pts.length; k++)
+      dist += Math.hypot(pts[k].q - pts[k - 1].q, pts[k].r - pts[k - 1].r) +
+        Math.abs(pts[k].z - pts[k - 1].z) / 17;
+    const speed = Math.max(0.02, w.paceSpeed * PASSIVE.telekineticSpeedMult);
+    return Math.max(PASSIVE.telekineticMinFlightMs, Math.round((dist / speed) * 1000));
+  };
+  /* Dig one stream: every brick pulled out at once (the
+   * stagger is the stream's spacing in the air, not a
+   * pickup delay — each brick levitates at its column
+   * from the first moment, then flows). Synchronous:
+   * callers wrap in batchWrites so a whole cluster
+   * commits once, never a commit per brick. */
+  const launchStream = (w: Worker, intent: string, destKind: string,
+      pairs: BrickPair[], streamStartAt: number) => {
+    const launched: { brickId: number; endsAt: number }[] = [];
+    pairs.forEach((pair, seq) => {
+      if (pair.src.offset <= PASSIVE.minOffset || !mayTouch(w, pair.src)) return;
+      const brickId = digBrick(ownerKey, pair.srcTile, pair.src, w.p.id, true);
+      if (!brickId) return; // no surface brick entity, no dig — never conjured
+      pair.src.offset -= 1;
+      if (intent === "mine" && destKind === "bottom") {
+        pair.src.mark = null; pair.src.markOrder = null;
+      }
+      if (destKind === "top") {
+        if (pair.src.mark === "mine") { pair.src.mark = null; pair.src.markOrder = null; }
+        if (intent === "raise" && pair.tgt.mark === "raise") {
+          pair.tgt.mark = null; pair.tgt.markOrder = null;
+          persist(pair.tgtTile.id, pair.tgt);
+        }
+      }
+      persist(pair.srcTile.id, pair.src);
+      const { pts, focus } = flightWaypoints(intent, destKind, pair, seq);
+      const startedAt = streamStartAt + seq * PASSIVE.telekineticStaggerMs;
+      const endsAt = startedAt + flightMs(w, pts);
+      sqlite.prepare(`INSERT INTO telekinetic_flights
+        (owner_key, placement_id, awakened_id, brick_id, intent, dest_kind, seq,
+         source_tile_id, source_i, source_j, target_tile_id, target_i, target_j,
+         waypoints, placer_power, started_at, ends_at, created_at, focus_q, focus_r, focus_z)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+        .run(ownerKey, w.p.id, w.aw.id, brickId, intent, destKind, seq,
+          pair.srcTile.id, pair.src.i, pair.src.j,
+          pair.tgtTile.id, pair.tgt.i, pair.tgt.j,
+          JSON.stringify(pts), w.standing, startedAt, endsAt, now,
+          focus.q, focus.r, focus.z);
+      launched.push({ brickId, endsAt });
+    });
+    return launched;
+  };
+  /* Settle every flight whose clock has ended, in landing
+   * order, one transaction for the whole landing cluster.
+   * A Raise/Mountain bottom becomes 'top-pending': when
+   * the last bottom of its stream has landed, the tops
+   * stream launches — bricks-at-once again, never more
+   * in the air — digging the same source columns a second
+   * time, exactly as the carrier road did. */
+  const settleFlights = () => {
+    const due = flightRows.filter((f) => f.dest_kind !== "top-pending" && f.ends_at <= now);
+    const pending = flightRows.filter((f) => f.dest_kind === "top-pending");
+    if (!due.length && !pending.length) return;
+    let topped = false;
+    batchWrites(() => {
+      for (const f of due) {
+        const tgtTile = tileById.get(f.target_tile_id);
+        if (tgtTile) {
+          const tgt = colOf(tgtTile.id, f.target_i, f.target_j);
+          if (f.dest_kind === "bottom") {
+            tgt.bottom += 1;
+            placeBrick(f.brick_id, tgtTile, tgt.i, tgt.j, -tgt.bottom, "bottom",
+              f.placer_power ?? 0, f.awakened_id);
+          } else if (f.dest_kind === "top") {
+            tgt.offset += 1;
+            placeBrick(f.brick_id, tgtTile, tgt.i, tgt.j,
+              crownHexesOf(tgtTile) + tgt.offset, "top", f.placer_power ?? 0, f.awakened_id);
+            topped = true;
+          } else if (f.dest_kind === "founding") {
+            tgt.offset = 0; tgt.bottom = 0;
+            placeBrick(f.brick_id, tgtTile, tgt.i, tgt.j, 0, "founding",
+              f.placer_power ?? 0, f.awakened_id,
+              tgtTile.element === "root" ? "root" : undefined);
+          }
+          tgt.placerPower = f.placer_power; tgt.placerAwakenedId = f.awakened_id;
+          persist(tgtTile.id, tgt);
+          if (f.dest_kind === "founding") completeFoundingIfFull(tgtTile);
+        }
+        if ((f.intent === "raise" || f.intent === "mountain") && f.dest_kind === "bottom") {
+          sqlite.prepare("UPDATE telekinetic_flights SET dest_kind='top-pending', ends_at=? WHERE id=?")
+            .run(now, f.id);
+        } else {
+          sqlite.prepare("DELETE FROM telekinetic_flights WHERE id=?").run(f.id);
+        }
+        changed = true;
+      }
+      flightRows = loadFlights();
+      // tops owed, once no bottom of the stream still flies
+      const owedByPlacement = new Map<number, FlightRow[]>();
+      for (const f of flightRows)
+        if (f.dest_kind === "top-pending") {
+          const list = owedByPlacement.get(f.placement_id) ?? [];
+          list.push(f); owedByPlacement.set(f.placement_id, list);
+        }
+      for (const [placementId, owed] of owedByPlacement) {
+        if (flightRows.some((f) => f.placement_id === placementId && f.dest_kind === "bottom")) continue;
+        const w = workers.find((x) => x.p.id === placementId);
+        const pairs: BrickPair[] = [];
+        for (const f of owed) {
+          const srcTile = f.source_tile_id ? tileById.get(f.source_tile_id) : undefined;
+          const tgtTile = tileById.get(f.target_tile_id);
+          if (srcTile && tgtTile && f.source_i !== null && f.source_j !== null)
+            pairs.push({ srcTile, src: colOf(srcTile.id, f.source_i, f.source_j),
+              tgtTile, tgt: colOf(tgtTile.id, f.target_i, f.target_j) });
+          sqlite.prepare("DELETE FROM telekinetic_flights WHERE id=?").run(f.id);
+        }
+        if (w && pairs.length) {
+          const launched = launchStream(w, owed[0].intent, "top", pairs, now);
+          if (launched.length && w.life.phase === "telekinetic") {
+            w.life.phase = "telekinetic";
+            w.life.carried = launched.length;
+            w.life.carried_brick_id = launched[0].brickId;
+            w.life.started_at = now;
+            w.life.ends_at = Math.max(...launched.map((l) => l.endsAt));
+            events.push(`${w.aw.name} sends the top bricks flowing over — the Raise completes by mind.`);
+          }
+        }
+        // No worker standing free (ordered away mid-job):
+        // the bottoms stand placed, the raise mark stands,
+        // and the tops are owed to the next hand — never
+        // conjured, never lost.
+      }
+      flightRows = loadFlights();
+    });
+    if (topped) batchWrites(() => erode());
+  };
+  /* Range, judged before any energy is spent: source and
+   * destination both inside the Awokin's telepathic range
+   * and it works standing still; beyond range it first
+   * moves closer (toRange, no energy spent), and if the
+   * journey itself spans more than its range it escorts
+   * the cluster, gliding from the source side to the
+   * destination side while the bricks flow. */
+  const tryLaunchBrickWork = async (w: Worker, intent: string, pairs: BrickPair[],
+      costPerPair: number, note: string, arrived = false): Promise<boolean> => {
+    const range = telekineticRangeTiles(w.power);
+    const pos = lifePosAt(w.life, now);
+    const ptDist = (a: { q: number; r: number }, b: { q: number; r: number }) =>
+      Math.hypot(a.q - b.q, a.r - b.r);
+    const inRange = pairs.filter((pair) =>
+      ptDist(pos, colPoint(pair.srcTile, pair.src.i, pair.src.j)) <= range &&
+      ptDist(pos, colPoint(pair.tgtTile, pair.tgt.i, pair.tgt.j)) <= range);
+    if (!inRange.length && !arrived) {
+      const first = pairs[0];
+      const srcPt = colPoint(first.srcTile, first.src.i, first.src.j);
+      const tgtPt = colPoint(first.tgtTile, first.tgt.i, first.tgt.j);
+      const sep = ptDist(srcPt, tgtPt) || 1;
+      const step = Math.min(range * 0.85, sep / 2);
+      const staging = { q: srcPt.q + ((tgtPt.q - srcPt.q) / sep) * step,
+        r: srcPt.r + ((tgtPt.r - srcPt.r) / sep) * step };
+      w.life.intent = intent; w.life.carried = 0; w.life.job_ref = null;
+      w.life.source_tile_id = first.srcTile.id; w.life.source_i = first.src.i; w.life.source_j = first.src.j;
+      w.life.target_tile_id = first.tgtTile.id; w.life.target_i = first.tgt.i; w.life.target_j = first.tgt.j;
+      w.life.note = `${w.aw.name} moves closer — the work lies beyond its telepathic range.`;
+      events.push(w.life.note);
+      leg(w, "toRange", { ...staging, z: topOf(first.srcTile, first.src.i, first.src.j) + 2 });
+      return true;
+    }
+    const chosen = (inRange.length ? inRange : pairs);
+    const energy = await getEnergyFor(purse);
+    const affordable = Math.floor(energy / Math.max(1, costPerPair));
+    if (affordable < 1) {
+      chooseWander(w, "The pool is spent — work eases off to wandering.");
+      return true;
+    }
+    const batch = chosen.slice(0, affordable);
+    if (!(await spendEnergy(purse, costPerPair * batch.length))) {
+      chooseWander(w, "The pool is spent — work eases off to wandering.");
+      return true;
+    }
+    const destKind = intent === "mine" ? "bottom" : intent === "founding" ? "founding" : "bottom";
+    const launched = batchWrites(() => launchStream(w, intent, destKind, batch, now));
+    flightRows = loadFlights();
+    if (!launched.length) { await chooseNext(w); return true; }
+    const first = batch[0];
+    w.life.intent = intent; w.life.phase = "telekinetic";
+    w.life.carried = launched.length;
+    w.life.carried_brick_id = launched[0].brickId;
+    w.life.job_ref = null;
+    w.life.source_tile_id = first.srcTile.id; w.life.source_i = first.src.i; w.life.source_j = first.src.j;
+    w.life.target_tile_id = first.tgtTile.id; w.life.target_i = first.tgt.i; w.life.target_j = first.tgt.j;
+    const endsAt = Math.max(...launched.map((l) => l.endsAt));
+    const tgtPt = colPoint(first.tgtTile, first.tgt.i, first.tgt.j);
+    w.life.from_q = pos.q; w.life.from_r = pos.r; w.life.from_z = pos.z;
+    if (ptDist(pos, tgtPt) > range) {
+      // escort: glide to the destination side as the
+      // cluster flows, arriving with the last brick
+      const srcPt = colPoint(first.srcTile, first.src.i, first.src.j);
+      const sep = ptDist(srcPt, tgtPt) || 1;
+      const step = Math.min(range * 0.85, sep / 2);
+      w.life.to_q = tgtPt.q - ((tgtPt.q - srcPt.q) / sep) * step;
+      w.life.to_r = tgtPt.r - ((tgtPt.r - srcPt.r) / sep) * step;
+      w.life.to_z = topOf(first.tgtTile, first.tgt.i, first.tgt.j) + 2;
+    } else {
+      w.life.to_q = pos.q; w.life.to_r = pos.r; w.life.to_z = pos.z;
+    }
+    // the escort road bends around other bricks' spheres
+    // like any road (its own cluster is exempt)
+    const escortVia = brickCollisionVia(w, pos,
+      { q: w.life.to_q, r: w.life.to_r, z: w.life.to_z }, Math.max(0, endsAt - now));
+    w.life.via_q = escortVia?.q ?? null;
+    w.life.via_r = escortVia?.r ?? null;
+    w.life.via_z = escortVia?.z ?? null;
+    w.life.started_at = now; w.life.ends_at = endsAt;
+    w.life.note = note;
+    events.push(note);
+    changed = true;
     return true;
   };
   // Lakes: water collects only where contained — every
@@ -5518,6 +6127,99 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     leg(w, "wander", { q, r, z }, w.wanderSpeed);
   };
 
+  /* Cluster pair builders: centre-out mark order stands,
+   * top-layer selection stands (marks name surface
+   * columns; digBrick takes the surface brick only), and
+   * a cluster never names one column twice. Count is
+   * Nigel's bricks-at-once for this hand. */
+  const raisePairs = (w: Worker): BrickPair[] => {
+    const raiseMarks = marks("raise").filter((m) => !claimed("target", m.tile.id, m.c.i, m.c.j, w));
+    const mineMarks = marks("mine").filter((m) =>
+      !claimed("source", m.tile.id, m.c.i, m.c.j, w) && mayTouch(w, m.c) && m.c.offset > PASSIVE.minOffset);
+    const n = Math.min(telekineticBricksAtOnce(w.power), raiseMarks.length, mineMarks.length);
+    return Array.from({ length: n }, (_, k) => ({
+      srcTile: mineMarks[k].tile, src: mineMarks[k].c,
+      tgtTile: raiseMarks[k].tile, tgt: raiseMarks[k].c }));
+  };
+  const minePairs = (w: Worker): BrickPair[] =>
+    marks("mine").filter((m) =>
+      !claimed("source", m.tile.id, m.c.i, m.c.j, w) && mayTouch(w, m.c) && m.c.offset > PASSIVE.minOffset)
+      .slice(0, telekineticBricksAtOnce(w.power))
+      .map((m) => ({ srcTile: m.tile, src: m.c, tgtTile: m.tile, tgt: m.c }));
+  const foundingPairs = (w: Worker, founding: any): BrickPair[] => {
+    const home = cleanById.get(w.p.tileId) ?? clean[0];
+    const stored: { tile: any; c: ColumnState }[] = [];
+    for (const tile of clean)
+      for (const c of colsByTile.get(tile.id) ?? [])
+        if (c.offset > PASSIVE.minOffset && mayTouch(w, c) && !claimed("source", tile.id, c.i, c.j, w))
+          stored.push({ tile, c });
+    stored.sort((a, b) => a.c.offset - b.c.offset);
+    const srcs = stored.slice(0, telekineticBricksAtOnce(w.power));
+    if (!srcs.length && home) {
+      const edge = [...COLUMN_OWNED_OFFSETS]
+        .sort((a, b) => columnHexDist(b.di, b.dj) - columnHexDist(a.di, a.dj))
+        .map((o) => ({ i: COLUMN_LATTICE_STEP * home.q + o.di, j: COLUMN_LATTICE_STEP * home.r + o.dj }))
+        .find((c) => !claimed("source", home.id, c.i, c.j, w) &&
+          !colIndex.has(tileColKeyOf(home.id, c.i, c.j)));
+      if (edge) srcs.push({ tile: home, c: colOf(home.id, edge.i, edge.j) });
+    }
+    const placed = new Set<string>((sqlite.prepare(
+      "SELECT col_i AS i, col_j AS j FROM territory_column_state WHERE owner_key=? AND tile_id=?")
+      .all(ownerKey, founding.id) as any[]).map((r) => `${r.i},${r.j}`));
+    const reserved = new Set<string>();
+    const centreI = COLUMN_LATTICE_STEP * founding.q, centreJ = COLUMN_LATTICE_STEP * founding.r;
+    const pairs: BrickPair[] = [];
+    for (const src of srcs) {
+      const spot = FOUNDING_OFFSET_ORDER
+        .map((o) => ({ i: centreI + o.di, j: centreJ + o.dj }))
+        .find((c) => !placed.has(`${c.i},${c.j}`) && !reserved.has(`${c.i},${c.j}`) &&
+          !claimed("target", founding.id, c.i, c.j, w));
+      if (!spot) break;
+      reserved.add(`${spot.i},${spot.j}`);
+      pairs.push({ srcTile: src.tile, src: src.c,
+        tgtTile: founding, tgt: colOf(founding.id, spot.i, spot.j) });
+    }
+    return pairs;
+  };
+  const mountainPairs = (w: Worker): BrickPair[] => {
+    const home = cleanById.get(w.p.tileId) ?? clean[0];
+    if (!home) return [];
+    const cols = (colsByTile.get(home.id) ?? []).filter((c) => mayTouch(w, c));
+    const srcs = [...cols].filter((c) => c.offset > PASSIVE.minOffset && !claimed("source", home.id, c.i, c.j, w))
+      .sort((a, b) => a.offset - b.offset);
+    const tgts = [...cols].filter((c) => !claimed("target", home.id, c.i, c.j, w))
+      .sort((a, b) => b.offset - a.offset);
+    const pairs: BrickPair[] = [];
+    const usedSrc = new Set<ColumnState>(), usedTgt = new Set<ColumnState>();
+    for (const src of srcs) {
+      if (pairs.length >= telekineticBricksAtOnce(w.power)) break;
+      const tgt = tgts.find((c) => c !== src && !usedTgt.has(c) && !usedSrc.has(c));
+      if (!tgt) break;
+      usedSrc.add(src); usedTgt.add(tgt);
+      pairs.push({ srcTile: home, src, tgtTile: home, tgt });
+    }
+    if (!pairs.length) {
+      // Unshaped ground: edge column dug, heart built on —
+      // no brick ever moves on a fresh land otherwise.
+      let src = srcs[0];
+      if (!src) {
+        const edge = [...COLUMN_OWNED_OFFSETS]
+          .sort((a, b) => columnHexDist(b.di, b.dj) - columnHexDist(a.di, a.dj))
+          .map((o) => ({ i: COLUMN_LATTICE_STEP * home.q + o.di, j: COLUMN_LATTICE_STEP * home.r + o.dj }))
+          .find((c) => !claimed("source", home.id, c.i, c.j, w) &&
+            !colIndex.has(tileColKeyOf(home.id, c.i, c.j)));
+        if (edge) src = colOf(home.id, edge.i, edge.j);
+      }
+      let tgt = tgts.find((c) => c !== src);
+      if (!tgt) {
+        const heart = { i: COLUMN_LATTICE_STEP * home.q, j: COLUMN_LATTICE_STEP * home.r };
+        if (!src || src.i !== heart.i || src.j !== heart.j) tgt = colOf(home.id, heart.i, heart.j);
+      }
+      if (src && tgt && src !== tgt) pairs.push({ srcTile: home, src, tgtTile: home, tgt });
+    }
+    return pairs;
+  };
+
   const chooseNext = async (w: Worker): Promise<void> => {
     const raiseMarks = marks("raise").filter((m) => !claimed("target", m.tile.id, m.c.i, m.c.j, w));
     const mineMarks = marks("mine").filter((m) =>
@@ -5531,36 +6233,24 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
       (o.life.phase === "wander" || o.life.ends_at <= now) &&
       !["raise", "mine", "mountain"].includes(o.life.intent));
     const deferBottom = w.element !== "sky" && airFree;
-    // Mine feeds Raise, centre-out, strongest hands first.
+    // Mine feeds Raise, centre-out, strongest hands first —
+    // telekinetically now: the cluster pulls out at once,
+    // bottoms stream underneath first, tops follow.
     if (!deferBottom && raiseMarks.length && mineMarks.length) {
-      if (await spendEnergy(purse, PASSIVE.carryJobEnergy)) {
-        const src = mineMarks[0], tgt = raiseMarks[0];
-        w.life.intent = "raise"; w.life.carried = 0;
-        w.life.source_tile_id = src.tile.id; w.life.source_i = src.c.i; w.life.source_j = src.c.j;
-        w.life.target_tile_id = tgt.tile.id; w.life.target_i = tgt.c.i; w.life.target_j = tgt.c.j;
-        w.life.note = `${w.aw.name} carries mined hexes to the Raise, one at a time — bottom first, underneath.`;
-        events.push(w.life.note);
-        const pt = colPoint(src.tile, src.c.i, src.c.j);
-        leg(w, "toMine", { ...pt, z: topOf(src.tile, src.c.i, src.c.j) + 2 });
+      const pairs = raisePairs(w);
+      if (pairs.length) {
+        await tryLaunchBrickWork(w, "raise", pairs, PASSIVE.carryJobEnergy,
+          `${w.aw.name} pulls ${pairs.length} mined brick${pairs.length > 1 ? "s" : ""} out by mind — bottoms stream underneath the Raise, tops to follow.`);
         return;
       }
-      chooseWander(w, "The pool is spent — work eases off to wandering.");
-      return;
     }
     if (!deferBottom && mineMarks.length) {
-      if (await spendEnergy(purse, PASSIVE.mineJobEnergy)) {
-        const src = mineMarks[0];
-        w.life.intent = "mine"; w.life.carried = 0;
-        w.life.source_tile_id = src.tile.id; w.life.source_i = src.c.i; w.life.source_j = src.c.j;
-        w.life.target_tile_id = src.tile.id; w.life.target_i = src.c.i; w.life.target_j = src.c.j;
-        w.life.note = `${w.aw.name} mines the marked hex and places it underneath, deepening the basin.`;
-        events.push(w.life.note);
-        const pt = colPoint(src.tile, src.c.i, src.c.j);
-        leg(w, "toMine", { ...pt, z: topOf(src.tile, src.c.i, src.c.j) + 2 });
+      const pairs = minePairs(w);
+      if (pairs.length) {
+        await tryLaunchBrickWork(w, "mine", pairs, PASSIVE.mineJobEnergy,
+          `${w.aw.name} mines ${pairs.length} marked brick${pairs.length > 1 ? "s" : ""} by mind and streams them underneath, deepening the basin.`);
         return;
       }
-      chooseWander(w, "The pool is spent — work eases off to wandering.");
-      return;
     }
     // ── REMAINDER standing work, before whims ──
     const jobClaimed = (intent: string, id: number) =>
@@ -5600,44 +6290,21 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
         return;
       }
     }
-    // Root founding: spread the territory out at base level.
+    // Root founding: spread the territory out at base
+    // level — a cluster of base bricks flowing out by mind.
     if (w.element === "root") {
       const site = foundingTiles().find((t) => unplacedColumn(t, w)) ??
         (foundingSiteCandidate() ? "new" as const : null);
       if (site) {
-        const home = cleanById.get(w.p.tileId) ?? clean[0];
-        const stored: { tile: any; c: ColumnState }[] = [];
-        for (const tile of clean)
-          for (const c of colsByTile.get(tile.id) ?? [])
-            if (c.offset > PASSIVE.minOffset && mayTouch(w, c) && !claimed("source", tile.id, c.i, c.j, w))
-              stored.push({ tile, c });
-        stored.sort((a, b) => a.c.offset - b.c.offset);
-        let src = stored[0] ?? null;
-        if (!src && home) {
-          // an unshaped surface column of home ground, edge first
-          const edge = [...COLUMN_OWNED_OFFSETS]
-            .sort((a, b) => columnHexDist(b.di, b.dj) - columnHexDist(a.di, a.dj))
-            .map((o) => ({ i: COLUMN_LATTICE_STEP * home.q + o.di, j: COLUMN_LATTICE_STEP * home.r + o.dj }))
-            .find((c) => !claimed("source", home.id, c.i, c.j, w) &&
-              !colIndex.has(tileColKeyOf(home.id, c.i, c.j)));
-          if (edge) src = { tile: home, c: colOf(home.id, edge.i, edge.j) };
+        if ((await getEnergyFor(purse)) < PASSIVE.foundingJobEnergy) {
+          chooseWander(w, "The pool is spent — the founding waits."); return;
         }
-        if (src) {
-          if (!(await spendEnergy(purse, PASSIVE.foundingJobEnergy))) {
-            chooseWander(w, "The pool is spent — the founding waits."); return;
-          }
-          const founding = site === "new" ? startFounding("root") : site;
-          if (founding) {
-            w.life.intent = "founding"; w.life.carried = 0; w.life.job_ref = null;
-            w.life.source_tile_id = src.tile.id; w.life.source_i = src.c.i; w.life.source_j = src.c.j;
-            w.life.target_tile_id = founding.id;
-            const spot = unplacedColumn(founding, w);
-            w.life.target_i = spot?.i ?? COLUMN_LATTICE_STEP * founding.q;
-            w.life.target_j = spot?.j ?? COLUMN_LATTICE_STEP * founding.r;
-            w.life.note = `${w.aw.name} of Root carries a hex out to found new territory at base level.`;
-            events.push(w.life.note);
-            const pt = colPoint(src.tile, src.c.i, src.c.j);
-            leg(w, "toMine", { ...pt, z: topOf(src.tile, src.c.i, src.c.j) + 2 });
+        const founding = site === "new" ? startFounding("root") : site;
+        if (founding) {
+          const pairs = foundingPairs(w, founding);
+          if (pairs.length) {
+            await tryLaunchBrickWork(w, "founding", pairs, PASSIVE.foundingJobEnergy,
+              `${w.aw.name} of Root streams ${pairs.length} base brick${pairs.length > 1 ? "s" : ""} out by mind — new territory grows column by column.`);
             return;
           }
         }
@@ -5682,8 +6349,8 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
         return;
       }
     }
-    // Element whims. Carrying work is never gated behind a
-    // coin flip — a brick in hand in the first minute is the
+    // Element whims. Brick work is never gated behind a
+    // coin flip — bricks flowing in the first minute is the
     // life Nigel asked to see (2026-12-10); only the quiet
     // whims (plant/rain/imbue) pace against wandering.
     if (w.element === "sky" || (w.element !== "stone" && Math.random() > 0.5)) {
@@ -5692,46 +6359,24 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
         : null);
       return;
     }
-    if (!(await spendEnergy(purse, PASSIVE.whimEnergy))) {
-      chooseWander(w, "The pool is spent — work eases off to wandering.");
-      return;
-    }
     const home = cleanById.get(w.p.tileId) ?? clean[0];
     if (!home) { chooseWander(w, null); return; }
     if (w.element === "stone") {
-      // Rock builds mountains from real matter: dig a low
-      // surface hex of its own ground, carry it under then
-      // onto the highest column it may touch.
-      const cols = (colsByTile.get(home.id) ?? []).filter((c) => mayTouch(w, c));
-      let src = [...cols].filter((c) => c.offset > PASSIVE.minOffset && !claimed("source", home.id, c.i, c.j, w))
-        .sort((a, b) => a.offset - b.offset)[0];
-      let tgt = [...cols].filter((c) => c !== src && !claimed("target", home.id, c.i, c.j, w))
-        .sort((a, b) => b.offset - a.offset)[0];
-      // Unshaped ground has no stored columns yet — Rock digs
-      // an edge column and builds on the heart, or no brick
-      // ever moves on a fresh land (Nigel's play, 2026-12-10).
-      if (!src) {
-        const edge = [...COLUMN_OWNED_OFFSETS]
-          .sort((a, b) => columnHexDist(b.di, b.dj) - columnHexDist(a.di, a.dj))
-          .map((o) => ({ i: COLUMN_LATTICE_STEP * home.q + o.di, j: COLUMN_LATTICE_STEP * home.r + o.dj }))
-          .find((c) => !claimed("source", home.id, c.i, c.j, w) &&
-            !colIndex.has(tileColKeyOf(home.id, c.i, c.j)));
-        if (edge) src = colOf(home.id, edge.i, edge.j);
-      }
-      if (!tgt) {
-        const heart = { i: COLUMN_LATTICE_STEP * home.q, j: COLUMN_LATTICE_STEP * home.r };
-        if (!src || src.i !== heart.i || src.j !== heart.j) tgt = colOf(home.id, heart.i, heart.j);
-      }
-      if (src && tgt) {
-        w.life.intent = "mountain"; w.life.carried = 0;
-        w.life.source_tile_id = home.id; w.life.source_i = src.i; w.life.source_j = src.j;
-        w.life.target_tile_id = home.id; w.life.target_i = tgt.i; w.life.target_j = tgt.j;
-        w.life.note = `${w.aw.name} of Rock raises a mountain, one carried hex at a time.`;
-        events.push(w.life.note);
-        const pt = colPoint(home, src.i, src.j);
-        leg(w, "toMine", { ...pt, z: topOf(home, src.i, src.j) + 2 });
+      // Rock builds mountains from real matter, by mind:
+      // low surface bricks pulled out in a cluster, bottoms
+      // streamed underneath the high columns, tops after.
+      // The whim price stands per pair, as it stood per
+      // carried pair.
+      const pairs = mountainPairs(w);
+      if (pairs.length) {
+        await tryLaunchBrickWork(w, "mountain", pairs, PASSIVE.whimEnergy,
+          `${w.aw.name} of Rock raises a mountain by mind — ${pairs.length} brick${pairs.length > 1 ? "s" : ""} flowing at once.`);
         return;
       }
+    }
+    if (!(await spendEnergy(purse, PASSIVE.whimEnergy))) {
+      chooseWander(w, "The pool is spent — work eases off to wandering.");
+      return;
     }
     // Root plants, Tide rains in a rimmed basin, Fire imbues.
     let tile = home;
@@ -5768,6 +6413,49 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     const src = srcTile && l.source_i !== null ? colOf(srcTile.id, l.source_i, l.source_j!) : null;
     const tgt = tgtTile && l.target_i !== null ? colOf(tgtTile.id, l.target_i, l.target_j!) : null;
     switch (l.phase) {
+      case "toRange": {
+        // Arrived within telepathic range (or at the source
+        // side of a longer journey): launch now, escorting
+        // the cluster if the destination still lies beyond
+        // range from here. No energy was spent moving closer.
+        const intent = l.intent;
+        let pairs: BrickPair[] = [];
+        if (intent === "raise") pairs = raisePairs(w);
+        else if (intent === "mine") pairs = minePairs(w);
+        else if (intent === "mountain") pairs = mountainPairs(w);
+        else if (intent === "founding" && tgtTile) pairs = foundingPairs(w, tgtTile);
+        if (!pairs.length) { await chooseNext(w); return; }
+        const cost = intent === "raise" ? PASSIVE.carryJobEnergy
+          : intent === "mine" ? PASSIVE.mineJobEnergy
+          : intent === "founding" ? PASSIVE.foundingJobEnergy
+          : PASSIVE.whimEnergy;
+        await tryLaunchBrickWork(w, intent, pairs, cost,
+          `${w.aw.name} is in range — ${pairs.length} brick${pairs.length > 1 ? "s pull" : " pulls"} out by mind and flow${pairs.length > 1 ? "" : "s"} to the work.`,
+          true);
+        return;
+      }
+      case "telekinetic": {
+        // The cluster has landed (settleFlights ran first):
+        // flow straight into the next work, no dwell.
+        const mine = flightRows.filter((f) => f.placement_id === w.p.id &&
+          f.dest_kind !== "top-pending");
+        const owed = flightRows.some((f) => f.placement_id === w.p.id &&
+          f.dest_kind === "top-pending");
+        if (owed && !mine.length) {
+          // bottoms landed, tops launch on the next settle
+          // beat — hold this hand for its own stream
+          l.ends_at = now + 1500;
+          return;
+        }
+        if (mine.length) {
+          l.carried = mine.length;
+          l.ends_at = Math.max(...mine.map((f) => f.ends_at));
+          return;
+        }
+        l.carried = 0; l.carried_brick_id = null;
+        await chooseNext(w);
+        return;
+      }
       case "toMine": case "toMine2": {
         if (!srcTile || !src || src.offset <= PASSIVE.minOffset || !mayTouch(w, src)) {
           l.carried = 0; await chooseNext(w); return;
@@ -6004,6 +6692,10 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     });
     return rows;
   });
+  // Telekinetic landings settle before hands choose, so a
+  // cluster that just landed flows into the next cluster
+  // in the same beat — no dwell between streams.
+  withWriteContext("passive-telekinetic", () => settleFlights());
   for (const w of workers) {
     if (now >= w.life.ends_at) await completeLeg(w);
     // Write only a life that changed (or is new): rewriting
@@ -6038,12 +6730,30 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     founding: foundingTiles().map((t) => ({ tileId: t.id, q: t.q, r: t.r,
       element: t.element, placed: placedCount(t), total: FOUNDING_TOTAL })),
 
+    telekineticFlights: flightRows
+      .filter((f) => f.dest_kind !== "top-pending")
+      .map((f) => ({
+        id: f.id, brickId: f.brick_id, placementId: f.placement_id,
+        awakenedId: f.awakened_id, intent: f.intent, destKind: f.dest_kind,
+        seq: f.seq,
+        element: (sqlite.prepare("SELECT element FROM brick_entities WHERE id=?")
+          .get(f.brick_id) as any)?.element ?? "neutral",
+        waypoints: JSON.parse(f.waypoints) as { q: number; r: number; z: number }[],
+        focus: f.focus_q != null && f.focus_r != null && f.focus_z != null
+          ? { q: f.focus_q, r: f.focus_r, z: f.focus_z } : null,
+        sphereRadius: PASSIVE.brickSphereRadius,
+        startedAt: f.started_at, endsAt: f.ends_at,
+      })),
     lives: workers.map((w) => ({
       placementId: w.p.id, awakenedId: w.aw.id, name: w.aw.name,
       intent: w.life.intent, phase: w.life.phase, carried: w.life.carried, carriedBrickId: w.life.carried_brick_id ?? null,
       carriedBrickElement: w.life.carried_brick_id ? ((sqlite.prepare("SELECT element FROM brick_entities WHERE id=?").get(w.life.carried_brick_id) as any)?.element ?? null) : null,
-      standing: w.standing, element: w.element, note: w.life.note,
+      standing: w.standing, power: w.power,
+      telekineticBricks: telekineticBricksAtOnce(w.power),
+      telekineticRange: Math.round(telekineticRangeTiles(w.power) * 100) / 100,
+      element: w.element, note: w.life.note,
       fromQ: w.life.from_q, fromR: w.life.from_r, fromZ: w.life.from_z,
+      viaQ: w.life.via_q ?? null, viaR: w.life.via_r ?? null, viaZ: w.life.via_z ?? null,
       toQ: w.life.to_q, toR: w.life.to_r, toZ: w.life.to_z,
       startedAt: w.life.started_at, endsAt: w.life.ends_at,
     })),
