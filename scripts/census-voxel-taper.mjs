@@ -15,8 +15,8 @@
 //     radius exactly S/√3), flat-bottomed, neighbours
 //     sharing full edges; individual hex layers read (each
 //     layer its own prism with a dark foot seam, all tiers);
-//   · cursed ground deals no normal columns (a rubble heap
-//     wears the same underside as its own small island);
+//   · cursed ground deals its 289 small hex columns
+//     (Nigel, 2026-12-15), underside tapering per territory;
 //   · Push 124's law survives: no air band under a higher
 //     column above a lower neighbour's top, at any tier —
 //     a tall cliff extends its straight edge to close it.
@@ -97,7 +97,7 @@ function farPrism(bucketFor: any, land: any, gt: any, skin: any) {
   ${farSpan}
 }
 function farSkin(t: any): string {
-  return t.cursed ? "scree" : t.building ? "pad"
+  return t.cursed ? "crust" : t.building ? "pad"
     : t.element === "root" ? "grass" : t.element === "stone" ? "rock" : t.element === "sky" ? "skyrock" : t.element === "tide" ? "wetrock" : t.element === "fire" ? "clay" : "dirt";
 }
 function buildNear(land: any) {
@@ -343,14 +343,11 @@ export { buildNear, buildMid, buildFar, midPrisms, farPrisms, PRISM_R };
     const cols = new Map();
     for (const t of rows) {
       const ci = 17 * t.q, cj = 17 * t.r;
-      if (t.cursed && (t.rubbleHeight ?? 0) <= 0) continue;
       if (t.cursed) {
-        for (let di = -8; di <= 8; di++) for (let dj = -8; dj <= 8; dj++) {
-          const dist = hexDist(di, dj);
-          if (dist > 8) continue;
-          const rubble = rubbleAt(t, dist);
-          const td = taperDepth(dist, 8);
-          cols.set(`${ci + di},${cj + dj}`, {
+        for (const o of OWNED) {
+          const rubble = rubbleAt(t, o.dist);
+          const td = taperDepth(o.dist, 8);
+          cols.set(`${ci + o.di},${cj + o.dj}`, {
             top: rubble, bottom: Math.min(0 - td + 1 - rubble, rubble - 1),
             raise: rubble, taperDepth: td,
           });
@@ -435,7 +432,7 @@ export { buildNear, buildMid, buildFar, midPrisms, farPrisms, PRISM_R };
         if (gt.crown !== law.crown(gt.tile)) dealtBad++;
         if (gt.columns.length !== 289) dealtBad++;
       }
-      if (gt.tile.cursed && (gt.tile.rubbleHeight ?? 0) <= 0 && gt.columns.length) dealtBad++;
+      if (gt.tile.cursed && gt.columns.length !== 289) dealtBad++;
       for (const c of gt.columns) {
         colsChecked++;
         const exp = law.cols.get(`${c.i},${c.j}`);
@@ -582,7 +579,7 @@ export { buildNear, buildMid, buildFar, midPrisms, farPrisms, PRISM_R };
   if (failures.length) {
     console.error("\nTAPER CENSUS FAILED — the undersides break the approved law (Nigel, 2026-12-10):");
     console.error("one level = one hex, straight 2, taper after −2, one joined island taper,");
-    console.error("mountains pushing their bottoms down equally, no air bands, cursed ground undrawn.");
+    console.error("mountains pushing their bottoms down equally, no air bands, cursed small hexes drawn.");
     for (const f of failures) console.error(`  ✗ ${f}`);
     exitCode = 1;
   } else {

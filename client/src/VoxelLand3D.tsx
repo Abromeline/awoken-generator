@@ -36,13 +36,12 @@
 // for the drive.
 //
 // THE STARFIELD BUILD (Nigel, 2026-12-06), four rulings on
-// this face: (1) the cursed tiles are NOT drawn — the
-// generator deals them no columns (see voxelGen), the
-// tile builds skip them, and the land stands as its clean island
-// over the sky; figures still stand wherever the server
-// stands them, hovering over the deep where their ground is
-// cursed, and the invaders' whole road in from the rim is
-// drawn — no fog, no fade, no pop at the land's edge.
+// this face, the first struck 2026-12-15: (1) cursed tiles
+// STAND drawn as their multiple small hex columns in
+// dark deep blue-green cursed rock (Nigel, 2026-12-15:
+// "lets try a dark cursed deep blue green instead of red"),
+// selectable so refusals speak — no longer
+// invisible ground figures hover over.
 // (2) The background is a living, swirling starfield built
 // the EVE way: a full-sky nebula backdrop (layered over
 // itself at a second scale and drift, the way EVE layers
@@ -126,7 +125,12 @@ const MATTER: Record<Skin, { pack: string; span: number; tint: [number, number, 
   rockDark: { pack: "rock", span: 3.4, tint: [2.13, 2.0, 1.81] },
   wetrock: { pack: "rock", span: 3.2, tint: [2.25, 2.19, 2.06] },
   skyrock: { pack: "rock", span: 3.4, tint: [3.0, 3.05, 3.2] },
-  crust: { pack: "rock", span: 3.0, tint: [0.52, 0.44, 0.66] },
+  // cursed rock: dark deep blue-green over rock (Nigel,
+  // 2026-12-15, replacing the red) — mask/glow in deep
+  // teal, three shades dealt per small hex column
+  crust: { pack: "rock", span: 3.0, tint: [0.10, 0.55, 0.48] },
+  crustDark: { pack: "rock", span: 3.0, tint: [0.05, 0.30, 0.27] },
+  crustBright: { pack: "rock", span: 3.0, tint: [0.16, 0.82, 0.72] },
   darkgrowth: { pack: "rock", span: 2.6, tint: [0.34, 0.33, 0.4] },
   scree: { pack: "gravel", span: 2.1, tint: [2.13, 2.0, 1.75] },
   pad: { pack: "gravel", span: 2.4, tint: [1.9, 1.86, 1.8] },
@@ -1475,6 +1479,9 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
         map: loadTex(p.c, true), normalMap: loadTex(p.n, false), normalScale: new THREE.Vector2(0.5, 0.5),
         color: new THREE.Color(def.tint[0], def.tint[1], def.tint[2]),
         roughness: 0.95, metalness: 0, vertexColors: true, side: THREE.DoubleSide,
+        ...(name.startsWith("crust")
+          ? { emissive: new THREE.Color("#0a5c52"), emissiveIntensity: 0.28 }
+          : {}),
       });
     }
     const barkMat = new THREE.MeshStandardMaterial({
@@ -1488,7 +1495,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     const tuftMat = new THREE.MeshStandardMaterial({ vertexColors: true, side: THREE.DoubleSide, roughness: 1, metalness: 0 });
     const waterMat = new THREE.MeshStandardMaterial({
       color: new THREE.Color("#bcd9ee"), side: THREE.DoubleSide, transparent: true, opacity: 0.84,
-      roughness: 0.16, metalness: 0.05, emissive: new THREE.Color("#16283a"), emissiveIntensity: 0.55, depthWrite: false,
+      roughness: 0.16, metalness: 0.05, emissive: new THREE.Color("#16283a"), emissiveIntensity: 0.285, depthWrite: false,
     });
 
     const worldGroup = new THREE.Group(); scene.add(worldGroup);
@@ -1724,10 +1731,10 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     } else if (changed.size) {
       updateHitMesh(rt, land, changed);
     }
-    const drawn = (gt: GenTile) => !gt.tile.cursed || gt.columns.length > 0;
+    const drawn = (gt: GenTile) => gt.columns.length > 0;
     const drawnTiles = land.tiles.filter(drawn);
     const tileJob = (gt: GenTile): TileBuildJob => ({
-      key: `tile:${gt.tile.id}`, tiles: [gt], tier: tierFor(rt, gt.cx, gt.cy), cx: gt.cx, cy: gt.cy,
+      key: `tile:${gt.tile.id}`, tiles: [gt], tier: tierForTile(rt, gt), cx: gt.cx, cy: gt.cy,
     });
     // whole-mesh only on first standing: the mesh-dirty
     // reckoning is exact, so even a whole GENERATION (an
@@ -2701,6 +2708,17 @@ function tierFor(rt: Runtime, cx: number, cy: number): number {
   if (d < rt.detailDist + MID_REACH) return TIER_MID;
   return TIER_FAR;
 }
+/** Cursed ground's grain cap (perf, Nigel's land is
+ *  616 cursed of 690): fine small hexes only inside the
+ *  old 55-unit near boundary, seven deep blue-green prisms beyond —
+ *  multiple hexes at every distance, never 616 fine tiles
+ *  at the Far detail setting. */
+function tierForTile(rt: Runtime, gt: GenTile): number {
+  const tier = tierFor(rt, gt.cx, gt.cy);
+  if (!gt.tile.cursed) return tier;
+  const d = Math.hypot(gt.cx - rt.goal.tx, gt.cy - rt.goal.ty);
+  return d < 55 ? TIER_NEAR : TIER_MID;
+}
 /** Queue a re-deal for every tile whose tier the current
  *  eye-point and detail distance no longer earn — per tile,
  *  so the grain boundary follows the eye tile by tile.
@@ -2713,7 +2731,7 @@ function retierAll(rt: Runtime) {
     const key = `tile:${gt.tile.id}`;
     if (queued.has(key)) continue;
     const ch = rt.chunks.get(key);
-    const want = tierFor(rt, gt.cx, gt.cy);
+    const want = tierForTile(rt, gt);
     // a drawn tile with no standing mesh (its build was
     // superseded, or it newly stands drawn) queues too —
     // the tier check is also the seat's self-healing
@@ -2734,7 +2752,7 @@ function disposeGroup(g: THREE.Group) {
 
 /* ── tile building ──────────────────────────────────────── */
 function prismMatter(col: GenColumn, z: number, slope: number): Skin {
-  if (col.skin === "crust" || col.skin === "darkgrowth") return col.skin;
+  if (col.skin.startsWith("crust") || col.skin === "darkgrowth") return col.skin;
   // CUT AND LEVITATE (2026-12-06): the column's rubble stretch
   // — its topmost `rubble` cubes — wears scree, the settled
   // rock a thrown peak left, whatever the ground beneath is.
@@ -2807,13 +2825,15 @@ function buildChunk(rt: Runtime, job: TileBuildJob, deadline = Infinity): boolea
     const farRelief = job.tier === TIER_FAR && gt.columns.length > 1
       ? Math.max(...gt.columns.map((c) => c.top)) - Math.min(...gt.columns.map((c) => c.top))
       : 0;
-    if (job.tier === TIER_FAR && farRelief > 0) {
+    if (job.tier === TIER_FAR && (farRelief > 0 || t.cursed)) {
+      // cursed far grain still stands as multiple prisms
+      // (Nigel, 2026-12-15: multiple small hexes, not one)
       buildMidTile(land, gt, isDark, bucketFor, waterBucket);
       st.tileIndex++; st.colIndex = 0;
       continue;
     }
     if (job.tier === TIER_FAR) {
-      const skin: Skin = t.cursed ? "scree" : isDark ? "darkgrowth" : t.building ? "pad"
+      const skin: Skin = t.cursed ? "crust" : isDark ? "darkgrowth" : t.building ? "pad"
         : t.element === "root" ? "grass" : t.element === "stone" ? "rock" : t.element === "sky" ? "skyrock" : t.element === "tide" ? "wetrock" : t.element === "fire" ? "clay" : "dirt";
       const def = MATTER[skin];
       // rooted at the tile's own underside under the
@@ -2842,7 +2862,7 @@ function buildChunk(rt: Runtime, job: TileBuildJob, deadline = Infinity): boolea
     // ── NEAR: the full grain, the shell rule ──
     while (st.colIndex < gt.columns.length) {
       const col = gt.columns[st.colIndex];
-      const drawCol: GenColumn = isDark ? { ...col, skin: col.skin === "crust" ? "crust" : "darkgrowth" } : col;
+      const drawCol: GenColumn = isDark ? { ...col, skin: col.skin.startsWith("crust") ? col.skin : "darkgrowth" } : col;
       const slope = colSlope(col);
       const cx = col.x, cy = col.y, rad = PRISM_R;
       for (let z = col.bottom; z <= col.top; z++) {
@@ -2967,7 +2987,7 @@ function buildMidTile(land: GenLand, gt: GenTile, isDark: boolean, bucketFor: (s
     for (const c of list) skinCount.set(c.skin, (skinCount.get(c.skin) ?? 0) + 1);
     let skin: Skin = "rock", bestN = -1;
     for (const [s, n] of skinCount) if (n > bestN) { bestN = n; skin = s; }
-    if (isDark) skin = "darkgrowth";
+    if (isDark && !skin.startsWith("crust")) skin = "darkgrowth";
     const def = MATTER[skin];
     addLayeredPrism(bucketFor(skin), anchor.x, anchor.y, top, bottom, MID_PRISM_R, def.span, [1, 1, 1], [0.82, 0.82, 0.82]);
   }

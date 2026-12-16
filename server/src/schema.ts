@@ -741,6 +741,17 @@ export const territoryTiles = sqliteTable("territory_tiles", {
   // water raises the energy pool (calculateMaxEnergy).
   founding: integer("founding").notNull().default(0),
   waterLevel: real("water_level").notNull().default(0),
+  // CURSED FRONTIER RINGS (Nigel, 2026-12-15): the version
+  // of the procedural relief this tile was generated with
+  // (cursedFrontier.ts) — mountains, plains and river
+  // valleys dealt by one noise field over the land's whole
+  // column lattice and stored as this tile's column
+  // offsets. 0 = never generated: old flat curse, or
+  // player-shaped ground the generator must never touch.
+  // A cursed tile stamped >0 KEEPS and SERVES its columns
+  // (the read strikes un-stamped cursed shaping only), and
+  // purifying it reveals the same relief as clean land.
+  frontierRelief: integer("frontier_relief").notNull().default(0),
 });
 
 // COLUMN-GRAIN ATTUNEMENT (Amendments 24, 25 and 28): one

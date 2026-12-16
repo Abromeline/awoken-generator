@@ -76,6 +76,16 @@ import {
   WORLD_MOOD_TO_PLAYLIST, playlistForMood,
   type LibraryTrack,
 } from "./musicMoods.js";
+// CURSED FRONTIER RINGS (Nigel, 2026-12-15): the procedural
+// cursed relief — mountains, plains, river valleys in rings
+// beyond purified ground — generated server-side from one
+// deterministic field and stored as column offsets. See
+// cursedFrontier.ts; the doors are expandFrontier (purify /
+// claim events) and frontierTick (master clock), below.
+import {
+  generateCursedFrontier, frontierVisibleTiles,
+  FRONTIER_EVENT_CAP, FRONTIER_TICK_CAP,
+} from "./cursedFrontier.js";
 
 export interface ActionContext {
   /** Browser-visitor mark from the X-Visitor-Id header (null when absent). */
@@ -8881,100 +8891,65 @@ function corruptionToughness(q: number, r: number): number {
 // his law Binding is attunement and healing only. The copy that
 // promised it was corrected the same day.)
 
-/** Expand the frontier: when a tile is purified, cursed wilds push outward.
- *  Any missing neighbor of (q,r) becomes a new cursed tile. */
-async function expandFrontier(ownerKey: string, q: number, r: number, depth: number = 2) {
-  const dirs = [[1, 0], [1, -1], [0, -1], [-1, 0], [-1, 1], [0, 1]];
-  const elements = ["tide", "sky", "stone", "root", "neutral"] as const;
-  const existingRows = await db.select().from(schema.territoryTiles)
-    .where(eq(schema.territoryTiles.ownerKey, ownerKey));
-  const existing = existingRows.map(t => ({ q: t.q, r: t.r }));
-  const seen = new Set(existing.map(t => `${t.q},${t.r}`));
-  // THE BEACON RING (Nigel, 2026-11-10): the frontier never
-  // mints inside a beacon's ring — no new cursed hex is born
-  // on ground the ring already surrounds.
-  const frontierRingKeys = beaconRingKeys(ownerKey, existingRows as any[]);
-  const now = new Date();
-  const mood = await getWorldMood();
-  // Expand outward in rings up to depth — ensures a buffer of cursed land.
-  // The walk crosses land that already stands (PHASE D, 2026-10-19):
-  // depth is measured in rings from the seed hex, not in rings of
-  // fresh minting, so the push outward holds across the whole rim.
-  let frontier = [[q, r]];
-  const queued = new Set([`${q},${r}`]);
-  for (let d = 0; d < depth; d++) {
-    const next: number[][] = [];
-    for (const [cq, cr] of frontier) {
-      for (const [dq, dr] of dirs) {
-        const nq = cq + dq, nr = cr + dr;
-        const key = `${nq},${nr}`;
-        if (!seen.has(key) && !frontierRingKeys.has(key)) {
-          seen.add(key);
-          const el = elements[Math.floor(Math.random() * elements.length)];
-          const ring = Math.max(Math.abs(nq), Math.abs(nr), Math.abs(nq + nr));
-          const hp = curseHpFor(ring, mood.mood);
-          await db.insert(schema.territoryTiles).values({
-            ownerKey, q: nq, r: nr, element: el, cursed: 1, lastPassiveAt: now,
-            curseHp: hp, curseMaxHp: hp,
-          });
-        }
-        if (!queued.has(key)) { queued.add(key); next.push([nq, nr]); }
-      }
-    }
-    frontier = next;
-    if (!frontier.length) break;
-  }
+/* ── CURSED FRONTIER RINGS (Nigel, 2026-12-15) ──────────
+ * "Bring back cursed land by generating procedural map of
+ * cursed hex tiles of mountains plains and river valleys
+ * expanding territory rings out from any purified
+ * territory." The generation itself — one deterministic
+ * noise field over the land's whole column lattice, relief
+ * stored as the cursed tile's own column offsets, caps,
+ * grouped writes — lives in cursedFrontier.ts. These two
+ * doors are its only roads in:
+ *
+ *  - expandFrontier, on a purify/claim event: the rings
+ *    around the newly won hex are brought to the law
+ *    (FRONTIER_DEPTH = a rim of two cursed tiles seen,
+ *    Nigel 2026-12-15; the rest generates/unlocks as
+ *    more land is purified),
+ *    missing hexes minted cursed WITH their relief,
+ *    standing unshaped cursed hexes relieved in place,
+ *    capped per event.
+ *  - frontierTick, on the master clock's slow hand: the
+ *    whole purified rim, capped per land per tick, so an
+ *    old land's frontier (and any hole a stuck map holds)
+ *    heals in bounded steps.
+ *
+ * A map READ mints nothing: ensureFrontierBuffer, which
+ * rode getTerritory and minted the whole owed buffer on
+ * sight (the Mistress Mae fault — unbounded minting on
+ * read, and the write flood with it), is struck. The
+ * beacon-ring law stands on both roads: no cursed hex is
+ * ever minted inside a beacon's ring. Purifying a frontier
+ * tile reveals its stored relief as clean land — the
+ * column rows persist through every break path — and the
+ * event then deals the next ring outward. */
+async function expandFrontier(ownerKey: string, q: number, r: number) {
+  const rows = sqlite.prepare("SELECT id, q, r FROM territory_tiles WHERE owner_key = ?")
+    .all(ownerKey) as { id: number; q: number; r: number }[];
+  const mood = (await getWorldMood()).mood;
+  generateCursedFrontier(ownerKey, {
+    centres: [{ q, r }],
+    capTiles: FRONTIER_EVENT_CAP,
+    curseHpForRing: (ring) => curseHpFor(ring, mood),
+    excluded: beaconRingKeys(ownerKey, rows),
+  });
 }
 
-// Self-healing: ensure a living buffer of cursed tiles beyond the
-// purified frontier. Called on getTerritory so a stuck map fixes
-// itself on next load. PHASE D — THE CURSED FRONTIER (Nigel,
-// 2026-10-19): the buffer deepens around the WHOLE purified rim,
-// not at one edge tile — more dark beyond the homeland's edge, to
-// explore and push back. THE TUNING (Nigel, 2026-10-20): the depth
-// stands at FIVE rings — at three, the curse stood on his very
-// doorstep and the Fray closed on him from every side at once.
-const FRONTIER_DEPTH = 5;
-async function ensureFrontierBuffer(ownerKey: string) {
-  const tiles = await db.select().from(schema.territoryTiles)
-    .where(eq(schema.territoryTiles.ownerKey, ownerKey));
-  if (!tiles.length) return;
-  const purified = tiles.filter(t => !t.cursed);
-  if (!purified.length) return;
-  const tileSet = new Set(tiles.map(t => `${t.q},${t.r}`));
-  // Every hex within FRONTIER_DEPTH of any purified hex that does
-  // not yet stand is owed to the frontier.
-  const missing = new Set<string>();
-  for (const t of purified) {
-    for (let dq = -FRONTIER_DEPTH; dq <= FRONTIER_DEPTH; dq++) {
-      for (let dr = Math.max(-FRONTIER_DEPTH, -dq - FRONTIER_DEPTH); dr <= Math.min(FRONTIER_DEPTH, -dq + FRONTIER_DEPTH); dr++) {
-        const key = `${t.q + dq},${t.r + dr}`;
-        if (!tileSet.has(key)) missing.add(key);
-      }
-    }
-  }
-  if (!missing.size) return;
-  // THE BEACON RING (Nigel, 2026-11-10): a missing hex inside
-  // a beacon's ring is no debt the frontier may pay — it is
-  // never minted cursed on ring ground.
-  const bufferRingKeys = beaconRingKeys(ownerKey, tiles as any[]);
-  for (const key of [...missing]) if (bufferRingKeys.has(key)) missing.delete(key);
-  if (!missing.size) return;
-  // Mint the debt with the frontier law's own values — the same
-  // element draw and curse reckoning expandFrontier has always used.
-  const elements = ["tide", "sky", "stone", "root", "neutral"] as const;
-  const mood = await getWorldMood();
-  const now = new Date();
-  for (const key of missing) {
-    const [nq, nr] = key.split(",").map(Number);
-    const el = elements[Math.floor(Math.random() * elements.length)];
-    const ring = Math.max(Math.abs(nq), Math.abs(nr), Math.abs(nq + nr));
-    const hp = curseHpFor(ring, mood.mood);
-    await db.insert(schema.territoryTiles).values({
-      ownerKey, q: nq, r: nr, element: el, cursed: 1, lastPassiveAt: now,
-      curseHp: hp, curseMaxHp: hp,
-    });
-  }
+/** The bounded tick road: one land's whole frontier,
+ *  FRONTIER_TICK_CAP tiles at most, nearest the clean
+ *  ground first. Idempotent — a frontier at the law writes
+ *  nothing. Rides runMasterClockTick, never a read. */
+async function frontierTick(ownerKey: string): Promise<void> {
+  const rows = sqlite.prepare("SELECT id, q, r FROM territory_tiles WHERE owner_key = ?")
+    .all(ownerKey) as { id: number; q: number; r: number }[];
+  if (!rows.length) return;
+  const mood = (await getWorldMood()).mood;
+  generateCursedFrontier(ownerKey, {
+    centres: null,
+    capTiles: FRONTIER_TICK_CAP,
+    curseHpForRing: (ring) => curseHpFor(ring, mood),
+    excluded: beaconRingKeys(ownerKey, rows),
+  });
 }
 
 
@@ -18293,19 +18268,23 @@ export const handlers = {
     await settleSeedFeeding(ownerKey);
     // Hourly binding heal: check if anything is wounded, heal if so
     await this.bindingHealTick({}, ctx);
-    // Self-heal: if the frontier is stuck (no cursed tiles beyond purified land), grow it.
-    await ensureFrontierBuffer(ownerKey);
+    // CURSED FRONTIER RINGS (Nigel, 2026-12-15): a map read
+    // mints NOTHING. The old self-heal here minted the whole
+    // owed cursed buffer on sight (the Mistress Mae fault);
+    // the frontier now grows on purify/claim events and on
+    // the master clock's bounded tick (frontierTick), and
+    // this read serves the land exactly as it stands.
     const tiles = await db.select().from(schema.territoryTiles).where(eq(schema.territoryTiles.ownerKey, ownerKey));
     // THE BEACON RING (Nigel, 2026-11-10): before anything
     // else reads this ground, the ring keeps it — curse
     // standing inside a beacon's ring is purified where it
     // stands (enforceBeaconRings), so the settles below and
     // the served rows alike meet the land as the law holds
-    // it. It runs after ensureFrontierBuffer on purpose: the
-    // frontier's own minting is ring-guarded (above), and any
-    // ground the older roads left cursed inside a ring is
-    // cleansed here, before the safe-square guarantee reckons
-    // what purified ground stands.
+    // it. The frontier's own minting is ring-guarded at its
+    // doors (expandFrontier / frontierTick), and any ground
+    // the older roads left cursed inside a ring is cleansed
+    // here, before the safe-square guarantee reckons what
+    // purified ground stands.
     await enforceBeaconRings(ownerKey, tiles as any[]);
     // ONE SAFE SQUARE, ALWAYS (Nigel, 2026-10-23 22:40):
     // the guarantee stands here, on the ordinary read, after
@@ -18806,22 +18785,31 @@ export const handlers = {
       // tile's shaped columns ride the tile — lattice
       // address, rise above its crown in cubes, and the
       // column's growing fill — and so does its rise bank
-      // (Amendment 21). Cursed ground holds neither: its
-      // difference rows and its stored bank are struck
-      // here, on read, in the same spirit as the tray-stack
-      // cleaning above — the curse takes the shaping with
-      // everything else, and nothing resurfaces if the
-      // ground is won back.
+      // (Amendment 21). Cursed ground holds no bank: its
+      // stored bank is struck here, on read. Its difference
+      // rows are struck too — the curse takes a hand's
+      // shaping with everything else — EXCEPT the frontier's
+      // own generated relief (Nigel, 2026-12-15): a cursed
+      // tile stamped frontier_relief > 0 keeps and SERVES
+      // its columns, because that relief IS the cursed land
+      // (mountains, plains, river valleys in small hexes),
+      // and purifying the tile reveals the same columns as
+      // clean ground. The stamp is the only exemption; an
+      // un-stamped cursed tile's rows are struck as before.
       if (t.cursed) {
-        if (columnMap.has((t as any).id)) {
-          sqlite.prepare("DELETE FROM territory_column_state WHERE owner_key = ? AND tile_id = ?")
-            .run(ownerKey, (t as any).id);
-          columnMap.delete((t as any).id);
+        if ((t as any).frontierRelief > 0) {
+          (t as any).columns = columnMap.get((t as any).id)?.map(columnSnapshotView) ?? null;
+        } else {
+          if (columnMap.has((t as any).id)) {
+            sqlite.prepare("DELETE FROM territory_column_state WHERE owner_key = ? AND tile_id = ?")
+              .run(ownerKey, (t as any).id);
+            columnMap.delete((t as any).id);
+          }
+          (t as any).columns = null;
         }
         if ((t as any).riseBank != null) {
           sqlite.prepare("UPDATE territory_tiles SET rise_bank = NULL WHERE id = ?").run((t as any).id);
         }
-        (t as any).columns = null;
         (t as any).riseBank = emptyRiseBank();
       } else if (buildUnderway(t as any)) {
         // Only complete hexes can be affected by attunement
@@ -19056,7 +19044,14 @@ export const handlers = {
     // merged land is this same snapshot either way
     // (territoryTilesForWire). Every other slice below
     // rides whole, untouched.
-    const wireTiles = territoryTilesForWire(ownerKey, tiles as any[], tilesBaseVersion);
+    // THE SEEN RIM (Nigel, 2026-12-15): only a rim of two
+    // cursed tiles is seen beyond purified ground. Cursed
+    // tiles standing farther out stay in the record and
+    // unlock as purifying advances the rim; the delta road
+    // carries them out (removedTileIds) and back in as
+    // changed rows when they unlock. Generation likewise
+    // mints nothing beyond the rim (FRONTIER_DEPTH).
+    const wireTiles = territoryTilesForWire(ownerKey, frontierVisibleTiles(tiles as any[]), tilesBaseVersion);
     return { guestAwoken, tiles: wireTiles.tiles, tilesVersion: wireTiles.tilesVersion, tilesDelta: wireTiles.tilesDelta, removedTileIds: wireTiles.removedTileIds, ...(wireTiles.tileOrder ? { tileOrder: wireTiles.tileOrder } : {}), placements, buildings, mood, workings, islandMarches: this.islandMarchView(ownerKey), bricks: brickViews, levitations, peakFlight, tender: tenderView, wanderers: wandererViews, weaponStrike: weaponStrikeView, weaponStrikes: recentHomelandWeaponStrikes(ownerKey), strikes: recentHomelandStrikes(ownerKey), rainFalls: recentHomelandRainFalls(ownerKey), terrainBank: await terrainBankFor(ownerKey), elsewhere, summoning, battle: await battleStateView(ownerKey), pack: inventoryView(ctx?.room ? actorKeyFor(ctx) : ownerKey), dropNotices: drainDropNotices(ctx?.room ? actorKeyFor(ctx) : ownerKey), loot: homelandPackView(ownerKey), dropEvents: drainDropEvents(ownerKey), buildPieces, moonShrooms, runes, shrubs, purifies, darkGrowth, warding: wardingView(ownerKey, ctx?.room ? actorKeyFor(ctx) : ownerKey, Date.now()), alchemy: alchemyView(ctx?.room ? actorKeyFor(ctx) : ownerKey), defenceWorks: [...(sqlite.prepare("SELECT id, placement_id AS placementId, kind, nodes FROM defence_works WHERE owner_key = ?").all(ownerKey) as any[]).map(w => { let nodes: { q: number; r: number; hp: number; maxHp: number; mote?: number; pq?: number; pr?: number; born?: number; bank?: number }[] = []; try { nodes = JSON.parse(w.nodes ?? "[]"); } catch { nodes = []; } return { id: Number(w.id), placementId: Number(w.placementId), kind: String(w.kind), nodes }; }), ...shrubWorks] };
   },
 
@@ -28758,5 +28753,12 @@ export async function runMasterClockTick(now: number = Date.now()): Promise<void
   for (const { k } of lands) {
     try { await settleLandByClock(k, now); }
     catch (e) { console.error(`[master-clock] land ${k} failed:`, e); }
+    // CURSED FRONTIER RINGS (Nigel, 2026-12-15): the bounded
+    // tick road — at most FRONTIER_TICK_CAP tiles minted or
+    // relieved per land per tick, in one grouped transaction,
+    // never on a map read. A frontier at the law writes
+    // nothing, so a settled land pays one light read a minute.
+    try { await frontierTick(k); }
+    catch (e) { console.error(`[master-clock] frontier ${k} failed:`, e); }
   }
 }

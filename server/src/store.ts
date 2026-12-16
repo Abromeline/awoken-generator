@@ -698,6 +698,15 @@ if (!tileCols.some((col) => col.name === "founding")) {
 if (!tileCols.some((col) => col.name === "water_level")) {
   sqlite.exec(`ALTER TABLE territory_tiles ADD COLUMN water_level REAL NOT NULL DEFAULT 0`);
 }
+// CURSED FRONTIER RINGS (Nigel, 2026-12-15): the procedural
+// relief version stamped on generated cursed tiles (see
+// schema.ts, territoryTiles; cursedFrontier.ts). Every
+// standing tile starts un-generated; the bounded tick and
+// purify events deal the frontier its relief in place —
+// no row is rewritten by the DDL itself.
+if (!tileCols.some((col) => col.name === "frontier_relief")) {
+  sqlite.exec(`ALTER TABLE territory_tiles ADD COLUMN frontier_relief INTEGER NOT NULL DEFAULT 0`);
+}
 
 // Curse HP for territory tiles.
 if (!tileCols.some((col) => col.name === "curse_hp")) {
