@@ -310,6 +310,32 @@ function tileCenterScreen(t: { q: number; r: number; height?: number; z?: number
   return { cx: 250 + px + pan.x, cy: 170 + py + pan.y - (Math.max(1, t.height || 1) - 1) * TRAY_LIFT - floatRise(size, t.z) };
 }
 
+/** A tile's GROUND centre: its lattice place alone, with no
+ *  tray lift and no float rise — the reckoning the Tender's
+ *  body walks in (2026-12-15, Nigel could not walk: his stand
+ *  is the bastion stack's z7 tile, height 5, whose DRAWN
+ *  centre sits ~200px above its ground centre; the stride
+ *  judged the hex under that drawn point and found the
+ *  cursed hex three rows north, so every step was refused
+ *  as cursed ground he could not even see, and the anchor
+ *  report named that phantom hex to the server, which
+ *  refused it by the same law). The body is a ground-plane
+ *  point; only the FIGURE is drawn lifted, by tileLiftPx of
+ *  the tile under him. The pillars and the build walls
+ *  already reckoned in this plane (axialToScreenPt). */
+function tileGroundCenterScreen(t: { q: number; r: number }, pan: { x: number; y: number }, zoom: number): { cx: number; cy: number } {
+  const size = HEX_BASE_SIZE * zoom;
+  const { px, py } = isoOffset(t.q, t.r, size);
+  return { cx: 250 + px + pan.x, cy: 170 + py + pan.y };
+}
+
+/** How far above its ground centre a tile's face is drawn:
+ *  the tray lift plus the float rise, in screen px. */
+function tileLiftPx(t: { height?: number; z?: number }, zoom: number): number {
+  const size = HEX_BASE_SIZE * zoom;
+  return (Math.max(1, t.height || 1) - 1) * Math.round(size * 0.2) + floatRise(size, t.z);
+}
+
 /** The inverse of tileCenterScreen for ground points: a
  *  screen point read back into FRACTIONAL axial
  *  coordinates. The click law's blips become standing
@@ -3096,6 +3122,14 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
     const t = tenderTilesRef.current.find(t => t.id === tileId);
     return t ? tileCenterScreen(t, tenderPanRef.current, tenderZoomRef.current) : null;
   };
+  /** The stand tile's ground centre — where the BODY stands.
+   *  The figure is drawn at tenderTileCenter's lifted point;
+   *  the stride, the crossing law and the anchor report all
+   *  reckon from here (see tileGroundCenterScreen). */
+  const tenderTileGroundCenter = (tileId: number) => {
+    const t = tenderTilesRef.current.find(t => t.id === tileId);
+    return t ? tileGroundCenterScreen(t, tenderPanRef.current, tenderZoomRef.current) : null;
+  };
 
   // ── THE TRAVERSAL LAW, the client's half (Nigel, 2026-10-19) ──
   // The same judgements the server makes on the anchor report,
@@ -3132,27 +3166,52 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
     }
     return false;
   };
-  /** The hex under a screen point, for the stride's judgement:
-   *  the ground does the choosing; the isle above the winning
-   *  hex is taken at a leap's height — or kept, while he stands
-   *  on it (an isle holds its Tender until he walks off its air). */
+  /** The hex under a GROUND point, for the stride's judgement:
+   *  the ground does the choosing — nearest lattice centre,
+   *  never the drawn centre, whose tray/float lift once put
+   *  the judgement three cursed rows north of Nigel's bastion
+   *  stand (2026-12-15). Layers stacked on the winning hex
+   *  share its ground centre, so the tie goes to the TOPMOST
+   *  grounded layer (highest z, then tallest): the clean tile
+   *  he sees and stands on, never a cursed or still-building
+   *  tile buried beneath it. The isle above the winning hex
+   *  is taken at a leap's height — the highest isle there —
+   *  or kept, while he stands on it (an isle holds its
+   *  Tender until he walks off its air). */
   const tileUnderPoint = (x: number, y: number, now: number): TerritoryTile | null => {
     let best: TerritoryTile | null = null;
     let bestD = Infinity;
     for (const t of tenderTilesRef.current) {
       if (tileFloats(t)) continue;
-      const c = tileCenterScreen(t, tenderPanRef.current, tenderZoomRef.current);
+      const c = tileGroundCenterScreen(t, tenderPanRef.current, tenderZoomRef.current);
       const d = Math.hypot(c.cx - x, c.cy - y);
-      if (d < bestD) { bestD = d; best = t; }
+      if (d < bestD - 0.001 ||
+          (Math.abs(d - bestD) <= 0.001 && best &&
+           ((t.z ?? 0) > (best.z ?? 0) ||
+            ((t.z ?? 0) === (best.z ?? 0) && (t.height ?? 0) > (best.height ?? 0))))) {
+        bestD = d; best = t;
+      }
     }
     if (!best) return null;
     const cur = tenderTilesRef.current.find(t => t.id === tenderAnchorRef.current);
     if (cur && tileFloats(cur) && cur.q === best.q && cur.r === best.r) return cur;
     if (jumpApex(tenderJumpRef.current, now)) {
-      const isle = tenderTilesRef.current.find(t => tileFloats(t) && t.q === best!.q && t.r === best!.r);
+      let isle: TerritoryTile | null = null;
+      for (const t of tenderTilesRef.current) {
+        if (tileFloats(t) && t.q === best.q && t.r === best.r &&
+            (!isle || (t.z ?? 0) > (isle.z ?? 0))) isle = t;
+      }
       if (isle) return isle;
     }
     return best;
+  };
+
+  /** The figure's drawn point for a ground-plane body: the
+   *  body point lifted by the face of the tile under him, so
+   *  he stands on the tile he is judged to stand on. */
+  const tenderFigPoint = (pos: { x: number; y: number }, now: number) => {
+    const under = tileUnderPoint(pos.x, pos.y, now);
+    return { x: pos.x, y: pos.y - (under ? tileLiftPx(under, tenderZoomRef.current) : 0) };
   };
 
   /** Leap: the Ground's engine, on the map's own body. */
@@ -3178,7 +3237,7 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
     // The reach is the lattice's own nearest-neighbour spacing: a
     // body between its land's hexes belongs to the nearest one, and
     // a body past the land's edge keeps its last true stand.
-    const c = tileCenterScreen(best, tenderPanRef.current, tenderZoomRef.current);
+    const c = tileGroundCenterScreen(best, tenderPanRef.current, tenderZoomRef.current);
     const bestD = Math.hypot(c.cx - pos.x, c.cy - pos.y);
     const size = HEX_BASE_SIZE * tenderZoomRef.current;
     const e = isoOffset(1, 0, size);
@@ -3247,8 +3306,11 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
     }
     if (tenderPosRef.current === null) {
       const c = tenderTileCenter(tenderStand.tileId);
-      if (c) {
-        tenderPosRef.current = { x: c.cx, y: c.cy };
+      const g = tenderTileGroundCenter(tenderStand.tileId);
+      if (c && g) {
+        // The body stands on the ground centre; the figure
+        // is drawn at the tile face's lifted centre.
+        tenderPosRef.current = { x: g.cx, y: g.cy };
         tenderAnchorRef.current = tenderStand.tileId;
         setTenderFig({ x: c.cx, y: c.cy, dir: tenderFacingRef.current, walking: false, step: 0 });
       }
@@ -3261,8 +3323,9 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
     if (ownReport && midGlide) return;
     if (!ownReport) tenderTargetRef.current = null;
     const c = tenderTileCenter(tenderStand.tileId);
-    if (c) {
-      tenderPosRef.current = { x: c.cx, y: c.cy };
+    const g = tenderTileGroundCenter(tenderStand.tileId);
+    if (c && g) {
+      tenderPosRef.current = { x: g.cx, y: g.cy };
       tenderAnchorRef.current = tenderStand.tileId;
       setTenderFig({ x: c.cx, y: c.cy, dir: tenderFacingRef.current, walking: false, step: 0 });
     }
@@ -3300,7 +3363,10 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
     if (tenderPosRef.current) tenderPosRef.current = remap(tenderPosRef.current);
     if (tenderTargetRef.current) tenderTargetRef.current = remap(tenderTargetRef.current);
     const pos = tenderPosRef.current;
-    if (pos) setTenderFig(f => (f ? { ...f, x: pos.x, y: pos.y } : f));
+    if (pos) {
+      const fig = tenderFigPoint(pos, Date.now());
+      setTenderFig(f => (f ? { ...f, x: fig.x, y: fig.y } : f));
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tenderCamKey]);
 
@@ -4156,10 +4222,11 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
         }
         // A leap in place still rides the clock: the figure
         // rises, hangs, and lands where it stands.
+        const fig = tenderFigPoint(pos, now);
         if (jpose.active) {
-          setTenderFig(f => (f ? { ...f, walking: false, jh, flipU: jpose.flipU } : f));
+          setTenderFig(f => (f ? { ...f, x: fig.x, y: fig.y, walking: false, jh, flipU: jpose.flipU } : f));
         } else {
-          setTenderFig(f => (f && (f.walking || f.jh) ? { ...f, walking: false, jh: 0, flipU: null } : f));
+          setTenderFig(f => (f && (f.walking || f.jh || f.x !== fig.x || f.y !== fig.y) ? { ...f, x: fig.x, y: fig.y, walking: false, jh: 0, flipU: null } : f));
         }
         return;
       }
@@ -4201,7 +4268,8 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
           else showHexNotice("That rise stands two trays tall — no walking climbs it. Leap.");
         }
         tenderTargetRef.current = null;
-        setTenderFig(f => (f ? { ...f, walking: false, jh, flipU: jpose.flipU } : f));
+        const fig = tenderFigPoint(pos, now);
+        setTenderFig(f => (f ? { ...f, x: fig.x, y: fig.y, walking: false, jh, flipU: jpose.flipU } : f));
         return;
       }
       // THE CONSTRUCTION'S WALLS on the stride (the Hex Building
@@ -4235,7 +4303,8 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
             nx = mx; ny = my;
           } else {
             tenderTargetRef.current = null;
-            setTenderFig(f => (f ? { ...f, walking: false, jh, flipU: jpose.flipU } : f));
+            const fig = tenderFigPoint(pos, now);
+        setTenderFig(f => (f ? { ...f, x: fig.x, y: fig.y, walking: false, jh, flipU: jpose.flipU } : f));
             return;
           }
         }
@@ -4250,8 +4319,9 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
       pos.x = nx;
       pos.y = ny;
       tenderFacingRef.current = tenderDirOf(vx, vy);
+      const fig = tenderFigPoint(pos, now);
       setTenderFig({
-        x: pos.x, y: pos.y, dir: tenderFacingRef.current, walking: true,
+        x: fig.x, y: fig.y, dir: tenderFacingRef.current, walking: true,
         // The walk cycle steps on the real clock, exactly as
         // the Table's does (⌊now/150⌋ into tenderPose, which
         // reckons the step against the direction's own frame
@@ -8465,7 +8535,10 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
       // un-emerged share the floor itself is drawn by — and
       // climbs with it as the piece rises.
       const rideSinkPx = (() => {
-        const pt = screenToAxial(tenderFig.x, tenderFig.y, pan, zoom);
+        // The body's ground point, not the figure's lifted
+        // drawn point: screenToAxial reads the ground plane.
+        const body = tenderPosRef.current ?? tenderFig;
+        const pt = screenToAxial(body.x, body.y, pan, zoom);
         for (const p of buildPieces) {
           if (p.kind !== "triangle" && p.kind !== "square") continue;
           const f = p.frac ?? 1;
