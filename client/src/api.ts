@@ -1,3 +1,6 @@
+import type { FallingBrickFlight } from "./fallingBrickLaw";
+export type { FallingBrickFlight, FallingBrickKind } from "./fallingBrickLaw";
+
 // Standalone API client: fetch() against the Express REST endpoints.
 // Method names and request/response shapes match the original action module
 // one-to-one, so the UI code is untouched apart from imports.
@@ -1471,16 +1474,16 @@ export const api = {
   tenderTerraformLift: (args: { i: number; j: number }) =>
     post<{ ok: true; bricks: { id: number; element: string; i: number; j: number; top: number }[]; cap: number; level: number; energySpent: number; energy: number }>("tenderTerraformLift", args),
   tenderTerraformDrop: (args: { brickIds: number[]; i: number; j: number }) =>
-    post<{ ok: true; landed: { id: number; tileId: number; i: number; j: number; top: number }[] }>("tenderTerraformDrop", args),
+    post<{ ok: true; landed: { id: number; tileId: number; i: number; j: number; top: number }[]; fallingBricks?: FallingBrickFlight[] }>("tenderTerraformDrop", args),
   tenderTerraformLine: (args: { brickIds: number[]; points: { i: number; j: number }[] }) =>
-    post<{ ok: true; settled: number; thrown: number;
+    post<{ ok: true; settled: number; thrown: number; fallingBricks?: FallingBrickFlight[];
       hits: { wandererId: number; kind: string; damage: number; felled: boolean }[] }>("tenderTerraformLine", args),
   /** PASSIVE LIVES (step 4): the 3D seat's tick. Server
    *  authority — intent, the one carried hex, and the road
    *  (fractional axial + z in hexes; z below the crown is
    *  under the island) are stored server-side. */
   passiveLivesTick: () =>
-    post<{ ok: true; energy: number; maxEnergy: number; lakeBonus: number; changed: boolean; events: string[]; lives: PassiveLife[]; telekineticFlights?: TelekineticFlight[]; darkMatter: DarkMatterView[]; loot: LootView[]; founding: FoundingView[]; bricks?: { total: number; placed: number; carried: number; founding: number } }>("passiveLivesTick", {}),
+    post<{ ok: true; energy: number; maxEnergy: number; lakeBonus: number; changed: boolean; events: string[]; lives: PassiveLife[]; telekineticFlights?: TelekineticFlight[]; fallingBricks?: FallingBrickFlight[]; fallingGrouped?: number; darkMatter: DarkMatterView[]; loot: LootView[]; founding: FoundingView[]; bricks?: { total: number; placed: number; carried: number; founding: number } }>("passiveLivesTick", {}),
   setPlacementFollow: (args: { placementId: number; follow: boolean }) =>
     post<{ ok: true; follow: boolean }>("setPlacementFollow", args),
   recallMarch: (args: { awakenedId: number }) =>

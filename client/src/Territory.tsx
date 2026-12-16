@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, lazy, Suspense, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { api, type Awakened, type TerritoryTile, type FieldPlacement, type IslandMarchView, type BrickStandView, type LevitationView, type PeakFlightView, type PassiveLife, type TelekineticFlight, type DarkMatterView, type LootView } from "./api";
+import { api, type Awakened, type TerritoryTile, type FieldPlacement, type IslandMarchView, type BrickStandView, type LevitationView, type PeakFlightView, type PassiveLife, type TelekineticFlight, type FallingBrickFlight, type DarkMatterView, type LootView } from "./api";
+import { fallingEndsAt } from "./fallingBrickLaw";
 import { useTerrainArt, terrainImgFor, stageForTile, TERRAIN_LAYER_ORDER, TERRAIN_LAYER_ART, mixLayerOpacity, mixStands, blendedMixFace, cliffSide, floatGroupBody, onMixLayersReady, primeMixLayers, mixLayersReady, type TileMix } from "./terrainArt";
 import { triangleFaceFor, squareFaceFor, affineFor, wallSeatFor, FLOOR_FRAME_W, FLOOR_FRAME_H } from "./buildingFaces";
 import { PiecesMenu, isWallKind, type PieceTool, type WallKind } from "./PiecesMenu";
@@ -604,6 +605,18 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
   // PASSIVE LIVES (step 4): the server-stored roads, 3D only.
   const [passiveLives, setPassiveLives] = useState<PassiveLife[]>([]);
   const [telekineticFlights, setTelekineticFlights] = useState<TelekineticFlight[]>([]);
+  // FALLING-BRICK GRAVITY (Nigel, 2026-12-15): erosion's
+  // shed bricks as served falls; the land refresh waits
+  // for the bounce to settle so the falling brick is the
+  // brick you see, never doubled in the land beneath it.
+  const [fallingBricks, setFallingBricks] = useState<FallingBrickFlight[]>([]);
+  const fallingRefreshTimer = useRef<number | null>(null);
+  const refreshAfterFalling = (flights: FallingBrickFlight[]) => {
+    const ends = flights.length ? Math.max(...flights.map(fallingEndsAt)) : 0;
+    const wait = Math.min(2600, Math.max(0, ends - Date.now()));
+    if (fallingRefreshTimer.current) window.clearTimeout(fallingRefreshTimer.current);
+    fallingRefreshTimer.current = window.setTimeout(() => { void refreshTerritory(); }, wait);
+  };
   const [darkMatter, setDarkMatter] = useState<DarkMatterView[]>([]);
   const [lootWaiting, setLootWaiting] = useState<LootView[]>([]);
   const [demoMode, setDemoMode] = useState(false);
@@ -2783,6 +2796,7 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
         if (!alive) return;
         setPassiveLives(r.lives);
         setTelekineticFlights(r.telekineticFlights ?? []);
+        if (r.fallingBricks?.length) setFallingBricks(r.fallingBricks);
         setDarkMatter(r.darkMatter ?? []);
         setLootWaiting(r.loot ?? []);
         setEnergy(r.energy);
@@ -2790,7 +2804,9 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
         if (telling) showHexNotice(telling);
         if (r.changed && Date.now() - lastRefresh > 4000) {
           lastRefresh = Date.now();
-          void refreshTerritory();
+          // shed bricks fall first; the land answers after
+          if (r.fallingBricks?.length) refreshAfterFalling(r.fallingBricks);
+          else void refreshTerritory();
         }
       } catch { /* the next beat asks again */ }
       busy = false;
@@ -10633,6 +10649,7 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
               placements={placements}
               passiveLives={passiveLives}
               telekineticFlights={telekineticFlights}
+              fallingBricks={fallingBricks}
               darkMatter={darkMatter}
               lootWaiting={lootWaiting}
               tenderItems={tenderItems}
@@ -10668,19 +10685,21 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
               }}
               onTenderTerraformDrop={async (brickIds, i, j) => {
                 try {
-                  await api.tenderTerraformDrop({ brickIds, i, j });
-                  await refreshTerritory();
-                } catch (e) { showHexNotice(refusalText(e, "The bricks would not settle.")); }
+                  const r = await api.tenderTerraformDrop({ brickIds, i, j });
+                  refreshAfterFalling(r.fallingBricks ?? []);
+                  return r.fallingBricks ?? [];
+                } catch (e) { showHexNotice(refusalText(e, "The bricks would not settle.")); return []; }
               }}
               onTenderTerraformLine={async (brickIds, points) => {
                 try {
                   const r = await api.tenderTerraformLine({ brickIds, points });
-                  await refreshTerritory();
+                  refreshAfterFalling(r.fallingBricks ?? []);
                   const dmg = r.hits.reduce((n, h) => n + h.damage, 0);
                   const felled = r.hits.filter((h) => h.felled).length;
                   if (r.thrown > 0) showHexNotice(`The line throws ${r.thrown} brick${r.thrown === 1 ? "" : "s"} shotgun-fashion${r.hits.length ? ` — ${dmg} harm struck${felled ? `, ${felled} felled` : ""}` : " — nothing dark was hit"}.`);
                   else showHexNotice(`The bricks settle along the line — ${r.settled} set on top of the drawn hexes.`);
-                } catch (e) { showHexNotice(refusalText(e, "The line would not take the bricks.")); }
+                  return r.fallingBricks ?? [];
+                } catch (e) { showHexNotice(refusalText(e, "The line would not take the bricks.")); return []; }
               }}
               onTerraformTap={(t, tap, mods) => { void tfTap(t, tap, mods); }}
               onTerraformLasso={(cols, mods, refused) => { tfApplySelection(cols.map((c) => c.tileId === 0 ? `ghost:${c.i}:${c.j}` : `${c.tileId}:${c.i}:${c.j}`), mods);
