@@ -154,6 +154,75 @@ for (let k = 0; k < 6; k++) {
   CORNERS.push([Math.cos(th), Math.sin(th)]);
 }
 
+/* ── picking the drawn columns themselves (Nigel,
+   2026-12-15: "your fix for unclickable top tiles did not
+   work"). The old tap road raycast ONE invisible prism per
+   territory, stretched to the tile's tallest column +0.6
+   over its whole footprint: a tile with one tower stood as
+   an invisible cliff, stealing taps from every low/sand top
+   beside and behind it — the selection phased through the
+   visible top to the taller ground, exactly as reported.
+   The lasso had the same shape of fault: it tested only
+   each column's centre, and its occlusion march counted a
+   ray within PRISM_R·0.92 of a neighbour's centre as
+   blocked — wider than the hex's own apothem, so rays
+   passing BESIDE a tall neighbour were refused too.
+   Now taps march the ray against the real column mass
+   (exact hex footprint, top and bottom faces), and the
+   lasso takes a column when any sampled point of its top
+   face stands inside the shape and in the eye's sight. */
+/** Is (dx,dy) inside the hex cell centred at the origin?
+ *  The cell is the Voronoi hex of the lattice: bounded by
+ *  the three neighbour bearings at half the spacing. */
+function hexCellContains(dx: number, dy: number, scale = 1): boolean {
+  const a = (LATTICE_S / 2) * scale;
+  return Math.abs(dx) <= a
+    && Math.abs(dx / 2 + (Math.sqrt(3) / 2) * dy) <= a
+    && Math.abs(-dx / 2 + (Math.sqrt(3) / 2) * dy) <= a;
+}
+/** The first real column the ray meets, top or side —
+ *  marched at a fifth of the lattice spacing (a column is
+ *  wider than that in every direction, so no column is
+ *  stepped over), then refined to the entry point. */
+function pickColumn(rt: Runtime, ray: THREE.Raycaster):
+  { col: GenColumn; point: THREE.Vector3; distance: number } | null {
+  if (!rt.land) return null;
+  const o = ray.ray.origin, d = ray.ray.direction;
+  const centre = rt.land.centre;
+  const toCentre = Math.hypot(centre.x - o.x, centre.y - o.y);
+  const reach = rt.land.radius + TILE_PRISM_R * 2;
+  const t0 = Math.max(0, toCentre - reach), t1 = toCentre + reach;
+  const step = LATTICE_S * 0.2;
+  const solidAt = (t: number): GenColumn | null => {
+    const px = o.x + d.x * t, py = o.y + d.y * t, pz = o.z + d.z * t;
+    const lj = py / (LATTICE_S * (Math.sqrt(3) / 2));
+    const li = px / LATTICE_S - lj / 2;
+    for (let di = -1; di <= 1; di++) for (let dj = -1; dj <= 1; dj++) {
+      const c = rt.land!.columns.get(`${Math.round(li) + di},${Math.round(lj) + dj}`);
+      if (!c) continue;
+      if (pz <= hexZ(c.top) + 0.001 && pz >= hexZ(c.bottom - 1)
+          && hexCellContains(px - c.x, py - c.y))
+        return c;
+    }
+    return null;
+  };
+  let prev = t0;
+  for (let t = t0; t <= t1; t += step) {
+    const col = solidAt(t);
+    if (col) {
+      let lo = prev, hi = t;
+      for (let k = 0; k < 18; k++) {
+        const mid = (lo + hi) / 2;
+        if (solidAt(mid)) hi = mid; else lo = mid;
+      }
+      const point = new THREE.Vector3(o.x + d.x * hi, o.y + d.y * hi, o.z + d.z * hi);
+      return { col: solidAt(hi) ?? col, point, distance: hi };
+    }
+    prev = t;
+  }
+  return null;
+}
+
 /* ── merged-geometry buckets (ported from the studies) ──── */
 class Bucket {
   pos: number[] = []; nor: number[] = []; uv: number[] = []; col: number[] = []; idx: number[] = []; v = 0;
@@ -2075,38 +2144,73 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
             const key = `${Math.round(c.x / cell)},${Math.round(c.y / cell)}`;
             const arr = mass.get(key) ?? []; arr.push(c); mass.set(key, arr);
           }
-          const occluded = (c: { x: number; y: number; top: number; i: number; j: number }) => {
+          // A point of a top face is hidden only when the
+          // eye's ray to THAT point truly enters another
+          // column's hex footprint below its top — the exact
+          // cell, not a circle wider than the apothem (the
+          // old march refused rays passing beside a tower).
+          const pointOccluded = (tx: number, ty: number, tz: number, selfI: number, selfJ: number) => {
             const eye = rt.camera.position;
-            const tx = c.x, ty = c.y, tz = hexZ(c.top) + 0.05;
             const dx = tx - eye.x, dy = ty - eye.y, dz = tz - eye.z;
             const dist = Math.hypot(dx, dy, dz);
-            const steps = Math.min(600, Math.max(8, Math.ceil(dist / (cell * 0.5))));
+            const steps = Math.min(900, Math.max(8, Math.ceil(dist / (cell * 0.35))));
             for (let sIdx = 1; sIdx < steps; sIdx++) {
               const f = sIdx / steps;
-              if (f > 0.985) break;
+              if (f > 0.99) break;
               const px = eye.x + dx * f, py = eye.y + dy * f, pz = eye.z + dz * f;
               const gx = Math.round(px / cell), gy = Math.round(py / cell);
               for (let ox = -1; ox <= 1; ox++) for (let oy = -1; oy <= 1; oy++) {
                 for (const m of mass.get(`${gx + ox},${gy + oy}`) ?? []) {
-                  if (m.i === c.i && m.j === c.j) continue;
-                  if (Math.hypot(px - m.x, py - m.y) < PRISM_R * 0.92 &&
-                      pz < hexZ(m.top) - 0.02 && pz > hexZ(m.bottom - 1))
+                  if (m.i === selfI && m.j === selfJ) continue;
+                  if (pz < hexZ(m.top) - 0.005 && pz > hexZ(m.bottom - 1)
+                      && hexCellContains(px - m.x, py - m.y, 0.99))
                     return true;
                 }
               }
             }
             return false;
           };
+          const occluded = (c: { x: number; y: number; top: number; i: number; j: number }) =>
+            pointOccluded(c.x, c.y, hexZ(c.top) + 0.02, c.i, c.j);
+          // THE TOP FACE, NOT ONLY ITS CENTRE (Nigel,
+          // 2026-12-15): a low top beside a tower shows most
+          // of its face while its centre stands in the
+          // tower's shadow — centre-only testing phased the
+          // selection through it. Sample centre, corners and
+          // edge-mids (inset); any sample inside the shape
+          // and in sight chooses the column.
+          const topSamples = (c: { x: number; y: number; top: number }) => {
+            const z = hexZ(c.top);
+            const out = [{ x: c.x, y: c.y, z }];
+            for (let k = 0; k < 6; k++) {
+              out.push({ x: c.x + CORNERS[k][0] * PRISM_R * 0.72, y: c.y + CORNERS[k][1] * PRISM_R * 0.72, z });
+              const k2 = (k + 1) % 6;
+              out.push({ x: c.x + (CORNERS[k][0] + CORNERS[k2][0]) / 2 * PRISM_R * 0.8,
+                         y: c.y + (CORNERS[k][1] + CORNERS[k2][1]) / 2 * PRISM_R * 0.8, z });
+            }
+            return out;
+          };
+          const shapeBox = {
+            x0: Math.min(...pts.map((q) => q.x)) - 24, x1: Math.max(...pts.map((q) => q.x)) + 24,
+            y0: Math.min(...pts.map((q) => q.y)) - 24, y1: Math.max(...pts.map((q) => q.y)) + 24,
+          };
           const refused = new Set<string>();
           for (const c of rt.land.columns.values()) {
             const t = tileById.get(c.tileId);
             if (!t) continue;
-            if (!inShape(projectWorld(rt, host, new THREE.Vector3(c.x, c.y, hexZ(c.top))))) continue;
+            const centrePt = projectWorld(rt, host, new THREE.Vector3(c.x, c.y, hexZ(c.top)));
+            if (!centrePt || centrePt.x < shapeBox.x0 || centrePt.x > shapeBox.x1
+                || centrePt.y < shapeBox.y0 || centrePt.y > shapeBox.y1) continue;
+            const inPts = topSamples(c).filter((s) =>
+              inShape(projectWorld(rt, host, new THREE.Vector3(s.x, s.y, s.z))));
+            if (!inPts.length) continue;
             if (t.cursed) { refused.add("cursed ground takes no orders — win it first"); continue; }
             if ((t.buildStage ?? 0) >= 1 && (t.buildStage ?? 0) <= 4) { refused.add("territory still building takes no orders until it stands complete"); continue; }
             if ((t as any).founding) { refused.add("founding territory takes no orders until its columns stand complete"); continue; }
             if ((t as any).baked) { refused.add("baked-sealed ground takes no orders"); continue; }
-            if (occluded(c)) { refused.add("ground hidden behind the island was left out — turn the view to reach it"); continue; }
+            if (!inPts.some((s) => !pointOccluded(s.x, s.y, s.z + 0.02, c.i, c.j))) {
+              refused.add("ground hidden behind the island was left out — turn the view to reach it"); continue;
+            }
             candidates.push({ tileId: c.tileId, i: c.i, j: c.j, top: c.top });
           }
           // TOP HEX OF EACH COLUMN (Nigel, 2026-12-15: "why
@@ -2379,6 +2483,10 @@ function rayAt(rt: Runtime, host: HTMLElement, px: number, py: number): THREE.Ra
 function groundAxial(rt: Runtime, host: HTMLElement, px: number, py: number): { q: number; r: number } | null {
   if (!rt.land) return null;
   const ray = rayAt(rt, host, px, py);
+  // the drawn surface itself, not the territory prism —
+  // a point over a low top names that top, tower or no
+  const colHit = pickColumn(rt, ray);
+  if (colHit) return worldToAxialLocal(colHit.point.x, colHit.point.y);
   if (rt.hitMesh) {
     const hits = ray.intersectObject(rt.hitMesh, false);
     if (hits.length) return worldToAxialLocal(hits[0].point.x, hits[0].point.y);
@@ -2960,7 +3068,19 @@ function dispatchTap(rt: Runtime, host: HTMLElement, px: number, py: number, mod
   const ndc = new THREE.Vector2((px / rect.width) * 2 - 1, -((py / rect.height) * 2 - 1));
   const ray = new THREE.Raycaster();
   ray.setFromCamera(ndc, rt.camera);
-  const hits = ray.intersectObject(rt.hitMesh, false);
+  // THE DRAWN COLUMNS ARE THE TAP (Nigel, 2026-12-15): the
+  // ray meets real column mass first. The territory hit
+  // prism — one invisible box at the tile's tallest column
+  // over its whole footprint — speaks ONLY for tiles that
+  // deal no columns (cursed ground), so a tower can no
+  // longer steal taps from the low tops beside it.
+  const colHit = pickColumn(rt, ray);
+  const attr0 = rt.hitMesh.geometry.getAttribute("aTile");
+  const hits = ray.intersectObject(rt.hitMesh, false).filter((h) => {
+    const id = h.face ? attr0.getX(h.face.a) : null;
+    const g = id !== null ? rt.land!.byTileId.get(id) : undefined;
+    return !!g && g.columns.length === 0;
+  });
   const p = _propsRef?.current;
   if (!p) return false;
   const clientX = rect.left + px, clientY = rect.top + py;
@@ -2974,8 +3094,12 @@ function dispatchTap(rt: Runtime, host: HTMLElement, px: number, py: number, mod
       !best || (c.x - wpt.x) ** 2 + (c.y - wpt.y) ** 2 < (best.x - wpt.x) ** 2 + (best.y - wpt.y) ** 2 ? c : best, undefined);
     return col ? { q, r, colI: col.i, colJ: col.j } : { q, r };
   };
-  const figHits = ray.intersectObjects(rt.figureGroup.children, false);
-  const groundDist = hits.length ? hits[0].distance : Infinity;
+  // In Terraform mode the ground is the object: a figure's
+  // sprite quad (transparent corners and all) must not
+  // steal the tap from the top hex under it.
+  const figHits = p.terraformMode ? [] : ray.intersectObjects(rt.figureGroup.children, false);
+  const groundDist = Math.min(hits.length ? hits[0].distance : Infinity,
+    colHit ? colHit.distance : Infinity);
   for (const fh of figHits) {
     if (fh.distance > groundDist) break;
     const key = (fh.object as THREE.Sprite).userData.glideKey as string | undefined;
@@ -2993,7 +3117,7 @@ function dispatchTap(rt: Runtime, host: HTMLElement, px: number, py: number, mod
       if (gt && wd) { w.__v08LastTap = { tileId: gt.tile.id, figure: key, at: Date.now() }; p.onTileTap(gt.tile, { q: wd.posQ, r: wd.posR }); return true; }
     }
   }
-  if (!hits.length) {
+  if (!hits.length && !colHit) {
     if (p.terraformMode) {
       const axial = groundAxial(rt, host, px, py);
       if (axial) {
@@ -3007,36 +3131,21 @@ function dispatchTap(rt: Runtime, host: HTMLElement, px: number, py: number, mod
     }
     p.onEmptyTap(); return false;
   }
-  const hit = hits[0];
+  // nearer meeting wins: a real column, or a columnless
+  // tile's prism (cursed ground) standing in front of it
+  const useCol = !!colHit && (!hits.length || colHit.distance <= hits[0].distance);
+  const hitPoint = useCol ? colHit!.point : hits[0].point;
   const attr = rt.hitMesh.geometry.getAttribute("aTile");
-  const tileId = hit.face ? attr.getX(hit.face.a) : null;
+  const tileId = useCol ? colHit!.col.tileId
+    : hits[0].face ? attr.getX(hits[0].face.a) : null;
   const gt = tileId !== null ? rt.land.byTileId.get(tileId) : undefined;
   if (!gt) { p.onEmptyTap(); return false; }
   // fractional axial from the hit point, in tile units
-  const inv = worldToAxialLocal(hit.point.x, hit.point.y);
+  const inv = worldToAxialLocal(hitPoint.x, hitPoint.y);
   const frac = { q: inv.q, r: inv.r };
-  // THE TAPPED COLUMN (Amendment 24, Nigel, 2026-12-06):
-  // the tap's ground point also names a tiny column — the
-  // lattice point nearest the point, when the generated
-  // land holds that column and it is the tapped tile's own.
-  // The columns tile the plane edge to edge, so the nearest
-  // centre is the column under the tap. The seat's Attune
-  // aims at this column; every other flow reads the tile
-  // exactly as it always did. A point the land holds no
-  // column for names no column, and the tap stays a tile
-  // tap, whole. Axial rounding alone can name the wrong
-  // centre at a junction, so the nearby real columns are
-  // measured in world space and the nearest own column wins.
-  const tapLj = hit.point.y / (LATTICE_S * (Math.sqrt(3) / 2));
-  const tapLi = hit.point.x / LATTICE_S - tapLj / 2;
-  let tappedCol: GenColumn | undefined;
-  let tappedD = Infinity;
-  for (let di = -1; di <= 1; di++) for (let dj = -1; dj <= 1; dj++) {
-    const c = rt.land.columns.get(`${Math.round(tapLi) + di},${Math.round(tapLj) + dj}`);
-    if (!c || c.tileId !== gt.tile.id) continue;
-    const d = (c.x - hit.point.x) ** 2 + (c.y - hit.point.y) ** 2;
-    if (d < tappedD) { tappedD = d; tappedCol = c; }
-  }
+  // THE TAPPED COLUMN is the column the ray truly met —
+  // its own top hex, at its own height (Amendment 24).
+  const tappedCol: GenColumn | undefined = useCol ? colHit!.col : undefined;
   const tap: { q: number; r: number; colI?: number; colJ?: number } = tappedCol ? { ...frac, colI: tappedCol.i, colJ: tappedCol.j } : frac;
   w.__v08LastTap = { tileId: gt.tile.id, q: frac.q, r: frac.r, colI: tap.colI, colJ: tap.colJ, at: Date.now() };
   if (p.terraformMode) { p.onTerraformTap?.(gt.tile, tap, mods); return true; }
