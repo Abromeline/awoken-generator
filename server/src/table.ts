@@ -36,6 +36,11 @@ import { getTenderProgress, healTierForLevel, healAmountForLevel, tenderMaxHpFor
 import { refreshGrimoire, spellByKey, healSpell, hpForCast, spendAttunement, attunementPools, attunementLevel, pageSlotsCastFor, pageHueFor, castHuesFor, pourLaidFor } from "./grimoire.js";
 import { reagentEmpowermentFor, consumeReagentSet, empoweredCastPrice, REAGENT_EMPOWERMENT_BONUS, type ReagentEmpowerment } from "./reagentSets.js";
 import { workingEffects, skillAttunementGrants, companyCapFor, heartEffects, summonersPowerFor, attuneReachFor, fxSum, companyAcBonusFor, companyAttackBonusFor, curseReliefFor, bindingHealBonusFor, bindingHealRangeFor, witchCastCostFor, witchMiscastRefundFor, witchCompanyScopeFor, quicknessSpeedFor } from "./skills.js";
+// CURSED FRONTIER RINGS (Nigel, 2026-12-15): one-map law —
+// a cursed tile minted by this loader's hole-fill stands at
+// home with the same procedural relief (mountains, plains,
+// river valleys) the homeland frontier deals.
+import { frontierSeedFor, frontierElementAt, stampFrontierRelief } from "./cursedFrontier.js";
 export { summonersPowerFor } from "./skills.js";
 export { attuneReachFor } from "./skills.js";
 import { partyIdsFor, partyCapFor, isPartyMember, tryAddPartyMember, removePartyMember } from "./party.js";
@@ -3344,18 +3349,19 @@ function loadHomelandPort(ownerKey: string): HomelandPortLoad {
   // holes can just be filled"): every coordinate inside the
   // dealt disc where no ground-plane row stands is minted
   // into her homeland record NOW, in the frontier's own
-  // birth shape — a fresh cursed tile, its element drawn
-  // from the same five the frontier mint draws from
-  // (expandFrontier / ensureFrontierBuffer in actions.ts),
-  // its curse reckoned by the standing ring law this loader
-  // already falls back to for rows without stored HP. The
-  // fill is a homeland row like any other: it persists at
-  // home, joins `rows` below, and rides the same write-back
-  // as every tile she brought. filledCount reports how many
-  // were minted, so the opening can be proven whole.
+  // birth shape — a fresh cursed tile, its element and
+  // relief read off the frontier field (CURSED FRONTIER
+  // RINGS, Nigel, 2026-12-15: one map, the same mountains
+  // at home as here), its curse reckoned by the standing
+  // ring law this loader already falls back to for rows
+  // without stored HP. The fill is a homeland row like any
+  // other: it persists at home, joins `rows` below, and
+  // rides the same write-back as every tile she brought.
+  // filledCount reports how many were minted, so the
+  // opening can be proven whole.
   const present = new Set(rows.map(t => `${t.q},${t.r}`));
   const mintHole = sqlite.prepare("INSERT INTO territory_tiles (owner_key, q, r, element, cursed, curse_hp, curse_max_hp, created_at, last_passive_at) VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?)");
-  const FRONTIER_ELEMENTS = ["tide", "sky", "stone", "root", "neutral"];
+  const frontierSeed = frontierSeedFor(ownerKey);
   let filledCount = 0;
   const nowMs = Date.now();
   for (let dq = -board.radius; dq <= board.radius; dq++) {
@@ -3364,9 +3370,10 @@ function loadHomelandPort(ownerKey: string): HomelandPortLoad {
       if (ring > board.radius) continue;
       const q = seedTile.q + dq, r = seedTile.r + dr;
       if (present.has(`${q},${r}`)) continue;
-      const element = FRONTIER_ELEMENTS[Math.floor(Math.random() * FRONTIER_ELEMENTS.length)];
+      const element = frontierElementAt(frontierSeed, q, r);
       const hp = curseHpForRing(ring);
       const id = Number(mintHole.run(ownerKey, q, r, element, hp, hp, nowMs, nowMs).lastInsertRowid);
+      stampFrontierRelief(ownerKey, id, q, r);
       rows.push({ id, q, r, element, cursed: 1, curse_hp: hp, curse_max_hp: hp, attune_points: 0, attune_element: null });
       present.add(`${q},${r}`);
       filledCount++;

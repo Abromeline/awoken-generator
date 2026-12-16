@@ -227,6 +227,16 @@ export interface TerritoryTile {
    *  server-side — no seat read them from the snapshot.
    *  Absent/null = born level. */
   columns?: { i: number; j: number; offset: number; ready: boolean; bottom?: number; mark?: "raise" | "mine" | null; markOrder?: number | null }[] | null;
+  /** CURSED FRONTIER RINGS (Nigel, 2026-12-15): >0 when this
+   *  tile's columns are the frontier's generated relief —
+   *  mountains, plains and river valleys dealt server-side
+   *  in rings beyond purified ground. A cursed tile carrying
+   *  the stamp serves its relief columns (above) so the seat
+   *  can draw the small cursed hexes at their true heights;
+   *  purifying it reveals the same columns as clean land.
+   *  Absent/0 = never generated (old flat curse, or a hand's
+   *  shaping, which the generator never touches). */
+  frontierRelief?: number;
   /** Whole-tile rise bank, Root/Tide/Air/Rock only. */
   riseBank?: { root: number; tide: number; sky: number; stone: number } | null;
   /** Terraforming trays (Nigel, 2026-10-15): the hex's stack as the
