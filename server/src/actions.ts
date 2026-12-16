@@ -43,6 +43,13 @@ import { castModFor, partyBattleSeatFor } from "./table.js";
 // both modules stand).
 import { roomSeatsOnLand, moveRoomSeatStand, roomPackForLand, nextRoomPackSeat, roomPackSetMode, noteRoomTale, roomLandLastSeatSeenAt, type RoomPackMode } from "./rooms.js";
 import { enemyACFor, enemyArmorBonus, strikeTargetAcFor, ENEMY_AC_BASE, ENEMY_ARMOR_DEFAULTS } from "./enemyAC.js";
+import {
+  CURSED_SPECIES, CURSED_STATS, GHOST_STATS, CURSED_CAPS, CURSED_TOTAL_CAP,
+  GHOST_CAP_PER_WALKER, GHOST_CAP_PER_LAND, CURSED_SPAWN_MIN_MS, CURSED_SPAWN_MAX_MS,
+  CURSED_POOL_MS, CURSED_EMERGE_MS, CURSED_LARGE_COOLDOWN_MS, GHOST_SUMMON_MS, GHOST_TTL_MS,
+  cursedKind, parseCursedKind, isCursedKind, rollCursedSize, pickCursedSpecies,
+  wormSplitChildren, wormSizeForHp, boldGroupSizes, isBold, type CursedSpecies,
+} from "./cursedEnemies.js";
 // THE ABILITIES SECTION (Nigel, 2026-10-29): the ability
 // registry's server copy — the cast gates below judge by its
 // requirement table, the twin of the client's (client/src/
@@ -751,12 +758,23 @@ export function computeTileLight(ownerKey: string, tiles: { id: number; q: numbe
   // switch's — the block below throws it, by the switch and
   // by presence, never by its stage.
   let lighthouseTile: { q: number; r: number } | null = null;
+  // THE MOTH DRINKS THE BASTION LIGHT (Nigel, 2026-12-16):
+  // while a bold moth drinks, the bastion's throw shrinks to
+  // its own hex — the dim is real light lost, not a tint.
+  // The lighthouse (first seed) is not a bastion and keeps
+  // its throw; beacon-stage seeds dim with bastions.
+  let bastionDimmed = false;
+  try {
+    const drow = sqlite.prepare("SELECT bastion_dim AS dim, bastion_dim_until AS until FROM tender_progress WHERE owner_key = ?").get(ownerKey) as any;
+    bastionDimmed = !!drow && Number(drow.dim) > 0 && Number(drow.until) > Date.now();
+  } catch { bastionDimmed = false; }
+  const bastionRadius = bastionDimmed ? 0 : LIGHT_BEACON_RADIUS;
   for (const s of sqlite.prepare("SELECT tile_id AS tileId, level, state FROM star_seeds WHERE owner_key = ? AND state IN ('fallen','held','first')").all(ownerKey) as any[]) {
     const t = byId.get(Number(s.tileId));
     if (String(s.state) === "first") { if (t) lighthouseTile = { q: t.q, r: t.r }; continue; }
     const stage = seedStageForLevel(Number(s.level ?? 1));
     if (stage !== "beacon" && stage !== "bastion") continue;
-    if (t) castLight(t.q, t.r, LIGHT_FIGHTING, LIGHT_BEACON_RADIUS);
+    if (t) castLight(t.q, t.r, LIGHT_FIGHTING, bastionRadius);
   }
   for (const b of sqlite.prepare("SELECT tile_id AS tileId, building_type AS buildingType FROM territory_buildings WHERE owner_key = ?").all(ownerKey) as any[]) {
     const t = byId.get(Number(b.tileId));
@@ -764,7 +782,7 @@ export function computeTileLight(ownerKey: string, tiles: { id: number; q: numbe
     // Only the buildings MADE OF LIGHT give light: the
     // Bastion (beacon-class) and the glowing Dream Shrooms.
     // Every other structure stands dark.
-    if (b.buildingType === "bastion") castLight(t.q, t.r, LIGHT_FIGHTING, LIGHT_BEACON_RADIUS);
+    if (b.buildingType === "bastion") castLight(t.q, t.r, LIGHT_FIGHTING, bastionRadius);
     else if (b.buildingType === "dream-wheat") castLight(t.q, t.r, SHROOM_LIGHT_LEVEL, SHROOM_LIGHT_RADIUS);
   }
   // Runes and wards standing on the field — the book's
@@ -3706,6 +3724,10 @@ async function breakCurseForPurify(ownerKey: string, tile: any, breakerAwakenedI
     .where(eq(schema.territoryTiles.id, tile.id));
   tile.cursed = 0; tile.element = element; tile.curseHp = null; tile.curseMaxHp = null; tile.curseDrain = 0; tile.spark = sparked ? 1 : 0;
   Object.assign(tile, PURIFIED_TILE_FIELDS);
+  // Re-purifying undoes the worm's scar (Nigel, 2026-12-16):
+  // the displaced/tilted/darkened column stands whole again.
+  try { sqlite.prepare("UPDATE territory_tiles SET worm_scar = 0 WHERE id = ?").run(tile.id); } catch { /* pre-scar db */ }
+  (tile as any).wormScar = 0;
   // THE SPRIGS FILL: ground the break claims as root is
   // born grassed — the baseline stand, dealt at its birth.
   await grantRootSprigBaseline(tile);
@@ -4842,7 +4864,11 @@ const PASSIVE = {
   lakeCapHexes: 2,        // deepest a lake stands, rim permitting
   lakePoolPerHex: 4,      // +max energy per hex of standing water, all lakes
   lakePoolCap: 20,        // most the lakes together raise the pool
-  darkBitsPerKind: { fray: 2, hollow: 3, unraveler: 5, tangle: 8 } as Record<string, number>,
+  darkBitsPerKind: { fray: 2, hollow: 3, unraveler: 5, tangle: 8,
+    // cursed-land four (Keeper measures; ghosts drop none —
+    // fellDark never reaches the matter road for them)
+    walker: 6, walker_m: 10, walker_l: 20, mauler: 5, mauler_m: 9, mauler_l: 18,
+    worm: 3, worm_m: 8, worm_l: 24, moth: 4, moth_m: 8, moth_l: 16 } as Record<string, number>,
   darkBitsPerHex: 30,     // Nigel: 30 bits = 1 neutral hex, never a column
   darkCoalesceDist: 0.55, // tiles: settled clumps closer than this join
   darkFallMs: 1600,       // Keeper-set: the fall from death height to ground
@@ -11830,7 +11856,7 @@ async function springHomelandWorking(ownerKey: string, workingId: number, tiles:
   if (!tile) return none;
   let nums: Record<string, number> = {};
   try { nums = JSON.parse(w.nums ?? "{}"); } catch { nums = {}; }
-  let wanderer = sqlite.prepare("SELECT id, hp FROM homeland_wanderers WHERE owner_key = ? AND tile_id = ?").get(ownerKey, w.tile_id) as { id: number; hp: number | null } | undefined;
+  let wanderer = sqlite.prepare("SELECT id, hp FROM homeland_wanderers WHERE owner_key = ? AND tile_id = ? AND mode NOT IN ('pooling','queued')").get(ownerKey, w.tile_id) as { id: number; hp: number | null } | undefined;
   // NO HEX-LOCK (Nigel, 2026-10-23 23:04; built 2026-10-24):
   // a writing laid at a tapped POINT also springs for a
   // dark thing standing on that point — within half a hex
@@ -11849,7 +11875,7 @@ async function springHomelandWorking(ownerKey: string, workingId: number, tiles:
       ? { q: nums.aimQ, r: nums.aimR }
       : { q: tile.q, r: tile.r };
     const radius = Math.max(0.5, (Number(nums.diameter ?? 1) || 1) / 2);
-    const cand = (sqlite.prepare("SELECT id, hp, pos_q, pos_r FROM homeland_wanderers WHERE owner_key = ?").all(ownerKey) as any[])
+    const cand = (sqlite.prepare("SELECT id, hp, pos_q, pos_r FROM homeland_wanderers WHERE owner_key = ? AND mode NOT IN ('pooling','queued')").all(ownerKey) as any[])
       .find((x: any) => x.pos_q != null && x.pos_r != null
         && axialDist({ q: Number(x.pos_q), r: Number(x.pos_r) }, centre) <= radius + 1e-9);
     if (cand) wanderer = { id: cand.id, hp: cand.hp };
@@ -11909,7 +11935,7 @@ async function springHomelandWorking(ownerKey: string, workingId: number, tiles:
     // ground is under the sky; at reach 0 the covered ground
     // is the writing's hex, exactly as it has always been.
     const areaReach = Math.max(0, Math.floor(Number(nums.areaReach ?? 0) || 0));
-    const rainFoes = (sqlite.prepare("SELECT id, hp, tile_id AS tileId, pos_q AS posQ, pos_r AS posR FROM homeland_wanderers WHERE owner_key = ?").all(ownerKey) as any[])
+    const rainFoes = (sqlite.prepare("SELECT id, hp, tile_id AS tileId, pos_q AS posQ, pos_r AS posR FROM homeland_wanderers WHERE owner_key = ? AND mode NOT IN ('pooling','queued')").all(ownerKey) as any[])
       .filter((x: any) => {
         if (wanderer && x.id === wanderer.id) return true;
         let cell: { q: number; r: number } | null = null;
@@ -12019,7 +12045,7 @@ async function springHomelandWorking(ownerKey: string, workingId: number, tiles:
     // one ring, as Falling Light does.
     const reach = (workingEffects(ownerKey).fallingLight ? 1 : 0)
       + Math.max(0, Math.floor(((Number(nums.diameter ?? 1) || 1) - 1) / 2));
-    const foes = (sqlite.prepare("SELECT * FROM homeland_wanderers WHERE owner_key = ?").all(ownerKey) as any[])
+    const foes = (sqlite.prepare("SELECT * FROM homeland_wanderers WHERE owner_key = ? AND mode NOT IN ('pooling','queued')").all(ownerKey) as any[])
       .filter((x: any) => {
         let cell: { q: number; r: number } | null = null;
         if (x.pos_q != null && x.pos_r != null) cell = axialRound(Number(x.pos_q), Number(x.pos_r));
@@ -12098,7 +12124,7 @@ async function settleHomelandWorkings(ownerKey: string, tiles: any[]): Promise<v
   for (const r of rows) {
     // The kind is read BEFORE the spring — the spring itself
     // removes the felled row.
-    const wrow = sqlite.prepare("SELECT kind FROM homeland_wanderers WHERE owner_key = ? AND tile_id = ?").get(ownerKey, r.tileId) as any;
+    const wrow = sqlite.prepare("SELECT kind, max_hp AS maxHpCol, pos_q AS posQ, pos_r AS posR FROM homeland_wanderers WHERE owner_key = ? AND tile_id = ? AND mode NOT IN ('pooling','queued')").get(ownerKey, r.tileId) as any;
     const res = await springHomelandWorking(ownerKey, r.id, tiles);
     // A wanderer the written light beat pays its whole
     // bounty as any beaten creature pays (Nigel, 2026-10-20
@@ -12106,7 +12132,7 @@ async function settleHomelandWorkings(ownerKey: string, tiles: any[]): Promise<v
     // creditBattleKill carries all three, the drip inside it.
     if (res.felled) {
       const t = tiles.find((x: any) => x.id === r.tileId);
-      await creditBattleKill(ownerKey, String(wrow?.kind ?? "fray"), t?.element ?? null, null, undefined, t ? { q: Number(t.q), r: Number(t.r) } : undefined);
+      await creditBattleKill(ownerKey, String(wrow?.kind ?? "fray"), t?.element ?? null, null, undefined, wrow?.posQ != null ? { q: Number(wrow.posQ), r: Number(wrow.posR) } : t ? { q: Number(t.q), r: Number(t.r) } : undefined, wrow?.maxHpCol == null ? undefined : Number(wrow.maxHpCol));
     }
   }
 }
@@ -12164,7 +12190,7 @@ async function settleTransientWorkings(ownerKey: string, tiles: any[]): Promise<
     if (next <= 0) {
       sqlite.prepare("DELETE FROM homeland_wanderers WHERE id = ?").run(w.id);
       const t = byId.get(w.tile_id);
-      await creditBattleKill(ownerKey, String(w.kind ?? "fray"), t?.element ?? null, null, undefined, t ? { q: Number(t.q), r: Number(t.r) } : undefined);
+      await creditBattleKill(ownerKey, String(w.kind ?? "fray"), t?.element ?? null, null, undefined, w.pos_q != null ? { q: Number(w.pos_q), r: Number(w.pos_r) } : t ? { q: Number(t.q), r: Number(t.r) } : undefined, w.max_hp == null ? undefined : Number(w.max_hp));
       return true;
     }
     sqlite.prepare("UPDATE homeland_wanderers SET hp = ? WHERE id = ?").run(next, w.id);
@@ -12234,7 +12260,7 @@ async function settleTransientWorkings(ownerKey: string, tiles: any[]): Promise<
           nextPieceAt += 333;
           const aimTile = byId.get(w.tile_id);
           if (!aimTile) continue;
-          const allStreamFoes = sqlite.prepare("SELECT * FROM homeland_wanderers WHERE owner_key = ?").all(ownerKey) as any[];
+          const allStreamFoes = sqlite.prepare("SELECT * FROM homeland_wanderers WHERE owner_key = ? AND mode NOT IN ('pooling','queued')").all(ownerKey) as any[];
           // A stream laid at a tapped point strikes the
           // dark standing on that point (2026-10-24); the
           // tile road strikes the dark on the aim tile.
@@ -12442,6 +12468,22 @@ async function settleTransientWorkings(ownerKey: string, tiles: any[]): Promise<
 export const HOMELAND_DARK_HP: Record<string, number> = { fray: 3, hollow: 4, unraveler: 5, tangle: 7 };
 export const HOMELAND_DARK_POWER: Record<string, number> = { fray: 1, hollow: 1, unraveler: 2, tangle: 2 };
 export const HOMELAND_DARK_SPEED: Record<string, number> = { fray: 3, unraveler: 2, hollow: 0, tangle: 1 };
+/* THE FOUR CURSED-LAND ENEMIES (Nigel, 2026-12-16) stand in
+ * these same tables under their kind words, dealt from
+ * cursedEnemies.ts CURSED_STATS so the species law has one
+ * home. A worm split child's stored max_hp overrides the
+ * table (a 1-HP child of a 3-HP worm). */
+for (const sp of CURSED_SPECIES) {
+  CURSED_STATS[sp].forEach((st, size) => {
+    const kind = cursedKind(sp, size as 0 | 1 | 2);
+    HOMELAND_DARK_HP[kind] = st.hp;
+    HOMELAND_DARK_POWER[kind] = st.power;
+    HOMELAND_DARK_SPEED[kind] = st.speed;
+  });
+}
+HOMELAND_DARK_HP.ghostwalker = GHOST_STATS.hp;
+HOMELAND_DARK_POWER.ghostwalker = GHOST_STATS.power;
+HOMELAND_DARK_SPEED.ghostwalker = GHOST_STATS.speed;
 /** THE FIRE CADENCE, DOUBLED (Nigel's battle-feel ruling,
  * 2026-10-25, landed by the projectile rendering fix,
  * 2026-10-27): Awoken fire TWICE AS OFTEN as the table first
@@ -12791,17 +12833,18 @@ function weatherReignCount(): number {
   } catch { return 0; }
 }
 
-type BattleStateView = { shadowMatter: number; protectionBankMs: number; lighthouseLit: boolean; waveIntensity: number };
+type BattleStateView = { shadowMatter: number; protectionBankMs: number; lighthouseLit: boolean; waveIntensity: number; bastionDim: number };
 
 /** The battle ledgers as the map serves them (read-only). */
 async function battleStateView(ownerKey: string): Promise<BattleStateView> {
-  const row = sqlite.prepare("SELECT shadow_matter AS shadow, protection_bank_ms AS bank, lighthouse_lit AS lit, wave_intensity AS intensity FROM tender_progress WHERE owner_key = ?").get(ownerKey) as any;
-  if (!row) return { shadowMatter: 0, protectionBankMs: 0, lighthouseLit: false, waveIntensity: 1 };
+  const row = sqlite.prepare("SELECT shadow_matter AS shadow, protection_bank_ms AS bank, lighthouse_lit AS lit, wave_intensity AS intensity, bastion_dim AS dim, bastion_dim_until AS dimUntil FROM tender_progress WHERE owner_key = ?").get(ownerKey) as any;
+  if (!row) return { shadowMatter: 0, protectionBankMs: 0, lighthouseLit: false, waveIntensity: 1, bastionDim: 0 };
   return {
     shadowMatter: Math.max(0, Number(row.shadow) || 0),
     protectionBankMs: Math.max(0, Number(row.bank) || 0),
     lighthouseLit: Number(row.lit) === 1,
     waveIntensity: Math.max(1, Number(row.intensity) || 1),
+    bastionDim: Number(row.dimUntil) > Date.now() ? Math.max(0, Math.min(1, Number(row.dim) || 0)) : 0,
   };
 }
 
@@ -12830,7 +12873,37 @@ async function battleStateView(ownerKey: string): Promise<BattleStateView> {
  *  shareholder. Callers off the battle (the written light's
  *  springs) pass no weights and keep the old road whole:
  *  the named killer alone, or none. */
-async function creditBattleKill(ownerKey: string, kind: string, groundElement: string | null, killerAwakenedId: number | null, killerXpWeights?: Map<number, number>, fx?: { q: number; r: number }): Promise<void> {
+async function creditBattleKill(ownerKey: string, kind: string, groundElement: string | null, killerAwakenedId: number | null, killerXpWeights?: Map<number, number>, fx?: { q: number; r: number }, felledMaxHp?: number): Promise<void> {
+  // Ectoplasm pays nothing but a little XP, on every road.
+  if (kind === "ghostwalker") {
+    if (killerXpWeights && killerXpWeights.size) await grantDividedXpPot(2, killerXpWeights);
+    else if (killerAwakenedId) await grantEventXp(new Map(), killerAwakenedId, 2);
+    return;
+  }
+  // A worm felled by spell/blade/thrown brick splits like
+  // one felled in the battle (which passes no maxHp here,
+  // having already split its own).
+  if (felledMaxHp != null && parseCursedKind(kind)?.species === "worm") {
+    const childHp = wormSplitChildren(felledMaxHp)?.[0] ?? null;
+    if (childHp && fx) {
+      const nowMs = Date.now();
+      const wormAlive = Number((sqlite.prepare("SELECT COUNT(*) AS n FROM homeland_wanderers WHERE owner_key = ? AND kind IN ('worm','worm_m','worm_l') AND mode != 'queued'").get(ownerKey) as any).n);
+      const childSize = wormSizeForHp(childHp);
+      for (let i = 0; i < 3; i++) {
+        const a = (i / 3) * Math.PI * 2 + Math.random();
+        const cq = fx.q + Math.cos(a) * 0.45, cr = fx.r + Math.sin(a) * 0.45;
+        sqlite.prepare(`INSERT INTO homeland_wanderers (owner_key, tile_id, kind, spawned_at, hp, pos_q, pos_r, power, lvl, size_class, max_hp, mode, mode_until, home_q, home_r)
+          VALUES (?, (SELECT id FROM territory_tiles WHERE owner_key = ? ORDER BY ABS(q - ?) + ABS(r - ?) LIMIT 1), ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)`)
+          .run(ownerKey, ownerKey, cq, cr, cursedKind("worm", childSize), nowMs, childHp, cq, cr,
+            CURSED_STATS.worm[childSize].power, childSize, childHp,
+            wormAlive + i >= CURSED_CAPS.worm ? "queued" : "emerging", nowMs + CURSED_EMERGE_MS, cq, cr);
+      }
+    }
+  }
+  if (parseCursedKind(kind)?.size === 2) {
+    sqlite.prepare("UPDATE tender_progress SET cursed_large_cooldown_until = ? WHERE owner_key = ?")
+      .run(Date.now() + CURSED_LARGE_COOLDOWN_MS, ownerKey);
+  }
   const bonus = enemyArmorBonus(kind);
   if (bonus > 0) {
     sqlite.prepare("UPDATE tender_progress SET protection_bank_ms = protection_bank_ms + ? WHERE owner_key = ?")
@@ -13171,14 +13244,31 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
      *  the open land's own dark): its fells pay the hold's
      *  numbers, not the land's bounty (fellDark, below). */
     seedRising: number;
+    /** THE FOUR CURSED-LAND ENEMIES (Nigel, 2026-12-16):
+     *  species/size parsed from the kind word, behaviour mode
+     *  + its clock, locked charge direction, summoner id,
+     *  home point. Null species = the standing dark. */
+    species: CursedSpecies | "ghost" | null; sizeClass: number;
+    mode: string; modeUntil: number; dirQ: number; dirR: number;
+    parentId: number | null; homeQ: number; homeR: number;
+    /** Bold this step (group at threshold) — reckoned per step. */
+    bold: boolean;
+    /** Vanished without a fell (pooling cut off, ghost TTL):
+     *  row deleted at write-back, nothing paid. */
+    vanished: boolean;
   };
-  const darks: Dark[] = (sqlite.prepare(`SELECT id, kind, tile_id AS tileId, pos_q AS posQ, pos_r AS posR, hp, power, lvl, wet_until AS wetUntil, cracked, last_strike_at AS lastStrikeAt, pinned_beats AS pinnedBeats, chew_tile_id AS chewTileId, chew_progress AS chewProgress, held_until AS heldUntil, seed_rising AS seedRising, defend_tile_id AS defendTileId FROM homeland_wanderers WHERE owner_key = ?`).all(ownerKey) as any[]).map(w => {
+  const darks: Dark[] = (sqlite.prepare(`SELECT id, kind, tile_id AS tileId, pos_q AS posQ, pos_r AS posR, hp, power, lvl, wet_until AS wetUntil, cracked, last_strike_at AS lastStrikeAt, pinned_beats AS pinnedBeats, chew_tile_id AS chewTileId, chew_progress AS chewProgress, held_until AS heldUntil, seed_rising AS seedRising, defend_tile_id AS defendTileId, size_class AS sizeClass, max_hp AS maxHpCol, mode, mode_until AS modeUntil, dir_q AS dirQ, dir_r AS dirR, parent_id AS parentId, home_q AS homeQ, home_r AS homeR FROM homeland_wanderers WHERE owner_key = ?`).all(ownerKey) as any[]).map(w => {
     const t = byId.get(w.tileId);
     const kind = String(w.kind ?? "fray");
-    const maxHp = (HOMELAND_DARK_HP[kind] ?? 3) + Math.max(0, (Number(w.lvl) || 1) - 1);
+    const parsed = parseCursedKind(kind);
+    const maxHp = w.maxHpCol != null && Number(w.maxHpCol) > 0
+      ? Number(w.maxHpCol)
+      : (HOMELAND_DARK_HP[kind] ?? 3) + Math.max(0, (Number(w.lvl) || 1) - 1);
+    const q = w.posQ == null ? (t?.q ?? 0) : Number(w.posQ);
+    const r = w.posR == null ? (t?.r ?? 0) : Number(w.posR);
     return {
       id: Number(w.id), kind, tileId: Number(w.tileId),
-      q: w.posQ == null ? (t?.q ?? 0) : Number(w.posQ), r: w.posR == null ? (t?.r ?? 0) : Number(w.posR),
+      q, r,
       hp: w.hp == null ? maxHp : Number(w.hp), maxHp,
       power: Math.max(1, Number(w.power) || (HOMELAND_DARK_POWER[kind] ?? 1)), lvl: Math.max(1, Number(w.lvl) || 1),
       wetUntil: Number(w.wetUntil) || 0, cracked: Number(w.cracked) || 0,
@@ -13188,6 +13278,14 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
       heldUntil: Number(w.heldUntil) || 0,
       seedRising: Number(w.seedRising) || 0,
       defendTileId: w.defendTileId == null ? null : Number(w.defendTileId),
+      species: kind === "ghostwalker" ? "ghost" as const : parsed?.species ?? null,
+      sizeClass: Number(w.sizeClass) || 0,
+      mode: String(w.mode ?? ""), modeUntil: Number(w.modeUntil) || 0,
+      dirQ: Number(w.dirQ) || 0, dirR: Number(w.dirR) || 0,
+      parentId: w.parentId == null ? null : Number(w.parentId),
+      homeQ: w.homeQ == null ? q : Number(w.homeQ),
+      homeR: w.homeR == null ? r : Number(w.homeR),
+      bold: false, vanished: false,
     };
   });
   // THE ROOT AND ITS TENDRILS as targets (Dark Builds,
@@ -13556,6 +13654,57 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
       await grantDividedXpPot(2, darkDamage.get(d.id) ?? new Map());
       return;
     }
+    // THE GHOST WALKER'S END (Nigel, 2026-12-16): ectoplasm,
+    // not flesh — no matter bits, no loot, no energy ladder.
+    // A small XP pot divided among its damagers is all it
+    // pays (Keeper choice, flagged: ghosts small exp, no
+    // matter). It never splits and never summons.
+    if (d.species === "ghost") {
+      await grantDividedXpPot(2, darkDamage.get(d.id) ?? new Map());
+      return;
+    }
+    // THE WORM SPLITS (Nigel, 2026-12-16): death leaves three
+    // smaller worms at a third of its FULL HP, recursively
+    // until the division would be under 1. Children beyond
+    // the worm cap queue in the row (mode 'queued', not
+    // served, not fighting) and emerge as room frees — the
+    // cap binds bodies, never the law. The parent's own fell
+    // still pays whole below (loot/exp/energy/matter).
+    if (d.species === "worm") {
+      const children = wormSplitChildren(d.maxHp);
+      if (children) {
+        const aliveWorms = darks.filter(x => !x.dead && x.species === "worm" && x.mode !== "queued" && x.mode !== "pooling").length;
+        children.forEach((childHp, i) => {
+          const size = wormSizeForHp(childHp);
+          const kind = cursedKind("worm", size);
+          const queued = aliveWorms + i >= CURSED_CAPS.worm;
+          const cq = d.q + (i - 1) * 0.45, cr = d.r + (i % 2 ? 0.4 : -0.4);
+          const info = sqlite.prepare(`INSERT INTO homeland_wanderers
+            (owner_key, tile_id, kind, spawned_at, hp, pos_q, pos_r, power, lvl, size_class, max_hp, mode, mode_until, home_q, home_r)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)`)
+            .run(ownerKey, d.tileId, kind, Date.now(), childHp, cq, cr,
+              CURSED_STATS.worm[size].power, size, childHp,
+              queued ? "queued" : "emerging", Date.now() + CURSED_EMERGE_MS, cq, cr);
+          darks.push({
+            id: Number(info.lastInsertRowid), kind, tileId: d.tileId, q: cq, r: cr,
+            hp: childHp, maxHp: childHp, power: CURSED_STATS.worm[size].power, lvl: 1,
+            wetUntil: 0, cracked: 0, lastStrikeAt: 0, pinnedBeats: 0,
+            chewTileId: null, chewProgress: 0, brambleCarry: 0, dead: false, killer: null,
+            lightCarry: 0, heldUntil: 0, seedRising: 0, defendTileId: null,
+            species: "worm", sizeClass: size, mode: queued ? "queued" : "emerging",
+            modeUntil: Date.now() + CURSED_EMERGE_MS, dirQ: 0, dirR: 0, parentId: null,
+            homeQ: cq, homeR: cr, bold: false, vanished: false,
+          });
+        });
+      }
+    }
+    // A large's death starts the large cooldown (proposal).
+    if (d.species && d.sizeClass === 2) {
+      try {
+        sqlite.prepare("UPDATE tender_progress SET cursed_large_cooldown_until = ? WHERE owner_key = ?")
+          .run(Date.now() + CURSED_LARGE_COOLDOWN_MS, ownerKey);
+      } catch { /* pre-director db */ }
+    }
     const t = byId.get(d.tileId);
     await creditBattleKill(ownerKey, d.kind, t?.element ?? null, d.killer, darkDamage.get(d.id) ?? new Map(), t ? { q: Number(t.q), r: Number(t.r) } : undefined);
     // SWALLOW THE HEART (the zodiac's HP-on-kill star;
@@ -13837,6 +13986,118 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
     }
   }
 
+  /* ── THE FOUR CURSED-LAND ENEMIES in this battle ────────
+   * Species behaviour rides the same step loop: boldness
+   * groups reckoned live, pooling shadows cut off by
+   * purification, walker ghost-summoning, moth drink/web,
+   * queued worm-split promotion. Movement goals and strike
+   * shapes are overridden per species in the walk/strike
+   * passes below; everything else (AC, damage equation,
+   * shields, fell pay) is the standing law untouched. */
+  const bastionPoint: { q: number; r: number } | null = (() => {
+    for (const b of sqlite.prepare("SELECT tile_id AS tileId FROM territory_buildings WHERE owner_key = ? AND building_type = 'bastion'").all(ownerKey) as any[]) {
+      const t = byId.get(Number(b.tileId)); if (t) return { q: t.q, r: t.r };
+    }
+    for (const s of sqlite.prepare("SELECT tile_id AS tileId, level FROM star_seeds WHERE owner_key = ? AND state IN ('fallen','held')").all(ownerKey) as any[]) {
+      if (seedStageForLevel(Number(s.level ?? 1)) !== "bastion") continue;
+      const t = byId.get(Number(s.tileId)); if (t) return { q: t.q, r: t.r };
+    }
+    return null;
+  })();
+  type WebPatch = { q: number; r: number; radius: number; expiresAt: number };
+  const webPatches: WebPatch[] = (sqlite.prepare(
+    "SELECT q, r, radius, expires_at AS expiresAt FROM cursed_web_patches WHERE owner_key = ? AND expires_at > ?")
+    .all(ownerKey, now) as any[]).map(p => ({ q: Number(p.q), r: Number(p.r), radius: Number(p.radius) || 1.2, expiresAt: Number(p.expiresAt) }));
+  const inWeb = (p: { q: number; r: number }, tNow: number) =>
+    webPatches.some(w => w.expiresAt > tNow && axialDist(p, w) <= w.radius);
+  const cursedPreStep = (tNow: number): void => {
+    // Queued worm-split children emerge as cap room frees.
+    let aliveWorms = darks.filter(x => !x.dead && x.species === "worm" && x.mode !== "queued" && x.mode !== "pooling").length;
+    for (const d of darks) {
+      if (d.dead || d.mode !== "queued") continue;
+      if (aliveWorms >= CURSED_CAPS.worm) break;
+      d.mode = "emerging"; d.modeUntil = tNow + CURSED_EMERGE_MS; aliveWorms++;
+    }
+    for (const d of darks) {
+      if (d.dead || !d.species) continue;
+      if (d.mode === "pooling") {
+        // Purified while emerging: the spawn is cut off.
+        const t = byId.get(d.tileId);
+        if (!t || !t.cursed) { d.dead = true; d.vanished = true; continue; }
+        if (tNow >= d.modeUntil) { d.mode = "emerging"; d.modeUntil = tNow + CURSED_EMERGE_MS; }
+        continue;
+      }
+      if (d.mode === "emerging" && tNow >= d.modeUntil) { d.mode = ""; d.modeUntil = 0; }
+      if (d.species === "ghost" && d.modeUntil > 0 && tNow >= d.modeUntil) {
+        d.dead = true; d.vanished = true; // ectoplasm thins out; nothing paid
+      }
+    }
+    // Boldness: same-species chain-linked groups, live meter.
+    const bodies = darks.filter(d => !d.dead && d.species && d.species !== "ghost"
+      && d.mode !== "pooling" && d.mode !== "queued")
+      .map(d => ({ id: d.id, species: d.species as CursedSpecies, q: d.q, r: d.r }));
+    const sizes = boldGroupSizes(bodies);
+    for (const d of darks) {
+      if (!d.species || d.species === "ghost") { d.bold = d.species === "ghost"; continue; }
+      d.bold = isBold(d.species, sizes.get(d.id) ?? 1);
+    }
+    if (lit) return;
+    // Walkers hold ground and summon ghosts (bold pair, or a
+    // large boss alone — Keeper reading, flagged).
+    for (const d of darks) {
+      if (d.dead || d.species !== "walker" || d.mode === "pooling" || d.mode === "emerging") continue;
+      if (!d.bold && d.sizeClass < 2) continue;
+      if (tNow < d.modeUntil) continue;
+      const mine = darks.filter(x => !x.dead && x.species === "ghost" && x.parentId === d.id).length;
+      const allGhosts = darks.filter(x => !x.dead && x.species === "ghost").length;
+      d.modeUntil = tNow + GHOST_SUMMON_MS;
+      if (mine >= GHOST_CAP_PER_WALKER || allGhosts >= GHOST_CAP_PER_LAND) continue;
+      const info = sqlite.prepare(`INSERT INTO homeland_wanderers
+        (owner_key, tile_id, kind, spawned_at, hp, pos_q, pos_r, power, lvl, size_class, max_hp, mode, mode_until, parent_id, home_q, home_r)
+        VALUES (?, ?, 'ghostwalker', ?, ?, ?, ?, ?, 1, 0, ?, 'rush', ?, ?, ?, ?)`)
+        .run(ownerKey, d.tileId, tNow, GHOST_STATS.hp, d.q, d.r, GHOST_STATS.power,
+          GHOST_STATS.hp, tNow + GHOST_TTL_MS, d.id, d.q, d.r);
+      darks.push({
+        id: Number(info.lastInsertRowid), kind: "ghostwalker", tileId: d.tileId, q: d.q, r: d.r,
+        hp: GHOST_STATS.hp, maxHp: GHOST_STATS.hp, power: GHOST_STATS.power, lvl: 1,
+        wetUntil: 0, cracked: 0, lastStrikeAt: 0, pinnedBeats: 0, chewTileId: null,
+        chewProgress: 0, brambleCarry: 0, dead: false, killer: null, lightCarry: 0,
+        heldUntil: 0, seedRising: 0, defendTileId: null, species: "ghost", sizeClass: 0,
+        mode: "rush", modeUntil: tNow + GHOST_TTL_MS, dirQ: 0, dirR: 0, parentId: d.id,
+        homeQ: d.q, homeR: d.r, bold: true, vanished: false,
+      });
+    }
+    // Moths: drink the bastion light; drop and shoot web.
+    for (const d of darks) {
+      if (d.dead || d.species !== "moth" || d.mode === "pooling" || d.mode === "emerging" || d.mode === "queued") continue;
+      if (d.mode === "webtell" && tNow >= d.modeUntil) {
+        let prey: Fighter | null = null; let preyD = Infinity;
+        for (const f of fighters) { if (f.dead) continue; const dd = axialDist(d, f); if (dd < preyD) { preyD = dd; prey = f; } }
+        if (prey && preyD <= 6) {
+          sqlite.prepare("INSERT INTO cursed_web_patches (owner_key, q, r, radius, expires_at, created_at) VALUES (?, ?, ?, 1.2, ?, ?)")
+            .run(ownerKey, prey.q, prey.r, tNow + 12_000, tNow);
+          webPatches.push({ q: prey.q, r: prey.r, radius: 1.2, expiresAt: tNow + 12_000 });
+        }
+        d.mode = ""; d.modeUntil = tNow + 9_000;
+        continue;
+      }
+      if (!d.bold) continue;
+      if (bastionPoint && axialDist(d, bastionPoint) <= 3) {
+        // Drinking: dim held while she drinks (refreshed in
+        // 3 s sips so a dead/driven moth lets the light back).
+        try {
+          sqlite.prepare("UPDATE tender_progress SET bastion_dim = 1, bastion_dim_until = ? WHERE owner_key = ? AND bastion_dim_until < ?")
+            .run(tNow + 3_000, ownerKey, tNow + 1_500);
+        } catch { /* pre-director db */ }
+        d.mode = "drink";
+      } else if (d.mode === "drink") d.mode = "";
+      if (d.mode !== "webtell" && tNow >= d.modeUntil) {
+        const nearF = fighters.some(f => !f.dead && axialDist(d, f) <= 5);
+        if (nearF) { d.mode = "webtell"; d.modeUntil = tNow + 1_000; }
+      }
+    }
+  };
+
   const STEP_MS = 500;
   const steps = Math.max(0, Math.ceil(elapsed / STEP_MS));
   const windowStart = now - elapsed;
@@ -13844,6 +14105,7 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
     const tNow = windowStart + (s + 1) * STEP_MS;
     const dt = Math.min(STEP_MS, elapsed - s * STEP_MS) / 1000;
     if (dt <= 0) break;
+    cursedPreStep(tNow);
     // ── THE WALK ────────────────────────────────────────
     // BAKING (Nigel, 2026-12-06, Amendment 26): rock standing
     // on ground a fire Awokin imbued is baked, and baked rock
@@ -13891,6 +14153,98 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
       let goal: { q: number; r: number } | null = null; let holdAt = 0;
       let nearF: Fighter | null = null; let nearFD = Infinity;
       for (const f of fighters) { if (f.dead) continue; const dd = axialDist(d, f); if (dd < nearFD) { nearFD = dd; nearF = f; } }
+      // ── CURSED SPECIES GOALS (Nigel, 2026-12-16) ──
+      // Below boldness: wander/roam cursed land, no attacks
+      // (the strike pass stands them down too). At boldness:
+      // head in together. Pooling/queued bodies are not yet
+      // on the land; emerging bodies are still unfolding.
+      if (d.species) {
+        if (d.mode === "pooling" || d.mode === "queued" || d.mode === "emerging") continue;
+        const wanderCursed = () => {
+          const here = byId.get(d.tileId);
+          if (!here?.cursed) { goal = { q: d.homeQ, r: d.homeR }; holdAt = 0; return; }
+          if (axialDist(d, { q: d.homeQ, r: d.homeR }) > 0.4 && Math.random() < 0.7) {
+            goal = { q: d.homeQ, r: d.homeR }; holdAt = 0; return;
+          }
+          const nbrs = [[1,0],[1,-1],[0,-1],[-1,0],[-1,1],[0,1]]
+            .map(([dq, dr]) => byKey.get(`${here.q + dq},${here.r + dr}`)).filter((n: any) => n?.cursed);
+          if (nbrs.length) {
+            const dest: any = nbrs[Math.floor(Math.random() * nbrs.length)];
+            d.homeQ = dest.q; d.homeR = dest.r;
+            goal = { q: dest.q, r: dest.r }; holdAt = 0;
+          }
+        };
+        if (d.species === "ghost") {
+          // Ghosts rush in at the nearest Awokin (or pure ground).
+          if (nearF) { goal = { q: nearF.q, r: nearF.r }; holdAt = ENEMY_BITE_REACH; }
+          else wanderCursed();
+        } else if (d.species === "walker") {
+          // Stays in place (its ghosts do the rushing). It only
+          // settles back onto its home point if shoved off it.
+          if (axialDist(d, { q: d.homeQ, r: d.homeR }) > 0.3) { goal = { q: d.homeQ, r: d.homeR }; holdAt = 0; }
+        } else if (d.species === "mauler") {
+          // Circling trot -> scrape tell -> straight charge
+          // (cannot turn) -> skid/stun on a miss -> circle.
+          if (d.mode === "charge") {
+            pace *= 3.2;
+            goal = { q: d.q + d.dirQ * 6, r: d.r + d.dirR * 6 }; holdAt = 0;
+            if (tNow >= d.modeUntil) {
+              d.mode = nearFD <= ENEMY_BITE_REACH + 0.4 ? "" : "stun";
+              d.modeUntil = tNow + 2_500;
+              goal = null;
+            }
+          } else if (d.mode === "stun") {
+            if (tNow >= d.modeUntil) { d.mode = ""; d.modeUntil = 0; }
+          } else if (d.mode === "scrape") {
+            if (tNow >= d.modeUntil) {
+              const tgt = nearF ?? { q: d.homeQ, r: d.homeR };
+              const len = Math.hypot(tgt.q - d.q, tgt.r - d.r) || 1;
+              d.dirQ = (tgt.q - d.q) / len; d.dirR = (tgt.r - d.r) / len;
+              d.mode = "charge"; d.modeUntil = tNow + 1_600;
+            }
+          } else if (nearF && nearFD <= 6.5) {
+            d.mode = "scrape"; d.modeUntil = tNow + 1_200;
+          } else {
+            // circling trot around its home point
+            const a = tNow / 2600 + d.id;
+            goal = { q: d.homeQ + Math.cos(a) * 1.3, r: d.homeR + Math.sin(a) * 1.3 };
+            holdAt = 0;
+          }
+        } else if (d.species === "worm") {
+          if (!d.bold) { pace *= 0.55; wanderCursed(); }
+          else {
+            // Heads in to eat purification column by column:
+            // burrowed ripple while far, erupt at the edge,
+            // then the chew (strike pass) re-curses + scars.
+            let nearT: any = null; let nearTD = Infinity;
+            for (const t of tiles as any[]) { if (t.cursed) continue; const dd = axialDist(d, t); if (dd < nearTD) { nearTD = dd; nearT = t; } }
+            if (nearT) {
+              goal = { q: nearT.q, r: nearT.r }; holdAt = 0.4;
+              d.mode = nearTD > 1.6 ? "burrow" : "erupt";
+              if (d.mode === "burrow") pace *= 0.8;
+            }
+          }
+        } else if (d.species === "moth") {
+          if (d.mode === "webtell" || d.mode === "drink") {
+            // Drops to shoot / hangs drinking: the opening.
+            goal = null;
+          } else if (!d.bold) {
+            // Figure-eight drift over the cursed rim.
+            const a = tNow / 3000 + d.id * 1.7;
+            goal = { q: d.homeQ + Math.sin(a) * 1.6, r: d.homeR + Math.sin(a * 2) * 0.9 };
+            holdAt = 0;
+          } else {
+            // Drawn to the bastion light (or the purified edge).
+            const tgt = bastionPoint ?? (() => {
+              let nearT: any = null; let nearTD = Infinity;
+              for (const t of tiles as any[]) { if (t.cursed) continue; const dd = axialDist(d, t); if (dd < nearTD) { nearTD = dd; nearT = t; } }
+              return nearT ? { q: nearT.q, r: nearT.r } : { q: d.homeQ, r: d.homeR };
+            })();
+            goal = tgt; holdAt = bastionPoint ? 2.4 : 1.6;
+          }
+        }
+        if (!goal) continue;
+      } else {
       // PURIFY — THE DEFENDER'S ERRAND (Nigel, 2026-11-15):
       // a defender born of a purify walks on that tile's
       // purifier — the nearest purifying Awoken — and holds
@@ -13922,6 +14276,7 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
             .map(([dq, dr]) => byKey.get(`${here.q + dq},${here.r + dr}`)).filter((n: any) => n?.cursed);
           if (nbrs.length) { const dest: any = nbrs[Math.floor(Math.random() * nbrs.length)]; goal = { q: dest.q, r: dest.r }; holdAt = 0; }
         }
+      }
       }
       if (!goal) continue;
       const dist = axialDist(d, goal);
@@ -13986,7 +14341,7 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
       // is what is judged): a dark the light rose under may
       // still walk out of it — and burns while it stands
       // there (the burn, below).
-      if (lightAt(cell.q, cell.r) === LIGHT_FIGHTING) continue;
+      if (d.species !== "moth" && lightAt(cell.q, cell.r) === LIGHT_FIGHTING) continue; // the moth is DRAWN to the light it drinks
       d.q = nq; d.r = nr;
       const nt = byKey.get(`${cell.q},${cell.r}`);
       if (nt && nt.id !== d.tileId) {
@@ -14012,7 +14367,7 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
     // out of it; one the light rose under burns from its
     // first settled second.
     for (const d of darks) {
-      if (d.dead) continue;
+      if (d.dead || d.species === "moth" || d.mode === "pooling" || d.mode === "queued") continue;
       const cell = axialRound(d.q, d.r);
       if (lightAt(cell.q, cell.r) !== LIGHT_FIGHTING) continue;
       d.lightCarry += dt;
@@ -14059,10 +14414,27 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
     for (const d of darks) {
       if (d.dead || lit) continue;
       if (d.pinnedBeats > 0 || tNow < d.heldUntil) continue;
+      // CURSED SPECIES strike shapes (Nigel, 2026-12-16):
+      // pooling/queued/emerging bodies do not strike; the
+      // moth never bites (web + drinking are its attack);
+      // below boldness a cursed enemy does not attack; the
+      // mauler bites only at its charge's end; the worm
+      // bites on the erupt; the walker's slam reaches
+      // further and slower (long arms, long recovery).
+      if (d.species) {
+        if (d.mode === "pooling" || d.mode === "queued" || d.mode === "emerging") continue;
+        if (d.species === "moth") continue;
+        if (d.species !== "ghost" && !d.bold && d.sizeClass < 2) continue;
+        if (d.species === "mauler" && d.mode !== "charge") continue;
+        if (d.species === "worm" && d.mode === "burrow") continue;
+      }
       const wet = tNow < d.wetUntil;
-      const interval = enemyStrikeMs(d.kind, wet) * crowdTax(crowdOf(d.tileId));
-      if (d.lastStrikeAt === 0) { d.lastStrikeAt = tNow; continue; }
-      if (tNow < d.lastStrikeAt + interval) continue;
+      const interval = enemyStrikeMs(d.kind, wet) * crowdTax(crowdOf(d.tileId))
+        * (d.species === "walker" ? 1.8 : 1);
+      if (d.lastStrikeAt === 0) { d.lastStrikeAt = tNow; if (d.species !== "mauler") continue; }
+      // The mauler's biting lunge is the charge itself: it
+      // lands when the charge arrives, not on a cadence.
+      if (d.species !== "mauler" && tNow < d.lastStrikeAt + interval) continue;
       d.lastStrikeAt += interval * Math.max(1, Math.floor((tNow - d.lastStrikeAt) / interval));
       // BULWARK (Recovery R12): a shield in its face is hit
       // the way a rock is hacked — the shield takes the
@@ -14167,7 +14539,9 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
       // Victims in bite reach, chosen by its kind's hunger
       // (the Table's own: the Fray worries the weakest, the
       // Unraveler hunts the strongest).
-      const inReach = fighters.filter(f => !f.dead && axialDist(d, f) <= ENEMY_BITE_REACH);
+      const biteReach = d.species === "walker" ? 2.3 : ENEMY_BITE_REACH; // the slam's reach over low defences
+      const inReach = fighters.filter(f => !f.dead && axialDist(d, f) <= biteReach);
+      if (d.species === "walker" && inReach.length) { d.mode = "slam"; d.modeUntil = tNow + 1_200; }
       if (inReach.length) {
         let victim = inReach[0];
         if (d.kind === "fray") victim = inReach.reduce((a, b) => (b.hp < a.hp ? b : a));
@@ -14329,7 +14703,9 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
       // regardless: no chewing lands while the light burns,
       // so the curse does not spread under a lit beacon.
       const here = byId.get(d.tileId);
-      if (here && !lit) {
+      const chewSpecies = d.species as string | null;
+      if (here && !lit && chewSpecies !== "moth" && chewSpecies !== "walker" && chewSpecies !== "ghost"
+        && !(d.species && !d.bold)) {
         // THE BEACON RING (Nigel, 2026-11-10): the chew never
         // worries ring ground at all — the ground surrounding
         // a beacon can not fall, so no curse pressure gathers
@@ -14358,6 +14734,13 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
             const grassGift = Math.floor(((target as any).sprigs ?? 0) / 10);
             const dormantHp = Math.max(0, ((target as any).hp ?? 10) - grassGift);
             await db.update(schema.territoryTiles).set({ cursed: 1, curseHp: maxHp, curseMaxHp: maxHp, curseDrain: 0, spark: 0, sprigs: 0, hp: dormantHp }).where(eq(schema.territoryTiles.id, target.id));
+            if (d.species === "worm") {
+              // THE WORM'S SCAR: permanent disturbance seeded
+              // on the eaten column, undone only re-purifying.
+              const scar = 0.35 + Math.random() * 0.65;
+              try { sqlite.prepare("UPDATE territory_tiles SET worm_scar = ? WHERE id = ?").run(scar, target.id); } catch { /* pre-scar db */ }
+              (target as any).wormScar = scar;
+            }
             target.cursed = 1; target.curseHp = maxHp; target.curseMaxHp = maxHp; target.curseDrain = 0; target.spark = 0;
             (target as any).sprigs = 0; (target as any).hp = dormantHp;
             sqlite.prepare("UPDATE field_placements SET grass_paid_at = ? WHERE tile_id = ?")
@@ -14402,7 +14785,7 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
       // the interval — with the crowding tax multiplying the
       // trimmed measure, as it taxed the plain one before.
       const baseMs = (AWOKEN_STRIKE_MS[f.dominant] ?? 3000) * (1 - 0.005 * Math.max(0, f.level - 1));
-      const interval = baseMs * crowdTax(crowdOf(f.tileId));
+      const interval = baseMs * crowdTax(crowdOf(f.tileId)) * (inWeb(f, tNow) ? 2 : 1); // moth web slows the struck cadence
       if (f.nextAt === 0) { f.nextAt = tNow + interval; f.row.battleNextAt = f.nextAt; continue; }
       if (tNow < f.nextAt) continue;
       f.nextAt += interval * Math.max(1, Math.floor((tNow - f.nextAt) / interval) + 1);
@@ -14423,7 +14806,7 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
       // The strike itself — automatic, by range — with
       // Defence striking in place beside it (the defence
       // bonus's number is unruled — the math stands plain).
-      const target = darks.filter(d => !d.dead && axialDist(f, d) <= reach)
+      const target = darks.filter(d => !d.dead && d.mode !== "pooling" && d.mode !== "queued" && axialDist(f, d) <= reach)
         .sort((a, b) => axialDist(f, a) - axialDist(f, b))[0];
       if (!target) {
         // THE ROOT AND ITS TENDRILS (Dark Builds, Nigel,
@@ -14609,8 +14992,8 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
   // ── Write the dark back ───────────────────────────────
   for (const d of darks) {
     if (d.dead) { sqlite.prepare("DELETE FROM homeland_wanderers WHERE id = ?").run(d.id); continue; }
-    sqlite.prepare("UPDATE homeland_wanderers SET tile_id = ?, pos_q = ?, pos_r = ?, hp = ?, wet_until = ?, cracked = ?, last_strike_at = ?, pinned_beats = ?, chew_tile_id = ?, chew_progress = ?, held_until = ?, defend_tile_id = ? WHERE id = ?")
-      .run(d.tileId, d.q, d.r, d.hp, d.wetUntil, d.cracked, d.lastStrikeAt, d.pinnedBeats, d.chewTileId, d.chewProgress, d.heldUntil, d.defendTileId, d.id);
+    sqlite.prepare("UPDATE homeland_wanderers SET tile_id = ?, pos_q = ?, pos_r = ?, hp = ?, wet_until = ?, cracked = ?, last_strike_at = ?, pinned_beats = ?, chew_tile_id = ?, chew_progress = ?, held_until = ?, defend_tile_id = ?, mode = ?, mode_until = ?, dir_q = ?, dir_r = ?, home_q = ?, home_r = ? WHERE id = ?")
+      .run(d.tileId, d.q, d.r, d.hp, d.wetUntil, d.cracked, d.lastStrikeAt, d.pinnedBeats, d.chewTileId, d.chewProgress, d.heldUntil, d.defendTileId, d.mode, d.modeUntil, d.dirQ, d.dirR, d.homeQ, d.homeR, d.id);
   }
   for (const f of fighters) {
     if (f.row.battleNextAt != null) sqlite.prepare("UPDATE field_placements SET battle_next_at = ? WHERE id = ?").run(f.row.battleNextAt, f.id);
@@ -17871,12 +18254,16 @@ export const handlers = {
     // prepared Tender's reckoning, and the reign's own
     // escalation, stand exactly as they stood.
     let intensity = Math.max(1, Number(prow?.intensity) || 1);
-    const viewOf = (w: { id: number; tileId: number; kind: string; posQ: number | null; posR: number | null; hp: number | null; lvl: number; buriedUntil?: number | null }) => {
+    const viewOf = (w: any) => {
       const t = byId.get(w.tileId);
-      const maxHp = (HOMELAND_DARK_HP[w.kind] ?? 3) + Math.max(0, (Number(w.lvl) || 1) - 1);
-      return { id: w.id, tileId: w.tileId, kind: w.kind, posQ: w.posQ == null ? (t?.q ?? 0) : Number(w.posQ), posR: w.posR == null ? (t?.r ?? 0) : Number(w.posR), hp: w.hp == null ? maxHp : Number(w.hp), maxHp, buriedUntil: Number(w.buriedUntil ?? 0) };
+      const maxHp = w.maxHpCol != null && Number(w.maxHpCol) > 0 ? Number(w.maxHpCol)
+        : (HOMELAND_DARK_HP[w.kind] ?? 3) + Math.max(0, (Number(w.lvl) || 1) - 1);
+      const parsed = parseCursedKind(String(w.kind));
+      return { id: w.id, tileId: w.tileId, kind: w.kind, posQ: w.posQ == null ? (t?.q ?? 0) : Number(w.posQ), posR: w.posR == null ? (t?.r ?? 0) : Number(w.posR), hp: w.hp == null ? maxHp : Number(w.hp), maxHp, buriedUntil: Number(w.buriedUntil ?? 0),
+        species: w.kind === "ghostwalker" ? "ghost" : parsed?.species ?? null,
+        sizeClass: Number(w.sizeClass) || 0, mode: String(w.mode ?? ""), modeUntil: Number(w.modeUntil) || 0 };
     };
-    let rows = sqlite.prepare("SELECT id, tile_id AS tileId, kind, pos_q AS posQ, pos_r AS posR, hp, lvl, buried_until AS buriedUntil FROM homeland_wanderers WHERE owner_key = ?").all(ownerKey) as any[];
+    let rows = sqlite.prepare("SELECT id, tile_id AS tileId, kind, pos_q AS posQ, pos_r AS posR, hp, lvl, buried_until AS buriedUntil, size_class AS sizeClass, max_hp AS maxHpCol, mode, mode_until AS modeUntil FROM homeland_wanderers WHERE owner_key = ?").all(ownerKey) as any[];
     // A wanderer whose tile is gone from the world is gone
     // with it; every other standing figure keeps its point.
     rows = rows.filter(w => {
@@ -18013,7 +18400,7 @@ export const handlers = {
                 const purifyTileIds = [...new Set(purifyOrders.map(r => r.tileId))];
                 for (let b = 0; b < beats; b++) {
                   for (const tileId of purifyTileIds) {
-                    if (rows.length >= cap) break;
+                    if (rows.filter((x: any) => !isCursedKind(String(x.kind))).length >= cap) break;
                     const target = byId.get(tileId);
                     if (!target || !target.cursed) continue;
                     const thickness = purifyThicknessOf(target, moodNow);
@@ -18051,7 +18438,7 @@ export const handlers = {
                 }
               }
             }
-            for (let b = 0; b < beats && rows.length < cap; b++) {
+            for (let b = 0; b < beats && rows.filter((x: any) => !isCursedKind(String(x.kind))).length < cap; b++) {
               const occupied = new Set(rows.map(w => w.tileId));
               // BIRTHS SPREAD AROUND THE WHOLE RING (Nigel,
               // 2026-11-12, answering "why are Fray always
@@ -18078,7 +18465,7 @@ export const handlers = {
               const freeRing = view.filter((t: any) => !occupied.has(t.id));
               let want = 0;
               for (const t of freeRing) if (Math.random() < SPAWN_CHANCE) want++;
-              want = Math.min(want, cap - rows.length, freeRing.length);
+              want = Math.min(want, cap - rows.filter((x: any) => !isCursedKind(String(x.kind))).length, freeRing.length);
               for (const t of spacedBirthTiles(ownerKey, freeRing, want)) {
                 const kind = kindPool[Math.floor(Math.random() * kindPool.length)];
                 const maxHp = (HOMELAND_DARK_HP[kind] ?? 3) + (intensity - 1);
@@ -18103,7 +18490,63 @@ export const handlers = {
       // warding module; its curve is reading 7 there).
       await settleDepthPressure(ownerKey, tiles, rows, intensity, standTileId, now);
     }
-    return { views: rows.map(viewOf) };
+    /* ── THE CURSED SPAWN DIRECTOR (Nigel, 2026-12-16) ──
+     * One director per land, online only (nothing gathers
+     * offline — anti-Duolingo), lighthouse lit shuts it.
+     * Attempt every 45–75 s; species weighted mauler 30 /
+     * worm 30 / moth 25 / walker 15; medium ~1/8, large
+     * ~1/25, max one large alive + cooldown. Spawn ONLY
+     * from a cursed rim tile (cursed, within 2 of purified
+     * ground, not FIGHTING-lit): the row lands in 'pooling'
+     * mode — shadow gathers, served to the client as the
+     * warning — then emerges. Caps per species + total.
+     * Write load: one row insert per spawn, one progress
+     * clock update per attempt; positions never per-tick. */
+    if (!lit && standTileId != null && landOnline(ownerKey, now)) {
+      try {
+        const drow = sqlite.prepare("SELECT cursed_next_spawn_at AS nextAt, cursed_large_cooldown_until AS largeUntil FROM tender_progress WHERE owner_key = ?").get(ownerKey) as any;
+        if (drow && drow.nextAt == null) {
+          // First sight of the land: the first attempt waits
+          // its 45-75 s like every other.
+          sqlite.prepare("UPDATE tender_progress SET cursed_next_spawn_at = ? WHERE owner_key = ?")
+            .run(now + CURSED_SPAWN_MIN_MS + Math.random() * (CURSED_SPAWN_MAX_MS - CURSED_SPAWN_MIN_MS), ownerKey);
+        } else if (drow && now >= Number(drow.nextAt)) {
+          const nextAt = now + CURSED_SPAWN_MIN_MS + Math.random() * (CURSED_SPAWN_MAX_MS - CURSED_SPAWN_MIN_MS);
+          sqlite.prepare("UPDATE tender_progress SET cursed_next_spawn_at = ? WHERE owner_key = ?").run(nextAt, ownerKey);
+          const alive = rows.filter((x: any) => parseCursedKind(String(x.kind)) && x.mode !== "queued");
+          const counts = new Map<CursedSpecies, number>();
+          let largeAlive = false;
+          for (const x of alive) {
+            const p = parseCursedKind(String(x.kind))!;
+            counts.set(p.species, (counts.get(p.species) ?? 0) + 1);
+            if (p.size === 2) largeAlive = true;
+          }
+          const withRoom = CURSED_SPECIES.filter(sp => (counts.get(sp) ?? 0) < CURSED_CAPS[sp]);
+          if (withRoom.length && alive.length < CURSED_TOTAL_CAP) {
+            const species = pickCursedSpecies(Math.random, withRoom)!;
+            const largeAllowed = !largeAlive && now >= Number(drow.largeUntil ?? 0);
+            const size = rollCursedSize(Math.random, largeAllowed);
+            // Cursed rim tiles: cursed, near purified ground.
+            const clean = (tiles as any[]).filter(t => !t.cursed);
+            const spawnLight = computeTileLight(ownerKey, tiles as any[]);
+            const rim = (tiles as any[]).filter(t => t.cursed
+              && (spawnLight.get(`${t.q},${t.r}`) ?? LIGHT_DARK) !== LIGHT_FIGHTING
+              && clean.some(c => hexDist(t, c) <= 2));
+            if (rim.length) {
+              const t = rim[Math.floor(Math.random() * rim.length)];
+              const kind = cursedKind(species, size);
+              const st = CURSED_STATS[species][size];
+              const info = sqlite.prepare(`INSERT INTO homeland_wanderers
+                (owner_key, tile_id, kind, spawned_at, hp, pos_q, pos_r, power, lvl, size_class, max_hp, mode, mode_until, home_q, home_r)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, 'pooling', ?, ?, ?)`)
+                .run(ownerKey, t.id, kind, now, st.hp, t.q, t.r, st.power, size, st.hp, now + CURSED_POOL_MS, t.q, t.r);
+              rows.push({ id: Number(info.lastInsertRowid), tileId: t.id, kind, posQ: t.q, posR: t.r, hp: st.hp, lvl: 1, sizeClass: size, maxHpCol: st.hp, mode: "pooling", modeUntil: now + CURSED_POOL_MS });
+            }
+          }
+        }
+      } catch (e) { console.error("[cursed] spawn director failed:", e); }
+    }
+    return { views: rows.filter((w: any) => w.mode !== "queued").map(viewOf) };
   },
 
   /** THE HOMELAND WEAPON REFEREE (Nigel, 2026-10-20): while
@@ -18170,7 +18613,7 @@ export const handlers = {
     const zCritAt = 20 - fxSum(ownerKey, "critChance");
     const zCritHalf = fxSum(ownerKey, "critDamage");
     while (nextAt <= now && strikes < 40) {
-      const foes = (sqlite.prepare("SELECT id, tile_id AS tileId, hp, seed_rising AS seedRising FROM homeland_wanderers WHERE owner_key = ?").all(ownerKey) as { id: number; tileId: number; hp: number | null; seedRising: number | null }[])
+      const foes = (sqlite.prepare("SELECT id, tile_id AS tileId, hp, seed_rising AS seedRising, kind, max_hp AS maxHpCol, pos_q AS posQ, pos_r AS posR FROM homeland_wanderers WHERE owner_key = ? AND mode NOT IN ('pooling','queued')").all(ownerKey) as { id: number; tileId: number; hp: number | null; seedRising: number | null }[])
         .map(w => ({ ...w, tile: tiles.find((t: any) => t.id === w.tileId), hpNow: w.hp == null ? HOMELAND_FRAY_HP : Number(w.hp) }))
         .filter(w => w.tile && hexDist(stand, w.tile) <= range)
         .sort((a, b) => hexDist(stand, a.tile) - hexDist(stand, b.tile) || a.id - b.id);
@@ -18192,7 +18635,16 @@ export const handlers = {
         }
         const felled = hit && foe.hpNow <= 0;
         if (felled && foe.seedRising) seedFells++;
-        if (felled) sqlite.prepare("DELETE FROM homeland_wanderers WHERE id = ?").run(foe.id);
+        if (felled) {
+          sqlite.prepare("DELETE FROM homeland_wanderers WHERE id = ?").run(foe.id);
+          // The cursed four pay/split on the weapon road too;
+          // the old dark keeps its long-standing weapon terms.
+          if (parseCursedKind(String((foe as any).kind ?? "")) || (foe as any).kind === "ghostwalker") {
+            void creditBattleKill(ownerKey, String((foe as any).kind), foe.tile?.element ?? null, null, undefined,
+              { q: Number((foe as any).posQ ?? foe.tile?.q ?? 0), r: Number((foe as any).posR ?? foe.tile?.r ?? 0) },
+              (foe as any).maxHpCol == null ? undefined : Number((foe as any).maxHpCol));
+          }
+        }
         else if (hit) sqlite.prepare("UPDATE homeland_wanderers SET hp = ? WHERE id = ?").run(foe.hpNow, foe.id);
         // EVERY BLOW WITNESSED (the projectile rendering
         // fix, 2026-10-27): the tender_progress record
@@ -18455,11 +18907,15 @@ export const handlers = {
       // fresh views below are read after this pass) and
       // their fight begins with the next read's window.
       await spawnFirstSeedRising(ownerKey, tiles as any[]);
-      wandererViews = (sqlite.prepare("SELECT id, tile_id AS tileId, kind, pos_q AS posQ, pos_r AS posR, hp, lvl, buried_until AS buriedUntil FROM homeland_wanderers WHERE owner_key = ?").all(ownerKey) as any[])
+      wandererViews = (sqlite.prepare("SELECT id, tile_id AS tileId, kind, pos_q AS posQ, pos_r AS posR, hp, lvl, buried_until AS buriedUntil, size_class AS sizeClass, max_hp AS maxHpCol, mode, mode_until AS modeUntil FROM homeland_wanderers WHERE owner_key = ? AND mode != 'queued'").all(ownerKey) as any[])
         .map(w => {
           const t = (tiles as any[]).find((x: any) => x.id === w.tileId);
-          const maxHp = (HOMELAND_DARK_HP[String(w.kind ?? "fray")] ?? 3) + Math.max(0, (Number(w.lvl) || 1) - 1);
-          return { id: Number(w.id), tileId: Number(w.tileId), kind: String(w.kind ?? "fray"), posQ: w.posQ == null ? (t?.q ?? 0) : Number(w.posQ), posR: w.posR == null ? (t?.r ?? 0) : Number(w.posR), hp: w.hp == null ? maxHp : Number(w.hp), maxHp, buriedUntil: Number(w.buriedUntil ?? 0) };
+          const maxHp = w.maxHpCol != null && Number(w.maxHpCol) > 0 ? Number(w.maxHpCol)
+            : (HOMELAND_DARK_HP[String(w.kind ?? "fray")] ?? 3) + Math.max(0, (Number(w.lvl) || 1) - 1);
+          const parsed = parseCursedKind(String(w.kind ?? "fray"));
+          return { id: Number(w.id), tileId: Number(w.tileId), kind: String(w.kind ?? "fray"), posQ: w.posQ == null ? (t?.q ?? 0) : Number(w.posQ), posR: w.posR == null ? (t?.r ?? 0) : Number(w.posR), hp: w.hp == null ? maxHp : Number(w.hp), maxHp, buriedUntil: Number(w.buriedUntil ?? 0),
+            species: w.kind === "ghostwalker" ? "ghost" : parsed?.species ?? null,
+            sizeClass: Number(w.sizeClass) || 0, mode: String(w.mode ?? ""), modeUntil: Number(w.modeUntil) || 0 };
         });
       const body = await this.tenderBodyView(ownerKey);
       if (body) tenderView = { ...tenderStand, ...body };
@@ -19073,7 +19529,9 @@ export const handlers = {
     // changed rows when they unlock. Generation likewise
     // mints nothing beyond the rim (FRONTIER_DEPTH).
     const wireTiles = territoryTilesForWire(ownerKey, frontierVisibleTiles(tiles as any[]), tilesBaseVersion);
-    return { guestAwoken, tiles: wireTiles.tiles, tilesVersion: wireTiles.tilesVersion, tilesDelta: wireTiles.tilesDelta, removedTileIds: wireTiles.removedTileIds, ...(wireTiles.tileOrder ? { tileOrder: wireTiles.tileOrder } : {}), placements, buildings, mood, workings, islandMarches: this.islandMarchView(ownerKey), bricks: brickViews, levitations, peakFlight, tender: tenderView, wanderers: wandererViews, weaponStrike: weaponStrikeView, weaponStrikes: recentHomelandWeaponStrikes(ownerKey), strikes: recentHomelandStrikes(ownerKey), rainFalls: recentHomelandRainFalls(ownerKey), terrainBank: await terrainBankFor(ownerKey), elsewhere, summoning, battle: await battleStateView(ownerKey), pack: inventoryView(ctx?.room ? actorKeyFor(ctx) : ownerKey), dropNotices: drainDropNotices(ctx?.room ? actorKeyFor(ctx) : ownerKey), loot: homelandPackView(ownerKey), dropEvents: drainDropEvents(ownerKey), buildPieces, moonShrooms, runes, shrubs, purifies, darkGrowth, warding: wardingView(ownerKey, ctx?.room ? actorKeyFor(ctx) : ownerKey, Date.now()), alchemy: alchemyView(ctx?.room ? actorKeyFor(ctx) : ownerKey), defenceWorks: [...(sqlite.prepare("SELECT id, placement_id AS placementId, kind, nodes FROM defence_works WHERE owner_key = ?").all(ownerKey) as any[]).map(w => { let nodes: { q: number; r: number; hp: number; maxHp: number; mote?: number; pq?: number; pr?: number; born?: number; bank?: number }[] = []; try { nodes = JSON.parse(w.nodes ?? "[]"); } catch { nodes = []; } return { id: Number(w.id), placementId: Number(w.placementId), kind: String(w.kind), nodes }; }), ...shrubWorks] };
+    return { guestAwoken, tiles: wireTiles.tiles, tilesVersion: wireTiles.tilesVersion, tilesDelta: wireTiles.tilesDelta, removedTileIds: wireTiles.removedTileIds, ...(wireTiles.tileOrder ? { tileOrder: wireTiles.tileOrder } : {}), placements, buildings, mood, workings, islandMarches: this.islandMarchView(ownerKey), bricks: brickViews, levitations, peakFlight, tender: tenderView, wanderers: wandererViews, weaponStrike: weaponStrikeView, weaponStrikes: recentHomelandWeaponStrikes(ownerKey), strikes: recentHomelandStrikes(ownerKey), rainFalls: recentHomelandRainFalls(ownerKey), terrainBank: await terrainBankFor(ownerKey), elsewhere, summoning, battle: await battleStateView(ownerKey),
+      webPatches: (sqlite.prepare("SELECT id, q, r, radius, expires_at AS expiresAt FROM cursed_web_patches WHERE owner_key = ? AND expires_at > ?").all(ownerKey, Date.now()) as any[])
+        .map(p => ({ id: Number(p.id), q: Number(p.q), r: Number(p.r), radius: Number(p.radius) || 1.2, expiresAt: Number(p.expiresAt) })), pack: inventoryView(ctx?.room ? actorKeyFor(ctx) : ownerKey), dropNotices: drainDropNotices(ctx?.room ? actorKeyFor(ctx) : ownerKey), loot: homelandPackView(ownerKey), dropEvents: drainDropEvents(ownerKey), buildPieces, moonShrooms, runes, shrubs, purifies, darkGrowth, warding: wardingView(ownerKey, ctx?.room ? actorKeyFor(ctx) : ownerKey, Date.now()), alchemy: alchemyView(ctx?.room ? actorKeyFor(ctx) : ownerKey), defenceWorks: [...(sqlite.prepare("SELECT id, placement_id AS placementId, kind, nodes FROM defence_works WHERE owner_key = ?").all(ownerKey) as any[]).map(w => { let nodes: { q: number; r: number; hp: number; maxHp: number; mote?: number; pq?: number; pr?: number; born?: number; bank?: number }[] = []; try { nodes = JSON.parse(w.nodes ?? "[]"); } catch { nodes = []; } return { id: Number(w.id), placementId: Number(w.placementId), kind: String(w.kind), nodes }; }), ...shrubWorks] };
   },
 
   /** The Tender walks his own land: the client reports the hex
@@ -20030,7 +20488,7 @@ export const handlers = {
       return chosen ? { ...chosen, nearestD: best?.d ?? chosen.d } : null;
     };
     const foes = sqlite.prepare(
-      "SELECT id, kind, hp, lvl, tile_id AS tileId, pos_q AS posQ, pos_r AS posR FROM homeland_wanderers WHERE owner_key=?")
+      "SELECT id, kind, hp, lvl, tile_id AS tileId, pos_q AS posQ, pos_r AS posR, max_hp AS maxHpCol, mode FROM homeland_wanderers WHERE owner_key=? AND mode NOT IN ('pooling','queued')")
       .all(ownerKey) as any[];
     const tileById = new Map(tiles.map((t) => [t.id, t]));
     const taken = new Set<string>();
@@ -20062,7 +20520,8 @@ export const handlers = {
           const hexD = (Math.abs(dq) + Math.abs(dr) + Math.abs(dq + dr)) / 2;
           if (hexD > 1) continue;
           const damage = homelandDN(6);
-          const maxHp = (HOMELAND_DARK_HP[String(foe.kind ?? "fray")] ?? 3) +
+          const maxHp = foe.maxHpCol != null && Number(foe.maxHpCol) > 0 ? Number(foe.maxHpCol)
+            : (HOMELAND_DARK_HP[String(foe.kind ?? "fray")] ?? 3) +
             Math.max(0, (Number(foe.lvl) || 1) - 1);
           const cur = (foe as any).__hp ?? (foe.hp == null ? maxHp : Number(foe.hp));
           const next = cur - damage;
@@ -20071,7 +20530,29 @@ export const handlers = {
           if (felled) {
             (foe as any).__dead = true;
             sqlite.prepare("DELETE FROM homeland_wanderers WHERE id=?").run(foe.id);
-            dropDarkMatter(ownerKey, String(foe.kind ?? "fray"), { q: fq, r: fr });
+            // Cursed four on this road too: ghosts drop no
+            // matter; a felled worm splits (cap-queued).
+            if (String(foe.kind) !== "ghostwalker") {
+              dropDarkMatter(ownerKey, String(foe.kind ?? "fray"), { q: fq, r: fr });
+            }
+            if (parseCursedKind(String(foe.kind))?.species === "worm") {
+              const children = wormSplitChildren(maxHp);
+              if (children) {
+                const aliveWorms = Number((sqlite.prepare(
+                  "SELECT COUNT(*) AS n FROM homeland_wanderers WHERE owner_key=? AND kind LIKE 'worm%' AND mode NOT IN ('queued','pooling')")
+                  .get(ownerKey) as any)?.n ?? 0);
+                children.forEach((childHp, i) => {
+                  const size = wormSizeForHp(childHp);
+                  sqlite.prepare(`INSERT INTO homeland_wanderers
+                    (owner_key, tile_id, kind, spawned_at, hp, pos_q, pos_r, power, lvl, size_class, max_hp, mode, mode_until, home_q, home_r)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)`)
+                    .run(ownerKey, foe.tileId, cursedKind("worm", size), Date.now(), childHp,
+                      fq + (i - 1) * 0.45, fr + (i % 2 ? 0.4 : -0.4), CURSED_STATS.worm[size].power,
+                      size, childHp, aliveWorms + i >= CURSED_CAPS.worm ? "queued" : "emerging",
+                      Date.now() + CURSED_EMERGE_MS, fq, fr);
+                });
+              }
+            }
           } else {
             sqlite.prepare("UPDATE homeland_wanderers SET hp=? WHERE id=?").run(next, foe.id);
           }
@@ -21567,7 +22048,7 @@ export const handlers = {
         // 2026-10-24 22:37), half a hex at diameter 1, the
         // measure this road has always read by.
         const holdRadius = Math.max(0.5, runeDiameterFor(runecastLevelFor(progress.level)) / 2);
-        const allWanderers = sqlite.prepare("SELECT * FROM homeland_wanderers WHERE owner_key = ?").all(ownerKey) as any[];
+        const allWanderers = sqlite.prepare("SELECT * FROM homeland_wanderers WHERE owner_key = ? AND mode NOT IN ('pooling','queued')").all(ownerKey) as any[];
         const target = (aimPoint
           ? allWanderers
               .filter((x: any) => x.pos_q != null && x.pos_r != null
@@ -21617,7 +22098,7 @@ export const handlers = {
       const cast = homelandCastRoll(progress, spell, castBonus);
       if (!cast.ok) return { ok: true as const, fizzled: true as const, roll: cast.roll, mod: cast.mod, dc: cast.dc, cost: newWorkingPrice, refunded: await refundHomelandFizzle(ownerKey, progress.classKey, newWorkingPrice), spellKey: spell.key };
       const bonus = castModFor(progress.classKey, progress.level, spell.kind);
-      const allFoes = sqlite.prepare("SELECT * FROM homeland_wanderers WHERE owner_key = ?").all(ownerKey) as any[];
+      const allFoes = sqlite.prepare("SELECT * FROM homeland_wanderers WHERE owner_key = ? AND mode NOT IN ('pooling','queued')").all(ownerKey) as any[];
       const foe = (aimPoint
         ? allFoes
             .filter((x: any) => x.pos_q != null && x.pos_r != null
@@ -21646,7 +22127,7 @@ export const handlers = {
         }
         if (hp <= 0) {
           sqlite.prepare("DELETE FROM homeland_wanderers WHERE id = ?").run(foe.id);
-          await creditBattleKill(ownerKey, String(foe.kind ?? "fray"), tile.element ?? null, null, undefined, { q: Number(tile.q), r: Number(tile.r) });
+          await creditBattleKill(ownerKey, String(foe.kind ?? "fray"), tile.element ?? null, null, undefined, foe.pos_q != null ? { q: Number(foe.pos_q), r: Number(foe.pos_r) } : { q: Number(tile.q), r: Number(tile.r) }, foe.max_hp == null ? undefined : Number(foe.max_hp));
           felledShatter = true;
         } else if (shots.some(s => s.hit)) {
           sqlite.prepare("UPDATE homeland_wanderers SET hp = ? WHERE id = ?").run(hp, foe.id);
@@ -21840,7 +22321,7 @@ export const handlers = {
     const parsed = z.object({ wandererId: z.number().int().positive() }).safeParse(args);
     if (!parsed.success) badRequest("The order needs a dark thing to name.");
     const { wandererId } = parsed.data;
-    const wanderer = sqlite.prepare("SELECT * FROM homeland_wanderers WHERE owner_key = ? AND id = ?").get(ownerKey, wandererId) as any;
+    const wanderer = sqlite.prepare("SELECT * FROM homeland_wanderers WHERE owner_key = ? AND id = ? AND mode NOT IN ('pooling','queued')").get(ownerKey, wandererId) as any;
     if (!wanderer) badRequest("That dark thing is gone — no blade answers, and every armed blade stays armed.");
     const tiles = await db.select().from(schema.territoryTiles).where(eq(schema.territoryTiles.ownerKey, ownerKey));
     const tileById = new Map((tiles as any[]).map((t: any) => [t.id, t]));
@@ -21902,7 +22383,7 @@ export const handlers = {
     const felled = next <= 0;
     if (felled) sqlite.prepare("DELETE FROM homeland_wanderers WHERE id = ?").run(wanderer.id);
     else sqlite.prepare("UPDATE homeland_wanderers SET hp = ? WHERE id = ?").run(next, wanderer.id);
-    if (felled) await creditBattleKill(ownerKey, String(wanderer.kind ?? "fray"), markTile.element ?? null, null, undefined, { q: Number(markTile.q), r: Number(markTile.r) });
+    if (felled) await creditBattleKill(ownerKey, String(wanderer.kind ?? "fray"), markTile.element ?? null, null, undefined, wanderer.pos_q != null ? { q: Number(wanderer.pos_q), r: Number(wanderer.pos_r) } : { q: Number(markTile.q), r: Number(markTile.r) }, wanderer.max_hp == null ? undefined : Number(wanderer.max_hp));
     return { ok: true as const, loosed: true as const, workingId: loosedBlades[0].workingId, fromTileId: loosedBlades[0].fromTileId, targetId: wandererId, harm: totalHarm, felled, chargesLeft: loosedBlades[0].chargesLeft, loosedBlades };
   },
 
@@ -22072,7 +22553,7 @@ export const handlers = {
     const { wandererId } = parsed.data;
     const ownerKey = landKeyFor(ctx);
     await settleBricks(ownerKey);
-    const wanderer = sqlite.prepare("SELECT * FROM homeland_wanderers WHERE id = ? AND owner_key = ?").get(wandererId, ownerKey) as any;
+    const wanderer = sqlite.prepare("SELECT * FROM homeland_wanderers WHERE id = ? AND owner_key = ? AND mode NOT IN ('pooling','queued')").get(wandererId, ownerKey) as any;
     if (!wanderer) badRequest("That dark thing is no longer on your land.");
     const tiles = await db.select().from(schema.territoryTiles).where(eq(schema.territoryTiles.ownerKey, ownerKey)) as any[];
     const tileById = new Map(tiles.map(t => [t.id, t]));
@@ -22106,7 +22587,7 @@ export const handlers = {
     }
     throwers.sort((a, b) => a.dist - b.dist || a.awakenedId - b.awakenedId);
     // The area: the clicked dark's hex and its neighbours.
-    const area = (sqlite.prepare("SELECT * FROM homeland_wanderers WHERE owner_key = ?").all(ownerKey) as any[])
+    const area = (sqlite.prepare("SELECT * FROM homeland_wanderers WHERE owner_key = ? AND mode NOT IN ('pooling','queued')").all(ownerKey) as any[])
       .map(w => {
         const t = tileById.get(Number(w.tile_id));
         const q = w.pos_q == null ? (t?.q ?? 0) : Number(w.pos_q);
@@ -22157,7 +22638,7 @@ export const handlers = {
         sqlite.prepare("DELETE FROM homeland_wanderers WHERE id = ?").run(wid);
         felledIds.push(wid);
         const t = tileById.get(Number(x.w.tile_id));
-        await creditBattleKill(ownerKey, String(x.w.kind ?? "fray"), t?.element ?? null, null, undefined, { q: t?.q ?? darkCell.q, r: t?.r ?? darkCell.r });
+        await creditBattleKill(ownerKey, String(x.w.kind ?? "fray"), t?.element ?? null, null, undefined, x.w.pos_q != null ? { q: Number(x.w.pos_q), r: Number(x.w.pos_r) } : { q: t?.q ?? darkCell.q, r: t?.r ?? darkCell.r }, x.w.max_hp == null ? undefined : Number(x.w.max_hp));
       } else if (touched.has(wid)) {
         sqlite.prepare("UPDATE homeland_wanderers SET hp = ? WHERE id = ?").run(left, wid);
       }

@@ -1,0 +1,213 @@
+/* ── THE FOUR CURSED-LAND ENEMIES (Nigel, 2026-12-16) ─────
+ * Walker, mauler, worm, moth — the approved example rigs
+ * (~/workspace/cursed-enemy-examples-2026-12-16) brought into
+ * the real game. This module is the species law in one place:
+ * sizes, stats, boldness, caps, spawn weights and the worm's
+ * split arithmetic. The living battle (actions.ts
+ * settleHomelandBattle) walks and strikes them through the
+ * SAME roads as every other dark thing — homeland_wanderers
+ * rows, d20+bonus vs AC, the AC-ratio damage equation,
+ * fellDark -> creditBattleKill for loot/exp/energy/matter.
+ * Kind encoding on the wanderer row: the species word for the
+ * small (regular) size, `<species>_m` medium, `<species>_l`
+ * large; the walker's summoned ghost is `ghostwalker`. That
+ * keeps every existing kind-keyed table (enemyAC defaults,
+ * HOMELAND_DARK_HP/POWER/SPEED, FELL_ENERGY, dark bits)
+ * reading the right row with no parallel system.
+ *
+ * Nigel's rulings carried here:
+ *  · small = regular spawn; larger rarer, higher AC + HP.
+ *  · boldness: worm 3, moth 5, mauler 1, walker 2 — group
+ *    (same species, chain-linked near) below threshold
+ *    wanders cursed land; at threshold heads in / attacks.
+ *  · walkers stay in place, summon translucent dark-green
+ *    ectoplasmic ghost walkers that rush in.
+ *  · regular worm 3 HP; death splits into 3 at 1/3 full HP,
+ *    recursively until the division would be under 1
+ *    (27 -> 3x9 -> 9x3 -> 27x1, and 1 HP just dies).
+ *  · spawn only from cursed tiles, shadow pooling first.
+ * Keeper measures (flagged, Nigel to strike): the exact
+ * AC/HP/power/speed table, medium ~1/8, large ~1/25,
+ * caps and weights from the concepts proposal. */
+
+export type CursedSpecies = "walker" | "mauler" | "worm" | "moth";
+export const CURSED_SPECIES: CursedSpecies[] = ["walker", "mauler", "worm", "moth"];
+
+/** Size class: 0 small (regular), 1 medium, 2 large (boss). */
+export type CursedSize = 0 | 1 | 2;
+
+export interface CursedStats {
+  /** AC bonus above base 10 (enemyAC.ts reads the same numbers
+   *  as its defaults; workshop record can still override). */
+  acBonus: number;
+  hp: number;
+  /** d6 rolled per landed blow, as every dark kind's power. */
+  power: number;
+  /** Table DARK_SPEED scale (enemySecPerHex shapes pace). */
+  speed: number;
+  /** Client model scale multiplier over the example rig. */
+  scale: number;
+}
+
+/* HP shape: medium ~x2 small, large ~x4 small (concepts
+ * proposal AC+3 / HPx4 for large, medium interpolated +1 AC).
+ * Worm HP is ruled: small 3, and the split law sets medium 9,
+ * large 27. Walker is the tank/summoner, mauler the charger,
+ * moth fragile. */
+export const CURSED_STATS: Record<CursedSpecies, [CursedStats, CursedStats, CursedStats]> = {
+  walker: [
+    { acBonus: 2, hp: 8, power: 2, speed: 1, scale: 0.95 },
+    { acBonus: 3, hp: 16, power: 3, speed: 1, scale: 1.3 },
+    { acBonus: 5, hp: 32, power: 4, speed: 1, scale: 1.75 },
+  ],
+  mauler: [
+    { acBonus: 2, hp: 6, power: 2, speed: 3, scale: 0.9 },
+    { acBonus: 3, hp: 12, power: 3, speed: 3, scale: 1.2 },
+    { acBonus: 5, hp: 24, power: 4, speed: 3, scale: 1.6 },
+  ],
+  worm: [
+    { acBonus: 1, hp: 3, power: 1, speed: 1, scale: 0.85 },
+    { acBonus: 2, hp: 9, power: 2, speed: 1, scale: 1.2 },
+    { acBonus: 4, hp: 27, power: 3, speed: 1, scale: 1.65 },
+  ],
+  moth: [
+    { acBonus: 2, hp: 4, power: 1, speed: 3, scale: 0.85 },
+    { acBonus: 3, hp: 8, power: 2, speed: 3, scale: 1.15 },
+    { acBonus: 5, hp: 16, power: 3, speed: 3, scale: 1.55 },
+  ],
+};
+
+/** The ghost walker: same model, translucent ectoplasm. */
+export const GHOST_STATS: CursedStats = { acBonus: 1, hp: 3, power: 1, speed: 4, scale: 0.62 };
+
+/** Nigel's boldness: group size needed to attack, not wander. */
+export const CURSED_BOLDNESS: Record<CursedSpecies, number> = {
+  worm: 3, moth: 5, mauler: 1, walker: 2,
+};
+
+/** Alive caps per land (concepts proposal; ghosts separate). */
+export const CURSED_CAPS: Record<CursedSpecies, number> = {
+  mauler: 6, walker: 4, worm: 12, moth: 10,
+};
+export const CURSED_TOTAL_CAP = 20;
+export const GHOST_CAP_PER_WALKER = 3;
+export const GHOST_CAP_PER_LAND = 12;
+
+/** Spawn attempt weights (concepts proposal). */
+export const CURSED_SPAWN_WEIGHTS: Record<CursedSpecies, number> = {
+  mauler: 30, worm: 30, moth: 25, walker: 15,
+};
+
+/** One spawn attempt every 45–75 s while online (proposal). */
+export const CURSED_SPAWN_MIN_MS = 45_000;
+export const CURSED_SPAWN_MAX_MS = 75_000;
+/** Shadow pools this long before the body emerges (warning). */
+export const CURSED_POOL_MS = 4_000;
+/** Emergence (unfold / claw up / pour out / unfold wings). */
+export const CURSED_EMERGE_MS = 2_500;
+/** Medium ~1 in 8, large ~1 in 25 (Keeper measures). */
+export const CURSED_MEDIUM_CHANCE = 1 / 8;
+export const CURSED_LARGE_CHANCE = 1 / 25;
+/** Never more than one large alive; 5 min cooldown after one dies. */
+export const CURSED_LARGE_COOLDOWN_MS = 5 * 60_000;
+/** Walker summons a ghost every ~8 s while bold; ghost lives ~30 s. */
+export const GHOST_SUMMON_MS = 8_000;
+export const GHOST_TTL_MS = 30_000;
+/** Boldness group link distance, axial units (proposal ~3). */
+export const CURSED_GROUP_LINK = 3.5;
+
+export function cursedKind(species: CursedSpecies, size: CursedSize): string {
+  return size === 0 ? species : size === 1 ? `${species}_m` : `${species}_l`;
+}
+
+export function parseCursedKind(kind: string): { species: CursedSpecies; size: CursedSize } | null {
+  for (const sp of CURSED_SPECIES) {
+    if (kind === sp) return { species: sp, size: 0 };
+    if (kind === `${sp}_m`) return { species: sp, size: 1 };
+    if (kind === `${sp}_l`) return { species: sp, size: 2 };
+  }
+  return null;
+}
+
+export function isCursedKind(kind: string): boolean {
+  return kind === "ghostwalker" || parseCursedKind(kind) !== null;
+}
+
+export function cursedStatsFor(kind: string): CursedStats | null {
+  if (kind === "ghostwalker") return GHOST_STATS;
+  const p = parseCursedKind(kind);
+  return p ? CURSED_STATS[p.species][p.size] : null;
+}
+
+/** Roll a size for a fresh spawn. `largeAllowed` folds in the
+ *  one-large-alive cap and the post-large cooldown. */
+export function rollCursedSize(rand: () => number, largeAllowed: boolean): CursedSize {
+  const r = rand();
+  if (largeAllowed && r < CURSED_LARGE_CHANCE) return 2;
+  if (r < CURSED_LARGE_CHANCE + CURSED_MEDIUM_CHANCE) return 1;
+  return 0;
+}
+
+/** Weighted species pick; species at cap are skipped by caller
+ *  passing only the species with room. */
+export function pickCursedSpecies(rand: () => number, withRoom: CursedSpecies[]): CursedSpecies | null {
+  if (!withRoom.length) return null;
+  const total = withRoom.reduce((s, sp) => s + CURSED_SPAWN_WEIGHTS[sp], 0);
+  let r = rand() * total;
+  for (const sp of withRoom) {
+    r -= CURSED_SPAWN_WEIGHTS[sp];
+    if (r <= 0) return sp;
+  }
+  return withRoom[withRoom.length - 1];
+}
+
+/** The worm split law: children HP on death, or null when the
+ *  division would be under 1 (a 1-HP worm just dies; a 3-HP
+ *  worm leaves 3x1). Full HP is the measure, not the wound. */
+export function wormSplitChildren(maxHp: number): number[] | null {
+  const child = maxHp / 3;
+  if (!(child >= 1)) return null;
+  return [child, child, child];
+}
+
+/** Size class a worm of this full HP wears (split children). */
+export function wormSizeForHp(maxHp: number): CursedSize {
+  if (maxHp >= 27) return 2;
+  if (maxHp >= 9) return 1;
+  return 0;
+}
+
+export interface BoldBody { id: number; species: CursedSpecies; q: number; r: number }
+
+/** Boldness groups: same species chain-linked within
+ *  CURSED_GROUP_LINK axial units. Returns id -> group size.
+ *  A body is bold when its group size meets the species
+ *  threshold (mauler 1: always bold). Live meter: deaths
+ *  shrink the group and survivors break off (proposal). */
+export function boldGroupSizes(bodies: BoldBody[]): Map<number, number> {
+  const parent = new Map<number, number>(bodies.map((b) => [b.id, b.id]));
+  const find = (x: number): number => {
+    let root = x;
+    while (parent.get(root) !== root) root = parent.get(root)!;
+    return root;
+  };
+  const dist = (a: BoldBody, b: BoldBody) =>
+    (Math.abs(a.q - b.q) + Math.abs(a.q + a.r - b.q - b.r) + Math.abs(a.r - b.r)) / 2;
+  for (let i = 0; i < bodies.length; i++) {
+    for (let j = i + 1; j < bodies.length; j++) {
+      if (bodies[i].species !== bodies[j].species) continue;
+      if (dist(bodies[i], bodies[j]) <= CURSED_GROUP_LINK) {
+        parent.set(find(bodies[i].id), find(bodies[j].id));
+      }
+    }
+  }
+  const counts = new Map<number, number>();
+  for (const b of bodies) counts.set(find(b.id), (counts.get(find(b.id)) ?? 0) + 1);
+  const out = new Map<number, number>();
+  for (const b of bodies) out.set(b.id, counts.get(find(b.id)) ?? 1);
+  return out;
+}
+
+export function isBold(species: CursedSpecies, groupSize: number): boolean {
+  return groupSize >= CURSED_BOLDNESS[species];
+}

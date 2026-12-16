@@ -94,6 +94,7 @@ import { TENDER_CLASSES, tenderPose, tenderDirOf, type TenderClassId, type Tende
 import { enemyImgFor, useEnemyArt, FRAY_WALK_FRAMES, frayWalkFrameAt } from "./enemyArt";
 import { buildingImage, wheatStageImage, dreamWeedStageImage } from "./BuildingMenu";
 import { faceForDrop, orbDiameter } from "./dropFaces";
+import { buildCursedRig, makeShadowPool, makeWebPatch, CURSED_MODEL_SCALE, type CursedRig, type CursedSpeciesName } from "./cursedEnemyRigs";
 import { detailDistance, getDetailLevel, onDetailChange, setDetailLevel } from "./voxelDetail";
 import shrubArt from "./assets/shrubs/shrub.png";
 import seedBeaconArt from "./assets/starseed/beacon.png";
@@ -624,7 +625,11 @@ export interface VoxelLand3DProps {
   shrubs: Shrub[];
   runes: RuneStanding[];
   darkGrowth: DarkGrowth;
-  wanderers: { id: number; tileId: number; kind: string; posQ: number; posR: number; buriedUntil?: number }[];
+  wanderers: { id: number; tileId: number; kind: string; posQ: number; posR: number; buriedUntil?: number;
+    species?: string | null; sizeClass?: number; mode?: string; modeUntil?: number }[];
+  /** THE MOTH'S WEB patches + bastion dim (Nigel, 2026-12-16). */
+  webPatches?: { id: number; q: number; r: number; radius: number; expiresAt: number }[];
+  bastionDim?: number;
   /** CUT AND LEVITATE (2026-12-06): the peaks held aloft on
    *  this land, as getTerritory serves them — drawn hovering
    *  above their holders, following at the float law's terms. */
@@ -826,6 +831,10 @@ interface Runtime {
   flownPeaks: Set<number>;
   glides: Map<string, Glide>;
   remainderMeshes: Map<string, THREE.Object3D>;
+  /** THE FOUR CURSED-LAND ENEMIES' rigs by wanderer id. */
+  cursedRigs: Map<number, { rig: CursedRig; pool: THREE.Mesh; dist: number; lastQ: number; lastR: number; heading: number }>;
+  webPatchMeshes: Map<number, THREE.Group>;
+  scarMeshes: Map<number, THREE.Mesh>;
   /** telekinetic bricks in the air, by flight id */
   telekineticMeshes: Map<number, { grp: THREE.Group; skin: string; flight: TelekineticFlight; lens: number[]; total: number }>;
   /** TENDER TERRAFORM hold: bricks orbiting the pointer
@@ -1550,7 +1559,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     const rt: Runtime = {
       renderer, scene, camera, worldGroup, figureGroup, stillGroup, flightGroup, rockGroup,
       peaks: new Map(), flownPeaks: new Set(),
-      glides: new Map(), remainderMeshes: new Map(), telekineticMeshes: new Map(), tenderHold: null, fallingMeshes: new Map(), ringGroup, rings: new Map(), flights: [], glowLights: [], beaconLight, glowMat, glowBarkMat,
+      glides: new Map(), remainderMeshes: new Map(), cursedRigs: new Map(), webPatchMeshes: new Map(), scarMeshes: new Map(), telekineticMeshes: new Map(), tenderHold: null, fallingMeshes: new Map(), ringGroup, rings: new Map(), flights: [], glowLights: [], beaconLight, glowMat, glowBarkMat,
       shroomLights: [], shroomStemMat, shroomCapMat,
       shardTex: shardTexture(), hemi, keyLight: key, rain: null,
       tileKeys: null, strikesInit: false, lastStrikeId: 0, lastWeaponAt: 0,
@@ -1590,6 +1599,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
       const dt = Math.min(0.1, (now - lastT) / 1000); lastT = now;
       advanceGlides(rt, dt);
       advanceRemainder(rt);
+      advanceCursed(rt, dt);
       advanceTelekinetic(rt);
       advanceTenderHold(rt);
       advanceFalling(rt);
@@ -3390,6 +3400,124 @@ function advanceRemainder(rt: Runtime) {
   }
 }
 
+/* ── THE FOUR CURSED-LAND ENEMIES, drawn ──────────────────
+ * Rigs (cursedEnemyRigs — the approved examples ported)
+ * posed per frame from the server's served mode/clock and
+ * the glide's road. Pooling = shadow gathers, no body yet.
+ * Web patches and worm scars ride the same pass. */
+const CURSED_MODE_MS: Record<string, number> = {
+  pooling: 4000, emerging: 2500, scrape: 1200, charge: 1600,
+  stun: 2500, webtell: 1000, slam: 1200,
+};
+const _qX90 = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI / 2);
+function advanceCursed(rt: Runtime, dt: number) {
+  const p = _propsRef?.current;
+  if (!p || !rt.land) return;
+  const now = Date.now();
+  const seen = new Set<number>();
+  for (const wd of p.wanderers) {
+    if (!wd.species) continue;
+    seen.add(wd.id);
+    const entry = rt.cursedRigs.get(wd.id);
+    const g = rt.glides.get(`wd:${wd.id}`);
+    if (!entry || !g) continue;
+    const w = axialWorld(g.curQ, g.curR);
+    const surf = seatTopAt(rt.land, g.curQ, g.curR);
+    const dq = g.curQ - entry.lastQ, dr = g.curR - entry.lastR;
+    const moved = Math.hypot(dq, dr);
+    entry.dist += moved * 2.2;
+    entry.lastQ = g.curQ; entry.lastR = g.curR;
+    if (moved > 0.0004) {
+      const a = axialWorld(g.curQ + dq, g.curR + dr);
+      const fx = a.x - w.x, fy = a.y - w.y;
+      const target = Math.atan2(fx, -fy);
+      let diff = target - entry.heading;
+      while (diff > Math.PI) diff -= Math.PI * 2;
+      while (diff < -Math.PI) diff += Math.PI * 2;
+      entry.heading += diff * Math.min(1, dt * (wd.species === "mauler" && wd.mode === "charge" ? 0 : 5));
+    }
+    const size = Math.min(2, Math.max(0, wd.sizeClass ?? 0));
+    const scale = (CURSED_MODEL_SCALE[wd.species]?.[size] ?? 1) * 1.6;
+    const mode = wd.mode ?? "";
+    const dur = CURSED_MODE_MS[mode] ?? 0;
+    const modeK = dur && wd.modeUntil ? Math.min(1, Math.max(0, 1 - (wd.modeUntil - now) / dur)) : 0;
+    // Shadow pooling: the warning gathers before the body.
+    const poolMat = entry.pool.material as THREE.MeshBasicMaterial;
+    if (mode === "pooling") {
+      entry.rig.group.visible = false;
+      entry.pool.visible = true;
+      entry.pool.position.set(w.x, w.y, surf + 0.08);
+      const pr = (0.4 + 1.3 * modeK) * scale;
+      entry.pool.scale.set(pr, pr, 1);
+      poolMat.opacity = 0.82 * Math.sin(Math.PI * Math.min(1, modeK * 1.15));
+    } else {
+      entry.pool.visible = false;
+      entry.rig.group.visible = true;
+      const hover = wd.species === "moth" ? 3.4 * scale : 0;
+      entry.rig.group.position.set(w.x, w.y, surf + hover);
+      entry.rig.group.quaternion
+        .setFromAxisAngle(new THREE.Vector3(0, 0, 1), entry.heading)
+        .multiply(_qX90);
+      entry.rig.group.scale.setScalar(scale);
+      entry.rig.pose({
+        t: now / 1000 + wd.id * 1.37, mode, modeK,
+        dist: entry.dist, moving: moved > 0.0004,
+      });
+    }
+  }
+  for (const [id, entry] of rt.cursedRigs) {
+    if (seen.has(id)) continue;
+    rt.figureGroup.remove(entry.rig.group); rt.figureGroup.remove(entry.pool);
+    entry.rig.dispose();
+    (entry.pool.material as THREE.Material).dispose(); entry.pool.geometry.dispose();
+    rt.cursedRigs.delete(id);
+  }
+  // Web patches: net lying on the ground, rotting at expiry.
+  const seenWeb = new Set<number>();
+  for (const wp of p.webPatches ?? []) {
+    if (wp.expiresAt <= now) continue;
+    seenWeb.add(wp.id);
+    let m = rt.webPatchMeshes.get(wp.id);
+    if (!m) { m = makeWebPatch(); rt.figureGroup.add(m); rt.webPatchMeshes.set(wp.id, m); }
+    const w = axialWorld(wp.q, wp.r);
+    m.position.set(w.x, w.y, seatTopAt(rt.land, wp.q, wp.r) + 0.16);
+    const sc = wp.radius * TILE_CENTRE_SPACING;
+    m.scale.set(sc, sc, sc);
+  }
+  for (const [id, m] of rt.webPatchMeshes) {
+    if (seenWeb.has(id)) continue;
+    rt.figureGroup.remove(m); rt.webPatchMeshes.delete(id);
+  }
+  // Worm scars: displaced / tilted / darkened hex standing
+  // on the eaten column until re-purified (server-seeded).
+  const seenScar = new Set<number>();
+  for (const t of p.tiles) {
+    const scar = (t as { wormScar?: number }).wormScar ?? 0;
+    if (!(scar > 0) || seenScar.size >= 240) continue;
+    seenScar.add(t.id);
+    let m = rt.scarMeshes.get(t.id);
+    if (!m) {
+      m = new THREE.Mesh(
+        new THREE.CylinderGeometry(TILE_CENTRE_SPACING / Math.sqrt(3), TILE_CENTRE_SPACING / Math.sqrt(3), 0.55, 6),
+        new THREE.MeshStandardMaterial({ color: 0x071512, roughness: 1, flatShading: true, emissive: 0x06302a, emissiveIntensity: 0.55 }));
+      m.rotation.x = Math.PI / 2;
+      rt.figureGroup.add(m); rt.scarMeshes.set(t.id, m);
+    }
+    const w = axialWorld(t.q, t.r);
+    const seed = scar * 12.9898;
+    const frac = seed - Math.floor(seed);
+    m.position.set(w.x + (frac - 0.5) * 0.7, w.y + ((seed * 7.13) % 1 - 0.5) * 0.7,
+      seatTopAt(rt.land, t.q, t.r) + 0.1 + scar * 0.35);
+    m.rotation.set(Math.PI / 2 + (frac - 0.5) * 0.34 * scar, (seed % 1 - 0.5) * 0.3 * scar, frac * 0.24 * scar);
+  }
+  for (const [id, m] of rt.scarMeshes) {
+    if (seenScar.has(id)) continue;
+    rt.figureGroup.remove(m); m.geometry.dispose();
+    (m.material as THREE.Material).dispose();
+    rt.scarMeshes.delete(id);
+  }
+}
+
 function updateFigures(rt: Runtime, p: VoxelLand3DProps, enemyArt: EnemyArtMap | null | undefined) {
   const land = rt.land; if (!land) return;
   const byId = new Map(p.tenderItems.map((a) => [a.id, a]));
@@ -3499,6 +3627,22 @@ function updateFigures(rt: Runtime, p: VoxelLand3DProps, enemyArt: EnemyArtMap |
   // resolver, his live workshop upload first, the bundled
   // still behind it. No silhouette stands in for a drawing.
   for (const wd of p.wanderers) {
+    if (wd.species) {
+      // THE FOUR CURSED-LAND ENEMIES wear their approved 3D
+      // rigs (cursedEnemyRigs), never a sprite stand-in. The
+      // glide still carries their road; the sprite stays dark.
+      const pace = WANDERER_PACE[wd.kind] ?? { speed: 1.6, climb: 3.0 };
+      const g = upsert(`wd:${wd.id}`, wd.posQ, wd.posR, INVADER_FIGURE_H, pace.speed, pace.climb, false, () => {});
+      g.kind = wd.kind;
+      (g.spr.material as THREE.SpriteMaterial).opacity = 0;
+      if (!rt.cursedRigs.has(wd.id)) {
+        const rig = buildCursedRig(wd.species as CursedSpeciesName);
+        const pool = makeShadowPool();
+        rt.figureGroup.add(rig.group); rt.figureGroup.add(pool);
+        rt.cursedRigs.set(wd.id, { rig, pool, dist: 0, lastQ: wd.posQ, lastR: wd.posR, heading: 0 });
+      }
+      continue;
+    }
     const url = wd.kind === "fray"
       ? FRAY_WALK_FRAMES[frayWalkFrameAt(Date.now())]
       : enemyImgFor(wd.kind, enemyArt);
@@ -3689,7 +3833,7 @@ function updateStills(rt: Runtime, p: VoxelLand3DProps, loader: THREE.TextureLoa
       const faint = !fighting && served >= 1;
       if (fighting || faint) {
         rt.beaconLight.position.set(gtFirst.cx, gtFirst.cy, hexZ(gtFirst.crown) + 6);
-        rt.beaconLight.intensity = fighting ? 300 : 70;
+        rt.beaconLight.intensity = (fighting ? 300 : 70) * (1 - 0.55 * (p.bastionDim ?? 0)); // moth drinking dims it
         rt.beaconLight.distance = fighting ? 36 : 20;
       } else {
         rt.beaconLight.intensity = 0;

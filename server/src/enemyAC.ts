@@ -22,7 +22,19 @@
 import { sqlite } from "./store.js";
 
 export const ENEMY_AC_BASE = 10;
-export const ENEMY_ARMOR_DEFAULTS: Record<string, number> = { fray: 1, unraveler: 3, hollow: 2, tangle: 5 };
+export const ENEMY_ARMOR_DEFAULTS: Record<string, number> = {
+  fray: 1, unraveler: 3, hollow: 2, tangle: 5,
+  // THE FOUR CURSED-LAND ENEMIES (Nigel, 2026-12-16): small /
+  // medium / large per species, large +3 over small (concepts
+  // proposal, Keeper measures). Mirror of CURSED_STATS in
+  // cursedEnemies.ts — this module stands alone (store only),
+  // so the numbers are restated, not imported.
+  walker: 2, walker_m: 3, walker_l: 5,
+  mauler: 2, mauler_m: 3, mauler_l: 5,
+  worm: 1, worm_m: 2, worm_l: 4,
+  moth: 2, moth_m: 3, moth_l: 5,
+  ghostwalker: 1,
+};
 
 /** A dark kind's AC bonus as the workshop record holds it
  *  (the default above when the record is silent or garbled). */
