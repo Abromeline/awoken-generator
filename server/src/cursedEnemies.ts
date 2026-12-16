@@ -224,3 +224,48 @@ export function boldGroupSizes(bodies: BoldBody[]): Map<number, number> {
 export function isBold(species: CursedSpecies, groupSize: number): boolean {
   return groupSize >= CURSED_BOLDNESS[species];
 }
+
+/* ── 3D ENEMIES ONLY on the homeland (Nigel, 2026-12-16) ──
+ * "Remove current 2D enemies from the 3D game, replace with
+ * 3D additions." The old kinds (fray/hollow/unraveler/tangle)
+ * no longer spawn into homeland_wanderers by ANY road — the
+ * cradle's ring births are retired (the cursed director above
+ * is the ambient pressure), and every other homeland road
+ * (purify defence, depth pressure, first-seed rising, the
+ * Root's calling, a landed incursion column) births a cursed
+ * species instead, walker-weighted on the director's weights.
+ * The Fray's own 3D body is being built separately and is NOT
+ * ready — no stand-in is invented for it here; when it lands
+ * it can rejoin the pool as itself. The old kinds still stand
+ * where they are 2D by nature: the Table's own dealt dark and
+ * the battleground/tutorial faces (parity gap flagged in the
+ * build report — one-map law). */
+
+/** The retired homeland kinds. Rows still wearing one are
+ *  converted in place (convertOldDarkRows in actions.ts). */
+export const OLD_DARK_KINDS = ["fray", "hollow", "unraveler", "tangle"] as const;
+export function isOldDarkKind(kind: string): boolean {
+  return (OLD_DARK_KINDS as readonly string[]).includes(kind);
+}
+
+/** What a standing old-kind row becomes, by nearest body:
+ *  fray (3hp/1p) -> walker, the most frequent enemy, whose
+ *  ghosts carry the swarm the Fray carried; hollow (4/1) ->
+ *  moth (4/1); unraveler (5/2) -> mauler (6/2); tangle
+ *  (7/2) -> walker (8/2). Keeper measures, Nigel to strike. */
+export const OLD_KIND_REPLACEMENT: Record<string, string> = {
+  fray: "walker", hollow: "moth", unraveler: "mauler", tangle: "walker",
+};
+
+/** One homeland birth off the old roads (purify defence,
+ *  depth pressure, seed rising, Root calling): species on
+ *  the director's walker-weighted weights; intensity deepens
+ *  size, never to large — the director owns the large (one
+ *  alive, cooldown), these roads must not mint bosses past
+ *  that law. Medium ~1/8 at intensity 3, ~1/4 at 4+. */
+export function pickHomelandCursedKind(intensity: number, rand: () => number): string {
+  const species = pickCursedSpecies(rand, CURSED_SPECIES) ?? "walker";
+  const mediumChance = intensity >= 4 ? 0.25 : intensity >= 3 ? 0.125 : 0;
+  const size: CursedSize = rand() < mediumChance ? 1 : 0;
+  return cursedKind(species, size);
+}

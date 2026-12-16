@@ -102,6 +102,36 @@ export function EnemyFaceSvgImage({ kind, art, x, y, width, height, opacity }: {
   if (kind === "fray") {
     return <FrayFaceSvgImage art={art} x={x} y={y} width={width} height={height} opacity={opacity} />;
   }
+  // THE CURSED SPECIES ON THE 2D FACE (3D enemies only,
+  // Nigel 2026-12-16): walker/mauler/worm/moth/ghost have no
+  // 2D drawing — their bodies are the 3D rigs — so this face
+  // wears an honest dark marker, not a borrowed enemy's art
+  // and not an empty image: a pooled shadow body with the
+  // species' eye-glow (ghost: translucent ectoplasm green,
+  // as its rig). Sized by size class in the kind word.
+  // PARITY GAP, flagged: the true body lives in 3D; this
+  // marker is the 2D face's reading until Nigel rules art
+  // for it.
+  const species = kind === "ghostwalker" ? "ghost"
+    : ["walker", "mauler", "worm", "moth"].find(sp => kind === sp || kind === `${sp}_m` || kind === `${sp}_l`);
+  if (species) {
+    const sizeK = kind.endsWith("_l") ? 1.35 : kind.endsWith("_m") ? 1.15 : 1;
+    const cx = x + width / 2, baseY = y + height * 0.92;
+    const bw = width * 0.62 * sizeK, bh = height * (species === "worm" ? 0.34 : species === "moth" ? 0.72 : 0.85) * sizeK;
+    const eye = species === "ghost" ? "#7dffb0" : species === "moth" ? "#e8d27a" : species === "worm" ? "#ff9a5c" : "#9fe8ff";
+    const body = species === "ghost" ? "rgba(46,120,80,0.45)" : "rgba(10,16,22,0.92)";
+    const eyes = species === "moth" ? [-0.16, -0.05, 0.05, 0.16] : [-0.11, 0.11];
+    return (
+      <g opacity={opacity} pointerEvents="none">
+        <ellipse cx={cx} cy={baseY} rx={bw * 0.62} ry={height * 0.09} fill="rgba(0,0,0,0.5)" />
+        <path d={`M ${cx - bw / 2} ${baseY} Q ${cx - bw / 2} ${baseY - bh} ${cx} ${baseY - bh} Q ${cx + bw / 2} ${baseY - bh} ${cx + bw / 2} ${baseY} Q ${cx} ${baseY - bh * 0.18} ${cx - bw / 2} ${baseY} Z`}
+          fill={body} stroke={eye} strokeOpacity={0.35} strokeWidth={Math.max(0.6, width * 0.012)} />
+        {eyes.map((o, i) => (
+          <circle key={i} cx={cx + o * width} cy={baseY - bh * 0.72} r={Math.max(1, width * 0.028)} fill={eye} />
+        ))}
+      </g>
+    );
+  }
   return (
     <image href={enemyImgFor(kind, art)} x={x} y={y} width={width} height={height}
       preserveAspectRatio="xMidYMax meet" opacity={opacity} />

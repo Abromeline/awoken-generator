@@ -602,6 +602,20 @@ export const ENEMY_STATS: Record<string, { power: number; hp: number }> = {
   unraveler: { power: 4, hp: 6 },
   hollow: { power: 0, hp: 5 },
   tangle: { power: 3, hp: 8 },
+  // THE CURSED SPECIES (3D enemies only, Nigel 2026-12-16):
+  // a landed column's roster is species now, and that same
+  // roster deals here at a bastion claim — bodies are the
+  // species' own (CURSED_STATS small, restated as enemyAC
+  // restates them). They stand under their names with the
+  // dark marker until 3D bodies reach this ground (parity
+  // gap, flagged in the build report). The Table's own
+  // ambient ENTRY_KINDS still deal the old kinds — that
+  // ground is 2D by nature and was not re-ruled.
+  walker: { power: 2, hp: 8 }, walker_m: { power: 3, hp: 16 }, walker_l: { power: 4, hp: 32 },
+  mauler: { power: 2, hp: 6 }, mauler_m: { power: 3, hp: 12 }, mauler_l: { power: 4, hp: 24 },
+  worm: { power: 1, hp: 3 }, worm_m: { power: 2, hp: 9 }, worm_l: { power: 3, hp: 27 },
+  moth: { power: 1, hp: 4 }, moth_m: { power: 2, hp: 8 }, moth_l: { power: 3, hp: 16 },
+  ghostwalker: { power: 1, hp: 3 },
 };
 
 /** THE INSTANCE MAP (Nigel, 2026-10-18): the Table's field IS
@@ -943,7 +957,9 @@ function marchSecondsPerHexFor(card: TableCard): number {
 /** THE DARK's gaits (seconds per hex on its advance): the
  *  Fray skitters, the Hollow drifts, the Tangle creeps, the
  *  Unraveler looms — slow, and all the more terrible for it. */
-const DARK_GAIT: Record<string, number> = { fray: 1.4, hollow: 2.2, tangle: 2.8, unraveler: 3.4 };
+const DARK_GAIT: Record<string, number> = { fray: 1.4, hollow: 2.2, tangle: 2.8, unraveler: 3.4,
+  walker: 2.8, walker_m: 2.8, walker_l: 3.2, mauler: 1.2, mauler_m: 1.3, mauler_l: 1.4,
+  worm: 2.8, worm_m: 3.0, worm_l: 3.2, moth: 1.4, moth_m: 1.5, moth_l: 1.6, ghostwalker: 1.1 };
 /** Strike cadences on the clock (the old speed gauges, made
  *  time): a base beat of 2.8s, quickened by the striker's
  *  speed on the same 1–5 scale FATE already uses. */
@@ -1521,7 +1537,9 @@ function dismissManifests(room: Room, ownerKey: string): void {
 export const DARK_ARMOR: Record<string, number> = Object.fromEntries(
   Object.entries(ENEMY_ARMOR_DEFAULTS).map(([k, v]) => [k, ENEMY_AC_BASE + v]),
 );
-const DARK_SPEED: Record<string, number> = { fray: 3, unraveler: 2, hollow: 0, tangle: 1 };
+const DARK_SPEED: Record<string, number> = { fray: 3, unraveler: 2, hollow: 0, tangle: 1,
+  walker: 1, walker_m: 1, walker_l: 1, mauler: 3, mauler_m: 3, mauler_l: 3,
+  worm: 1, worm_m: 1, worm_l: 1, moth: 3, moth_m: 3, moth_l: 3, ghostwalker: 4 };
 function dN(sides: number): number { return 1 + Math.floor(Math.random() * sides); }
 function fateLevelBonus(level: number): number { return Math.floor(Math.max(1, level) / 3); }
 function fateMitigate(raw: number, armor: number, attackerLevel: number): number {
@@ -5882,7 +5900,9 @@ function dealBastion(room: Room): void {
     const face = room.enemies.find(e => e.name === entry.kind);
     for (let n = 0; n < entry.count; n++) {
       foes.push({
-        kind: entry.kind, label: face?.label ?? entry.kind, art: face?.art ?? null,
+        kind: entry.kind, label: face?.label ?? (entry.kind === "ghostwalker" ? "Ghost Walker"
+          : entry.kind.replace(/_m$/, " (medium)").replace(/_l$/, " (large)").replace(/^./, c => c.toUpperCase())),
+        art: face?.art ?? null,
         power: entry.power, hp: entry.hp,
         armor: (entry as { armor?: number }).armor ?? DARK_ARMOR[entry.kind] ?? 5, lvl: b.tier,
       });

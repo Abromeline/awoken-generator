@@ -213,9 +213,9 @@ check("§A event reads alone spawn NOTHING, however past due the rising stands",
 stillCradle(T1.ownerKey);
 const spawnRead = await api("getTerritory", {}, T1.token);
 const fray1 = seedFray(T1.ownerKey, 1);
-check("§A ONE territory read births the rising: exactly one Fray, marked with rising 1, standing whole at 3 HP",
-  fray1.length === 1 && Number(fray1[0].hp) === 3 && Number(eventRow(T1.ownerKey).rising_live) === 1,
-  JSON.stringify(fray1.map(w => [w.id, w.hp])));
+check("§A ONE territory read births the rising: exactly one cursed species (3D enemies only), marked with rising 1, standing whole at its species HP",
+  fray1.length === 1 && /^(walker|mauler|worm|moth)$/.test(fray1[0].kind) && Number(fray1[0].hp) === Number(fray1[0].max_hp) && Number(eventRow(T1.ownerKey).rising_live) === 1,
+  JSON.stringify(fray1.map(w => [w.id, w.kind, w.hp, w.max_hp])));
 check("§A the birthing read SERVES the new Fray in its own response — the arrival is witnessed by the read that made it",
   (spawnRead.data.wanderers ?? []).some(w => w.id === fray1[0].id),
   `served=${(spawnRead.data.wanderers ?? []).length}`);

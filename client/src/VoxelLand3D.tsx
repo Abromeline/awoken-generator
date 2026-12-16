@@ -83,7 +83,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
-import type { Awakened, DarkGrowth, DarkMatterView, EnemyArtMap, FieldPlacement, HomelandStrike, LootView, MoonShroom, RuneStanding, Shrub, TerritoryTile, PassiveLife, TelekineticFlight, FallingBrickFlight } from "./api";
+import type { Awakened, DarkGrowth, DarkMatterView, FieldPlacement, HomelandStrike, LootView, MoonShroom, RuneStanding, Shrub, TerritoryTile, PassiveLife, TelekineticFlight, FallingBrickFlight } from "./api";
 import { fallingPoseAt, fallingEndsAt } from "./fallingBrickLaw";
 import {
   updateLand, tileStructKey, seatTopAt, tileDeal, hash3, mulberry32, rubbleCubesAt, HEX_HEIGHT, hexZ, TILE_CENTRE_SPACING, cursedShadowFor, type CursedShadowFn,
@@ -91,7 +91,6 @@ import {
 } from "./voxelGen";
 import { loadImage } from "./wakeShared";
 import { TENDER_CLASSES, tenderPose, tenderDirOf, type TenderClassId, type TenderDir } from "./tenderArt";
-import { enemyImgFor, useEnemyArt, FRAY_WALK_FRAMES, frayWalkFrameAt } from "./enemyArt";
 import { buildingImage, wheatStageImage, dreamWeedStageImage } from "./BuildingMenu";
 import { faceForDrop, orbDiameter } from "./dropFaces";
 import { buildCursedRig, makeShadowPool, makeWebPatch, CURSED_MODEL_SCALE, type CursedRig, type CursedSpeciesName } from "./cursedEnemyRigs";
@@ -931,18 +930,6 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
   const propsRef = useRef(props);
   propsRef.current = props;
   _propsRef = propsRef;
-  const { data: enemyArtData } = useEnemyArt();
-  // the resolver's answer is the ART MAP inside the response
-  // ({ art, selection }) — the seat once handed the whole
-  // response to enemyImgFor, which found no kind in it and
-  // fell back to the bundled faces forever: his uploaded
-  // enemy art never reached this face (Nigel, 2026-12-06:
-  // "the enemies are not my artwork"). The map is what
-  // every other surface passes.
-  const enemyArtMap = enemyArtData?.art ?? null;
-  const enemyArtRef = useRef<EnemyArtMap | null>(null);
-  enemyArtRef.current = enemyArtMap;
-
   const terrainSig = useMemo(() => props.tiles.map((t) =>
     `${t.id}:${t.q},${t.r}:${t.cursed}:${t.height ?? ""}:${t.traysSealed ?? ""}:${t.rubbleHeight ?? 0}:${t.element}:${t.building ?? ""}:${t.founding ?? 0}:${t.waterLevel ?? 0}:${t.z ?? 0}:${t.mix ? `${Math.round(t.mix.sky)}/${Math.round(t.mix.stone)}/${Math.round(t.mix.tide)}/${Math.round(t.mix.root)}` : ""}:${t.attuneElement ?? ""}${t.attunePoints == null ? "" : Math.round(t.attunePoints)}:${t.columns ? t.columns.map((c) => `${c.i},${c.j}+${c.offset}/${c.bottom ?? ""}`).join(",") : ""}`,
   ).join("|") + `#${props.darkGrowth.root?.tileId ?? ""}:${props.darkGrowth.tendrils.map((x) => x.tileId).join(",")}` + `#${props.buildings.map((b) => `${b.tileId}:${b.buildingType}`).join(",")}`, [props.tiles, props.darkGrowth, props.buildings]);
@@ -1830,14 +1817,14 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     // tile a figure stands on or a still seats on (its
     // crown or centre column may have moved under it).
     if (firstLand) {
-      updateFigures(rt, propsRef.current, enemyArtRef.current);
+      updateFigures(rt, propsRef.current);
       updateStills(rt, propsRef.current, new THREE.TextureLoader());
     } else if (changed.size) {
       const p = propsRef.current;
       const figureHosts = new Set<number>(p.placements.map((pl) => pl.tileId));
       if (p.tenderStand) figureHosts.add(p.tenderStand.tileId);
       if ([...changed].some((id) => figureHosts.has(id)))
-        updateFigures(rt, p, enemyArtRef.current);
+        updateFigures(rt, p);
       const stillHosts = new Set<number>([
         ...p.buildings.map((b) => b.tileId),
         ...p.seeds.map((sd) => sd.tileId),
@@ -1856,9 +1843,9 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
   useEffect(() => {
     const rt = rtRef.current;
     if (!rt || !rt.land) return;
-    updateFigures(rt, props, enemyArtMap);
+    updateFigures(rt, props);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [figureSig, enemyArtMap]);
+  }, [figureSig]);
 
   /* ── the standing stills rebuild on their own record ── */
   useEffect(() => {
@@ -3340,10 +3327,13 @@ function dressSprite(s: THREE.Sprite, tex: THREE.Texture, height: number) {
    height climbs only as their kind allows (the climb table),
    the deliberate contrast with the Awokin's free float. */
 const WANDERER_PACE: Record<string, { speed: number; climb: number }> = {
-  fray: { speed: 1.5, climb: 3.0 },
-  hollow: { speed: 2.4, climb: 5.5 },
-  unraveler: { speed: 1.2, climb: 2.0 },
-  tangle: { speed: 0.9, climb: 1.2 },
+  // Glide paces for the 3D species (server owns true pace);
+  // medium/large share their species' gait.
+  walker: { speed: 1.2, climb: 2.0 }, walker_m: { speed: 1.1, climb: 2.0 }, walker_l: { speed: 1.0, climb: 2.0 },
+  mauler: { speed: 2.6, climb: 3.0 }, mauler_m: { speed: 2.4, climb: 3.0 }, mauler_l: { speed: 2.2, climb: 3.0 },
+  worm: { speed: 1.0, climb: 1.2 }, worm_m: { speed: 0.95, climb: 1.2 }, worm_l: { speed: 0.9, climb: 1.2 },
+  moth: { speed: 2.4, climb: 5.5 }, moth_m: { speed: 2.3, climb: 5.5 }, moth_l: { speed: 2.2, climb: 5.5 },
+  ghostwalker: { speed: 3.0, climb: 4.0 },
 };
 function aspectElementOf(aw: Awakened | undefined): string | null {
   const l = aw?.layers?.find((x) => (x.category || "").toLowerCase() === "aspect") as { element?: string } | undefined;
@@ -3519,7 +3509,7 @@ function advanceCursed(rt: Runtime, dt: number) {
   }
 }
 
-function updateFigures(rt: Runtime, p: VoxelLand3DProps, enemyArt: EnemyArtMap | null | undefined) {
+function updateFigures(rt: Runtime, p: VoxelLand3DProps) {
   const land = rt.land; if (!land) return;
   const byId = new Map(p.tenderItems.map((a) => [a.id, a]));
   const loader = new THREE.TextureLoader();
@@ -3619,43 +3609,28 @@ function updateFigures(rt: Runtime, p: VoxelLand3DProps, enemyArt: EnemyArtMap |
       tg.tenderClass = art.id;
     }
   }
-  // the wanderers of the war — the server's road, glided;
-  // their height climbs only as their kind allows. Their
-  // faces are the homeland's own binding (EnemyFace.tsx):
-  // the Fray WALKS — its cycle, Nigel's uploaded "Fray 1",
-  // is its standing face on the map outright — and every
-  // other kind wears its own face through the shared
-  // resolver, his live workshop upload first, the bundled
-  // still behind it. No silhouette stands in for a drawing.
+  // THE WANDERERS OF THE WAR — 3D ENEMIES ONLY (Nigel,
+  // 2026-12-16: "remove current 2D enemies from the 3D game,
+  // replace with 3D additions"). Every homeland enemy wears
+  // its cursedEnemyRigs 3D body (walker/mauler/worm/moth and
+  // the walker's ghost, same model ghosted); the sprite
+  // glide only carries its road, opacity 0, for picking.
+  // A wanderer WITHOUT a species is never drawn here — no
+  // 2D sprite, no stand-in (the Fray's 3D body is built
+  // separately and not ready; the server converts old rows
+  // to species, so this belt should never be what saves us).
   for (const wd of p.wanderers) {
-    if (wd.species) {
-      // THE FOUR CURSED-LAND ENEMIES wear their approved 3D
-      // rigs (cursedEnemyRigs), never a sprite stand-in. The
-      // glide still carries their road; the sprite stays dark.
-      const pace = WANDERER_PACE[wd.kind] ?? { speed: 1.6, climb: 3.0 };
-      const g = upsert(`wd:${wd.id}`, wd.posQ, wd.posR, INVADER_FIGURE_H, pace.speed, pace.climb, false, () => {});
-      g.kind = wd.kind;
-      (g.spr.material as THREE.SpriteMaterial).opacity = 0;
-      if (!rt.cursedRigs.has(wd.id)) {
-        const rig = buildCursedRig(wd.species as CursedSpeciesName);
-        const pool = makeShadowPool();
-        rt.figureGroup.add(rig.group); rt.figureGroup.add(pool);
-        rt.cursedRigs.set(wd.id, { rig, pool, dist: 0, lastQ: wd.posQ, lastR: wd.posR, heading: 0 });
-      }
-      continue;
-    }
-    const url = wd.kind === "fray"
-      ? FRAY_WALK_FRAMES[frayWalkFrameAt(Date.now())]
-      : enemyImgFor(wd.kind, enemyArt);
-    if (!url) continue;
-    const pace = WANDERER_PACE[wd.kind] ?? { speed: 1.3, climb: 2.0 };
+    if (!wd.species) continue;
+    const pace = WANDERER_PACE[wd.kind] ?? { speed: 1.6, climb: 3.0 };
     const g = upsert(`wd:${wd.id}`, wd.posQ, wd.posR, INVADER_FIGURE_H, pace.speed, pace.climb, false, () => {});
     g.kind = wd.kind;
     g.buriedUntil = wd.buriedUntil ?? 0;
-    if (g.faceUrl !== url) {
-      g.faceUrl = url;
-      const spr = g.spr;
-      faceTexture(url, (tex) => { if (spr.parent) dressSprite(spr, tex, INVADER_FIGURE_H); });
+    (g.spr.material as THREE.SpriteMaterial).opacity = 0;
+    if (!rt.cursedRigs.has(wd.id)) {
+      const rig = buildCursedRig(wd.species as CursedSpeciesName);
+      const pool = makeShadowPool();
+      rt.figureGroup.add(rig.group); rt.figureGroup.add(pool);
+      rt.cursedRigs.set(wd.id, { rig, pool, dist: 0, lastQ: wd.posQ, lastR: wd.posR, heading: 0 });
     }
   }
   for (const [key, g] of rt.glides) {
@@ -4522,17 +4497,6 @@ function lifeRoadPosAt(road: { fromQ: number; fromR: number; fromZ: number;
 function advanceGlides(rt: Runtime, dt: number) {
   const land = rt.land; if (!land || dt <= 0) return;
   for (const [gkey, g] of rt.glides) {
-    // the Fray walks: its face is the cycle's current stride,
-    // read off the same wall clock every surface reads, so
-    // the seat's Frays march in step with the homeland's
-    if (g.kind === "fray") {
-      const url = FRAY_WALK_FRAMES[frayWalkFrameAt(Date.now())];
-      if (url !== g.faceUrl) {
-        g.faceUrl = url;
-        const spr = g.spr;
-        faceTexture(url, (tex) => { if (spr.parent) dressSprite(spr, tex, INVADER_FIGURE_H); });
-      }
-    }
     if (g.lifeRoad) {
       const pos = lifeRoadPosAt(g.lifeRoad, Date.now());
       g.curQ = pos.q; g.curR = pos.r;

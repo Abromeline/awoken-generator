@@ -49,6 +49,7 @@ import {
   CURSED_POOL_MS, CURSED_EMERGE_MS, CURSED_LARGE_COOLDOWN_MS, GHOST_SUMMON_MS, GHOST_TTL_MS,
   GHOST_SUMMON_BUDGET_PER_STEP,
   cursedKind, parseCursedKind, isCursedKind, rollCursedSize, pickCursedSpecies,
+  OLD_KIND_REPLACEMENT, pickHomelandCursedKind,
   wormSplitChildren, wormSizeForHp, boldGroupSizes, isBold, type CursedSpecies,
 } from "./cursedEnemies.js";
 // THE ABILITIES SECTION (Nigel, 2026-10-29): the ability
@@ -9576,7 +9577,11 @@ async function spawnFirstSeedRising(ownerKey: string, tiles: any[]): Promise<voi
   // stacking on one point — the columns' landing spread.
   const SPREAD: [number, number][] = [[0, 0], [0.32, 0], [0, 0.32], [-0.32, 0.16], [0.16, -0.32], [-0.32, -0.16], [0.32, 0.32], [-0.16, 0.32]];
   const now = Date.now();
-  const ins = sqlite.prepare("INSERT INTO homeland_wanderers (owner_key, tile_id, kind, spawned_at, hp, pos_q, pos_r, power, lvl, seed_rising) VALUES (?, ?, 'fray', ?, ?, ?, ?, ?, 1, ?)");
+  // 3D ENEMIES ONLY (Nigel, 2026-12-16): the rising stands
+  // in cursed species now (walker-weighted), each body its
+  // species' small stats; the seed_rising mark — the wave's
+  // counting body — rides exactly as it rode the Fray.
+  const ins = sqlite.prepare("INSERT INTO homeland_wanderers (owner_key, tile_id, kind, spawned_at, hp, pos_q, pos_r, power, lvl, seed_rising, size_class, max_hp, home_q, home_r) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)");
   // THE GROWTH CYCLE (2026-10-25): a rising's size is its
   // number, as it always was — but the count is capped at
   // the struck ladder's top (FIRST_SEED_MAX_WAVE): the hold
@@ -9588,7 +9593,9 @@ async function spawnFirstSeedRising(ownerKey: string, tiles: any[]): Promise<voi
   for (let i = 0; i < risingSize; i++) {
     const host = hosts[i % hosts.length];
     const [oq, orr] = SPREAD[Math.floor(i / hosts.length) % SPREAD.length];
-    ins.run(ownerKey, host.id, now, HOMELAND_DARK_HP.fray, host.q + oq, host.r + orr, HOMELAND_DARK_POWER.fray, wave);
+    const kind = pickHomelandCursedKind(1, Math.random);
+    const hp = HOMELAND_DARK_HP[kind] ?? 3;
+    ins.run(ownerKey, host.id, kind, now, hp, host.q + oq, host.r + orr, HOMELAND_DARK_POWER[kind] ?? 1, wave, parseCursedKind(kind)?.size ?? 0, hp, host.q + oq, host.r + orr);
   }
   ev.rising_live = 1;
   ev.rising_stood = null;
@@ -10163,11 +10170,18 @@ function corruptSeed(ownerKey: string, seed: { id: number; tile_id: number }) {
     with Tender level). */
 export function incursionRoster(size: number, powerTier: number) {
   const bonus = Math.max(0, powerTier - 1);
+  // 3D ENEMIES ONLY (Nigel, 2026-12-16): a column's force is
+  // cursed species, walker half the column as the Fray was;
+  // power/hp are the species' own bodies (CURSED_STATS via
+  // the homeland tables). The same roster deals at the Table
+  // (dealBastion) — species stand there under their names
+  // with the Table's dark marker until 3D bodies reach that
+  // ground (parity gap, flagged).
   const kinds = [
-    { kind: "fray", share: 0.5, power: 1, hp: 3 },
-    { kind: "unraveler", share: 0.25, power: 4, hp: 6 },
-    { kind: "tangle", share: 0.15, power: 3, hp: 8 },
-    { kind: "hollow", share: 0.1, power: 0, hp: 5 },
+    { kind: "walker", share: 0.5, power: HOMELAND_DARK_POWER.walker, hp: HOMELAND_DARK_HP.walker },
+    { kind: "mauler", share: 0.25, power: HOMELAND_DARK_POWER.mauler, hp: HOMELAND_DARK_HP.mauler },
+    { kind: "worm", share: 0.15, power: HOMELAND_DARK_POWER.worm, hp: HOMELAND_DARK_HP.worm },
+    { kind: "moth", share: 0.1, power: HOMELAND_DARK_POWER.moth, hp: HOMELAND_DARK_HP.moth },
   ];
   const out: { kind: string; count: number; power: number; hp: number; armor: number }[] = [];
   let left = size;
@@ -12485,6 +12499,47 @@ for (const sp of CURSED_SPECIES) {
 HOMELAND_DARK_HP.ghostwalker = GHOST_STATS.hp;
 HOMELAND_DARK_POWER.ghostwalker = GHOST_STATS.power;
 HOMELAND_DARK_SPEED.ghostwalker = GHOST_STATS.speed;
+
+/** 3D ENEMIES ONLY (Nigel, 2026-12-16): a standing old-kind
+ *  row (fray/hollow/unraveler/tangle — the 2D dark) is
+ *  CONVERTED IN PLACE to its cursed replacement
+ *  (OLD_KIND_REPLACEMENT), never despawned: its wounds (hp
+ *  kept exactly, so a half-beaten Fray stands as a wounded
+ *  walker), its point, its defend mark, its seed-rising mark
+ *  and its column all ride through untouched — a rising
+ *  mid-hold keeps counting its bodies, a purify keeps its
+ *  defenders. Only the body changes: kind, power, size and
+ *  max_hp take the species' small body deepened by its
+ *  stored level, home is where it stands (a walker holds
+ *  that ground; the others roam from it), mode clears (it
+ *  is already on the land — no pooling shadow for a body
+ *  already standing). Runs at the head of settleWanderers
+ *  and settleHomelandBattle, so no road — read, clock or
+ *  battle — ever serves or fights a 2D kind again. Idempotent:
+ *  converted rows no longer match. The Fray's 3D body is not
+ *  ready (built separately); no stand-in stands for it. */
+function convertOldDarkRows(ownerKey: string): number {
+  const rows = sqlite.prepare(
+    "SELECT id, kind, hp, lvl, pos_q AS posQ, pos_r AS posR, tile_id AS tileId FROM homeland_wanderers WHERE owner_key = ? AND kind IN ('fray','hollow','unraveler','tangle')"
+  ).all(ownerKey) as any[];
+  if (!rows.length) return 0;
+  const upd = sqlite.prepare(
+    "UPDATE homeland_wanderers SET kind = ?, power = ?, size_class = 0, max_hp = ?, mode = '', mode_until = 0, home_q = ?, home_r = ? WHERE id = ?");
+  for (const w of rows) {
+    const kind = OLD_KIND_REPLACEMENT[String(w.kind)] ?? "walker";
+    const parsed = parseCursedKind(kind)!;
+    const st = CURSED_STATS[parsed.species][0];
+    const maxHp = st.hp + Math.max(0, (Number(w.lvl) || 1) - 1);
+    let hq = w.posQ == null ? null : Number(w.posQ);
+    let hr = w.posR == null ? null : Number(w.posR);
+    if (hq == null || hr == null) {
+      const t = sqlite.prepare("SELECT q, r FROM territory_tiles WHERE id = ?").get(w.tileId) as any;
+      hq = t ? Number(t.q) : 0; hr = t ? Number(t.r) : 0;
+    }
+    upd.run(kind, st.power, maxHp, hq, hr, w.id);
+  }
+  return rows.length;
+}
 /** THE FIRE CADENCE, DOUBLED (Nigel's battle-feel ruling,
  * 2026-10-25, landed by the projectile rendering fix,
  * 2026-10-27): Awoken fire TWICE AS OFTEN as the table first
@@ -13211,6 +13266,7 @@ const regenBankByPlacement = new Map<number, number>();
  *  movement, strikes and deaths interleave as they would
  *  lived: a figure felled mid-window strikes no more. */
 async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId: number | null, woundTender: (ownerKey: string, damage: number) => Promise<void>, guestBodies: { key: string; tileId: number }[] = []): Promise<void> {
+  convertOldDarkRows(ownerKey); // 3D enemies only: the battle never fights a 2D kind
   const prow = sqlite.prepare("SELECT battle_watermark AS wm, lighthouse_lit AS lit FROM tender_progress WHERE owner_key = ?").get(ownerKey) as any;
   if (!prow) return;
   const now = Date.now();
@@ -14040,7 +14096,12 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
     const sizes = boldGroupSizes(bodies);
     for (const d of darks) {
       if (!d.species || d.species === "ghost") { d.bold = d.species === "ghost"; continue; }
-      d.bold = isBold(d.species, sizes.get(d.id) ?? 1);
+      // An ERRAND body — a purify defender, a seed-rising
+      // body — was called/drawn to its work: it is bold by
+      // its errand, whatever its group (3D enemies only,
+      // 2026-12-16; else a lone defender walker would never
+      // summon and a lone rising moth would only drift).
+      d.bold = isBold(d.species, sizes.get(d.id) ?? 1) || d.defendTileId != null || d.seedRising > 0;
     }
     if (lit) return;
     // Walkers hold ground and summon ghosts (bold pair, or a
@@ -14185,7 +14246,32 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
             goal = { q: dest.q, r: dest.r }; holdAt = 0;
           }
         };
-        if (d.species === "ghost") {
+        // THE ERRAND (3D enemies only): a defender walks on
+        // its purifier (or its tile), a rising body on the
+        // nearest fighter (or holds its seed ground) — the
+        // old dark's errand, carried by the species. Walker
+        // and ghost keep their own law (hold + summon / rush);
+        // a mauler mid-charge/scrape/stun finishes its move.
+        const errand = (d.defendTileId != null || d.seedRising > 0)
+          && d.species !== "walker" && d.species !== "ghost"
+          && d.mode !== "charge" && d.mode !== "scrape" && d.mode !== "stun"
+          && d.mode !== "webtell" && d.mode !== "drink";
+        if (errand) {
+          let tgt: { q: number; r: number } | null = null;
+          if (d.defendTileId != null) {
+            const ids = purifiersByTile.get(d.defendTileId);
+            if (ids && ids.size) {
+              let bestFD = Infinity;
+              for (const f of fighters) { if (f.dead || !ids.has(f.awakenedId)) continue; const dd = axialDist(d, f); if (dd < bestFD) { bestFD = dd; tgt = { q: f.q, r: f.r }; } }
+            }
+            if (!ids || !ids.size) d.defendTileId = null; // purify ended: mark spent, stands as ordinary dark
+            else if (!tgt) { const tt = byId.get(d.defendTileId); if (tt) tgt = { q: tt.q, r: tt.r }; }
+          }
+          if (!tgt && nearF) tgt = { q: nearF.q, r: nearF.r };
+          if (!tgt) tgt = { q: d.homeQ, r: d.homeR };
+          if (d.species === "mauler" && nearF && nearFD <= 6.5) { d.mode = "scrape"; d.modeUntil = tNow + 1_200; }
+          else { goal = tgt; holdAt = d.species === "moth" ? 1.6 : ENEMY_BITE_REACH; if (d.species === "worm") d.mode = "erupt"; }
+        } else if (d.species === "ghost") {
           // Ghosts rush in at the nearest Awokin (or pure ground).
           if (nearF) { goal = { q: nearF.q, r: nearF.r }; holdAt = ENEMY_BITE_REACH; }
           else wanderCursed();
@@ -18252,7 +18338,8 @@ export const handlers = {
    *  intensity one step hotter than the standing wave; the
    *  full reading stands at the raise itself, below. */
   async settleWanderers(ownerKey: string, tiles: any[], standTileId: number | null): Promise<{ views: { id: number; tileId: number; kind: string; posQ: number; posR: number; hp: number; maxHp: number }[] }> {
-    const SPAWN_BEAT_MS = 45000, SPAWN_CHANCE = 0.20, CATCHUP_BEATS = 4;
+    convertOldDarkRows(ownerKey); // 3D enemies only: no 2D kind is ever served
+    const SPAWN_BEAT_MS = 45000, CATCHUP_BEATS = 4;
     const now = Date.now();
     const byId = new Map<number, any>(tiles.map((t: any) => [t.id, t]));
     const hexDist = (a: any, b: any) => (Math.abs(a.q - b.q) + Math.abs(a.q + a.r - b.q - b.r) + Math.abs(a.r - b.r)) / 2;
@@ -18335,7 +18422,6 @@ export const handlers = {
           const fresh = due - Number(arow.settled ?? 0);
           if (fresh > 0) {
             const beats = Math.min(fresh, CATCHUP_BEATS);
-            const cap = 8 + 2 * (intensity - 1);
             // A BEACON'S PROTECTION (the growth cycle,
             // 2026-10-25): a seed grown to Beacon (level 3+)
             // holds PROTECTION over its center hex and all
@@ -18354,9 +18440,6 @@ export const handlers = {
             // attrition settle). A Beacon's light still bars
             // its own ground: the protection exclusion stands
             // as it stood, read over the ring's tiles.
-            const ringOfTile = (t: any) => Math.max(Math.abs(t.q), Math.abs(t.r), Math.abs(t.q + t.r));
-            let edgeRing = -1;
-            for (const t of tiles) if (t.cursed) edgeRing = Math.max(edgeRing, ringOfTile(t));
             // THE LIGHTING SYSTEM's bar stands beside the
             // Beacon's own (2026-10-26): no birth lands on
             // FIGHTING-lit ground, whichever beacon-class
@@ -18365,11 +18448,12 @@ export const handlers = {
             // never covered. The union only ever widens the
             // bar; the standing exclusion above is untouched.
             const spawnLight = computeTileLight(ownerKey, tiles);
-            const view = edgeRing < 0 ? [] : tiles.filter((t: any) => t.cursed && ringOfTile(t) === edgeRing && !beaconTiles.some(b => hexDist(t, b) <= 1) && (spawnLight.get(`${t.q},${t.r}`) ?? LIGHT_DARK) !== LIGHT_FIGHTING);
-            const kindPool = ["fray", "fray", "fray"];
-            if (intensity >= 2) kindPool.push("hollow", "hollow");
-            if (intensity >= 3) kindPool.push("unraveler", "unraveler");
-            if (intensity >= 4) kindPool.push("tangle");
+            // 3D ENEMIES ONLY (Nigel, 2026-12-16): the cradle's
+            // ring births of the old 2D kinds are RETIRED — the
+            // cursed spawn director below is the homeland's
+            // ambient pressure now (walker-weighted, capped,
+            // pooling-shadow warned). This beat keeps only the
+            // purify defence, which births cursed species.
             // PURIFY — THE DEFENCE (Nigel, 2026-11-15; the
             // proportional reading ratified whole the same
             // evening): a tile under purify draws defenders
@@ -18411,7 +18495,6 @@ export const handlers = {
                 const purifyTileIds = [...new Set(purifyOrders.map(r => r.tileId))];
                 for (let b = 0; b < beats; b++) {
                   for (const tileId of purifyTileIds) {
-                    if (rows.filter((x: any) => !isCursedKind(String(x.kind))).length >= cap) break;
                     const target = byId.get(tileId);
                     if (!target || !target.cursed) continue;
                     const thickness = purifyThicknessOf(target, moodNow);
@@ -18437,54 +18520,17 @@ export const handlers = {
                     const nearGround = legal.filter((t: any) => hexDist(t, target) <= nearestDist + 2);
                     const birthTile = spacedBirthTiles(ownerKey, nearGround, 1)[0];
                     if (!birthTile) continue;
-                    const kind = kindPool[Math.floor(Math.random() * kindPool.length)];
+                    const kind = pickHomelandCursedKind(intensity, Math.random);
+                    const parsedKind = parseCursedKind(kind)!;
                     const maxHp = (HOMELAND_DARK_HP[kind] ?? 3) + (intensity - 1);
-                    const info = sqlite.prepare("INSERT INTO homeland_wanderers (owner_key, tile_id, kind, spawned_at, hp, pos_q, pos_r, power, lvl, defend_tile_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
-                      .run(ownerKey, birthTile.id, kind, now, maxHp, birthTile.q, birthTile.r, HOMELAND_DARK_POWER[kind] ?? 1, intensity, tileId);
-                    rows.push({ id: Number(info.lastInsertRowid), tileId: birthTile.id, kind, posQ: birthTile.q, posR: birthTile.r, hp: maxHp, lvl: intensity });
+                    const info = sqlite.prepare("INSERT INTO homeland_wanderers (owner_key, tile_id, kind, spawned_at, hp, pos_q, pos_r, power, lvl, defend_tile_id, size_class, max_hp, home_q, home_r) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+                      .run(ownerKey, birthTile.id, kind, now, maxHp, birthTile.q, birthTile.r, HOMELAND_DARK_POWER[kind] ?? 1, intensity, tileId, parsedKind.size, maxHp, birthTile.q, birthTile.r);
+                    rows.push({ id: Number(info.lastInsertRowid), tileId: birthTile.id, kind, posQ: birthTile.q, posR: birthTile.r, hp: maxHp, lvl: intensity, sizeClass: parsedKind.size, maxHpCol: maxHp, mode: "", modeUntil: 0 });
                     rememberBirthTile(ownerKey, birthTile.id);
                     occupiedNow.add(birthTile.id);
                     assigned.set(tileId, (assigned.get(tileId) ?? 0) + 1);
                   }
                 }
-              }
-            }
-            for (let b = 0; b < beats && rows.filter((x: any) => !isCursedKind(String(x.kind))).length < cap; b++) {
-              const occupied = new Set(rows.map(w => w.tileId));
-              // BIRTHS SPREAD AROUND THE WHOLE RING (Nigel,
-              // 2026-11-12, answering "why are Fray always
-              // attacking from the same side"): the ring's
-              // tiles are rolled in a FRESH shuffle for each
-              // beat's pass — never in the land's stored
-              // order, which filled births from the same end
-              // of the ring beat after beat, the same arc
-              // marching in. The shuffle restores the
-              // standing law above: randomness chooses WHERE
-              // on the ring a foe enters. The roll itself —
-              // the 20% a tile, the cap, the exclusions read
-              // into `view` — stands exactly as it stood.
-              // SPAWN SPREAD, strengthened (Nigel,
-              // 2026-12-10): the shuffle alone could still
-              // deal a serving clustered on one arc, and a
-              // tile marched off could birth again next
-              // beat. The beat's 20% roll now decides HOW
-              // MANY are born (rolled over the ring's free
-              // tiles, capped as it stood); WHERE they
-              // stand is spaced around the whole ring from
-              // a random bearing, passing over recent
-              // birth tiles while free ground stands.
-              const freeRing = view.filter((t: any) => !occupied.has(t.id));
-              let want = 0;
-              for (const t of freeRing) if (Math.random() < SPAWN_CHANCE) want++;
-              want = Math.min(want, cap - rows.filter((x: any) => !isCursedKind(String(x.kind))).length, freeRing.length);
-              for (const t of spacedBirthTiles(ownerKey, freeRing, want)) {
-                const kind = kindPool[Math.floor(Math.random() * kindPool.length)];
-                const maxHp = (HOMELAND_DARK_HP[kind] ?? 3) + (intensity - 1);
-                const info = sqlite.prepare("INSERT INTO homeland_wanderers (owner_key, tile_id, kind, spawned_at, hp, pos_q, pos_r, power, lvl) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
-                  .run(ownerKey, t.id, kind, now, maxHp, t.q, t.r, HOMELAND_DARK_POWER[kind] ?? 1, intensity);
-                rows.push({ id: Number(info.lastInsertRowid), tileId: t.id, kind, posQ: t.q, posR: t.r, hp: maxHp, lvl: intensity });
-                rememberBirthTile(ownerKey, t.id);
-                occupied.add(t.id);
               }
             }
             sqlite.prepare("UPDATE tender_progress SET wanderer_settled_beats = ? WHERE owner_key = ?").run(due, ownerKey);
@@ -18605,10 +18651,11 @@ export const handlers = {
     let record = readRecord();
     let dirty = row.nextAt == null || nextAt !== Number(row.nextAt);
     let strikes = 0;
-    // The Fray's AC, read live off its workshop record
-    // (enemyAC.ts): the hit is declared against it, and
-    // the ratio equation then shaves by the same AC.
-    const frayAC = enemyACFor("fray");
+    convertOldDarkRows(ownerKey); // 3D enemies only
+    // The foe's own AC, read live off its kind's record
+    // (enemyAC.ts) per blow — species wear their own armor
+    // now, not the Fray's: the hit is declared against it,
+    // and the ratio equation shaves by the same AC.
     // The tiles this settle's blows felled a wanderer on —
     // each fell pays the drip (payFellDrip) once the striking
     // is done, in the ground's own element where it holds one.
@@ -18635,14 +18682,15 @@ export const handlers = {
         const roll = homelandDN(20);
         const bonus = homelandWeaponBonusFor(progress.classKey, progress.level) + zTenderAb;
         const crit = roll >= zCritAt;
-        const hit = crit || (roll !== 1 && roll + bonus >= frayAC);
+        const foeAC = enemyACFor(String((foe as any).kind ?? "walker"));
+        const hit = crit || (roll !== 1 && roll + bonus >= foeAC);
         let dmg = 0;
         if (hit) {
           // A critical carries the crit law's 2×, deepened
           // by any crit-damage half-steps held — the same
           // reading the Table's strikeFoe keeps.
           const critScale = crit ? 2 + 0.5 * zCritHalf : 1;
-          dmg = homelandFateMitigate(homelandWeaponDamageFor(wk, contract.level, !!contract.signature) * critScale, frayAC, progress.level);
+          dmg = homelandFateMitigate(homelandWeaponDamageFor(wk, contract.level, !!contract.signature) * critScale, foeAC, progress.level);
           foe.hpNow -= dmg;
         }
         const felled = hit && foe.hpNow <= 0;
@@ -22942,8 +22990,8 @@ export const handlers = {
             const host = hostTiles[i % hostTiles.length];
             const [oq, orr] = SPREAD[Math.floor(i / hostTiles.length) % SPREAD.length];
             const maxHp = (HOMELAND_DARK_HP[kind] ?? 3) + (lvl - 1);
-            sqlite.prepare("INSERT INTO homeland_wanderers (owner_key, tile_id, kind, spawned_at, hp, pos_q, pos_r, power, lvl, column_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
-              .run(ownerKey, host.id, kind, now, maxHp, host.q + oq, host.r + orr, HOMELAND_DARK_POWER[kind] ?? 1, lvl, col.id);
+            sqlite.prepare("INSERT INTO homeland_wanderers (owner_key, tile_id, kind, spawned_at, hp, pos_q, pos_r, power, lvl, column_id, size_class, max_hp, home_q, home_r) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+              .run(ownerKey, host.id, kind, now, maxHp, host.q + oq, host.r + orr, HOMELAND_DARK_POWER[kind] ?? 1, lvl, col.id, parseCursedKind(kind)?.size ?? 0, maxHp, host.q + oq, host.r + orr);
           });
         }
         sqlite.prepare("UPDATE incursion_columns SET state = 'landed', resolved_at = ? WHERE id = ?").run(now, col.id);
@@ -28124,10 +28172,6 @@ function summonFromRoot(ownerKey: string, beats: number, nowMs: number): void {
   const farTileId = tendrils.length ? tendrils[tendrils.length - 1].tileId : root.tileId;
   const tile = sqlite.prepare("SELECT id, q, r FROM territory_tiles WHERE id = ?").get(farTileId) as any;
   if (!tile) return;
-  const kindPool = ["fray", "fray", "fray"];
-  if (intensity >= 2) kindPool.push("hollow", "hollow");
-  if (intensity >= 3) kindPool.push("unraveler", "unraveler");
-  if (intensity >= 4) kindPool.push("tangle");
   let born = 0;
   const due = Math.min(Math.floor(beats), cap - standing);
   // SPAWN SPREAD (2026-12-10): the Root's called ones no
@@ -28146,11 +28190,12 @@ function summonFromRoot(ownerKey: string, beats: number, nowMs: number): void {
   const grounds = freshAround.length >= due ? freshAround : around;
   const SPREAD_POINTS: [number, number][] = [[0, 0], [0.32, 0], [0, 0.32], [-0.32, 0.16], [0.16, -0.32], [-0.32, -0.16], [0.32, 0.32], [-0.16, 0.32]];
   for (let i = 0; i < due; i++) {
-    const kind = kindPool[Math.floor(Math.random() * kindPool.length)];
+    const kind = pickHomelandCursedKind(intensity, Math.random); // 3D enemies only
     const ground = grounds[i] ?? tile;
     const [oq, orr] = grounds[i] ? [0, 0] : SPREAD_POINTS[i % SPREAD_POINTS.length];
-    sqlite.prepare("INSERT INTO homeland_wanderers (owner_key, tile_id, kind, spawned_at, hp, pos_q, pos_r, power, lvl, defend_tile_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)")
-      .run(ownerKey, ground.id, kind, nowMs, (HOMELAND_DARK_HP[kind] ?? 3) + (intensity - 1), ground.q + oq, ground.r + orr, HOMELAND_DARK_POWER[kind] ?? 1, intensity);
+    const rootHp = (HOMELAND_DARK_HP[kind] ?? 3) + (intensity - 1);
+    sqlite.prepare("INSERT INTO homeland_wanderers (owner_key, tile_id, kind, spawned_at, hp, pos_q, pos_r, power, lvl, defend_tile_id, size_class, max_hp, home_q, home_r) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)")
+      .run(ownerKey, ground.id, kind, nowMs, rootHp, ground.q + oq, ground.r + orr, HOMELAND_DARK_POWER[kind] ?? 1, intensity, parseCursedKind(kind)?.size ?? 0, rootHp, ground.q + oq, ground.r + orr);
     rememberBirthTile(ownerKey, ground.id);
     born++;
   }
@@ -28822,10 +28867,6 @@ async function settleDepthPressure(ownerKey: string, tiles: any[], rows: any[], 
     const beaconTiles = (sqlite.prepare("SELECT tile_id FROM star_seeds WHERE owner_key = ? AND level >= 3 AND state IN ('fallen','held','first')").all(ownerKey) as { tile_id: number }[])
       .map(rw => byId.get(rw.tile_id)).filter(Boolean) as any[];
     const kindIntensity = baseIntensity + Math.floor(depth / 3);
-    const kindPool = ["fray", "fray", "fray"];
-    if (kindIntensity >= 2) kindPool.push("hollow", "hollow");
-    if (kindIntensity >= 3) kindPool.push("unraveler", "unraveler");
-    if (kindIntensity >= 4) kindPool.push("tangle");
     const occupied = new Set<number>(rows.map(w => w.tileId));
     for (const p of placementRows) occupied.add(Number(p.tileId));
     const zone = tiles.filter((t: any) => t.cursed && (t.z ?? 0) === (deepest.z ?? 0) && hexDist(t, deepest) <= 2 && t.id !== deepest.id
@@ -28842,11 +28883,11 @@ async function settleDepthPressure(ownerKey: string, tiles: any[], rows: any[], 
       if (zi >= zone.length) return false;
       const t = zone[zi++];
       occupied.add(t.id);
-      const kind = kindPool[Math.floor(Math.random() * kindPool.length)];
+      const kind = pickHomelandCursedKind(kindIntensity, Math.random); // 3D enemies only, walker-weighted
       const maxHp = (HOMELAND_DARK_HP[kind] ?? 3) + (kindIntensity - 1);
-      const info = sqlite.prepare("INSERT INTO homeland_wanderers (owner_key, tile_id, kind, spawned_at, hp, pos_q, pos_r, power, lvl, defend_tile_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)")
-        .run(ownerKey, t.id, kind, now, maxHp, t.q, t.r, HOMELAND_DARK_POWER[kind] ?? 1, kindIntensity);
-      rows.push({ id: Number(info.lastInsertRowid), tileId: t.id, kind, posQ: t.q, posR: t.r, hp: maxHp, lvl: kindIntensity });
+      const info = sqlite.prepare("INSERT INTO homeland_wanderers (owner_key, tile_id, kind, spawned_at, hp, pos_q, pos_r, power, lvl, defend_tile_id, size_class, max_hp, home_q, home_r) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)")
+        .run(ownerKey, t.id, kind, now, maxHp, t.q, t.r, HOMELAND_DARK_POWER[kind] ?? 1, kindIntensity, parseCursedKind(kind)?.size ?? 0, maxHp, t.q, t.r);
+      rows.push({ id: Number(info.lastInsertRowid), tileId: t.id, kind, posQ: t.q, posR: t.r, hp: maxHp, lvl: kindIntensity, sizeClass: parseCursedKind(kind)?.size ?? 0, maxHpCol: maxHp, mode: "", modeUntil: 0 });
       return true;
     };
     // THE GUARANTEED TERM (Nigel's law, ruled 2026-11-20):
