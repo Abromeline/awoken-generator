@@ -33,17 +33,13 @@
 // cube tall, so a territory rising one level rises exactly
 // one hex — the old two-cubes-per-level measure is struck.
 //
-// THE CURSED LEAVE THE 3D VIEW (Nigel, 2026-12-06): in this
-// version the seat draws no cursed tile at all — no columns,
-// no discs, no crust. A cursed tile generates an empty patch:
-// the record still names its ground (its crown is 0, and a
-// figure the server stands on it seats at that height and
-// hovers over the starfield), but no matter is dealt for it.
-// On a land like Nigel's — 611 cursed of 680 tiles — that is
-// nine-tenths of the old geometry gone, and the saving is
-// what lets the fine grain carry from a greater distance
-// (the detail-distance re-deal in VoxelLand3D). The 2D game
-// never reads this module; its faces are untouched.
+// CURSED GROUND STANDS IN 3D (Nigel, 2026-12-15, striking
+// the 2026-12-06 invisibility): a cursed territory is made
+// of the same multiple small hex columns as clean ground,
+// wearing red-shaded cursed rock — never one territory
+// prism, never empty sky a figure hovers over. The seat's
+// detail tiers carry the cost (fine columns near, seven
+// prisms mid/far); generation deals the columns once.
 
 import type { TerritoryTile } from "./api";
 
@@ -98,7 +94,7 @@ export const TAPER_DEPTH_CUBES = 7;
 
 export type Skin =
   | "rock" | "rockFace" | "rockDark" | "wetrock" | "scree"
-  | "dirt" | "grass" | "clay" | "skyrock" | "crust" | "darkgrowth" | "pad";
+  | "dirt" | "grass" | "clay" | "skyrock" | "crust" | "crustDark" | "crustBright" | "darkgrowth" | "pad";
 
 /* ── seeded draws (the studies' own hashes) ─────────────── */
 export function mulberry32(a: number) {
@@ -385,7 +381,10 @@ function skinOfElement(el: string, draw: number): Skin {
  *  a half-attuned hex SHOWS half-converted ground (design §3,
  *  layer 3). */
 function columnSkin(t: TerritoryTile, salt: number): Skin {
-  if (t.cursed) return "crust";
+  if (t.cursed) {
+    const d = tileDraw(t, 9, salt + 1300);
+    return d < 0.34 ? "crustDark" : d < 0.72 ? "crust" : "crustBright";
+  }
   if (t.building) return "pad";
   const own = skinOfElement(t.element, tileDraw(t, 3, salt + 500));
   const entries: { skin: Skin; w: number }[] = [{ skin: own, w: 1 }];
@@ -496,32 +495,39 @@ function generateTile(
   const centre = tileCentreLattice(t.q, t.r);
   const cw = latticeToWorld(centre.i, centre.j);
   const cursed = !!t.cursed;
-  if (cursed && (t.rubbleHeight ?? 0) <= 0) {
-    // No columns, no crust, no disc (Nigel, 2026-12-06):
-    // the tile is a place in the record, not a thing drawn.
-    return { tile: t, cx: cw.x, cy: cw.y, crown, waterTop: null, islandCentre: centre, islandMaxDist: 0, columns: [] };
-  }
   if (cursed) {
-    // CUT AND LEVITATE (2026-12-06): cursed ground that a
-    // thrown peak landed on deals its rubble and nothing
-    // else — a scree mound, drawn because the rock is real
-    // terrain now (Amendment 19), though the curse beneath
-    // it still draws nothing. The heap wears the approved
-    // underside as its own small island: straight 2 below
-    // its base surface, taper toward its centre, and the
-    // rubble's own raise pushing each column's bottom down
-    // equally, as a mountain's does.
+    // CURSED SMALL HEXES (Nigel, 2026-12-15): the territory
+    // is its 289 owned small hex columns, each red-shaded
+    // cursed rock (columnSkin deals the shade). The height
+    // map REGISTERS: a frontier tile's stored relief columns
+    // (mountains, plains, river valleys — served in the
+    // tile's difference list, frontier_relief stamp) stand
+    // each small hex at crown + its own offset, exactly as
+    // clean shaped columns stand; an unrelieved cursed tile
+    // stands level at the crown. Settled rubble rides on
+    // top as cursed rock too. Underside: straight 2 then
+    // the joined taper toward the territory centre, a
+    // raised column pushing its bottom down by its stored
+    // thickness — depth under each small hex.
+    const shaped = new Map<string, number>();
+    const shapedBottom = new Map<string, number>();
+    if (t.columns) for (const c of t.columns) {
+      shaped.set(`${c.i},${c.j}`, c.offset);
+      if (typeof c.bottom === "number") shapedBottom.set(`${c.i},${c.j}`, c.bottom);
+    }
     const cols: GenColumn[] = [];
-    for (const off of PATCH_OFFSETS) {
+    for (const off of OWNED_OFFSETS) {
       const i = centre.i + off.di, j = centre.j + off.dj;
       const w = latticeToWorld(i, j);
       const rubble = rubbleCubesAt(t, off.dist);
       const taperDepth = taperDepthCubes(off.dist, PATCH_RADIUS);
-      const raise = rubble;
-      const bottom = Math.min(0 - taperDepth + 1 - raise, rubble - 1);
+      const offset = shaped.get(`${i},${j}`) ?? 0;
+      const raise = (shapedBottom.get(`${i},${j}`) ?? Math.max(0, offset)) + rubble;
+      const top = crown + offset + rubble;
+      const bottom = Math.min(crown - taperDepth + 1 - raise, top - 1);
       cols.push({
-        i, j, x: w.x, y: w.y, top: rubble, bottom, offset: 0,
-        skin: "scree",
+        i, j, x: w.x, y: w.y, top, bottom, offset,
+        skin: columnSkin(t, i * 131 + j * 17),
         tileId: t.id, dist: off.dist, rubble, raise, taperDepth,
       });
     }

@@ -319,6 +319,60 @@ check("brick census accounts purified relief (shell seeded on tick)",
   census.length > 0 && census.some(c => c.side === "top"),
   JSON.stringify(census));
 
+// 6b. HEIGHT MAP REGISTERS IN 3D (Nigel, 2026-12-15: the
+// cursed picture stood flat). The client's own generator,
+// fed the served snapshot, must emit cursed small hexes at
+// crown + stored relief offset — mountains up, valleys
+// down — never level at the crown. Measured on the emitted
+// GenColumns, and pictured below from those same columns.
+{
+  const voxelGen = await import("../client/src/voxelGen.ts");
+  const land = voxelGen.generateLand(snap.tiles ?? []);
+  const cursedTiles = land.tiles.filter(gt => gt.tile.cursed);
+  const tops = cursedTiles.flatMap(gt => gt.columns.map(c => c.top - gt.crown));
+  const offs = cursedTiles.flatMap(gt => gt.columns.map(c => c.offset));
+  let mismatch = 0;
+  for (const gt of cursedTiles) {
+    const stored = new Map((gt.tile.columns ?? []).map(c => [`${c.i},${c.j}`, c.offset]));
+    for (const c of gt.columns)
+      if (c.offset !== (stored.get(`${c.i},${c.j}`) ?? 0) || c.top - gt.crown !== c.offset + c.rubble) mismatch++;
+  }
+  check("3D cursed columns stand at stored relief heights (not flat)",
+    cursedTiles.length > 0 && Math.max(...tops) >= 2 && Math.min(...tops) <= -2
+      && new Set(tops).size >= 4 && mismatch === 0,
+    `cursedTiles=${cursedTiles.length} topRange=${Math.min(...tops)}..${Math.max(...tops)} levels=${[...new Set(tops)].sort().join(",")} mismatches=${mismatch}`);
+  // Picture from the emitted columns: isometric hex tops,
+  // lifted by their true top level, red cursed / green clean.
+  const all = land.tiles.flatMap(gt => gt.columns.map(c => ({ ...c, cursed: !!gt.tile.cursed })));
+  const SC = 17, lift = voxelGen.HEX_HEIGHT * SC * 3.6;
+  const proj = c => [c.x * SC - c.y * SC * 0.45, c.y * SC * 0.42 - c.top * lift];
+  let mnX = 1e9, mxX = -1e9, mnY = 1e9, mxY = -1e9;
+  for (const c of all) { const [x, y] = proj(c); mnX = Math.min(mnX, x); mxX = Math.max(mxX, x); mnY = Math.min(mnY, y); mxY = Math.max(mxY, y); }
+  const rad = voxelGen.HEX_EDGE * SC * 1.9;
+  const polys = [...all].sort((a, b) => (a.y - b.y) || (a.top - b.top)).map(c => {
+    const [cx0, cy0] = proj(c);
+    const cx = cx0 - mnX + 24, cy = cy0 - mnY + 24;
+    const corners = Array.from({ length: 6 }, (_, k) => {
+      const a = (30 + 60 * k) * Math.PI / 180;
+      return `${(cx + rad * Math.cos(a)).toFixed(1)},${(cy + rad * 0.55 * Math.sin(a)).toFixed(1)}`;
+    }).join(" ");
+    const lvl = Math.max(-2, Math.min(3, c.offset));
+    const fill = c.cursed
+      ? ["#3d0a12", "#6e1220", "#a11c2e", "#c93a4a", "#e86a72", "#ffb3ab"][lvl + 2]
+      : ["#2e5d3a", "#3a7a4a", "#4c9a5e", "#6fbf7f", "#a8e6b0", "#e8ffd8"][lvl + 2];
+    return `<polygon points="${corners}" fill="${fill}" stroke="rgba(0,0,0,0.25)" stroke-width="0.4"/>`;
+  }).join("");
+  const W2 = Math.ceil(mxX - mnX + 48), H2 = Math.ceil(mxY - mnY + 72);
+  const svg2 = `<svg xmlns="http://www.w3.org/2000/svg" width="${W2}" height="${H2}" viewBox="0 0 ${W2} ${H2}"><rect width="100%" height="100%" fill="#0b0e1a"/>${polys}<text x="16" y="${H2 - 14}" fill="#e8e4d8" font-family="sans-serif" font-size="15">Cursed frontier relief in 3D columns — red small hexes lifted by stored height: mountains up, river valleys down, plains level</text></svg>`;
+  writeFileSync(join(PROOF, "cursed-frontier-relief-3d.svg"), svg2);
+  try {
+    const { createRequire } = await import("node:module");
+    const sharp = createRequire(join(process.cwd(), "package.json"))("sharp");
+    await sharp(Buffer.from(svg2)).png().toFile(join(PROOF, "cursed-frontier-relief-3d.png"));
+    console.log("relief picture:", join(PROOF, "cursed-frontier-relief-3d.png"));
+  } catch (e) { console.log("relief png note", String(e).slice(0, 160)); }
+}
+
 // 7. PICTURE — top-down relief map, red cursed, height shading.
 const allTiles = db.prepare("SELECT id,q,r,cursed,frontier_relief AS fr FROM territory_tiles WHERE owner_key=?").all(ownerKey);
 const colByTile = new Map();
