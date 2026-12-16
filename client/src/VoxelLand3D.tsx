@@ -38,8 +38,9 @@
 // THE STARFIELD BUILD (Nigel, 2026-12-06), four rulings on
 // this face, the first struck 2026-12-15: (1) cursed tiles
 // STAND drawn as their multiple small hex columns in
-// red-shaded cursed rock (the 2D curse red #940e34 as glow
-// over rock), selectable so refusals speak — no longer
+// dark deep blue-green cursed rock (Nigel, 2026-12-15:
+// "lets try a dark cursed deep blue green instead of red"),
+// selectable so refusals speak — no longer
 // invisible ground figures hover over.
 // (2) The background is a living, swirling starfield built
 // the EVE way: a full-sky nebula backdrop (layered over
@@ -124,12 +125,12 @@ const MATTER: Record<Skin, { pack: string; span: number; tint: [number, number, 
   rockDark: { pack: "rock", span: 3.4, tint: [2.13, 2.0, 1.81] },
   wetrock: { pack: "rock", span: 3.2, tint: [2.25, 2.19, 2.06] },
   skyrock: { pack: "rock", span: 3.4, tint: [3.0, 3.05, 3.2] },
-  // cursed rock: the rock pack under the 2D curse red
-  // #940e34 (Nigel, 2026-12-15) — red mask/glow over rock,
-  // three shades dealt per small hex column
-  crust: { pack: "rock", span: 3.0, tint: [1.15, 0.22, 0.38] },
-  crustDark: { pack: "rock", span: 3.0, tint: [0.62, 0.12, 0.22] },
-  crustBright: { pack: "rock", span: 3.0, tint: [1.7, 0.38, 0.55] },
+  // cursed rock: dark deep blue-green over rock (Nigel,
+  // 2026-12-15, replacing the red) — mask/glow in deep
+  // teal, three shades dealt per small hex column
+  crust: { pack: "rock", span: 3.0, tint: [0.10, 0.55, 0.48] },
+  crustDark: { pack: "rock", span: 3.0, tint: [0.05, 0.30, 0.27] },
+  crustBright: { pack: "rock", span: 3.0, tint: [0.16, 0.82, 0.72] },
   darkgrowth: { pack: "rock", span: 2.6, tint: [0.34, 0.33, 0.4] },
   scree: { pack: "gravel", span: 2.1, tint: [2.13, 2.0, 1.75] },
   pad: { pack: "gravel", span: 2.4, tint: [1.9, 1.86, 1.8] },
@@ -1479,7 +1480,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
         color: new THREE.Color(def.tint[0], def.tint[1], def.tint[2]),
         roughness: 0.95, metalness: 0, vertexColors: true, side: THREE.DoubleSide,
         ...(name.startsWith("crust")
-          ? { emissive: new THREE.Color("#940e34"), emissiveIntensity: 0.28 }
+          ? { emissive: new THREE.Color("#0a5c52"), emissiveIntensity: 0.28 }
           : {}),
       });
     }
@@ -2709,7 +2710,7 @@ function tierFor(rt: Runtime, cx: number, cy: number): number {
 }
 /** Cursed ground's grain cap (perf, Nigel's land is
  *  616 cursed of 690): fine small hexes only inside the
- *  old 55-unit near boundary, seven red prisms beyond —
+ *  old 55-unit near boundary, seven deep blue-green prisms beyond —
  *  multiple hexes at every distance, never 616 fine tiles
  *  at the Far detail setting. */
 function tierForTile(rt: Runtime, gt: GenTile): number {

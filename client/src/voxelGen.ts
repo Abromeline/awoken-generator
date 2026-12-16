@@ -36,7 +36,7 @@
 // CURSED GROUND STANDS IN 3D (Nigel, 2026-12-15, striking
 // the 2026-12-06 invisibility): a cursed territory is made
 // of the same multiple small hex columns as clean ground,
-// wearing red-shaded cursed rock — never one territory
+// wearing dark deep blue-green cursed rock — never one territory
 // prism, never empty sky a figure hovers over. The seat's
 // detail tiers carry the cost (fine columns near, seven
 // prisms mid/far); generation deals the columns once.
@@ -497,7 +497,7 @@ function generateTile(
   const cursed = !!t.cursed;
   if (cursed) {
     // CURSED SMALL HEXES (Nigel, 2026-12-15): the territory
-    // is its 289 owned small hex columns, each red-shaded
+    // is its 289 owned small hex columns, each dark deep blue-green shaded
     // cursed rock (columnSkin deals the shade). The height
     // map REGISTERS: a frontier tile's stored relief columns
     // (mountains, plains, river valleys — served in the

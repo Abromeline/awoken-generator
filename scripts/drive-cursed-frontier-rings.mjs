@@ -18,9 +18,9 @@
 //  - getTerritory serves cursed relief columns + stamp;
 //  - no brick entities mint while cursed; the passive
 //    tick's shell census accounts the purified relief.
-// Renders a top-down relief picture (red cursed, height
+// Renders a top-down relief picture (deep blue-green cursed, height
 // shading) beside the checks. Honest grading: server +
-// data proof and a rendered relief map; the 3D seat's red
+// data proof and a rendered relief map; the 3D seat's deep blue-green
 // small-hex skin is the parallel build's, not proven here.
 import { join } from "node:path";
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
@@ -342,7 +342,7 @@ check("brick census accounts purified relief (shell seeded on tick)",
       && new Set(tops).size >= 4 && mismatch === 0,
     `cursedTiles=${cursedTiles.length} topRange=${Math.min(...tops)}..${Math.max(...tops)} levels=${[...new Set(tops)].sort().join(",")} mismatches=${mismatch}`);
   // Picture from the emitted columns: isometric hex tops,
-  // lifted by their true top level, red cursed / green clean.
+  // lifted by their true top level, deep blue-green cursed / green clean.
   const all = land.tiles.flatMap(gt => gt.columns.map(c => ({ ...c, cursed: !!gt.tile.cursed })));
   const SC = 17, lift = voxelGen.HEX_HEIGHT * SC * 3.6;
   const proj = c => [c.x * SC - c.y * SC * 0.45, c.y * SC * 0.42 - c.top * lift];
@@ -358,12 +358,12 @@ check("brick census accounts purified relief (shell seeded on tick)",
     }).join(" ");
     const lvl = Math.max(-2, Math.min(3, c.offset));
     const fill = c.cursed
-      ? ["#3d0a12", "#6e1220", "#a11c2e", "#c93a4a", "#e86a72", "#ffb3ab"][lvl + 2]
+      ? ["#021a18", "#04302c", "#064a42", "#0a6b5e", "#14917d", "#4fc4a8"][lvl + 2]
       : ["#2e5d3a", "#3a7a4a", "#4c9a5e", "#6fbf7f", "#a8e6b0", "#e8ffd8"][lvl + 2];
     return `<polygon points="${corners}" fill="${fill}" stroke="rgba(0,0,0,0.25)" stroke-width="0.4"/>`;
   }).join("");
   const W2 = Math.ceil(mxX - mnX + 48), H2 = Math.ceil(mxY - mnY + 72);
-  const svg2 = `<svg xmlns="http://www.w3.org/2000/svg" width="${W2}" height="${H2}" viewBox="0 0 ${W2} ${H2}"><rect width="100%" height="100%" fill="#0b0e1a"/>${polys}<text x="16" y="${H2 - 14}" fill="#e8e4d8" font-family="sans-serif" font-size="15">Cursed frontier relief in 3D columns — red small hexes lifted by stored height: mountains up, river valleys down, plains level</text></svg>`;
+  const svg2 = `<svg xmlns="http://www.w3.org/2000/svg" width="${W2}" height="${H2}" viewBox="0 0 ${W2} ${H2}"><rect width="100%" height="100%" fill="#0b0e1a"/>${polys}<text x="16" y="${H2 - 14}" fill="#e8e4d8" font-family="sans-serif" font-size="15">Cursed frontier relief in 3D columns — dark deep blue-green small hexes lifted by stored height: mountains up, river valleys down, plains level</text></svg>`;
   writeFileSync(join(PROOF, "cursed-frontier-relief-3d.svg"), svg2);
   try {
     const { createRequire } = await import("node:module");
@@ -373,7 +373,7 @@ check("brick census accounts purified relief (shell seeded on tick)",
   } catch (e) { console.log("relief png note", String(e).slice(0, 160)); }
 }
 
-// 7. PICTURE — top-down relief map, red cursed, height shading.
+// 7. PICTURE — top-down relief map, deep blue-green cursed, height shading.
 const allTiles = db.prepare("SELECT id,q,r,cursed,frontier_relief AS fr FROM territory_tiles WHERE owner_key=?").all(ownerKey);
 const colByTile = new Map();
 for (const row of db.prepare("SELECT tile_id AS tileId,col_i AS i,col_j AS j,offset_cubes AS offset FROM territory_column_state WHERE owner_key=?").all(ownerKey)) {
@@ -403,7 +403,7 @@ for (const t of allTiles) {
 }
 const shade = (off, cursed) => {
   if (!cursed) return ["#2e5d3a", "#3a7a4a", "#4c9a5e", "#6fbf7f", "#a8e6b0", "#e8ffd8"][off + 2] ?? "#3a7a4a";
-  return ["#3d0a12", "#6e1220", "#a11c2e", "#c93a4a", "#e86a72", "#ffb3ab"][off + 2] ?? "#a11c2e";
+  return ["#021a18", "#04302c", "#064a42", "#0a6b5e", "#14917d", "#4fc4a8"][off + 2] ?? "#064a42";
 };
 for (const p of pts) {
   const cx = p.x - minX + 20, cy = p.y - minY + 20, rad = S / Math.sqrt(3);
@@ -414,7 +414,7 @@ for (const p of pts) {
   hexes.push(`<polygon points="${corners}" fill="${shade(p.off, p.cursed)}"/>`);
 }
 const W = Math.ceil(maxX - minX + 40), H = Math.ceil(maxY - minY + 40);
-const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}"><rect width="100%" height="100%" fill="#0b0e1a"/>${hexes.join("")}<text x="16" y="${H - 12}" fill="#e8e4d8" font-family="sans-serif" font-size="15">Cursed frontier relief — red cursed small hexes, height shading -2 valley to +3 peak; green clean heart + purified edge</text></svg>`;
+const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}"><rect width="100%" height="100%" fill="#0b0e1a"/>${hexes.join("")}<text x="16" y="${H - 12}" fill="#e8e4d8" font-family="sans-serif" font-size="15">Cursed frontier relief — dark deep blue-green cursed small hexes, height shading -2 valley to +3 peak; green clean heart + purified edge</text></svg>`;
 writeFileSync(join(PROOF, "cursed-frontier-relief.svg"), svg);
 try {
   const { createRequire } = await import("node:module");
