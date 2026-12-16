@@ -7520,25 +7520,35 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     return true;
   };
 
+  // ORDERS TOP PRIORITY (Nigel, 2026-12-16: "set mining
+  // and raising orders to be top priority for awokin"):
+  // workable marked work — a Mine mark above the dig
+  // floor some hand may touch (Raise feeds from Mine, so
+  // this covers both) — stands above every whim,
+  // retrieval, founding and land-tending cluster. A mark
+  // no hand can work (dug to the floor, or placed by a
+  // stronger hand than any standing) does not freeze the
+  // land: the mark reserve below still guards the pool.
+  const ordersWorkable = () => marks("mine").some((m) =>
+    m.c.offset > PASSIVE.minOffset && workers.some((o) => mayTouch(o, m.c)));
+
   const chooseNext = async (w: Worker, prepaid = 0): Promise<void> => {
     // prepaid: one pair/piece a legacy carrier life already
     // paid for before conversion (2026-12-15).
     const raiseMarks = marks("raise").filter((m) => !claimed("target", m.tile.id, m.c.i, m.c.j, w));
     const mineMarks = marks("mine").filter((m) =>
       !claimed("source", m.tile.id, m.c.i, m.c.j, w) && mayTouch(w, m.c) && m.c.offset > PASSIVE.minOffset);
-    // AIR TAKES THE RISKY WORK (Nigel, 2026-12-11): bottom
-    // work means flying out and under — Air, fastest, tends
-    // to it first. A non-Air hand defers a bottom job while
-    // an Air friend stands free to take it; if none is free,
-    // any hand still goes.
+    // Air keeps first claim on dark-hex retrieval below,
+    // but no hand defers the Tender's orders to a free Air
+    // friend any more (2026-12-16): orders are top
+    // priority for every hand, Air or not.
     const airFree = workers.some((o) => o !== w && o.element === "sky" &&
       (o.life.phase === "wander" || o.life.ends_at <= now) &&
       !["raise", "mine", "mountain"].includes(o.life.intent));
-    const deferBottom = w.element !== "sky" && airFree;
     // Mine feeds Raise, centre-out, strongest hands first —
     // telekinetically now: the cluster pulls out at once,
     // bottoms stream underneath first, tops follow.
-    if (!deferBottom && raiseMarks.length && mineMarks.length) {
+    if (raiseMarks.length && mineMarks.length) {
       const pairs = raisePairs(w);
       if (pairs.length) {
         await tryLaunchBrickWork(w, "raise", pairs, PASSIVE.carryJobEnergy,
@@ -7547,7 +7557,7 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
         return;
       }
     }
-    if (!deferBottom && mineMarks.length) {
+    if (mineMarks.length) {
       const pairs = minePairs(w);
       if (pairs.length) {
         await tryLaunchBrickWork(w, "mine", pairs, PASSIVE.mineJobEnergy,
@@ -7555,6 +7565,16 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
           false, prepaid);
         return;
       }
+    }
+    // ORDERS HOLD (2026-12-16): workable orders still
+    // stand but this hand could not take one — every mark
+    // is claimed by another hand's cluster, or a stronger
+    // hand must touch it. It waits for the next cluster
+    // instead of spending pool or hands on whims,
+    // retrieval, founding or land-tending.
+    if (!prepaid && ordersWorkable()) {
+      chooseWander(w, "The Tender's mining and raising orders stand first — whims wait until the marks are worked.");
+      return;
     }
     // MARK RESERVE (2026-12-15): while the Tender's
     // Raise/Mine marks stand, whims and retrieval spend
@@ -8045,6 +8065,33 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     // re-chooses — a one-at-a-time leg never completes.
     if (!(await convertLegacyCarrier(w)) && now >= w.life.ends_at)
       await completeLeg(w);
+    else if (now < w.life.ends_at && ordersWorkable() &&
+        !["raise", "mine"].includes(w.life.intent) &&
+        w.life.phase !== "telekinetic" &&
+        // A wandering hand breaks off only when it can
+        // actually take a mark — a hand already waiting
+        // out the orders hold must not re-choose (and
+        // re-leg its wander) every tick.
+        (w.life.intent !== "wander" || marks("mine").some((m) =>
+          !claimed("source", m.tile.id, m.c.i, m.c.j, w) &&
+          mayTouch(w, m.c) && m.c.offset > PASSIVE.minOffset))) {
+      // ORDERS INTERRUPT (2026-12-16): a hand mid-whim or
+      // on its way to retrieval/founding/land-tending
+      // drops that work the beat workable mining/raising
+      // orders stand. A cluster already in the air
+      // (telekinetic) finishes its flight first — bricks
+      // in flight are never orphaned — then orders.
+      // A retrieval charge not yet flying is set back
+      // down to waiting, exactly as chooseWander does.
+      const flying = (intent: string, id: number) =>
+        flightRows.some((f) => f.intent === intent && f.job_ref === id);
+      if (w.life.intent === "loot" && w.life.job_ref && !flying("loot", w.life.job_ref))
+        sqlite.prepare("UPDATE loot_retrievals SET state='waiting' WHERE id=? AND state='carried'").run(w.life.job_ref);
+      if (w.life.intent === "dark" && w.life.job_ref && !flying("dark", w.life.job_ref))
+        sqlite.prepare("UPDATE dark_matter SET state='hex' WHERE id=? AND state='claimed'").run(w.life.job_ref);
+      w.life.intent = "wander"; w.life.carried = 0; w.life.job_ref = null;
+      await chooseNext(w);
+    }
     // Write only a life that changed (or is new): rewriting
     // the row just read stores the same values at write cost.
     if (w.lifeSaved === null || lifeSnapshot(w.life) !== w.lifeSaved) saveLife(w.life);
