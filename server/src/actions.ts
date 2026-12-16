@@ -4786,8 +4786,11 @@ function territoryTilesForWire(ownerKey: string, tiles: any[], baseVersion: stri
  * columns; incomplete takes no attunement), Tide lakes
  * held only by a rim and raising the pool, Air moving
  * floating islands by the island-march law, dark matter
- * orbiting/coalescing (30 bits = 1 neutral hex) with Air
- * retrieval, and loot retrieved and tossed to the Tender
+ * falling where the enemy died, settling and coalescing
+ * there (30 bits = 1 neutral hex; Nigel, 2026-12-16 —
+ * no orbit beyond the furthest tile now the cursed rim
+ * stands round the terrain), retrieved by any Awokin,
+ * and loot retrieved and tossed to the Tender
  * before it joins the inventory. ALL WORK TELEKINETIC
  * (Nigel, 2026-12-15, "still moving one brick, not
  * telekinesis"): dark-hex and loot retrieval fly in
@@ -4841,10 +4844,8 @@ const PASSIVE = {
   lakePoolCap: 20,        // most the lakes together raise the pool
   darkBitsPerKind: { fray: 2, hollow: 3, unraveler: 5, tangle: 8 } as Record<string, number>,
   darkBitsPerHex: 30,     // Nigel: 30 bits = 1 neutral hex, never a column
-  darkOrbitRing: 4.2,     // tiles from the main island's heart, settled ring
-  darkOrbitSpeed: 0.55,   // radians/sec at radius 1 (slower farther out)
-  darkCoalesceDist: 0.55, // tiles: closer than this, gravity joins clumps
-  darkFallMs: 4000,       // bits lie where they fell, then take orbit
+  darkCoalesceDist: 0.55, // tiles: settled clumps closer than this join
+  darkFallMs: 1600,       // Keeper-set: the fall from death height to ground
   // ── TELEKINETIC BRICK WORK (Nigel, 2026-12-14) ──
   // No delay picking up: the brick is levitated / pulled
   // straight out of its column and moved by mind to its
@@ -5303,34 +5304,48 @@ function lakePoolBonus(ownerKey: string): number {
 }
 type DarkRow = { id: number; bits: number; state: string; angle: number; radius: number;
   z_hexes: number; from_q: number; from_r: number; fall_ends_at: number; updated_at: number };
-/** Dark bits fall where the enemy died (Nigel 10:08), lie
- *  there a breath, then take orbit round the main land. */
+/** The ground top (in hexes) under a point: the nearest
+ *  tile's crown plus that column's stored offset — cursed
+ *  relief included, so settled matter rests on the true
+ *  ground where the enemy died. Keeper reading, flagged:
+ *  nearest tile + nearest column, no interpolation. */
+function darkGroundZ(ownerKey: string, q: number, r: number, tiles?: any[]): number {
+  const pool = tiles ?? (sqlite.prepare(
+    "SELECT id, q, r, sealed_trays AS sealedTrays, cursed, z FROM territory_tiles WHERE owner_key=?")
+    .all(ownerKey) as any[]);
+  let best: any = null, bestD = Infinity;
+  for (const t of pool) {
+    if ((t.z ?? 0) !== 0) continue; // ground layer only, never a floating isle
+    const d = Math.hypot(t.q - q, t.r - r);
+    if (d < bestD) { bestD = d; best = t; }
+  }
+  if (!best) return 1;
+  const crown = best.cursed ? 1 : crownHexesOf(best);
+  const c = columnStateOf(ownerKey, best.id,
+    Math.round(q * COLUMN_LATTICE_STEP), Math.round(r * COLUMN_LATTICE_STEP));
+  return crown + (c?.offset ?? 0);
+}
+/** MATTER FALLS WHERE THE ENEMY DIED (Nigel, 2026-12-16):
+ *  bits drop at the death spot, settle on that ground and
+ *  coalesce there — no orbit beyond the furthest tile,
+ *  now the cursed rim stands round the terrain. The
+ *  angle/radius columns stand unused (legacy orbit rows
+ *  settle home to their recorded death spot on tick). */
 function dropDarkMatter(ownerKey: string, kind: string, fx?: { q: number; r: number } | null) {
   if (!fx || !Number.isFinite(fx.q) || !Number.isFinite(fx.r)) return;
   const bits = PASSIVE.darkBitsPerKind[kind] ?? 1;
-  const tiles = sqlite.prepare(
-    "SELECT q, r FROM territory_tiles WHERE owner_key=? AND cursed=0 AND founding=0").all(ownerKey) as any[];
-  const cq = tiles.length ? tiles.reduce((a, t) => a + t.q, 0) / tiles.length : 0;
-  const cr = tiles.length ? tiles.reduce((a, t) => a + t.r, 0) / tiles.length : 0;
-  const wx = (fx.q - cq) + (fx.r - cr) / 2, wy = (Math.sqrt(3) / 2) * (fx.r - cr);
-  const radius = Math.min(7, Math.max(2.5, Math.hypot(wx, wy) || PASSIVE.darkOrbitRing));
   const now = Date.now();
   sqlite.prepare(`INSERT INTO dark_matter
     (owner_key, bits, state, angle, radius, z_hexes, from_q, from_r, fall_ends_at, updated_at, created_at)
-    VALUES (?,?, 'falling', ?, ?, 6, ?, ?, ?, ?, ?)`)
-    .run(ownerKey, bits, Math.atan2(wy, wx), radius, fx.q, fx.r, now + PASSIVE.darkFallMs, now, now);
+    VALUES (?,?, 'falling', 0, 0, ?, ?, ?, ?, ?, ?)`)
+    .run(ownerKey, bits, darkGroundZ(ownerKey, fx.q, fx.r), fx.q, fx.r,
+      now + PASSIVE.darkFallMs, now, now);
 }
-/** A clump's place now: where it fell while falling, else
- *  its stored orbit reckoned to this moment. */
-function darkPosAt(row: DarkRow, centre: { q: number; r: number }, now: number) {
-  if (row.state === "falling" && now < row.fall_ends_at)
-    return { q: row.from_q, r: row.from_r, z: 6, angle: row.angle };
-  const angle = row.angle + (PASSIVE.darkOrbitSpeed / Math.max(1, row.radius)) *
-    Math.max(0, (now - Math.max(row.updated_at, row.fall_ends_at)) / 1000);
-  const wx = Math.cos(angle) * row.radius, wy = Math.sin(angle) * row.radius;
-  const r = centre.r + wy / (Math.sqrt(3) / 2);
-  const q = centre.q + wx - (r - centre.r) / 2;
-  return { q, r, z: row.z_hexes, angle };
+/** A clump's place: the spot where the enemy died, at the
+ *  ground height stored for it. It never moves again
+ *  until an Awokin retrieves the coalesced hex. */
+function darkPosAt(row: DarkRow) {
+  return { q: row.from_q, r: row.from_r, z: row.z_hexes };
 }
 
 async function passiveLivesTick(ownerKey: string, purse: string) {
@@ -6703,8 +6718,8 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
    * in the air — digging the same source columns a second
    * time, exactly as the carrier road did.
    * ALL WORK TELEKINETIC (2026-12-15): a dark flight lands
-   * its neutral hex on founding ground (or the hex returns
-   * to orbit whole if no ground takes it — never lost,
+   * its neutral hex on founding ground (or the hex rests
+   * whole where it fell if no ground takes it — never lost,
    * never conjured onto complete land); a loot flight
    * lands its piece with the Tender and only then does it
    * join inventory/purse/pools. Loot landing touches the
@@ -6740,13 +6755,13 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
             sqlite.prepare("DELETE FROM dark_matter WHERE id=?").run(row.id);
             events.push("A dark hex flown home by mind stands on the founding ground.");
           } else if (row) {
-            // no ground takes it: the hex returns to orbit
-            // whole, its brick stray again — no hand is held
+            // no ground takes it: the hex rests whole where
+            // it fell, its brick stray again — no hand is held
             sqlite.prepare("UPDATE dark_matter SET state='hex' WHERE id=?").run(row.id);
             if (f.brick_id)
               sqlite.prepare("UPDATE brick_entities SET state='stray', carrier_placement_id=NULL, updated_at=? WHERE id=?")
                 .run(brickNow(), f.brick_id);
-            events.push("No ground beside the main island takes the dark hex — it keeps its orbit.");
+            events.push("No ground beside the main island takes the dark hex — it rests where it fell.");
           }
           sqlite.prepare("DELETE FROM telekinetic_flights WHERE id=?").run(f.id);
           changed = true;
@@ -6988,75 +7003,82 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
       }
     }
   };
-  // Dark matter settle: fall -> orbit, gravity draws the
-  // ring in, close clumps coalesce, 30 bits = one hex.
-  // ORBIT CLEAR OF THE LAND (Nigel, 2026-12-11): bits must
-  // not mesh through territories — the settled ring stands
-  // beyond the main island's furthest tile, whatever its size.
-  const orbitRing = Math.max(PASSIVE.darkOrbitRing,
-    ...mainIsland.map((t) => Math.hypot((t.q - mainCentre.q) + (t.r - mainCentre.r) / 2,
-      (Math.sqrt(3) / 2) * (t.r - mainCentre.r)) + 1.6));
+  // Dark matter settle (Nigel, 2026-12-16): bits fall
+  // where the enemy died, settle on that ground and
+  // coalesce there — no orbit beyond the furthest tile.
+  // Legacy orbit rows settle home to their recorded death
+  // spot (from_q/from_r); a coalesced hex likewise rests
+  // where its bits fell until retrieved. Settled matter
+  // rides the ground: if the land under it rises or is
+  // mined, its stored height follows (write only on
+  // change, so a settled land writes nothing here).
   const settleDarkMatter = (): DarkRow[] => {
     let rows = sqlite.prepare("SELECT * FROM dark_matter WHERE owner_key=? ORDER BY id")
       .all(ownerKey) as DarkRow[];
     for (const row of rows) {
       if (row.state === "falling" && now >= row.fall_ends_at) {
-        sqlite.prepare("UPDATE dark_matter SET state='orbit', updated_at=? WHERE id=?").run(now, row.id);
-        row.state = "orbit"; row.updated_at = now;
-        events.push("Dark matter takes orbit round the main territory.");
+        sqlite.prepare("UPDATE dark_matter SET state='settled', updated_at=? WHERE id=?").run(now, row.id);
+        row.state = "settled"; row.updated_at = now; changed = true;
+        events.push("Dark matter settles where the enemy died.");
+      } else if (row.state === "orbit") {
+        sqlite.prepare("UPDATE dark_matter SET state='settled', updated_at=? WHERE id=?").run(now, row.id);
+        row.state = "settled"; row.updated_at = now; changed = true;
+        events.push("Dark matter leaves its old orbit and settles where the enemy died.");
       }
-      if (row.state === "orbit" || row.state === "hex") {
-        const pos = darkPosAt(row, mainCentre, now);
-        const dt = Math.max(0, (now - row.updated_at) / 1000);
-        const radius = row.radius + (orbitRing - row.radius) * Math.min(1, dt * 0.03);
-        sqlite.prepare("UPDATE dark_matter SET angle=?, radius=?, updated_at=? WHERE id=?")
-          .run(pos.angle, radius, now, row.id);
-        row.angle = pos.angle; row.radius = radius; row.updated_at = now;
+      if (row.state === "settled" || row.state === "hex") {
+        const gz = darkGroundZ(ownerKey, row.from_q, row.from_r, tiles);
+        if (Math.abs(gz - row.z_hexes) > 0.01) {
+          sqlite.prepare("UPDATE dark_matter SET z_hexes=?, updated_at=? WHERE id=?")
+            .run(gz, now, row.id);
+          row.z_hexes = gz; row.updated_at = now;
+        }
       }
     }
-    // coalesce by encounters in orbit
+    // coalesce where it settled: clumps that fell close
+    // together join into one pile on that ground
     let merged = true;
     while (merged) {
       merged = false;
-      const orbiting = rows.filter((r) => r.state === "orbit");
-      outer: for (let a = 0; a < orbiting.length; a++) {
-        for (let b = a + 1; b < orbiting.length; b++) {
-          const pa = darkPosAt(orbiting[a], mainCentre, now);
-          const pb = darkPosAt(orbiting[b], mainCentre, now);
-          if (Math.hypot(pa.q - pb.q, pa.r - pb.r) < PASSIVE.darkCoalesceDist) {
-            const keep = orbiting[a].bits >= orbiting[b].bits ? orbiting[a] : orbiting[b];
-            const gone = keep === orbiting[a] ? orbiting[b] : orbiting[a];
+      const settled = rows.filter((r) => r.state === "settled");
+      outer: for (let a = 0; a < settled.length; a++) {
+        for (let b = a + 1; b < settled.length; b++) {
+          if (Math.hypot(settled[a].from_q - settled[b].from_q,
+              settled[a].from_r - settled[b].from_r) < PASSIVE.darkCoalesceDist) {
+            const keep = settled[a].bits >= settled[b].bits ? settled[a] : settled[b];
+            const gone = keep === settled[a] ? settled[b] : settled[a];
             keep.bits += gone.bits;
             sqlite.prepare("UPDATE dark_matter SET bits=? WHERE id=?").run(keep.bits, keep.id);
             sqlite.prepare("DELETE FROM dark_matter WHERE id=?").run(gone.id);
             rows = rows.filter((r) => r.id !== gone.id);
-            events.push(`Dark matter coalesces in orbit — a clump of ${keep.bits} bits.`);
+            events.push(`Dark matter coalesces where it fell — a pile of ${keep.bits} bits.`);
+            changed = true;
             merged = true;
             break outer;
           }
         }
       }
     }
-    for (const row of rows) {
-      if (row.state === "orbit" && row.bits >= PASSIVE.darkBitsPerHex) {
+    for (const row of [...rows]) {
+      if (row.state === "settled" && row.bits >= PASSIVE.darkBitsPerHex) {
         const rest = row.bits - PASSIVE.darkBitsPerHex;
         sqlite.prepare("UPDATE dark_matter SET bits=?, state='hex' WHERE id=?")
           .run(PASSIVE.darkBitsPerHex, row.id);
         row.bits = PASSIVE.darkBitsPerHex; row.state = "hex";
         // A REAL BLOCK (Nigel, 2026-12-11): the coalesced hex
         // is a brick entity from the moment it comes together,
-        // stray in orbit until an Awokin retrieves it.
+        // resting on the ground where its bits fell until an
+        // Awokin retrieves it.
         const strayId = insertBrick(ownerKey, null, null, null, 0, "top", "neutral", "stray", null, null);
         sqlite.prepare("UPDATE dark_matter SET brick_id=? WHERE id=?").run(strayId, row.id);
         (row as any).brick_id = strayId;
         if (rest > 0) {
           const info: any = sqlite.prepare(`INSERT INTO dark_matter
             (owner_key, bits, state, angle, radius, z_hexes, from_q, from_r, fall_ends_at, updated_at, created_at)
-            VALUES (?,?, 'orbit', ?, ?, ?, ?, ?, 0, ?, ?)`)
-            .run(ownerKey, rest, row.angle + 0.4, row.radius, row.z_hexes, row.from_q, row.from_r, now, now);
-          rows.push({ ...row, id: Number(info.lastInsertRowid), bits: rest, state: "orbit", angle: row.angle + 0.4 });
+            VALUES (?,?, 'settled', 0, 0, ?, ?, ?, 0, ?, ?)`)
+            .run(ownerKey, rest, row.z_hexes, row.from_q, row.from_r, now, now);
+          rows.push({ ...row, id: Number(info.lastInsertRowid), bits: rest, state: "settled" });
         }
-        events.push("Thirty dark bits coalesce into one neutral hex — an Air Awokin can bring it home.");
+        events.push("Thirty dark bits coalesce into one neutral hex where they fell — an Awokin can bring it home.");
         changed = true;
       }
     }
@@ -7126,7 +7148,7 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
 
   const chooseWander = (w: Worker, note: string | null) => {
     // A charge set down waits again: loot back to waiting,
-    // a claimed dark hex back to orbit-ready — unless the
+    // a claimed dark hex back to resting — unless the
     // piece is already in the air on a stored flight, when
     // the flight itself is the claim and lands it whole.
     const flying = (intent: string, id: number) =>
@@ -7289,8 +7311,8 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
    * telepathic range the hand first moves closer (no
    * energy spent), then the cluster flows and the hand
    * escorts it home. Settle laws stand: a dark hex lands
-   * only on founding ground (no ground, it keeps its
-   * orbit and no hand is consumed); loot lands only with
+   * only on founding ground (no ground, it rests where
+   * it fell and no hand is consumed); loot lands only with
    * the Tender, then inventory/purse/pools. */
   const retrievalClaimed = (w: Worker, intent: string, id: number) =>
     flightRows.some((f) => f.intent === intent && f.job_ref === id) ||
@@ -7302,7 +7324,7 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
       "SELECT * FROM dark_matter WHERE owner_key=? AND state='hex' ORDER BY id")
       .all(ownerKey) as DarkRow[])
       .filter((r) => !retrievalClaimed(w, "dark", r.id))
-      .map((r) => ({ row: r, at: darkPosAt(r, mainCentre, now) }))
+      .map((r) => ({ row: r, at: darkPosAt(r) }))
       .sort((a, b) => Math.hypot(a.at.q - pos.q, a.at.r - pos.r) -
         Math.hypot(b.at.q - pos.q, b.at.r - pos.r));
   };
@@ -7379,7 +7401,7 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     if (!prepaid && (await getEnergyFor(purse)) <
         (kind === "dark" ? PASSIVE.darkJobEnergy : PASSIVE.lootJobEnergy)) {
       chooseWander(w, kind === "dark"
-        ? "The pool is spent — the dark hexes keep their orbit."
+        ? "The pool is spent — the dark hexes rest where they fell."
         : "The pool is spent — the loot lies where it fell.");
       return true;
     }
@@ -7393,10 +7415,10 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
       w.life.source_tile_id = w.life.target_tile_id = null;
       w.life.source_i = w.life.source_j = w.life.target_i = w.life.target_j = null;
       w.life.note = kind === "dark"
-        ? `${w.aw.name} moves out toward the coalesced dark hexes — beyond telepathic range yet.`
+        ? `${w.aw.name} moves out toward the coalesced dark hex where it fell — beyond telepathic range yet.`
         : `${w.aw.name} moves out toward the loot where it fell — beyond telepathic range yet.`;
       events.push(w.life.note);
-      leg(w, "toRange", { ...staging, z: kind === "dark" ? first.at.z : 3 });
+      leg(w, "toRange", { ...staging, z: kind === "dark" ? first.at.z + 2.5 : 3 });
       return true;
     }
     const perPiece = kind === "dark" ? PASSIVE.darkJobEnergy : PASSIVE.lootJobEnergy;
@@ -7404,7 +7426,7 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     const affordable = prepaid + Math.floor(energy / Math.max(1, perPiece));
     if (affordable < 1) {
       chooseWander(w, kind === "dark"
-        ? "The pool is spent — the dark hexes keep their orbit."
+        ? "The pool is spent — the dark hexes rest where they fell."
         : "The pool is spent — the loot lies where it fell.");
       return true;
     }
@@ -7414,7 +7436,7 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
       .slice(0, Math.min(atOnce, affordable));
     const spots = kind === "dark" ? reserveFoundingSpots(w, batch.length) : [];
     if (kind === "dark") {
-      if (!spots.length) return false; // ground vanished: orbit stands, hand free
+      if (!spots.length) return false; // ground vanished: hex rests, hand free
       batch = batch.slice(0, spots.length);
     }
     const charge = perPiece * Math.max(0, batch.length - prepaid);
@@ -7459,7 +7481,7 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
       w.life.target_tile_id = spots[0].tile.id;
       w.life.target_i = spots[0].i; w.life.target_j = spots[0].j;
       setEscortRoad(w, pos, colPoint(spots[0].tile, spots[0].i, spots[0].j), 3, endsAt);
-      w.life.note = `${w.aw.name} pulls ${launched.length} dark hex${launched.length > 1 ? "es" : ""} out of orbit by mind — flowing home to the founding ground.`;
+      w.life.note = `${w.aw.name} lifts ${launched.length} dark hex${launched.length > 1 ? "es" : ""} from where ${launched.length > 1 ? "they" : "it"} fell, by mind — flowing home to the founding ground.`;
     } else {
       w.life.target_tile_id = null; w.life.target_i = w.life.target_j = null;
       setEscortRoad(w, pos, tender, tender.z, endsAt);
@@ -7740,7 +7762,7 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
           launchCarried("dark", "dark-founding", brickId, l.job_ref,
             { tileId: spot.tile.id, i: spot.i, j: spot.j }, pts, focus, dest, 3, note);
         } else {
-          // no founding ground: the hex returns to orbit
+          // no founding ground: the hex rests where it fell
           // whole and the hand re-chooses — nothing lost
           if (l.job_ref)
             sqlite.prepare("UPDATE dark_matter SET state='hex' WHERE id=? AND state='claimed'")
@@ -8011,11 +8033,10 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     events: [...new Set(events)].slice(0, 8),
     darkMatter: (sqlite.prepare("SELECT * FROM dark_matter WHERE owner_key=? ORDER BY id")
       .all(ownerKey) as DarkRow[]).map((r) => {
-        const pos = darkPosAt(r, mainCentre, Date.now());
+        const pos = darkPosAt(r);
         return { id: r.id, bits: r.bits, state: r.state, q: pos.q, r: pos.r, z: pos.z,
-          angle: r.angle, radius: r.radius, updatedAt: r.updated_at, fallEndsAt: r.fall_ends_at,
-          fromQ: r.from_q, fromR: r.from_r, centreQ: mainCentre.q, centreR: mainCentre.r,
-          orbitSpeed: PASSIVE.darkOrbitSpeed, orbitRing };
+          updatedAt: r.updated_at, fallEndsAt: r.fall_ends_at, fallMs: PASSIVE.darkFallMs,
+          fromQ: r.from_q, fromR: r.from_r };
       }),
     loot: lootRows.map((r) => ({ id: r.id, kind: r.kind, itemKey: r.item_key ?? undefined,
       element: r.element ?? undefined, qty: Number(r.qty),
@@ -12854,8 +12875,8 @@ async function creditBattleKill(ownerKey: string, kind: string, groundElement: s
         sqlite.prepare("INSERT INTO drop_notices (owner_key, line, seen, created_at) VALUES (?, ?, 0, ?)")
           .run(share.seatKey, `The felled ${kindName} leaves behind: ${describeDrops([share.drop])} — dealt to you by the Pack's turn.`, Date.now());
       }
-      // Dark matter bits fall where the enemy died and take
-      // orbit (Nigel 10:08/10:10). The old spring-and-fly to
+      // Dark matter bits fall where the enemy died and
+      // settle there (Nigel, 2026-12-16). The old spring-and-fly to
       // the Tender is struck on this road: nothing flies to
       // her hand any more — an Awokin carries it.
       dropDarkMatter(ownerKey, kind, fx ?? null);

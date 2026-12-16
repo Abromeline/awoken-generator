@@ -3364,40 +3364,24 @@ const TENDER_FIGURE_H = 3.8;
 const INVADER_FIGURE_H = 6.8;
 
 
-/** Dark matter orbits SMOOTHLY (Nigel 2026-12-10 23:53):
- *  per-frame reckoning from the stored orbit parameters
- *  (angle, radius, epoch, centre) with the server's own
- *  formula — never a jump at the 1.2s tick. Radius drifts
- *  to the settled ring, falls ease into orbit, and a
- *  coalesced clump's growth eases instead of popping. */
+/** MATTER FALLS WHERE THE ENEMY DIED (Nigel, 2026-12-16):
+ *  bits drop straight down at the death spot under gravity
+ *  (accelerating, no sideways drift), settle on that
+ *  ground and rest there — no orbit. A coalesced hex rests
+ *  as the neutral brick it is until retrieved. Per-frame
+ *  reckoning from the served fall window only. */
 function advanceRemainder(rt: Runtime) {
   const now = Date.now();
   for (const m of rt.remainderMeshes.values()) {
-    const d = m.userData.orbit as import("./api").DarkMatterView | undefined;
-    if (!d || d.angle === undefined || d.radius === undefined) continue;
-    const centreQ = d.centreQ ?? 0, centreR = d.centreR ?? 0;
-    const orbitAt = (tMs: number) => {
-      const epoch = Math.max(d.updatedAt ?? tMs, d.fallEndsAt ?? 0);
-      const dtS = Math.max(0, (tMs - epoch) / 1000);
-      const radius = (d.orbitRing ?? 4.2) + (d.radius! - (d.orbitRing ?? 4.2)) * Math.exp(-0.03 * dtS);
-      const angle = d.angle! + ((d.orbitSpeed ?? 0.55) / Math.max(1, d.radius!)) * dtS;
-      const wx = Math.cos(angle) * radius, wy = Math.sin(angle) * radius;
-      const r = centreR + wy / (Math.sqrt(3) / 2);
-      const q = centreQ + wx - (r - centreR) / 2;
-      return { q, r };
-    };
-    let q: number, r: number, z = d.z;
+    const d = m.userData.dark as import("./api").DarkMatterView | undefined;
+    if (!d) continue;
+    let z = d.z + (d.state === "hex" ? 0 : 0.45);
     if (d.state === "falling" && d.fallEndsAt && now < d.fallEndsAt) {
-      const t = Math.min(1, Math.max(0, 1 - (d.fallEndsAt - now) / 4000));
-      const e = t * t * (3 - 2 * t);
-      const entry = orbitAt(d.fallEndsAt);
-      q = (d.fromQ ?? d.q) + (entry.q - (d.fromQ ?? d.q)) * e;
-      r = (d.fromR ?? d.r) + (entry.r - (d.fromR ?? d.r)) * e;
-      z = d.z + (1 - e) * 2;
-    } else {
-      ({ q, r } = orbitAt(now));
+      const fallMs = d.fallMs ?? 1600;
+      const t = Math.min(1, Math.max(0, 1 - (d.fallEndsAt - now) / fallMs));
+      z += (1 - t * t) * 3.5; // gravity: slow at the top, fast at the ground
     }
-    const w = axialWorld(q, r);
+    const w = axialWorld(d.q, d.r);
     m.position.set(w.x, w.y, hexZ(z));
     // coalescence growth eases toward the served scale
     const target = d.state === "hex" ? 1 : 0.7 + Math.min(2.4, d.bits * 0.09);
@@ -3532,8 +3516,9 @@ function updateFigures(rt: Runtime, p: VoxelLand3DProps, enemyArt: EnemyArtMap |
   for (const [key, g] of rt.glides) {
     if (!seen.has(key)) { rt.figureGroup.remove(g.spr); (g.spr.material as THREE.Material).dispose(); if (g.carriedMesh) { rt.figureGroup.remove(g.carriedMesh); disposeGroup(g.carriedMesh); } rt.glides.delete(key); }
   }
-  // REMAINDER bodies: dark bits/clumps in orbit (a coalesced
-  // hex drawn as one neutral hex prism) and loot lying
+  // REMAINDER bodies: dark bits/piles settled where the
+  // enemy died (a coalesced hex drawn as one neutral hex
+  // prism resting on that ground) and loot lying
   // where it fell, gold, waiting for its retriever.
   const seenRemainder = new Set<string>();
   const upsertRemainder = (key: string, q: number, r: number, zHexes: number,
@@ -3561,7 +3546,7 @@ function updateFigures(rt: Runtime, p: VoxelLand3DProps, enemyArt: EnemyArtMap |
         0.7 + Math.min(2.4, d.bits * 0.09));
     }
   }
-  for (const d of p.darkMatter ?? []) if (d.state !== "claimed") { const m = rt.remainderMeshes.get(`dark:${d.id}`); if (m) m.userData.orbit = d; }
+  for (const d of p.darkMatter ?? []) if (d.state !== "claimed") { const m = rt.remainderMeshes.get(`dark:${d.id}`); if (m) m.userData.dark = d; }
   // LOOT WEARS ITS OWN FACE (Nigel, 2026-12-15): a loot
   // piece is its item art — reagent face, energy orb sized
   // by amount, attunement sap — never a hex/gold stand-in.

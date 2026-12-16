@@ -881,13 +881,14 @@ export const telekineticFlights = sqliteTable("telekinetic_flights", {
   jobRef: integer("job_ref"),
 });
 
-// DARK MATTER (Nigel, 2026-12-10 10:08/10:10): bits fall
-// where an enemy died, then orbit the main territory and
-// coalesce by gravity when close. 30 bits = ONE neutral
-// hex (state 'hex'), never a full column; an Air Awokin
-// flies out and brings it home to a new or incomplete
-// founding column. Angle/radius are the stored orbit; the
-// position at any moment is reckoned from them.
+// DARK MATTER (Nigel, 2026-12-10; amended 2026-12-16):
+// bits fall where an enemy died, settle on that ground
+// and coalesce there when close — no orbit beyond the
+// furthest tile. 30 bits = ONE neutral hex (state 'hex'),
+// never a full column; an Awokin retrieves it home to a
+// new or incomplete founding column. from_q/from_r is the
+// death spot, z_hexes the ground height there; angle/
+// radius are legacy orbit columns, now unused.
 export const darkMatter = sqliteTable("dark_matter", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   ownerKey: text("owner_key").notNull(),
