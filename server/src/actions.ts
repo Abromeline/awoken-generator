@@ -5530,6 +5530,53 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
       }
       if (!fell) break;
     }
+    // UNDERSIDE MIRROR (Nigel, 2026-12-15): rein the
+    // stalactite — tiles stacked in one column spread
+    // underneath, mirroring the mountain forming on top.
+    // A bottom deeper than its shallowest neighbour by
+    // more than the slope step sheds its deepest brick
+    // sideways to that neighbour, widening the underside
+    // until depth is bought with width, as height is.
+    // Existing long stalactites redistribute, conserved.
+    let underShed = 0;
+    for (let guard = 0; guard < 64 && underShed < MAX_SHED_PER_TICK; guard++) {
+      let fell = false;
+      const deep: { tile: any; c: ColumnState }[] = [];
+      for (const tile of clean) {
+        if (tile.q === 0 && tile.r === 0) continue;
+        for (const c of colsByTile.get(tile.id) ?? [])
+          if ((c.bottom ?? 0) > 0) deep.push({ tile, c });
+      }
+      deep.sort((a, b) => (b.c.bottom ?? 0) - (a.c.bottom ?? 0));
+      for (const { tile, c } of deep) {
+        if (underShed >= MAX_SHED_PER_TICK) break;
+        if ((c.bottom ?? 0) <= 0) continue;
+        let shallow: { tile: any; i: number; j: number; bottom: number } | null = null;
+        for (const [di, dj] of COLUMN_AXIAL_DIRS) {
+          const nt = ownerTileOfColumn(c.i + di, c.j + dj);
+          if (!nt) continue;
+          const nb = colIndex.get(tileColKeyOf(nt.id, c.i + di, c.j + dj))?.bottom ?? 0;
+          if (!shallow || nb < shallow.bottom) shallow = { tile: nt, i: c.i + di, j: c.j + dj, bottom: nb };
+        }
+        if (!shallow) continue;
+        if ((c.bottom ?? 0) - shallow.bottom > SUPPORT_MAX_STEP) {
+          const dest = colOf(shallow.tile.id, shallow.i, shallow.j);
+          const row = sqlite.prepare(`SELECT id FROM brick_entities WHERE owner_key=? AND tile_id=?
+            AND col_i=? AND col_j=? AND state='placed' AND side='bottom' ORDER BY level ASC LIMIT 1`)
+            .get(ownerKey, tile.id, c.i, c.j) as any;
+          const brickId = row?.id ?? insertBrick(ownerKey, tile.id, c.i, c.j, -(c.bottom ?? 0),
+            "bottom", tile.element ?? "neutral", "placed", c.placerPower ?? null, c.placerAwakenedId ?? null);
+          c.bottom = (c.bottom ?? 0) - 1;
+          dest.bottom = (dest.bottom ?? 0) + 1;
+          placeBrick(brickId, shallow.tile, shallow.i, shallow.j, -dest.bottom,
+            "bottom", c.placerPower ?? 0, c.placerAwakenedId ?? 0);
+          persist(tile.id, c); persist(shallow.tile.id, dest);
+          underShed++; fell = true;
+        }
+      }
+      if (!fell) break;
+    }
+    if (underShed) events.push(`The underside spreads: ${underShed} deep brick${underShed > 1 ? "s" : ""} settled sideways, mirroring the mountain above.`);
     if (shed) events.push(`Erosion: unsupported stacks shed ${shed} brick${shed > 1 ? "s" : ""} sideways, widening their bases into slopes.`);
   };
 
@@ -6709,9 +6756,26 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
         if (tgtTile && f.target_i !== null && f.target_j !== null) {
           const tgt = colOf(tgtTile.id, f.target_i, f.target_j);
           if (f.dest_kind === "bottom") {
-            tgt.bottom += 1;
-            placeBrick(f.brick_id, tgtTile, tgt.i, tgt.j, -tgt.bottom, "bottom",
+            // UNDERSIDE MIRROR at landing: never stack one
+            // column deeper than its shallowest neighbour
+            // + slope step — spread to that neighbour,
+            // mirroring the mountain forming on top.
+            let landTile = tgtTile, landCol = tgt;
+            let shallow: { tile: any; i: number; j: number; bottom: number } | null = null;
+            for (const [di, dj] of COLUMN_AXIAL_DIRS) {
+              const nt = ownerTileOfColumn(tgt.i + di, tgt.j + dj);
+              if (!nt) continue;
+              const nb = colIndex.get(tileColKeyOf(nt.id, tgt.i + di, tgt.j + dj))?.bottom ?? 0;
+              if (!shallow || nb < shallow.bottom) shallow = { tile: nt, i: tgt.i + di, j: tgt.j + dj, bottom: nb };
+            }
+            if (shallow && (tgt.bottom ?? 0) + 1 - shallow.bottom > SUPPORT_MAX_STEP) {
+              landTile = shallow.tile;
+              landCol = colOf(shallow.tile.id, shallow.i, shallow.j);
+            }
+            landCol.bottom = (landCol.bottom ?? 0) + 1;
+            placeBrick(f.brick_id, landTile, landCol.i, landCol.j, -landCol.bottom, "bottom",
               f.placer_power ?? 0, f.awakened_id);
+            if (landCol !== tgt) persist(landTile.id, landCol);
           } else if (f.dest_kind === "top") {
             // SUPPORT LAW at landing (2026-12-15): if the
             // ground shifted while the brick flew and its
