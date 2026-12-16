@@ -680,6 +680,11 @@ export interface VoxelLand3DProps {
    *  refusals); this face only names what the hand did. */
   selectedIds?: number[];
   pendingMarchIds?: number[] | null;
+  /** MARCH DEFAULT (Nigel, 2026-12-16): company chosen and
+   *  nothing armed — the left hand orders at once; a left
+   *  drag on open ground free-draws the march line. */
+  marchDefaultIds?: number[] | null;
+  onMarchFreehand?: (pts: { q: number; r: number }[]) => void;
   onBandSelect?: (ids: number[], clientX: number, clientY: number) => void;
   onRightClickGround?: (clientX: number, clientY: number, axial: { q: number; r: number }) => void;
   onMarchLine?: (a: { q: number; r: number }, b: { q: number; r: number }) => void;
@@ -1921,17 +1926,19 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
   // the left holds the bricks (Nigel, 2026-12-15).
   const terraformLine = useRef<{ a: { q: number; r: number }; b: { q: number; r: number }; sx: number; sy: number } | null>(null);
   const gesture = useRef<{
-    kind: "band" | "orbit" | "right" | "line" | "pinch" | "terraform";
+    kind: "band" | "orbit" | "right" | "line" | "pinch" | "terraform" | "marchline";
     downX: number; downY: number; moved: boolean; active: boolean;
     shift: boolean; ctrl: boolean;
     pinchD: number; lineA: { q: number; r: number } | null;
     /** the free-drawn lasso's path, host points (Terraform) */
     path: { x: number; y: number }[];
+    axialPath: { q: number; r: number }[];
   } | null>(null);
   const [overlay, setOverlay] = useState<
     | { kind: "band"; x0: number; y0: number; x1: number; y1: number }
     | { kind: "lasso"; pts: { x: number; y: number }[] }
     | { kind: "line"; x0: number; y0: number; x1: number; y1: number; n: number }
+    | { kind: "marchpath"; pts: { x: number; y: number }[]; n: number }
     | null>(null);
 
   const hostPoint = (clientX: number, clientY: number) => {
@@ -1955,12 +1962,12 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     }
     if (pointers.current.size === 2) {
       const [a, b] = [...pointers.current.values()];
-      gesture.current = { kind: "pinch", downX: e.clientX, downY: e.clientY, moved: true, active: false, pinchD: Math.hypot(a.x - b.x, a.y - b.y), lineA: null, shift: false, ctrl: false, path: [] };
+      gesture.current = { kind: "pinch", downX: e.clientX, downY: e.clientY, moved: true, active: false, pinchD: Math.hypot(a.x - b.x, a.y - b.y), lineA: null, shift: false, ctrl: false, path: [], axialPath: [] };
       setOverlay(null);
       return;
     }
     if (pointers.current.size !== 1) return;
-    const base = { downX: e.clientX, downY: e.clientY, moved: false, active: false, pinchD: 0, lineA: null as { q: number; r: number } | null, shift: e.shiftKey, ctrl: e.ctrlKey || e.metaKey, path: [] as { x: number; y: number }[] };
+    const base = { downX: e.clientX, downY: e.clientY, moved: false, active: false, pinchD: 0, lineA: null as { q: number; r: number } | null, shift: e.shiftKey, ctrl: e.ctrlKey || e.metaKey, path: [] as { x: number; y: number }[], axialPath: [] as { q: number; r: number }[] };
     // TENDER TERRAFORM: armed, the left hand / finger holds
     // the point — bricks pull out and orbit it until release.
     if (propsRef.current.tenderTerraformArmed && rt && hostRef.current
@@ -2000,16 +2007,31 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
         e.preventDefault(); // a middle press must not wake the browser's autoscroll
         gesture.current = { ...base, kind: "orbit" };
       } else if (e.button === 2) {
-        // With a March armed the right-drag is the line; the
-        // armed order is the gate, as on every ground.
+        // With a March armed the right-drag is the line,
+        // drawn freely (Nigel, 2026-12-16).
         if (propsRef.current.pendingMarchIds?.length && rt && hostRef.current) {
           const hp = hostPoint(e.clientX, e.clientY);
-          gesture.current = { ...base, kind: "line", lineA: groundAxial(rt, hostRef.current, hp.x, hp.y) };
+          const ax = groundAxial(rt, hostRef.current, hp.x, hp.y);
+          gesture.current = { ...base, kind: "line", lineA: ax, path: [hp], axialPath: ax ? [ax] : [] };
         } else {
           gesture.current = { ...base, kind: "right" };
         }
       } else if (e.button === 0) {
-        gesture.current = { ...base, kind: "band" };
+        // MARCH DEFAULT (Nigel, 2026-12-16): chosen with
+        // the left, ordered with the left — a left press
+        // on open ground begins the freehand march line
+        // (an unmoved release is the tap that marches
+        // there); a press on an Awokin, or Shift/Ctrl,
+        // still chooses with the band.
+        const hp = hostPoint(e.clientX, e.clientY);
+        const onAwokin = !!(rt && hostRef.current && pickFigureKey(rt, hostRef.current, hp.x, hp.y)?.startsWith("aw:"));
+        if (propsRef.current.marchDefaultIds?.length && !propsRef.current.terraformMode
+            && !e.shiftKey && !e.ctrlKey && !e.metaKey && !onAwokin && rt && hostRef.current) {
+          const ax = groundAxial(rt, hostRef.current, hp.x, hp.y);
+          gesture.current = { ...base, kind: "marchline", path: [hp], axialPath: ax ? [ax] : [] };
+        } else {
+          gesture.current = { ...base, kind: "band" };
+        }
       } else {
         gesture.current = { ...base, kind: "right", moved: true }; // back/forward buttons: spent
       }
@@ -2069,11 +2091,21 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
       }
       return;
     }
-    if (gst.kind === "line") {
-      if (dist > 6) gst.moved = true;
+    if (gst.kind === "line" || gst.kind === "marchline") {
+      if (dist > (gst.kind === "marchline" ? 9 : 6)) gst.moved = true;
       if (!gst.moved) return;
-      const a = hostPoint(gst.downX, gst.downY), b = hostPoint(e.clientX, e.clientY);
-      setOverlay({ kind: "line", x0: a.x, y0: a.y, x1: b.x, y1: b.y, n: propsRef.current.pendingMarchIds?.length ?? 1 });
+      gst.active = true;
+      const b = hostPoint(e.clientX, e.clientY);
+      const last = gst.path[gst.path.length - 1];
+      if (!last || Math.hypot(b.x - last.x, b.y - last.y) >= 4) {
+        gst.path.push(b);
+        if (hostRef.current) {
+          const ax = groundAxial(rt, hostRef.current, b.x, b.y);
+          if (ax) gst.axialPath.push(ax);
+        }
+      }
+      setOverlay({ kind: "marchpath", pts: [...gst.path],
+        n: propsRef.current.pendingMarchIds?.length ?? propsRef.current.marchDefaultIds?.length ?? 1 });
       return;
     }
     if (gst.kind === "right") { if (dist > 6) gst.moved = true; return; }
@@ -2287,12 +2319,16 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
         } else {
           p.onBandSelect?.(ids, e.clientX, e.clientY);
         }
+      } else if (gst.kind === "marchline" && !gst.moved) {
+        dispatchTap(rt, host, hp.x, hp.y, { shift: gst.shift, ctrl: gst.ctrl });
       } else if (gst.kind === "band" || (gst.kind === "orbit" && e.pointerType !== "mouse" && !gst.moved)) {
         // an unmoved left click, or a finger's tap, is a tap
         dispatchTap(rt, host, hp.x, hp.y, { shift: gst.shift, ctrl: gst.ctrl });
-      } else if (gst.kind === "line" && gst.moved && gst.lineA) {
+      } else if ((gst.kind === "line" || gst.kind === "marchline") && gst.moved) {
         const b = groundAxial(rt, host, hp.x, hp.y);
-        if (b) p.onMarchLine?.(gst.lineA, b);
+        const pts = b ? [...gst.axialPath, b] : gst.axialPath;
+        if (pts.length > 1 && p.onMarchFreehand) p.onMarchFreehand(pts);
+        else if (gst.lineA && b) p.onMarchLine?.(gst.lineA, b);
       } else if (gst.kind === "right" && !gst.moved) {
         const axial = groundAxial(rt, host, hp.x, hp.y);
         if (axial) p.onRightClickGround?.(e.clientX, e.clientY, axial);
@@ -2465,6 +2501,31 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
             <rect x={Math.min(overlay.x0, overlay.x1)} y={Math.min(overlay.y0, overlay.y1)}
               width={Math.abs(overlay.x1 - overlay.x0)} height={Math.abs(overlay.y1 - overlay.y0)}
               fill="rgba(255,215,0,0.10)" stroke="#ffd700" strokeWidth={1.5} strokeDasharray="5 4" />
+          ) : overlay.kind === "marchpath" ? (
+            <>
+              <polyline points={overlay.pts.map((pt) => `${pt.x},${pt.y}`).join(" ")} fill="none"
+                stroke="rgba(255,215,0,0.9)" strokeWidth={2} strokeDasharray="6 4" strokeLinecap="round" strokeLinejoin="round" />
+              {(() => {
+                const pts = overlay.pts; if (!pts.length) return null;
+                const lens: number[] = []; let total = 0;
+                for (let k = 1; k < pts.length; k++) { const d = Math.hypot(pts[k].x - pts[k-1].x, pts[k].y - pts[k-1].y); lens.push(d); total += d; }
+                const blips = overlay.n <= 1 ? [pts[pts.length - 1]] : Array.from({ length: overlay.n }, (_, i) => {
+                  let want = total * (i / (overlay.n - 1));
+                  for (let k = 0; k < lens.length; k++) {
+                    if (want <= lens[k] || k === lens.length - 1) {
+                      const u = lens[k] > 0 ? Math.min(1, want / lens[k]) : 1;
+                      return { x: pts[k].x + (pts[k+1].x - pts[k].x) * u, y: pts[k].y + (pts[k+1].y - pts[k].y) * u };
+                    }
+                    want -= lens[k];
+                  }
+                  return pts[pts.length - 1];
+                });
+                return blips.map((bl, i) => (
+                  <circle key={i} className="voxel-blip" cx={bl.x} cy={bl.y} r={5}
+                    fill="#ffd700" stroke="rgba(20,16,4,0.85)" strokeWidth={1.2} />
+                ));
+              })()}
+            </>
           ) : overlay.kind === "lasso" ? (
             <polygon points={overlay.pts.map((pt) => `${pt.x},${pt.y}`).join(" ")}
               fill="rgba(255,215,0,0.14)" stroke="#ffd700" strokeWidth={2.5} strokeDasharray="7 4" strokeLinejoin="round" />

@@ -24021,7 +24021,35 @@ export const handlers = {
       .where(and(eq(schema.fieldPlacements.awakenedId, awakenedId), eq(schema.fieldPlacements.ownerKey, ownerKey))).limit(1);
     const placement = rows[0] as any;
     if (!placement) badRequest("That Awokin does not stand on the field — only the stationed can march.");
-    if (placement.marchPath) badRequest("That Awokin is already on the march — recall it, or let it arrive.");
+    // MARCH ORDERS ANSWER AT ONCE (Nigel, 2026-12-16):
+    // a march order cancels every other job the Awokin
+    // holds — whim work, telekinetic streams still owed,
+    // patrol, follow, purify (below) — and a marcher
+    // already on the road turns from the hex it has
+    // truly reached, never refusing for being mid-march.
+    // Bricks already flown by mind land on their own
+    // roads (the same real bricks, conserved); only the
+    // owed top stream is struck, its marks left standing
+    // for the next hand.
+    let marchOriginId = placement.tileId as number;
+    if (placement.marchPath && placement.marchSince && placement.marchEnds) {
+      try {
+        const road0 = JSON.parse(placement.marchPath);
+        if (Array.isArray(road0) && road0.length > 1) {
+          const frac0 = Math.min(1, Math.max(0, (Date.now() - placement.marchSince) / Math.max(1, placement.marchEnds - placement.marchSince)));
+          marchOriginId = road0[Math.min(road0.length - 1, Math.floor(frac0 * (road0.length - 1)))];
+        }
+      } catch { /* a torn road reads as standing home */ }
+    }
+    const cancelOtherJobs = () => {
+      const life = sqlite.prepare("SELECT carried_brick_id FROM passive_lives WHERE owner_key=? AND placement_id=?")
+        .get(ownerKey, placement.id) as any;
+      if (life?.carried_brick_id && !sqlite.prepare("SELECT id FROM telekinetic_flights WHERE owner_key=? AND brick_id=?").get(ownerKey, life.carried_brick_id))
+        sqlite.prepare("UPDATE brick_entities SET state='stray', carrier_placement_id=NULL, updated_at=? WHERE id=? AND state='carried' AND carrier_placement_id=?")
+          .run(Date.now(), life.carried_brick_id, placement.id);
+      sqlite.prepare("DELETE FROM passive_lives WHERE owner_key=? AND placement_id=?").run(ownerKey, placement.id);
+      sqlite.prepare("DELETE FROM telekinetic_flights WHERE owner_key=? AND placement_id=? AND dest_kind='top-pending'").run(ownerKey, placement.id);
+    };
     // MARCHING ISLANDS: an Awokin standing on a marching
     // island rides it — it takes no march of its own until
     // the island lands (the ordering Awokin above all).
@@ -24030,7 +24058,18 @@ export const handlers = {
       if (islandRows.some(r => r.awakenedId === awakenedId)) badRequest("That Awokin is marching its island — recall the island, or let it arrive.");
       if (islandRows.some(r => r.tileIds.includes(placement.tileId))) badRequest("That Awokin rides a marching island — it can take no orders until the island lands.");
     }
-    if (placement.tileId === tileId) badRequest("It stands there already.");
+    if (marchOriginId === tileId) {
+      // Ordered to the hex it has reached: it stops there,
+      // every other job cancelled, no energy charged.
+      cancelOtherJobs();
+      await endPurifyForAwakened(ownerKey, awakenedId);
+      await db.update(schema.fieldPlacements).set({
+        tileId: marchOriginId, marchPath: null, marchSince: null, marchEnds: null, marchGoal: null,
+        marchPosQ: null, marchPosR: null, patrolPath: null, patrolSince: null,
+        patrolPosQ: null, patrolPosR: null, follow: 0,
+      } as any).where(eq(schema.fieldPlacements.id, placement.id));
+      return { ok: true as const, awakenedId, tileId, steps: 0, seconds: 0, energy: 0 };
+    }
     const tiles = await db.select().from(schema.territoryTiles).where(eq(schema.territoryTiles.ownerKey, ownerKey));
     const dest = tiles.find(t => t.id === tileId) as any;
     if (!dest) badRequest("That hex is not yours to march to.");
@@ -24063,7 +24102,7 @@ export const handlers = {
       if (!groundRow) badRequest("No road runs there — the ground itself bars the way.");
       roadDestId = groundRow.id;
     }
-    const groundRoad = findAnyRoad(tiles as any, placement.tileId, roadDestId, buildStepBlocked(ownerKey));
+    const groundRoad = findAnyRoad(tiles as any, marchOriginId, roadDestId, buildStepBlocked(ownerKey));
     if (!groundRoad) badRequest("No road runs there — the ground itself bars the way.");
     const road = roadDestId === tileId ? groundRoad : [...groundRoad, tileId];
     // THE ROAD RULE (Dark Builds, Build 2, 2026-11-20 —
@@ -24135,7 +24174,9 @@ export const handlers = {
     // purify's own move-to writes its order AFTER this call
     // returns, so its road is never eaten by this line).
     await endPurifyForAwakened(ownerKey, awakenedId);
+    cancelOtherJobs();
     await db.update(schema.fieldPlacements).set({
+      tileId: marchOriginId,
       marchPath: JSON.stringify(road), marchSince: now, marchEnds: now + Math.round(seconds * 1000), marchGoal: null,
       // The point this march will stand on (or none — the
       // destination's centre waits at settlement). The
