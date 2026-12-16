@@ -405,7 +405,7 @@ for (const [label,q,r] of [["neutral-sand",-1,1],["floating-z8",2,0],["building-
 }
 // whole-island lasso from above: count per tile
 await page.evaluate(() => window.__v08.orbit(35,55,74)); await settle();
-const all=await lassoBox(rect.left+rect.width*0.12,rect.top+rect.height*0.12,rect.left+rect.width*0.88,rect.top+rect.height*0.88,"lasso all");
+const all=await lassoBox(rect.left+rect.width*0.30,rect.top+rect.height*0.18,rect.left+rect.width*0.88,rect.top+rect.height*0.82,"lasso all");
 const perTile={}; for(const c of all?.cols??[]) perTile[c.tileId]=(perTile[c.tileId]??0)+1;
 lap(`all lasso perTile=${JSON.stringify(perTile)} ids low=${T(0,0)} low2=${T(0,1)} tall=${T(1,0)}`);
 check("whole lasso includes low tile columns", (perTile[T(0,0)]??0)>20, `n=${perTile[T(0,0)]}`);
