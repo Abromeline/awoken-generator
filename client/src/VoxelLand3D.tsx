@@ -3396,6 +3396,7 @@ const WANDERER_PACE: Record<string, { speed: number; climb: number }> = {
   moth: { speed: 2.4, climb: 5.5 }, moth_m: { speed: 2.3, climb: 5.5 }, moth_l: { speed: 2.2, climb: 5.5 },
   ghostwalker: { speed: 3.0, climb: 4.0 },
   fray: { speed: 2.8, climb: 3.0 }, fray_m: { speed: 2.6, climb: 3.0 }, fray_l: { speed: 2.4, climb: 3.0 },
+  dougie: { speed: 0.55, climb: 1.0 }, // gargantuan and slow (server pace 0.32 axial/s)
 };
 function aspectElementOf(aw: Awakened | undefined): string | null {
   const l = aw?.layers?.find((x) => (x.category || "").toLowerCase() === "aspect") as { element?: string } | undefined;
@@ -3506,7 +3507,7 @@ function advanceCursed(rt: Runtime, dt: number) {
     } else {
       entry.pool.visible = false;
       entry.rig.group.visible = true;
-      const hover = wd.species === "moth" ? 3.4 * scale : 0;
+      const hover = wd.species === "moth" ? 3.4 * scale : wd.species === "dougie" ? 9.5 : 0; // Dougie flies over the columns
       entry.rig.group.position.set(w.x, w.y, surf + hover);
       entry.rig.group.quaternion
         .setFromAxisAngle(new THREE.Vector3(0, 0, 1), entry.heading)

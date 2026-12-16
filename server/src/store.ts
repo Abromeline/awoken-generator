@@ -1419,7 +1419,7 @@ for (const col of ["size_class INTEGER NOT NULL DEFAULT 0", "max_hp REAL", "mode
 }
 // The spawn director's clocks + the moth's bastion-drinking
 // dim, on the progress row (batched, one row per land).
-for (const col of ["cursed_next_spawn_at INTEGER", "cursed_large_cooldown_until INTEGER NOT NULL DEFAULT 0", "bastion_dim REAL NOT NULL DEFAULT 0", "bastion_dim_until INTEGER NOT NULL DEFAULT 0"]) {
+for (const col of ["cursed_next_spawn_at INTEGER", "cursed_large_cooldown_until INTEGER NOT NULL DEFAULT 0", "bastion_dim REAL NOT NULL DEFAULT 0", "bastion_dim_until INTEGER NOT NULL DEFAULT 0", "dougie_next_flight_at INTEGER"]) {
   try { sqlite.exec(`ALTER TABLE tender_progress ADD COLUMN ${col}`); } catch { /* exists */ }
 }
 // THE WORM'S SCAR (Nigel, 2026-12-16): a column the worm ate

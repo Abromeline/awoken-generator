@@ -21,7 +21,7 @@ const ease = (k: number) => k * k * (3 - 2 * k);
 const es = (t: number, a: number, b: number) => ease(seg(t, a, b));
 const V = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
 
-export type CursedSpeciesName = "walker" | "mauler" | "worm" | "moth" | "fray" | "ghost";
+export type CursedSpeciesName = "walker" | "mauler" | "worm" | "moth" | "fray" | "ghost" | "dougie";
 export interface CursedPose {
   /** seconds, free-running clock for idle/flap/wave */
   t: number;
@@ -977,6 +977,128 @@ function disposeGroup(group: THREE.Group) {
   group.clear();
 }
 
+
+/* ── DOUGIE (Nigel, 2026-12-16) ─────────────────────────
+ * His gargantuan sky manta: his actual OBJ (already served
+ * at tiles3d/props/dougie.obj for the campaign board),
+ * much-darker deep-sea manta skin (position-based shader,
+ * mesh has no UVs), movement slowed 90% — flap period
+ * ~54.6 s, wave rolling centre -> wingtips, second
+ * harmonic ripple, tail wave; appendages are gargantuan
+ * wings displacing massive air (mist motes + pressure
+ * rings under him on the downstroke). Ported from the
+ * approved example ~/workspace/dougie-manta-dark-2026-12-16.
+ * Geometry loads once, shared; the group is empty (never a
+ * stand-in) until his mesh arrives. */
+let DOUGIE_GEO: THREE.BufferGeometry | null = null;
+let DOUGIE_LOADING = false;
+const DOUGIE_WAITERS: ((g: THREE.BufferGeometry) => void)[] = [];
+function loadDougieGeo(cb: (g: THREE.BufferGeometry) => void) {
+  if (DOUGIE_GEO) { cb(DOUGIE_GEO); return; }
+  DOUGIE_WAITERS.push(cb);
+  if (DOUGIE_LOADING) return;
+  DOUGIE_LOADING = true;
+  fetch("/tiles3d/props/dougie.obj").then(r => r.text()).then(text => {
+    const verts: number[] = []; const pos: number[] = [];
+    for (const line of text.split("\n")) {
+      if (line.startsWith("v ")) { const a = line.split(/\s+/); verts.push(+a[1], +a[2], +a[3]); }
+      else if (line.startsWith("f ")) {
+        const idx = line.split(/\s+/).slice(1).map(t => parseInt(t.split("/")[0], 10) - 1);
+        for (let i = 1; i + 1 < idx.length; i++)
+          for (const vi of [idx[0], idx[i], idx[i + 1]]) pos.push(verts[vi * 3], verts[vi * 3 + 1], verts[vi * 3 + 2]);
+      }
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+    geo.computeVertexNormals();
+    geo.computeBoundingBox();
+    const bb = geo.boundingBox!;
+    const c = new THREE.Vector3(); bb.getCenter(c);
+    geo.translate(-c.x, -c.y, -c.z);
+    const size = new THREE.Vector3(); bb.getSize(size);
+    const k = 7.2 / Math.max(size.x, 0.001); // gargantuan wingspan in rig units
+    geo.scale(k, k, k);
+    DOUGIE_GEO = geo;
+    for (const w of DOUGIE_WAITERS.splice(0)) w(geo);
+  }).catch(() => { DOUGIE_LOADING = false; });
+}
+function buildDougie(): CursedRig {
+  const group = new THREE.Group();
+  const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.8, metalness: 0.05 });
+  mat.onBeforeCompile = (sh) => {
+    sh.uniforms.uTime = (mat.userData.uTime = { value: 0 });
+    sh.vertexShader = "uniform float uTime; varying vec3 vPos; varying vec3 vNorm;\n" + sh.vertexShader.replace(
+      "#include <begin_vertex>",
+      `#include <begin_vertex>
+       vPos = position; vNorm = normal;
+       float span = clamp(abs(position.x) / 3.6, 0., 1.);
+       float back = clamp((2.5 - position.z) / 7.5, 0., 1.);
+       float flap = sin(uTime * 0.115 - span * 5.4 - back * 1.6);
+       transformed.y += flap * pow(span, 1.35) * 1.60;
+       transformed.y += sin(uTime * 0.23 - span * 9.0 - back * 2.4) * pow(span, 2.0) * 0.28;
+       transformed.y += sin(uTime * 0.115 - back * 4.4) * back * back * 0.50;
+       transformed.x += sin(uTime * 0.057 - position.z * 0.66) * back * 0.20;`);
+    sh.fragmentShader = ("varying vec3 vPos; varying vec3 vNorm;\n" +
+      "float hash(vec3 p){return fract(sin(dot(p,vec3(127.1,311.7,74.7)))*43758.5453);}\n" +
+      "float noise(vec3 p){vec3 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);" +
+      "return mix(mix(mix(hash(i),hash(i+vec3(1,0,0)),f.x),mix(hash(i+vec3(0,1,0)),hash(i+vec3(1,1,0)),f.x),f.y)," +
+      "mix(mix(hash(i+vec3(0,0,1)),hash(i+vec3(1,0,1)),f.x),mix(hash(i+vec3(0,1,1)),hash(i+vec3(1,1,1)),f.x),f.y),f.z);}\n" +
+      "float fbm(vec3 p){float v=0.,a=.5;for(int i=0;i<5;i++){v+=a*noise(p);p*=2.03;a*=.5;}return v;}\n")
+      + sh.fragmentShader.replace("#include <color_fragment>",
+        `#include <color_fragment>
+         { vec3 p = vPos * 0.6;
+           float m = fbm(p * 2.6); float spots = smoothstep(.84, .97, fbm(p * 9.0));
+           vec3 top = mix(vec3(.001,.006,.013), vec3(.006,.028,.046), m);
+           vec3 belly = mix(vec3(.025,.040,.046), vec3(.070,.096,.098), m);
+           vec3 col = mix(belly, top, smoothstep(-.35, .45, vNorm.y));
+           col = mix(col, vec3(.30,.40,.40), spots * smoothstep(0., .5, vNorm.y) * .32);
+           col = mix(col, vec3(.0,.075,.085), smoothstep(.68, .96, fbm(p * 5.0 + 11.0)) * .28);
+           diffuseColor.rgb = col; }`)
+        .replace("#include <emissivemap_fragment>",
+          "#include <emissivemap_fragment>\n totalEmissiveRadiance += diffuseColor.rgb * 0.02;");
+  };
+  // Air displacement: mist motes shoved down/outward and a
+  // pressure ring spreading under him on the downstroke.
+  const MOTES = 220, motePos = new Float32Array(MOTES * 3), seeds: { x: number; y: number; z: number; ph: number; sp: number }[] = [];
+  for (let i = 0; i < MOTES; i++) {
+    const a = Math.random() * Math.PI * 2, r = 1 + Math.random() * 6;
+    seeds.push({ x: Math.cos(a) * r * 1.25, y: -1.5 - Math.random() * 4.5, z: Math.sin(a) * r, ph: Math.random() * 6.28, sp: 0.5 + Math.random() });
+  }
+  const moteGeo = new THREE.BufferGeometry();
+  moteGeo.setAttribute("position", new THREE.BufferAttribute(motePos, 3));
+  const motes = new THREE.Points(moteGeo, new THREE.PointsMaterial({
+    color: 0xd8f2e6, size: 0.55, transparent: true, opacity: 0.16, depthWrite: false,
+  }));
+  group.add(motes);
+  const ring = new THREE.Mesh(new THREE.RingGeometry(0.96, 1, 72),
+    new THREE.MeshBasicMaterial({ color: 0xbfe8d8, transparent: true, opacity: 0, side: THREE.DoubleSide, depthWrite: false }));
+  ring.rotation.x = -Math.PI / 2; ring.position.y = -5.4;
+  group.add(ring);
+  loadDougieGeo((geo) => {
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.castShadow = true;
+    group.add(mesh);
+  });
+  const downstroke = (t: number, lag = 0) => Math.pow(Math.max(0, -Math.cos(0.115 * (t - lag) - 5.4)), 1.5);
+  const pose = (p: CursedPose) => {
+    const t = p.t;
+    if (mat.userData.uTime) mat.userData.uTime.value = t;
+    group.position.y += Math.sin(t * 0.115 + 0.6) * 0.35; // hover bob (seat sets base each frame)
+    for (let i = 0; i < MOTES; i++) {
+      const m = seeds[i], d = Math.hypot(m.x, m.z);
+      const push = downstroke(t, d * 1.4) * Math.max(0, 1 - d / 10) * m.sp;
+      motePos[i * 3] = m.x + Math.sign(m.x) * push * 3.2 + Math.sin(t * 0.05 + m.ph) * 0.3;
+      motePos[i * 3 + 1] = m.y - push * 3.4 + Math.sin(t * 0.04 + m.ph * 2) * 0.25;
+      motePos[i * 3 + 2] = m.z + Math.sign(m.z) * push * 2.2;
+    }
+    moteGeo.attributes.position.needsUpdate = true;
+    const ph = (t / 54.6) % 1, sc = 3 + ph * 13;
+    ring.scale.set(sc, sc, 1);
+    (ring.material as THREE.MeshBasicMaterial).opacity = Math.sin(ph * Math.PI) * 0.26 * downstroke(t, 4);
+  };
+  return { group, species: "dougie", pose, dispose: () => { group.clear(); } };
+}
+
 export function buildCursedRig(species: CursedSpeciesName): CursedRig {
   switch (species) {
     case "walker": return buildWalker(false);
@@ -985,6 +1107,7 @@ export function buildCursedRig(species: CursedSpeciesName): CursedRig {
     case "worm": return buildWorm();
     case "moth": return buildMoth();
     case "fray": return buildFray();
+    case "dougie": return buildDougie();
   }
 }
 
@@ -997,6 +1120,7 @@ export const CURSED_MODEL_SCALE: Record<string, [number, number, number]> = {
   moth: [0.85, 1.15, 1.55],
   fray: [0.62, 0.85, 1.15],
   ghost: [0.62, 0.62, 0.62],
+  dougie: [1, 1, 1],
 };
 
 /** Shadow pool disc (spawn warning) in land space: caller

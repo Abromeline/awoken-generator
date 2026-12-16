@@ -88,6 +88,40 @@ export const CURSED_STATS: Record<CursedSpecies, [CursedStats, CursedStats, Curs
   ],
 };
 
+/* ── DOUGIE (Nigel, 2026-12-16) ─────────────────────────
+ * His gargantuan sky manta (his OBJ, much-darker deep-sea
+ * manta skin, movement slowed 90% with the wave rolling
+ * centre -> wingtips; appendages are gargantuan wings
+ * displacing massive air to stay afloat). His attack, in
+ * Nigel's words: "As he flies over the columns he turn
+ * enemy matter into the ghost skeletons" — the small ghost
+ * skeleton walkers rise in mass from the enemy matter his
+ * flight passes over. Matter becomes them; nothing is
+ * conjured. Keeper measures (flagged, Nigel to strike):
+ * flight cadence, pace, conversion rate and caps below. */
+export const DOUGIE_STATS: CursedStats = { acBonus: 4, hp: 60, power: 0, speed: 1, scale: 1 };
+/** First flight waits this long after first sight (online). */
+export const DOUGIE_FIRST_FLIGHT_MS = 4 * 60_000;
+/** Between flights, online only (anti-Duolingo: nothing
+ *  gathers offline; the clock only arms while present). */
+export const DOUGIE_FLIGHT_MIN_MS = 8 * 60_000;
+export const DOUGIE_FLIGHT_MAX_MS = 12 * 60_000;
+/** One crossing, then he is gone over the rim. */
+export const DOUGIE_FLIGHT_MS = 120_000;
+/** Axial tiles per second — a gargantuan thing, slow. */
+export const DOUGIE_PACE = 0.32;
+/** Enemy-matter bits one small ghost skeleton costs. */
+export const DOUGIE_BITS_PER_GHOST = 3;
+/** His shadow over the columns: conversion radius, axial. */
+export const DOUGIE_RAISE_RADIUS = 1.7;
+/** Mass, bounded: ghosts alive per land while Dougie flies
+ *  (walker-summoned ghosts share the same ceiling), and
+ *  inserts per 500 ms battle step (write-load guard). */
+export const DOUGIE_GHOST_CAP_PER_LAND = 30;
+export const DOUGIE_RAISE_BUDGET_PER_STEP = 4;
+/** Dougie-raised ghosts linger longer than a walker's. */
+export const DOUGIE_GHOST_TTL_MS = 60_000;
+
 /** The ghost walker: same model, translucent ectoplasm. */
 export const GHOST_STATS: CursedStats = { acBonus: 1, hp: 3, power: 1, speed: 4, scale: 0.62 };
 

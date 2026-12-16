@@ -35,6 +35,7 @@ export const ENEMY_ARMOR_DEFAULTS: Record<string, number> = {
   moth: 2, moth_m: 3, moth_l: 5,
   fray_m: 2, fray_l: 4, // fray small = 1 above, its standing AC 11
   ghostwalker: 1,
+  dougie: 4, // gargantuan sky manta (Nigel, 2026-12-16); mirror of DOUGIE_STATS
 };
 
 /** A dark kind's AC bonus as the workshop record holds it

@@ -48,6 +48,9 @@ import {
   GHOST_CAP_PER_WALKER, GHOST_CAP_PER_LAND, CURSED_SPAWN_MIN_MS, CURSED_SPAWN_MAX_MS,
   CURSED_POOL_MS, CURSED_EMERGE_MS, CURSED_LARGE_COOLDOWN_MS, GHOST_SUMMON_MS, GHOST_TTL_MS,
   GHOST_SUMMON_BUDGET_PER_STEP,
+  DOUGIE_STATS, DOUGIE_FIRST_FLIGHT_MS, DOUGIE_FLIGHT_MIN_MS, DOUGIE_FLIGHT_MAX_MS,
+  DOUGIE_FLIGHT_MS, DOUGIE_PACE, DOUGIE_BITS_PER_GHOST, DOUGIE_RAISE_RADIUS,
+  DOUGIE_GHOST_CAP_PER_LAND, DOUGIE_RAISE_BUDGET_PER_STEP, DOUGIE_GHOST_TTL_MS,
   cursedKind, parseCursedKind, isCursedKind, rollCursedSize, pickCursedSpecies,
   OLD_KIND_REPLACEMENT, pickHomelandCursedKind,
   wormSplitChildren, wormSizeForHp, boldGroupSizes, isBold, type CursedSpecies,
@@ -4871,7 +4874,7 @@ const PASSIVE = {
     // fellDark never reaches the matter road for them)
     walker: 6, walker_m: 10, walker_l: 20, mauler: 5, mauler_m: 9, mauler_l: 18,
     worm: 3, worm_m: 8, worm_l: 24, moth: 4, moth_m: 8, moth_l: 16,
-    fray_m: 4, fray_l: 8 } as Record<string, number>,
+    fray_m: 4, fray_l: 8, dougie: 24 } as Record<string, number>,
   darkBitsPerHex: 30,     // Nigel: 30 bits = 1 neutral hex, never a column
   darkCoalesceDist: 0.55, // tiles: settled clumps closer than this join
   darkFallMs: 1600,       // Keeper-set: the fall from death height to ground
@@ -12548,6 +12551,9 @@ for (const sp of CURSED_SPECIES) {
 HOMELAND_DARK_HP.ghostwalker = GHOST_STATS.hp;
 HOMELAND_DARK_POWER.ghostwalker = GHOST_STATS.power;
 HOMELAND_DARK_SPEED.ghostwalker = GHOST_STATS.speed;
+HOMELAND_DARK_HP.dougie = DOUGIE_STATS.hp;
+HOMELAND_DARK_POWER.dougie = 1; // his attack is the raising, not a bite (power floor 1 for shared roads)
+HOMELAND_DARK_SPEED.dougie = DOUGIE_STATS.speed;
 
 /** 3D ENEMIES ONLY (Nigel, 2026-12-16): a standing old-kind
  *  row (hollow/unraveler/tangle — the remaining 2D dark) is
@@ -13355,7 +13361,7 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
      *  species/size parsed from the kind word, behaviour mode
      *  + its clock, locked charge direction, summoner id,
      *  home point. Null species = the standing dark. */
-    species: CursedSpecies | "ghost" | null; sizeClass: number;
+    species: CursedSpecies | "ghost" | "dougie" | null; sizeClass: number;
     mode: string; modeUntil: number; dirQ: number; dirR: number;
     parentId: number | null; homeQ: number; homeR: number;
     /** Bold this step (group at threshold) — reckoned per step. */
@@ -13385,7 +13391,7 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
       heldUntil: Number(w.heldUntil) || 0,
       seedRising: Number(w.seedRising) || 0,
       defendTileId: w.defendTileId == null ? null : Number(w.defendTileId),
-      species: kind === "ghostwalker" ? "ghost" as const : parsed?.species ?? null,
+      species: kind === "ghostwalker" ? "ghost" as const : kind === "dougie" ? "dougie" as const : parsed?.species ?? null,
       sizeClass: Number(w.sizeClass) || 0,
       mode: String(w.mode ?? ""), modeUntil: Number(w.modeUntil) || 0,
       dirQ: Number(w.dirQ) || 0, dirR: Number(w.dirR) || 0,
@@ -14140,12 +14146,12 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
       }
     }
     // Boldness: same-species chain-linked groups, live meter.
-    const bodies = darks.filter(d => !d.dead && d.species && d.species !== "ghost"
+    const bodies = darks.filter(d => !d.dead && d.species && d.species !== "ghost" && d.species !== "dougie"
       && d.mode !== "pooling" && d.mode !== "queued")
       .map(d => ({ id: d.id, species: d.species as CursedSpecies, q: d.q, r: d.r }));
     const sizes = boldGroupSizes(bodies);
     for (const d of darks) {
-      if (!d.species || d.species === "ghost") { d.bold = d.species === "ghost"; continue; }
+      if (!d.species || d.species === "ghost" || d.species === "dougie") { d.bold = d.species === "ghost"; continue; }
       // An ERRAND body — a purify defender, a seed-rising
       // body — was called/drawn to its work: it is bold by
       // its errand, whatever its group (3D enemies only,
@@ -14188,6 +14194,53 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
         mode: "rush", modeUntil: tNow + GHOST_TTL_MS, dirQ: 0, dirR: 0, parentId: d.id,
         homeQ: d.q, homeR: d.r, bold: true, vanished: false,
       });
+    }
+    // DOUGIE (Nigel, 2026-12-16): the gargantuan sky manta
+    // crosses the land on his locked heading; enemy matter
+    // under his flight — the bits that fell where enemies
+    // died, settled or still falling, never a coalesced hex
+    // (that is a neutral brick already) — rises as small
+    // ghost skeleton walkers in mass. Bits are consumed:
+    // matter becomes them, nothing conjured. At the ghost
+    // ceiling the matter simply stays where it fell.
+    for (const d of darks) {
+      if (d.dead || d.species !== "dougie") continue;
+      if (tNow >= d.modeUntil) { d.dead = true; d.vanished = true; continue; } // gone over the rim; nothing paid
+      let budget = DOUGIE_RAISE_BUDGET_PER_STEP;
+      const piles = sqlite.prepare(
+        "SELECT id, bits, from_q AS q, from_r AS r FROM dark_matter WHERE owner_key = ? AND state IN ('settled','falling') AND bits >= ?")
+        .all(ownerKey, DOUGIE_BITS_PER_GHOST) as any[];
+      for (const pile of piles) {
+        if (budget <= 0) break;
+        if (axialDist(d, { q: Number(pile.q), r: Number(pile.r) }) > DOUGIE_RAISE_RADIUS) continue;
+        const ghostsAlive = darks.filter(x => !x.dead && x.species === "ghost").length;
+        const room = Math.min(budget, DOUGIE_GHOST_CAP_PER_LAND - ghostsAlive);
+        if (room <= 0) break;
+        const raise = Math.min(room, Math.floor(Number(pile.bits) / DOUGIE_BITS_PER_GHOST));
+        if (raise <= 0) continue;
+        const left = Number(pile.bits) - raise * DOUGIE_BITS_PER_GHOST;
+        if (left > 0) sqlite.prepare("UPDATE dark_matter SET bits = ?, updated_at = ? WHERE id = ?").run(left, tNow, pile.id);
+        else sqlite.prepare("DELETE FROM dark_matter WHERE id = ?").run(pile.id);
+        for (let i = 0; i < raise; i++) {
+          const gq = Number(pile.q) + (Math.random() - 0.5) * 0.8;
+          const gr = Number(pile.r) + (Math.random() - 0.5) * 0.8;
+          const info = sqlite.prepare(`INSERT INTO homeland_wanderers
+            (owner_key, tile_id, kind, spawned_at, hp, pos_q, pos_r, power, lvl, size_class, max_hp, mode, mode_until, parent_id, home_q, home_r)
+            VALUES (?, ?, 'ghostwalker', ?, ?, ?, ?, ?, 1, 0, ?, 'rush', ?, ?, ?, ?)`)
+            .run(ownerKey, d.tileId, tNow, GHOST_STATS.hp, gq, gr, GHOST_STATS.power,
+              GHOST_STATS.hp, tNow + DOUGIE_GHOST_TTL_MS, d.id, gq, gr);
+          darks.push({
+            id: Number(info.lastInsertRowid), kind: "ghostwalker", tileId: d.tileId, q: gq, r: gr,
+            hp: GHOST_STATS.hp, maxHp: GHOST_STATS.hp, power: GHOST_STATS.power, lvl: 1,
+            wetUntil: 0, cracked: 0, lastStrikeAt: 0, pinnedBeats: 0, chewTileId: null,
+            chewProgress: 0, brambleCarry: 0, dead: false, killer: null, lightCarry: 0,
+            heldUntil: 0, seedRising: 0, defendTileId: null, species: "ghost", sizeClass: 0,
+            mode: "rush", modeUntil: tNow + DOUGIE_GHOST_TTL_MS, dirQ: 0, dirR: 0, parentId: d.id,
+            homeQ: gq, homeR: gr, bold: true, vanished: false,
+          });
+        }
+        budget -= raise;
+      }
     }
     // Moths: drink the bastion light; drop and shoot web.
     for (const d of darks) {
@@ -14323,6 +14376,14 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
           if (d.species === "mauler" && nearF && nearFD <= 6.5) { d.mode = "scrape"; d.modeUntil = tNow + 1_200; }
           else if (d.species === "fray" && nearF && nearFD <= 4.5) { d.mode = "coil"; d.modeUntil = tNow + 700; }
           else { goal = tgt; holdAt = d.species === "moth" ? 1.6 : ENEMY_BITE_REACH; if (d.species === "worm") d.mode = "erupt"; }
+        } else if (d.species === "dougie") {
+          // Locked heading across the columns, slow and
+          // gargantuan; walls/bramble/light do not turn him
+          // (he is above them — the walk's collision reads
+          // below are skipped by his pace override here and
+          // his goal never holding).
+          pace = DOUGIE_PACE;
+          goal = { q: d.q + d.dirQ * 12, r: d.r + d.dirR * 12 }; holdAt = 0;
         } else if (d.species === "ghost") {
           // Ghosts rush in at the nearest Awokin (or pure ground).
           if (nearF) { goal = { q: nearF.q, r: nearF.r }; holdAt = ENEMY_BITE_REACH; }
@@ -14478,6 +14539,7 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
       // light's marches and the Tender's stride are not
       // reckoned here and are not blocked by the Gate.
       let blocked = false;
+      const flying = d.species === "dougie"; // above walls, shrubs, pillars and light
       for (const w of works) {
         if (w.gone || (w.kind !== "rockwall" && w.kind !== "bulwark" && w.kind !== "blackgate")) continue;
         if (w.nodes.some(n => n.hp > 0 && axialDist({ q: nq, r: nr }, n) <= 0.55)) { blocked = true; break; }
@@ -14494,22 +14556,22 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
           if (axialDist({ q: nq, r: nr }, s) <= 0.55) { blocked = true; break; }
         }
       }
-      if (blocked) continue;
+      if (blocked && !flying) continue;
       // A build wall bars the step the same way (the Hex
       // Building System): the dark's path is a segment on the
       // land, and the wall is a segment on the land — where
       // they cross, the step is not taken. A door's open
       // middle is no segment at all, so a step threaded
       // through the gap walks through, as it should.
-      if (buildSegs.length && buildSegs.some(([a, b]) =>
+      if (!flying && buildSegs.length && buildSegs.some(([a, b]) =>
         segmentsCrossProper([d.q, d.r], [nq, nr], a, b))) continue;
       // A PILLAR bars the step the same way (2026-10-26): a
       // step whose line passes through a beacon's or a tower's
       // base is not taken — the dark halts at the pillar and
       // chews the ground beside it, as it halts at a wall.
-      if (pillars.length && stepCrossesPillar(pillars, d.q, d.r, nq, nr)) continue;
+      if (!flying && pillars.length && stepCrossesPillar(pillars, d.q, d.r, nq, nr)) continue;
       const cell = axialRound(nq, nr);
-      if (!byKey.has(`${cell.q},${cell.r}`)) continue; // no ground there: the step is not taken
+      if (!flying && !byKey.has(`${cell.q},${cell.r}`)) continue; // no ground there: the step is not taken (Dougie flies over the rim)
       // FIGHTING light bars the step as a wall does (the
       // Lighting System, 2026-10-26): the dark never walks
       // onto ground held bright — a beacon's throw, a
@@ -14520,7 +14582,7 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
       // is what is judged): a dark the light rose under may
       // still walk out of it — and burns while it stands
       // there (the burn, below).
-      if (d.species !== "moth" && lightAt(cell.q, cell.r) === LIGHT_FIGHTING) continue; // the moth is DRAWN to the light it drinks
+      if (!flying && d.species !== "moth" && lightAt(cell.q, cell.r) === LIGHT_FIGHTING) continue; // the moth is DRAWN to the light it drinks
       d.q = nq; d.r = nr;
       const nt = byKey.get(`${cell.q},${cell.r}`);
       if (nt && nt.id !== d.tileId) {
@@ -14546,7 +14608,7 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
     // out of it; one the light rose under burns from its
     // first settled second.
     for (const d of darks) {
-      if (d.dead || d.species === "moth" || d.mode === "pooling" || d.mode === "queued") continue;
+      if (d.dead || d.species === "moth" || d.species === "dougie" || d.mode === "pooling" || d.mode === "queued") continue;
       const cell = axialRound(d.q, d.r);
       if (lightAt(cell.q, cell.r) !== LIGHT_FIGHTING) continue;
       d.lightCarry += dt;
@@ -14603,6 +14665,7 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
       if (d.species) {
         if (d.mode === "pooling" || d.mode === "queued" || d.mode === "emerging") continue;
         if (d.species === "moth") continue;
+        if (d.species === "dougie") continue; // his attack is the raising, never a bite
         if (d.species !== "ghost" && !d.bold && d.sizeClass < 2) continue;
         if (d.species === "mauler" && d.mode !== "charge") continue;
         if (d.species === "fray" && d.mode !== "lunge") continue; // the bite is the spike lunge
@@ -18441,7 +18504,7 @@ export const handlers = {
         : (HOMELAND_DARK_HP[w.kind] ?? 3) + Math.max(0, (Number(w.lvl) || 1) - 1);
       const parsed = parseCursedKind(String(w.kind));
       return { id: w.id, tileId: w.tileId, kind: w.kind, posQ: w.posQ == null ? (t?.q ?? 0) : Number(w.posQ), posR: w.posR == null ? (t?.r ?? 0) : Number(w.posR), hp: w.hp == null ? maxHp : Number(w.hp), maxHp, buriedUntil: Number(w.buriedUntil ?? 0),
-        species: w.kind === "ghostwalker" ? "ghost" : parsed?.species ?? null,
+        species: w.kind === "ghostwalker" ? "ghost" : w.kind === "dougie" ? "dougie" : parsed?.species ?? null,
         sizeClass: Number(w.sizeClass) || 0, mode: String(w.mode ?? ""), modeUntil: Number(w.modeUntil) || 0 };
     };
     let rows = sqlite.prepare("SELECT id, tile_id AS tileId, kind, pos_q AS posQ, pos_r AS posR, hp, lvl, buried_until AS buriedUntil, size_class AS sizeClass, max_hp AS maxHpCol, mode, mode_until AS modeUntil FROM homeland_wanderers WHERE owner_key = ?").all(ownerKey) as any[];
@@ -18686,6 +18749,48 @@ export const handlers = {
           }
         }
       } catch (e) { console.error("[cursed] spawn director failed:", e); }
+    }
+    /* ── DOUGIE'S FLIGHT (Nigel, 2026-12-16) ────────────
+     * Rare, online only, lighthouse lit shuts it like the
+     * director. He is drawn to enemy matter: a flight only
+     * arms when settled/falling bits worth raising lie on
+     * the land; he enters over the cursed rim on a locked
+     * heading through the richest pile and crosses the
+     * columns, turning the matter under him into small
+     * ghost skeleton walkers (battle settle). One Dougie
+     * per land; the clock re-arms whether he flew or the
+     * land held no matter worth his crossing. */
+    if (!lit && standTileId != null && landOnline(ownerKey, now)
+        && !rows.some((w: any) => w.kind === "dougie")) {
+      try {
+        const frow = sqlite.prepare("SELECT dougie_next_flight_at AS nextAt FROM tender_progress WHERE owner_key = ?").get(ownerKey) as any;
+        if (frow && frow.nextAt == null) {
+          sqlite.prepare("UPDATE tender_progress SET dougie_next_flight_at = ? WHERE owner_key = ?")
+            .run(now + DOUGIE_FIRST_FLIGHT_MS, ownerKey);
+        } else if (frow && now >= Number(frow.nextAt)) {
+          sqlite.prepare("UPDATE tender_progress SET dougie_next_flight_at = ? WHERE owner_key = ?")
+            .run(now + DOUGIE_FLIGHT_MIN_MS + Math.random() * (DOUGIE_FLIGHT_MAX_MS - DOUGIE_FLIGHT_MIN_MS), ownerKey);
+          const piles = sqlite.prepare(
+            "SELECT bits, from_q AS q, from_r AS r FROM dark_matter WHERE owner_key = ? AND state IN ('settled','falling') AND bits >= ? ORDER BY bits DESC")
+            .all(ownerKey, DOUGIE_BITS_PER_GHOST) as any[];
+          const clean = (tiles as any[]).filter(t => !t.cursed);
+          const rim = (tiles as any[]).filter(t => t.cursed && clean.some(c => hexDist(t, c) <= 2));
+          if (piles.length && rim.length) {
+            const target = { q: Number(piles[0].q), r: Number(piles[0].r) };
+            // Enter from the rim point farthest from the pile,
+            // heading through it and out the other side.
+            const entry = rim.reduce((a: any, b: any) => hexDist(b, target) > hexDist(a, target) ? b : a, rim[0]);
+            const len = Math.hypot(target.q - entry.q, target.r - entry.r) || 1;
+            const dirQ = (target.q - entry.q) / len, dirR = (target.r - entry.r) / len;
+            const info = sqlite.prepare(`INSERT INTO homeland_wanderers
+              (owner_key, tile_id, kind, spawned_at, hp, pos_q, pos_r, power, lvl, size_class, max_hp, mode, mode_until, dir_q, dir_r, home_q, home_r)
+              VALUES (?, ?, 'dougie', ?, ?, ?, ?, 1, 1, 2, ?, 'flying', ?, ?, ?, ?, ?)`)
+              .run(ownerKey, entry.id, now, DOUGIE_STATS.hp, entry.q, entry.r,
+                DOUGIE_STATS.hp, now + DOUGIE_FLIGHT_MS, dirQ, dirR, target.q, target.r);
+            rows.push({ id: Number(info.lastInsertRowid), tileId: entry.id, kind: "dougie", posQ: entry.q, posR: entry.r, hp: DOUGIE_STATS.hp, lvl: 1, sizeClass: 2, maxHpCol: DOUGIE_STATS.hp, mode: "flying", modeUntil: now + DOUGIE_FLIGHT_MS });
+          }
+        }
+      } catch (e) { console.error("[dougie] flight director failed:", e); }
     }
     return { views: rows.filter((w: any) => w.mode !== "queued").map(viewOf) };
   },
@@ -19057,7 +19162,7 @@ export const handlers = {
             : (HOMELAND_DARK_HP[String(w.kind ?? "fray")] ?? 3) + Math.max(0, (Number(w.lvl) || 1) - 1);
           const parsed = parseCursedKind(String(w.kind ?? "fray"));
           return { id: Number(w.id), tileId: Number(w.tileId), kind: String(w.kind ?? "fray"), posQ: w.posQ == null ? (t?.q ?? 0) : Number(w.posQ), posR: w.posR == null ? (t?.r ?? 0) : Number(w.posR), hp: w.hp == null ? maxHp : Number(w.hp), maxHp, buriedUntil: Number(w.buriedUntil ?? 0),
-            species: w.kind === "ghostwalker" ? "ghost" : parsed?.species ?? null,
+            species: w.kind === "ghostwalker" ? "ghost" : w.kind === "dougie" ? "dougie" : parsed?.species ?? null,
             sizeClass: Number(w.sizeClass) || 0, mode: String(w.mode ?? ""), modeUntil: Number(w.modeUntil) || 0 };
         });
       const body = await this.tenderBodyView(ownerKey);
