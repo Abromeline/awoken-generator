@@ -1386,6 +1386,11 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
   const [pendingMarch, setPendingMarch] = useState<{ ids: number[] } | null>(null);
   const [lineDrag, setLineDrag] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
   const lineDragRef = useRef<{ sx: number; sy: number } | null>(null);
+  // THE FREEHAND LINE (Nigel, 2026-12-16): the march line
+  // is drawn freely, not straight — the hand's own path,
+  // blips spread evenly along its true length.
+  const [linePath, setLinePath] = useState<{ x: number; y: number }[] | null>(null);
+  const linePathRef = useRef<{ pts: { x: number; y: number }[]; cx: number; cy: number; active: boolean } | null>(null);
   // Feeding lives in the energy globe now (Nigel, 2026-10-18): the
   // bump re-reads the orb's own energy after a feed lands.
   const [orbBump, setOrbBump] = useState(0);
@@ -5091,7 +5096,7 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
     const out: { awakenedId: number; tileId: number }[] = [];
     for (const id of ids) {
       const p = placements.find(p => p.awakenedId === id);
-      if (!p || p.marchPath) continue;
+      if (!p) continue; // a marcher re-orders from the hex it has reached (Nigel, 2026-12-16)
       // Open ground is a PREFERENCE, never a gate (THE
       // CROWDING GATE, Nigel 2026-10-18): the company still
       // spreads over the nearest open hexes while open
@@ -5144,35 +5149,48 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
   // ends, the figure stands where the blip stood. No
   // count refuses a place on the line (the Crowding Gate
   // taxes a crowd with pace, not with refusal).
-  const fireLineMarch = async (ids: number[], a: { x: number; y: number }, b: { x: number; y: number }) => {
+  const fireFreehandMarch = async (ids: number[], path: { x: number; y: number }[]) => {
     const members = ids
       .map(id => placements.find(p => p.awakenedId === id))
-      .filter((p): p is FieldPlacement => !!p && !p.marchPath);
-    if (!members.length) { showHexNotice("None of the company can take the line — they are already on the road."); return; }
+      .filter((p): p is FieldPlacement => !!p);
+    if (!members.length || !path.length) { showHexNotice("None of the company can take the line."); return; }
     const n = members.length;
-    const pts = members.map((_, i) => n === 1
-      ? { x: b.x, y: b.y } // a lone Awokin takes the line's FAR end (Nigel, 2026-10-23)
-      : { x: a.x + (b.x - a.x) * (i / (n - 1)), y: a.y + (b.y - a.y) * (i / (n - 1)) });
-    let marched = 0;
-    for (let i = 0; i < n; i++) {
-      const p = members[i];
+    // Blips evenly along the drawn path's true length —
+    // a curve spreads the company along the curve.
+    const segLens: number[] = [];
+    let total = 0;
+    for (let k = 1; k < path.length; k++) {
+      const d = Math.hypot(path[k].x - path[k - 1].x, path[k].y - path[k - 1].y);
+      segLens.push(d); total += d;
+    }
+    const atFrac = (f: number) => {
+      if (!total) return path[path.length - 1];
+      let want = f * total;
+      for (let k = 0; k < segLens.length; k++) {
+        if (want <= segLens[k] || k === segLens.length - 1) {
+          const u = segLens[k] > 0 ? Math.min(1, want / segLens[k]) : 1;
+          return { x: path[k].x + (path[k + 1].x - path[k].x) * u, y: path[k].y + (path[k + 1].y - path[k].y) * u };
+        }
+        want -= segLens[k];
+      }
+      return path[path.length - 1];
+    };
+    const pts = members.map((_, i) => n === 1 ? path[path.length - 1] : atFrac(i / (n - 1)));
+    const results = await Promise.all(members.map(async (p, i) => {
       const pt = pts[i];
       const point = screenToAxial(pt.x, pt.y, pan, zoom);
-      // The blip's hex is the nearest ground there is —
-      // cursed ground included (Nigel, 2026-10-23): a
-      // line may fall on or across the curse at its
-      // prices; nothing snaps the point to cleaner land.
       const dest = tiles
         .map(t => { const c = tileCenterScreen(t, pan, zoom); return { t, d: Math.hypot(c.cx - pt.x, c.cy - pt.y) }; })
         .sort((x, y) => x.d - y.d)[0]?.t;
-      if (!dest) continue;
-      if (dest.id === p.tileId) continue; // already stands on its point's hex
-      if (!findRoadClient(p.tileId, dest.id)) continue;
-      if (await fireMarchOne(p.awakenedId, dest.id, point)) marched++;
-    }
+      if (!dest || dest.id === p.tileId) return false;
+      return fireMarchOne(p.awakenedId, dest.id, point);
+    }));
     await refreshMarching();
-    if (marched) showHexNotice(`The line is taken — ${marched} on the road, spread evenly along it.`);
+    const marched = results.filter(Boolean).length;
+    if (marched) showHexNotice(`The line is taken — ${marched} on the road, spread along the drawn line.`);
   };
+  const fireLineMarch = async (ids: number[], a: { x: number; y: number }, b: { x: number; y: number }) =>
+    fireFreehandMarch(ids, [a, b]);
 
   // ── MARCH IS THE DEFAULT (Nigel, 2026-11-15): with an
   // Awoken chosen, the right hand's release on the land IS
@@ -5490,6 +5508,26 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
       }
       void (async () => { await fireGroupMarch(ids, destTile); setPendingMarch(null); })();
       return;
+    }
+    // MARCH IS THE DEFAULT MOVEMENT (Nigel, 2026-12-16):
+    // chosen with the left hand, ordered with the left
+    // hand — a plain tap on the ground IS the march order,
+    // at once, cancelling every other job. Armed workings
+    // above keep their taps; the wheel still opens from
+    // the figure itself and the right hand.
+    {
+      const chosenIds = selectedAwoken !== null ? [selectedAwoken] : selectedGroup;
+      const armed = attuneElement || castMode || purifyTargeting || moveTargeting ||
+        patrolSettingFor !== null || islandMarchFor !== null || moonShroomFor !== null ||
+        runeFor !== null || shrubFor !== null || cutFor !== null || peakThrowFor !== null ||
+        potionFor !== null || terraformMode || tenderTerraformArmed;
+      if (chosenIds.length && !armed) {
+        const destTile = tiles.find(t => t.id === tile.id);
+        if (destTile) {
+          const point = pt && pt.q !== undefined ? { q: pt.q, r: pt.r } : { q: destTile.q, r: destTile.r };
+          if (orderRightClickMarch(chosenIds, axialSvgPoint(point))) { setOrdersWheel(null); return; }
+        }
+      }
     }
     // THE BUILDING SYSTEM: a tap on a work under construction
     // opens its card — the pours are given there, never by the
@@ -8468,20 +8506,35 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
     // The drag state is screen pixels; the layer paints in the
     // land, so both ends convert through the camera's inverse —
     // an affine map, so the blips' even spread is untouched.
-    const lineLand = lineDrag ? { x0: landX(lineDrag.x0), y0: landY(lineDrag.y0), x1: landX(lineDrag.x1), y1: landY(lineDrag.y1) } : null;
+    const linePtsLand = linePath && linePath.length
+      ? linePath.map(pt => ({ x: landX(pt.x), y: landY(pt.y) }))
+      : lineDrag ? [{ x: landX(lineDrag.x0), y: landY(lineDrag.y0) }, { x: landX(lineDrag.x1), y: landY(lineDrag.y1) }] : null;
     const lineBlips = (() => {
-      if (!lineLand) return [] as { x: number; y: number }[];
-      const n = pendingMarch?.ids.length ?? 1;
-      if (n <= 1) return [{ x: lineLand.x1, y: lineLand.y1 }];
-      return Array.from({ length: n }, (_, i) => ({
-        x: lineLand.x0 + (lineLand.x1 - lineLand.x0) * (i / (n - 1)),
-        y: lineLand.y0 + (lineLand.y1 - lineLand.y0) * (i / (n - 1)),
-      }));
+      if (!linePtsLand?.length) return [] as { x: number; y: number }[];
+      const n = pendingMarch?.ids.length ?? (selectedAwoken !== null ? 1 : selectedGroup.length) ?? 1;
+      if (n <= 1) return [linePtsLand[linePtsLand.length - 1]];
+      const lens: number[] = []; let total = 0;
+      for (let k = 1; k < linePtsLand.length; k++) {
+        const d = Math.hypot(linePtsLand[k].x - linePtsLand[k - 1].x, linePtsLand[k].y - linePtsLand[k - 1].y);
+        lens.push(d); total += d;
+      }
+      return Array.from({ length: n }, (_, i) => {
+        let want = total * (i / (n - 1));
+        for (let k = 0; k < lens.length; k++) {
+          if (want <= lens[k] || k === lens.length - 1) {
+            const u = lens[k] > 0 ? Math.min(1, want / lens[k]) : 1;
+            return { x: linePtsLand[k].x + (linePtsLand[k + 1].x - linePtsLand[k].x) * u,
+                     y: linePtsLand[k].y + (linePtsLand[k + 1].y - linePtsLand[k].y) * u };
+          }
+          want -= lens[k];
+        }
+        return linePtsLand[linePtsLand.length - 1];
+      });
     })();
-    const lineLayer = lineLand ? (
+    const lineLayer = linePtsLand?.length ? (
       <g key="march-line" pointerEvents="none">
-        <line x1={lineLand.x0} y1={lineLand.y0} x2={lineLand.x1} y2={lineLand.y1}
-          stroke="rgba(255,215,0,0.9)" strokeWidth={2 / zoom} strokeDasharray={`${6 / zoom} ${4 / zoom}`} strokeLinecap="round" />
+        <polyline points={linePtsLand.map(pt => `${pt.x},${pt.y}`).join(" ")} fill="none"
+          stroke="rgba(255,215,0,0.9)" strokeWidth={2 / zoom} strokeDasharray={`${6 / zoom} ${4 / zoom}`} strokeLinecap="round" strokeLinejoin="round" />
         {lineBlips.map((bl, i) => (
           <circle key={`blip-${i}`} cx={bl.x} cy={bl.y} r={5 / zoom} fill="#ffd700" stroke="rgba(20,16,4,0.85)" strokeWidth={1.2 / zoom} />
         ))}
@@ -9829,12 +9882,29 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
     setTenderRadial({ x: clientX, y: clientY });
   };
   const marchLine3d = (a: { q: number; r: number }, b: { q: number; r: number }) => {
-    if (!pendingMarch) return;
-    const ids = pendingMarch.ids;
+    const ids = pendingMarch?.ids ?? (selectedAwoken !== null ? [selectedAwoken] : selectedGroup);
+    if (!ids.length) return;
     setPendingMarch(null);
-    setSelectedGroup([]);
     void fireLineMarch(ids, axialSvgPoint(a), axialSvgPoint(b));
   };
+  const marchFreehand3d = (pts: { q: number; r: number }[]) => {
+    const ids = pendingMarch?.ids ?? (selectedAwoken !== null ? [selectedAwoken] : selectedGroup);
+    if (!ids.length || pts.length < 2) return;
+    setPendingMarch(null);
+    setOrdersWheel(null);
+    void fireFreehandMarch(ids, pts.map(axialSvgPoint));
+  };
+  // The left hand orders at once while a company stands
+  // chosen and nothing else is armed (Nigel, 2026-12-16).
+  const marchDefaultIds = (() => {
+    const armed = attuneElement || castMode || purifyTargeting || moveTargeting ||
+      patrolSettingFor !== null || islandMarchFor !== null || moonShroomFor !== null ||
+      runeFor !== null || shrubFor !== null || cutFor !== null || peakThrowFor !== null ||
+      potionFor !== null || terraformMode || tenderTerraformArmed;
+    if (armed) return null;
+    const ids = pendingMarch?.ids ?? (selectedAwoken !== null ? [selectedAwoken] : selectedGroup);
+    return ids.length ? ids : null;
+  })();
 
   // ── THE TERRAIN CURTAIN (Nigel, 2026-12-05) ─────────────
   // "create a loading screen for awokin that shows my little
@@ -10642,10 +10712,16 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
               panDragRef.current = { cx: e.clientX, cy: e.clientY, panX: pan.x, panY: pan.y, moved: false };
               return;
             }
-            // The left hand's choosing drag. (The March order's
-            // line is the right hand's drag, kept by the svg's
-            // own handlers below.)
             const p = svgPoint(e.clientX, e.clientY);
+            // MARCH DEFAULT (Nigel, 2026-12-16): with a
+            // company chosen, the left press on open ground
+            // begins the freehand march line; a press on an
+            // Awokin (or with Shift/Ctrl) still chooses.
+            if (p && marchDefaultIds && !e.shiftKey && !e.ctrlKey && !e.metaKey && !pressBeginsOnAwoken(p)) {
+              linePathRef.current = { pts: [p], cx: e.clientX, cy: e.clientY, active: false };
+              return;
+            }
+            // The left hand's choosing drag.
             if (p) bandRef.current = { cx: e.clientX, cy: e.clientY, sx: p.x, sy: p.y, active: false };
             return;
           }
@@ -10672,6 +10748,18 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
           }
         }}
         onPointerMove={(e) => {
+          const lp = linePathRef.current;
+          if (lp) {
+            if (!lp.active && Math.hypot(e.clientX - lp.cx, e.clientY - lp.cy) < 9) return;
+            lp.active = true;
+            const p = svgPoint(e.clientX, e.clientY);
+            if (p) {
+              const last = lp.pts[lp.pts.length - 1];
+              if (Math.hypot(p.x - last.x, p.y - last.y) >= 3) lp.pts.push(p);
+              setLinePath([...lp.pts]);
+            }
+            return;
+          }
           const b = bandRef.current;
           if (b) {
             if (!b.active && Math.hypot(e.clientX - b.cx, e.clientY - b.cy) < 9) return;
@@ -10692,6 +10780,23 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
           }
         }}
         onPointerUp={(e) => {
+          const lp = linePathRef.current;
+          if (lp) {
+            linePathRef.current = null;
+            setLinePath(null);
+            bandClosedAt.current = Date.now(); // the order's release is not a tap/dismissal
+            if (lp.active && marchDefaultIds) {
+              const ids = marchDefaultIds;
+              setPendingMarch(null);
+              setOrdersWheel(null);
+              void fireFreehandMarch(ids, lp.pts);
+            }
+            // an unmoved press falls to the hex tap, which
+            // marches the chosen company there at once —
+            // but bandClosedAt would eat it, so clear it.
+            if (!lp.active) bandClosedAt.current = 0;
+            return;
+          }
           const pd = panDragRef.current;
           panDragRef.current = null;
           if (pd?.moved) bandClosedAt.current = Date.now(); // a screen-drag's release-click is not a tap
@@ -10747,6 +10852,8 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
               onLandStanding={() => setSeatLandReady(true)}
               selectedIds={selectedAwoken !== null ? [selectedAwoken] : selectedGroup}
               pendingMarchIds={pendingMarch?.ids ?? null}
+              marchDefaultIds={marchDefaultIds}
+              onMarchFreehand={marchFreehand3d}
               onBandSelect={completeBand3d}
               onRightClickGround={rightClick3d}
               onMarchLine={marchLine3d}
@@ -10848,7 +10955,8 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
                 const p = svgPoint(e.clientX, e.clientY);
                 if (p) {
                   lineDragRef.current = { sx: p.x, sy: p.y };
-                  setLineDrag({ x0: p.x, y0: p.y, x1: p.x, y1: p.y });
+                  linePathRef.current = { pts: [p], cx: e.clientX, cy: e.clientY, active: true };
+                  setLinePath([p]);
                   linePressRef.current = { x: e.clientX, y: e.clientY, moved: false };
                   return;
                 }
@@ -10868,7 +10976,11 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
             if (lineDragRef.current) {
               if (linePressRef.current && Math.hypot(e.clientX - linePressRef.current.x, e.clientY - linePressRef.current.y) > 6) linePressRef.current.moved = true;
               const p = svgPoint(e.clientX, e.clientY);
-              if (p) setLineDrag(ld => ld ? { ...ld, x1: p.x, y1: p.y } : ld);
+              if (p && linePathRef.current) {
+                const last = linePathRef.current.pts[linePathRef.current.pts.length - 1];
+                if (Math.hypot(p.x - last.x, p.y - last.y) >= 3) linePathRef.current.pts.push(p);
+                setLinePath([...linePathRef.current.pts]);
+              }
             }
           }}
           onMouseUp={(e) => {
@@ -10877,16 +10989,16 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
               // order itself: the selection spreads EVENLY
               // along it, at once, no confirm.
               if (lineDragRef.current) {
-                const ld = lineDrag;
                 const wasMoved = !!linePressRef.current?.moved;
+                const pts = linePathRef.current?.pts ?? [];
                 lineDragRef.current = null;
                 linePressRef.current = null;
-                setLineDrag(null);
-                if (wasMoved && ld && pendingMarch) {
+                linePathRef.current = null;
+                setLinePath(null);
+                if (wasMoved && pts.length > 1 && pendingMarch) {
                   const ids = pendingMarch.ids;
                   setPendingMarch(null);
-                  setSelectedGroup([]);
-                  void fireLineMarch(ids, { x: ld.x0, y: ld.y0 }, { x: ld.x1, y: ld.y1 });
+                  void fireFreehandMarch(ids, pts);
                 }
                 return;
               }
