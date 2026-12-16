@@ -2736,16 +2736,18 @@ function tierFor(rt: Runtime, cx: number, cy: number): number {
   if (d < rt.detailDist + MID_REACH) return TIER_MID;
   return TIER_FAR;
 }
-/** Cursed ground's grain cap (perf, Nigel's land is
- *  616 cursed of 690): fine small hexes only inside the
- *  old 55-unit near boundary, seven deep blue-green prisms beyond —
- *  multiple hexes at every distance, never 616 fine tiles
- *  at the Far detail setting. */
+/** Cursed ground NEVER drops grain (Nigel, 2026-12-16,
+ *  his screenshot: "i dont like seeing the cursed hexs
+ *  become this low detail versions dont do that plz"):
+ *  a cursed territory is its 289 small hex columns at
+ *  every distance and every detail setting — no seven-
+ *  prism flower, no far prism. The cost rides the
+ *  existing per-tile chunking and frame-sliced builder
+ *  (one tile's buckets per chunk, built across frames),
+ *  and only the served rim of cursed tiles is drawn. */
 function tierForTile(rt: Runtime, gt: GenTile): number {
-  const tier = tierFor(rt, gt.cx, gt.cy);
-  if (!gt.tile.cursed) return tier;
-  const d = Math.hypot(gt.cx - rt.goal.tx, gt.cy - rt.goal.ty);
-  return d < 55 ? TIER_NEAR : TIER_MID;
+  if (gt.tile.cursed) return TIER_NEAR;
+  return tierFor(rt, gt.cx, gt.cy);
 }
 /** Queue a re-deal for every tile whose tier the current
  *  eye-point and detail distance no longer earn — per tile,
@@ -2850,17 +2852,16 @@ function buildChunk(rt: Runtime, job: TileBuildJob, deadline = Infinity): boolea
     // at the mid grain (seven prisms over the columns they
     // cover), so its relief survives the distance. A truly
     // flat territory keeps its one prism, exactly as before.
-    const farRelief = job.tier === TIER_FAR && gt.columns.length > 1
+    const tier = t.cursed ? TIER_NEAR : job.tier;
+    const farRelief = tier === TIER_FAR && gt.columns.length > 1
       ? Math.max(...gt.columns.map((c) => c.top)) - Math.min(...gt.columns.map((c) => c.top))
       : 0;
-    if (job.tier === TIER_FAR && (farRelief > 0 || t.cursed)) {
-      // cursed far grain still stands as multiple prisms
-      // (Nigel, 2026-12-15: multiple small hexes, not one)
+    if (tier === TIER_FAR && farRelief > 0) {
       buildMidTile(land, gt, isDark, bucketFor, waterBucket);
       st.tileIndex++; st.colIndex = 0;
       continue;
     }
-    if (job.tier === TIER_FAR) {
+    if (tier === TIER_FAR) {
       const skin: Skin = t.cursed ? "crust" : isDark ? "darkgrowth" : t.building ? "pad"
         : t.element === "root" ? "grass" : t.element === "stone" ? "rock" : t.element === "sky" ? "skyrock" : t.element === "tide" ? "wetrock" : t.element === "fire" ? "clay" : "dirt";
       const def = MATTER[skin];
@@ -2882,7 +2883,7 @@ function buildChunk(rt: Runtime, job: TileBuildJob, deadline = Infinity): boolea
       st.tileIndex++; st.colIndex = 0;
       continue;
     }
-    if (job.tier === TIER_MID) {
+    if (tier === TIER_MID) {
       buildMidTile(land, gt, isDark, bucketFor, waterBucket);
       st.tileIndex++; st.colIndex = 0;
       continue;
@@ -2892,7 +2893,7 @@ function buildChunk(rt: Runtime, job: TileBuildJob, deadline = Infinity): boolea
     while (st.colIndex < gt.columns.length) {
       const col = gt.columns[st.colIndex];
       const drawCol: GenColumn = isDark ? { ...col, skin: col.skin.startsWith("crust") ? col.skin : "darkgrowth" } : col;
-      const slope = colSlope(col);
+      const slope = col.skin.startsWith("crust") ? 0 : colSlope(col);
       const cx = col.x, cy = col.y, rad = PRISM_R;
       for (let z = col.bottom; z <= col.top; z++) {
         // the shell rule, per face: the top only where the
