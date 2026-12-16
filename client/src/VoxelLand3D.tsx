@@ -184,13 +184,29 @@ function hexCellContains(dx: number, dy: number, scale = 1): boolean {
  *  marched at a fifth of the lattice spacing (a column is
  *  wider than that in every direction, so no column is
  *  stepped over), then refined to the entry point. */
+const _stackCache = new WeakMap<object, Map<string, GenColumn[]>>();
+function columnStacks(land: GenLand): Map<string, GenColumn[]> {
+  let m = _stackCache.get(land);
+  if (!m) {
+    m = new Map();
+    for (const gt of land.tiles) for (const c of gt.columns) {
+      const k = `${c.i},${c.j}`; const a = m.get(k) ?? []; a.push(c); m.set(k, a);
+    }
+    _stackCache.set(land, m);
+  }
+  return m;
+}
 function pickColumn(rt: Runtime, ray: THREE.Raycaster):
   { col: GenColumn; point: THREE.Vector3; distance: number } | null {
   if (!rt.land) return null;
   const o = ray.ray.origin, d = ray.ray.direction;
   const centre = rt.land.centre;
-  const toCentre = Math.hypot(centre.x - o.x, centre.y - o.y);
-  const reach = rt.land.radius + TILE_PRISM_R * 2;
+  // 3D bound (2026-12-15, selection still failing): the
+  // march is ray length, so bound it by 3D distance to the
+  // land's sphere — horizontal distance stopped the march
+  // short of far-rim/steep/zoomed-out tops, silently.
+  const toCentre = Math.hypot(centre.x - o.x, centre.y - o.y, o.z);
+  const reach = rt.land.radius + TILE_PRISM_R * 2 + 24;
   const t0 = Math.max(0, toCentre - reach), t1 = toCentre + reach;
   const step = LATTICE_S * 0.2;
   const solidAt = (t: number): GenColumn | null => {
@@ -198,11 +214,13 @@ function pickColumn(rt: Runtime, ray: THREE.Raycaster):
     const lj = py / (LATTICE_S * (Math.sqrt(3) / 2));
     const li = px / LATTICE_S - lj / 2;
     for (let di = -1; di <= 1; di++) for (let dj = -1; dj <= 1; dj++) {
-      const c = rt.land!.columns.get(`${Math.round(li) + di},${Math.round(lj) + dj}`);
-      if (!c) continue;
-      if (pz <= hexZ(c.top) + 0.001 && pz >= hexZ(c.bottom - 1)
-          && hexCellContains(px - c.x, py - c.y))
-        return c;
+      // every tile at this address (a floater over ground
+      // shares i,j — the map holds one, the land holds both)
+      for (const c of columnStacks(rt.land!).get(`${Math.round(li) + di},${Math.round(lj) + dj}`) ?? []) {
+        if (pz <= hexZ(c.top) + 0.001 && pz >= hexZ(c.bottom - 1)
+            && hexCellContains(px - c.x, py - c.y))
+          return c;
+      }
     }
     return null;
   };
@@ -2140,7 +2158,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
           // eye-to-hex ray against the column mass itself.
           const cell = Math.max(LATTICE_S, 0.01);
           const mass = new Map<string, { x: number; y: number; top: number; bottom: number; i: number; j: number }[]>();
-          for (const c of rt.land.columns.values()) {
+          for (const c of rt.land.tiles.flatMap((g) => g.columns)) {
             const key = `${Math.round(c.x / cell)},${Math.round(c.y / cell)}`;
             const arr = mass.get(key) ?? []; arr.push(c); mass.set(key, arr);
           }
@@ -2195,7 +2213,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
             y0: Math.min(...pts.map((q) => q.y)) - 24, y1: Math.max(...pts.map((q) => q.y)) + 24,
           };
           const refused = new Set<string>();
-          for (const c of rt.land.columns.values()) {
+          for (const c of rt.land.tiles.flatMap((g) => g.columns)) {
             const t = tileById.get(c.tileId);
             if (!t) continue;
             const centrePt = projectWorld(rt, host, new THREE.Vector3(c.x, c.y, hexZ(c.top)));
@@ -2225,14 +2243,25 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
             seen.add(key);
             cols.push({ tileId: c.tileId, i: c.i, j: c.j });
           }
+          for (const gt of rt.land.tiles) {
+            if (gt.columns.length) continue;
+            if (inShape(projectWorld(rt, host, new THREE.Vector3(gt.cx, gt.cy, hexZ(gt.crown)))))
+              refused.add(gt.tile.cursed ? "cursed ground takes no orders — win it first"
+                : "founding territory takes no orders until its columns stand complete");
+          }
           for (const g of ghostHexes(p)) {
             const wpt = axialWorld(g.q, g.r);
-            if (inShape(projectWorld(rt, host, new THREE.Vector3(wpt.x, wpt.y, hexZ(0)))) &&
-                !occluded({ x: wpt.x, y: wpt.y, top: 0, i: Number.MAX_SAFE_INTEGER, j: g.r }))
+            const ptsG = [{ x: wpt.x, y: wpt.y },
+              ...CORNERS.map(([cx, cy]) => ({ x: wpt.x + cx * TILE_PRISM_R * 0.8, y: wpt.y + cy * TILE_PRISM_R * 0.8 }))];
+            if (ptsG.some((pt) => inShape(projectWorld(rt, host, new THREE.Vector3(pt.x, pt.y, hexZ(0)))))
+                && !occluded({ x: wpt.x, y: wpt.y, top: 0, i: Number.MAX_SAFE_INTEGER, j: g.r }))
               cols.push({ tileId: 0, i: g.q, j: g.r });
           }
           (window as unknown as Record<string, unknown>).__v08LastTerraformLasso = { cols, pts: pts.length, at: Date.now() };
-          p.onTerraformLasso?.(cols, { shift: gst.shift, ctrl: gst.ctrl }, [...refused]);
+          // a short drag is a tap that drifted, not an empty
+          // lasso silently clearing the selection
+          if (!cols.length && pts.length < 6) dispatchTap(rt, host, hp.x, hp.y, { shift: gst.shift, ctrl: gst.ctrl });
+          else p.onTerraformLasso?.(cols, { shift: gst.shift, ctrl: gst.ctrl }, [...refused]);
         } else {
           p.onBandSelect?.(ids, e.clientX, e.clientY);
         }
@@ -2571,6 +2600,7 @@ function ghostHexes(p: VoxelLand3DProps): { q: number; r: number }[] {
   return [...out.values()];
 }
 let _tfMarkerSig = "";
+let _tfMarkerRt: Runtime | null = null;
 // THE MARKER CACHE (smooth-running Build 3): this sync
 // runs every frame, and it used to rebuild its signature
 // by scanning every tile's every shaped column — 0.38 ms
@@ -2606,8 +2636,15 @@ function syncTerraformMarkers(rt: Runtime) {
   const marks: { key: string; kind: string; order: number | null }[] = [];
   for (const t of p.tiles) for (const c of t.columns ?? [])
     if (c.mark) marks.push({ key: `${t.id}:${c.i}:${c.j}`, kind: c.mark, order: c.markOrder ?? null });
-  const sig = (p.terraformMode ? "tf" : "") + p.tiles.length + [...sel].sort().join(",") + "|" + marks.map((m) => m.key + m.kind + (m.order ?? "")).sort().join(",");
-  if (sig === _tfMarkerSig) return;
+  const topOfKey = (key: string) => {
+    const [tid, i, j] = key.split(":").map(Number);
+    return rt.land!.byTileId.get(tid)?.columns.find((c) => c.i === i && c.j === j)?.top ?? "?";
+  };
+  const sig = (p.terraformMode ? "tf" : "") + p.tiles.length
+    + [...sel].sort().map((k) => k + "@" + topOfKey(k)).join(",") + "|"
+    + marks.map((m) => m.key + m.kind + (m.order ?? "") + "@" + topOfKey(m.key)).sort().join(",");
+  if (sig === _tfMarkerSig && _tfMarkerRt === rt) return;
+  _tfMarkerRt = rt;
   _tfMarkerSig = sig;
   for (const child of [...rt.ringGroup.children]) {
     if ((child as THREE.Mesh).userData.terraform) {
@@ -2617,8 +2654,9 @@ function syncTerraformMarkers(rt: Runtime) {
     }
   }
   const add = (key: string, color: number, inner: number, outer: number, lift: number) => {
-    const [, i, j] = key.split(":").map(Number);
-    const c = rt.land!.columns.get(`${i},${j}`);
+    const [tid, i, j] = key.split(":").map(Number);
+    const c = rt.land!.byTileId.get(tid)?.columns.find((x) => x.i === i && x.j === j)
+      ?? rt.land!.columns.get(`${i},${j}`);
     if (!c) return;
     const mesh = new THREE.Mesh(
       new THREE.RingGeometry(inner, outer, 6),
@@ -2630,17 +2668,17 @@ function syncTerraformMarkers(rt: Runtime) {
     mesh.position.set(c.x, c.y, hexZ(c.top) + lift);
     rt.ringGroup.add(mesh);
   };
-  for (const m of marks.slice(0, 1200)) {
+  for (const m of marks.slice(0, 2400)) {
     const centre = m.order === 0;
     add(m.key, m.kind === "raise" ? 0x51ff7a : 0xff7a33,
       centre ? 0.14 : 0.09, centre ? 0.34 : 0.22, 0.3);
   }
-  for (const key of [...sel].slice(0, 1200)) {
+  for (const key of [...sel].slice(0, 2400)) {
     if (key.startsWith("ghost:")) continue;
     add(key, 0xffd700, 0.23, 0.31, 0.46);
   }
   if (p.terraformMode) {
-    for (const g of ghostHexes(p).slice(0, 400)) {
+    for (const g of ghostHexes(p).slice(0, 1000)) {
       const wpt = axialWorld(g.q, g.r);
       const chosen = sel.has(`ghost:${g.q}:${g.r}`);
       const mesh = new THREE.Mesh(
@@ -2982,7 +3020,7 @@ function propsRefDarkTiles(): number[] {
  *  rewrites in place at its standing offset. */
 const HIT_VERTS_PER_TILE = 19;
 function hitTilePositions(gt: GenTile): number[] {
-  const zTop = hexZ(Math.max(gt.crown, ...gt.columns.map((c) => c.top))) + 0.6, zBot = hexZ(gt.crown - 5), rad = TILE_PRISM_R;
+  const zTop = hexZ(Math.max(gt.crown, ...gt.columns.map((c) => c.top))) + 0.6, zBot = hexZ(gt.crown - 5), rad = TILE_CENTRE_SPACING / Math.sqrt(3);
   const positions: number[] = [];
   for (let k = 0; k < 6; k++)
     positions.push(gt.cx + CORNERS[k][0] * rad, gt.cy + CORNERS[k][1] * rad, zTop);
