@@ -752,6 +752,11 @@ export const territoryTiles = sqliteTable("territory_tiles", {
   // (the read strikes un-stamped cursed shaping only), and
   // purifying it reveals the same relief as clean land.
   frontierRelief: integer("frontier_relief").notNull().default(0),
+  /* THE WORM'S SCAR (Nigel, 2026-12-16): seed of the permanent
+     disturbance a worm left eating this column's purification
+     (displaced/tilted/darkened hexes); 0 = unscarred. Cleared
+     only by re-purifying. */
+  wormScar: real("worm_scar").notNull().default(0),
 });
 
 // COLUMN-GRAIN ATTUNEMENT (Amendments 24, 25 and 28): one

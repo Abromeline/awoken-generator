@@ -1405,6 +1405,41 @@ try { sqlite.exec("ALTER TABLE homeland_wanderers ADD COLUMN seed_rising INTEGER
 // defender stands as ordinary dark (a born defender is never
 // unmade by the share that bore it).
 try { sqlite.exec("ALTER TABLE homeland_wanderers ADD COLUMN defend_tile_id INTEGER"); } catch { /* exists */ }
+// THE FOUR CURSED-LAND ENEMIES (Nigel, 2026-12-16): walker /
+// mauler / worm / moth (+ ghostwalker) stand as wanderers of
+// new kinds; these columns carry what the old kinds never
+// needed — size class, full HP (the worm's split measure),
+// behaviour mode + its clock, a locked charge direction, the
+// summoning walker's id (ghosts), and the home point a walker
+// holds / a moth circles. Enemy state lives on the row and in
+// the battle settle's memory; positions are written only by
+// the settle's existing write-back, never per tick.
+for (const col of ["size_class INTEGER NOT NULL DEFAULT 0", "max_hp REAL", "mode TEXT NOT NULL DEFAULT ''", "mode_until INTEGER NOT NULL DEFAULT 0", "dir_q REAL NOT NULL DEFAULT 0", "dir_r REAL NOT NULL DEFAULT 0", "parent_id INTEGER", "home_q REAL", "home_r REAL"]) {
+  try { sqlite.exec(`ALTER TABLE homeland_wanderers ADD COLUMN ${col}`); } catch { /* exists */ }
+}
+// The spawn director's clocks + the moth's bastion-drinking
+// dim, on the progress row (batched, one row per land).
+for (const col of ["cursed_next_spawn_at INTEGER", "cursed_large_cooldown_until INTEGER NOT NULL DEFAULT 0", "bastion_dim REAL NOT NULL DEFAULT 0", "bastion_dim_until INTEGER NOT NULL DEFAULT 0"]) {
+  try { sqlite.exec(`ALTER TABLE tender_progress ADD COLUMN ${col}`); } catch { /* exists */ }
+}
+// THE WORM'S SCAR (Nigel, 2026-12-16): a column the worm ate
+// purification from keeps its disturbance — displaced /
+// tilted / darkened hexes, seeded by this value — server-
+// persistent per tile, undone only by re-purifying (the
+// purify break clears it; see breakCurseForPurify).
+try { sqlite.exec("ALTER TABLE territory_tiles ADD COLUMN worm_scar REAL NOT NULL DEFAULT 0"); } catch { /* exists */ }
+// THE MOTH'S WEB (Nigel, 2026-12-16): a net patch shot over
+// ground, slowing what stands in it until it rots away.
+sqlite.exec(`CREATE TABLE IF NOT EXISTS cursed_web_patches (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  owner_key TEXT NOT NULL,
+  q REAL NOT NULL,
+  r REAL NOT NULL,
+  radius REAL NOT NULL DEFAULT 1.2,
+  expires_at INTEGER NOT NULL,
+  created_at INTEGER NOT NULL
+);`);
+sqlite.exec(`CREATE INDEX IF NOT EXISTS idx_cursed_web_patches_owner ON cursed_web_patches (owner_key);`);
 // The battle's own ledgers on the progress row: the Shadow
 // Matter hoard, the banked protection and the lighthouse that
 // spends it, the standing wave intensity and the weather

@@ -872,7 +872,8 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
   // served by getTerritory beside the Tender's own body — and,
   // since the homeland weapon referee (Nigel, 2026-10-20), with
   // the wound track his weapon writes on them.
-  const [wanderers, setWanderers] = useState<{ id: number; tileId: number; kind: string; posQ: number; posR: number; hp?: number; maxHp?: number }[]>([]);
+  const [wanderers, setWanderers] = useState<{ id: number; tileId: number; kind: string; posQ: number; posR: number; hp?: number; maxHp?: number; species?: string | null; sizeClass?: number; mode?: string; modeUntil?: number }[]>([]);
+  const [webPatches, setWebPatches] = useState<{ id: number; q: number; r: number; radius: number; expiresAt: number }[]>([]);
   const wanderersRef = useRef(wanderers);
   wanderersRef.current = wanderers;
   // THE SMOOTH GLIDE (the fix run's last rung, rung 1,
@@ -2753,6 +2754,7 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
     }
     setSummoning(refreshed.summoning ?? { company: [], reinforcements: [], summonersPower: 0, standCursed: false });
     setWanderers(refreshed.wanderers ?? []);
+    setWebPatches(refreshed.webPatches ?? []);
     // THE SMOOTH GLIDE: this snapshot's wanderers fold into
     // the glide store at the moment they land — the fold's
     // arrival moment is the glide interval's own end.
@@ -10732,6 +10734,8 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
               runes={runes}
               darkGrowth={darkGrowth}
               wanderers={wanderers}
+              webPatches={webPatches}
+              bastionDim={beaconBattle?.bastionDim ?? 0}
               levitations={levitations}
               peakFlight={peakFlight}
               tenderStand={tenderStand}

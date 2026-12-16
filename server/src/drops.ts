@@ -102,7 +102,17 @@ export const RUNE_SHARD_KEY = "rune-shard";
  *  fells fund a summoning, a Tangle funds building.
  *  Kinds outside the standing roster pay no ladder
  *  energy (the roster is these four). */
-export const FELL_ENERGY: Record<string, number> = { fray: 3, hollow: 5, unraveler: 8, tangle: 12 };
+export const FELL_ENERGY: Record<string, number> = {
+  fray: 3, hollow: 5, unraveler: 8, tangle: 12,
+  // THE FOUR CURSED-LAND ENEMIES (Nigel, 2026-12-16), Keeper
+  // measures on the standing ladder's shape: small near the
+  // Fray/Hollow, large past the Tangle. Ghosts pay no ladder
+  // energy (ectoplasm; fellDark pays them small XP only).
+  walker: 6, walker_m: 10, walker_l: 18,
+  mauler: 5, mauler_m: 9, mauler_l: 16,
+  worm: 3, worm_m: 7, worm_l: 14,
+  moth: 4, moth_m: 8, moth_l: 15,
+};
 
 export interface Reagent { key: string; name: string }
 
