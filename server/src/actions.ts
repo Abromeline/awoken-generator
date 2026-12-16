@@ -5675,6 +5675,9 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
   };
   let massModel: {
     islandOf: Map<number, { centreI: number; centreJ: number; maxDist: number }>;
+    /** Cursed underside taper depth per column (colKeyOf),
+     *  voxelGen's connected-region dealing restated. */
+    cursedDepth: Map<number, number>;
     shaped: Map<number, ColumnState>;
     foundingPlaced: Set<number>;
     bastions: { q: number; r: number }[];
@@ -5762,8 +5765,46 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
         + maxOwnedDist;
       for (const m of members) islandOf.set(m.id, { centreI, centreJ, maxDist });
     }
+    // THE CURSED MASS (Nigel, 2026-12-15/16): cursed
+    // ground stands in 3D as its 289 small hex columns
+    // with stored relief, and its underside is one joined
+    // mass under the whole connected region — depth dealt
+    // from each column's distance inward from the region's
+    // edge (voxelGen cursedRegionDealing, restated: straight
+    // 2, +1 layer per 2 columns inward, at most +10). The
+    // model reads ALL standing cursed tiles, not only the
+    // served rim the seat draws, so a reckoned bottom can
+    // only stand deeper than the drawn one — the safe side
+    // for a road clearing underneath.
+    const cursedDepth = new Map<number, number>();
+    {
+      const cols = new Set<number>();
+      for (const t of tiles) if (t.cursed)
+        for (const o of COLUMN_OWNED_OFFSETS)
+          cols.add(colKeyOf(COLUMN_LATTICE_STEP * t.q + o.di, COLUMN_LATTICE_STEP * t.r + o.dj));
+      const edgeDist = new Map<number, number>();
+      const queue: [number, number][] = [];
+      for (const t of tiles) if (t.cursed)
+        for (const o of COLUMN_OWNED_OFFSETS) {
+          const i = COLUMN_LATTICE_STEP * t.q + o.di, j = COLUMN_LATTICE_STEP * t.r + o.dj;
+          const k = colKeyOf(i, j);
+          if (edgeDist.has(k)) continue;
+          for (const [di, dj] of COLUMN_AXIAL_DIRS)
+            if (!cols.has(colKeyOf(i + di, j + dj))) { edgeDist.set(k, 0); queue.push([i, j]); break; }
+        }
+      for (let head = 0; head < queue.length; head++) {
+        const [i, j] = queue[head];
+        const d = edgeDist.get(colKeyOf(i, j))!;
+        for (const [di, dj] of COLUMN_AXIAL_DIRS) {
+          const k = colKeyOf(i + di, j + dj);
+          if (cols.has(k) && !edgeDist.has(k)) { edgeDist.set(k, d + 1); queue.push([i + di, j + dj]); }
+        }
+      }
+      for (const [k, d] of edgeDist)
+        cursedDepth.set(k, 2 + Math.min(10, Math.floor(d / 2)));
+    }
     massModel = {
-      islandOf, shaped, foundingPlaced,
+      islandOf, cursedDepth, shaped, foundingPlaced,
       bastions: tiles.filter((t) => t.building === "bastion").map((t) => ({ q: t.q, r: t.r })),
       cache: new Map(),
     };
@@ -5817,11 +5858,19 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
           const distOff = columnHexDist(i - COLUMN_LATTICE_STEP * q, j - COLUMN_LATTICE_STEP * r);
           let top: number, bottomFace: number;
           if (tile.cursed) {
-            // cursed ground draws nothing but settled rubble
+            // cursed ground stands whole: stored relief on
+            // top, the connected region's joined underside
+            // below, the mountain mirrored underneath by
+            // its stored thickness (voxelGen's dealing)
+            const c = model.shaped.get(tileColKeyOf(tile.id, i, j));
+            const offset = c?.offset ?? 0;
             const rubble = rubbleAt(tile, distOff);
-            if (rubble <= 0 || distOff > 8) continue;
-            top = rubble;
-            bottomFace = Math.min(-taperDepthOf(distOff, 8) - rubble, rubble - 2);
+            // signed mirror, as the seat deals it: a valley's
+            // underside rises by its depth
+            const raise = (offset < 0 ? offset : Math.max(c ? c.bottom : offset, offset)) + rubble;
+            top = offset + rubble;
+            const depth = model.cursedDepth.get(colKeyOf(i, j)) ?? 2;
+            bottomFace = Math.min(-depth - raise, top - 2);
           } else if (foundingIncomplete(tile)) {
             if (!model.foundingPlaced.has(tileColKeyOf(tile.id, i, j))) continue;
             top = crownHexesOf(tile) + Math.max(0, tile.z ?? 0);
@@ -5867,8 +5916,8 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
           const distOff = columnHexDist(i - COLUMN_LATTICE_STEP * q, j - COLUMN_LATTICE_STEP * r);
           let t: number | null = null;
           if (tile.cursed) {
-            const rubble = rubbleAt(tile, distOff);
-            if (rubble > 0 && distOff <= 8) t = rubble;
+            const c = model.shaped.get(tileColKeyOf(tile.id, i, j));
+            t = (c?.offset ?? 0) + rubbleAt(tile, distOff);
           } else if (foundingIncomplete(tile)) {
             if (model.foundingPlaced.has(tileColKeyOf(tile.id, i, j)))
               t = crownHexesOf(tile) + Math.max(0, tile.z ?? 0);

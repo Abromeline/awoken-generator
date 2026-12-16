@@ -9,9 +9,10 @@
 //    every hex within FRONTIER_DEPTH of clean ground
 //    stands cursed with stored relief — then idempotent;
 //  - relief is one field across borders: mountains to
-//    +2/+3, river valleys to -2, plains at 0, adjacent
-//    columns (cross-border pairs named) stepping <= 2,
-//    inside erosion's step of 3;
+//    +5, river valleys to -4 (taller dealing, Nigel
+//    2026-12-16; was +3/-2), adjacent columns
+//    (cross-border pairs named) stepping inside
+//    erosion's step of 3;
 //  - shaped/rubble cursed ground untouched;
 //  - purifying a frontier tile keeps its exact columns as
 //    clean land and deals the next ring outward, capped;
@@ -201,14 +202,15 @@ for (const t of relievedTiles) {
     field.set(`${i},${j}`, { off, tileId: t.id });
     if (off === 0) plains++; else { nonzero++; offsetCounts[off] = (offsetCounts[off] || 0) + 1; }
     mn = Math.min(mn, off); mx = Math.max(mx, off);
-    if (frontier.frontierReliefAt(seed, i, j) !== off) determinismBad++;
+    const fieldOff = frontier.frontierReliefAt(seed, i, j);
+    if (fieldOff !== off && !(off === frontier.FRONTIER_SHORE_CAP && fieldOff > off)) determinismBad++;
   }
 }
 check("mountains stand (max offset >= +2)", mx >= 2, `max=${mx}`);
-check("river valleys carve (min offset -2)", mn === -2, `min=${mn}`);
-check("plains spread (majority at crown)", plains / totalCols > 0.4,
+check("river valleys carve (min offset <= -3, taller dealing)", mn <= -3 && mn >= frontier.FRONTIER_RELIEF_MIN, `min=${mn}`);
+check("plains roll (flat share under half, taller dealing)", plains / totalCols < 0.5,
   `plains=${plains}/${totalCols} (${(100 * plains / totalCols).toFixed(1)}%) offsets=${JSON.stringify(offsetCounts)}`);
-check("stored relief is the deterministic field, column for column", determinismBad === 0, `mismatches=${determinismBad}`);
+check("stored relief is the deterministic field (shore cap aside), column for column", determinismBad === 0, `mismatches=${determinismBad}`);
 let maxStep = 0, maxBorderStep = 0, borderPairs = 0;
 for (const [key, c] of field) {
   const [i, j] = key.split(",").map(Number);
@@ -221,7 +223,7 @@ for (const [key, c] of field) {
   }
 }
 check("adjacent step inside erosion law (<=3)", maxStep <= 3, `maxStep=${maxStep}`);
-check("relief continuous across territory borders", borderPairs > 100 && maxBorderStep <= 2,
+check("relief continuous across territory borders", borderPairs > 100 && maxBorderStep <= 3,
   `borderPairs=${borderPairs} maxBorderStep=${maxBorderStep}`);
 
 // Elements dealt by the field: tide valleys / stone mountains

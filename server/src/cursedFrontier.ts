@@ -18,17 +18,41 @@
 // persist through the break, they are the land.
 //
 // Keeper measures, flagged for Nigel's play:
-//  - relief amplitude -2..+3 hexes over the crown. +3 is
-//    the erosion law's own step: a purified peak standing
-//    against flat clean ground steps at most 3 over its
-//    lowest neighbour, so revealed relief never instantly
-//    sheds. Adjacent generated columns step at most 2
-//    (measured in the drive), inside the same law.
+//  - relief amplitude -4..+5 hexes over the crown (Nigel,
+//    2026-12-16: "a lot more variation to the tops of the
+//    tile map procedural generations. include more height
+//    differences" — was -2..+3 with ~58% of columns flat
+//    at the crown; the taller dealing stands ~39% flat,
+//    measured in scripts/drive-cursed-underside-tops.mjs).
+//    The field's own neighbour step stays inside erosion's
+//    law (max 3, measured over whole fields, not sampled
+//    tiles): height is bought with width, so a purified
+//    peak stands on its own slopes and never instantly
+//    sheds. The one border the field cannot slope into is
+//    original clean ground that was never frontier relief
+//    (flat or a hand's shaping): columns dealt against it
+//    are shore-capped at +3, erosion's own step, so the
+//    first purified ring reveals relief that stands.
+//    Against purified frontier ground no cap is needed —
+//    that ground's edge columns are this same field.
 //  - thickness mirrors height: a column raised +n carries
 //    bottom_offset n (one block on top, one underneath,
 //    the approved underside's law); valley columns carry
-//    no extra bottom. The underside mirror's step is
-//    likewise at most 3 against flat ground.
+//    no extra bottom. The underside mirror's step between
+//    generated neighbours is the top's own step, likewise
+//    inside the law; the shore cap bounds it against flat
+//    clean ground too.
+//  - existing dealt relief is NEVER reshaped: tiles
+//    stamped frontier_relief 1 keep their stored columns
+//    exactly (generation passes stamped ground by, as
+//    before), and the seed stays pinned to the v1 string
+//    so the taller dealing grows out of the same
+//    mountains the v1 tiles already stand with — a newly
+//    dealt tile beside a v1 tile steps at most 4 in the
+//    rarest columns (measured ~0.002% of border pairs;
+//    that one brick would shed sideways under erosion
+//    once both sides stand purified, the law working,
+//    flagged for Nigel).
 //  - brick census: NO brick entities are minted while the
 //    ground stands cursed. The standing law seeds a clean
 //    tile's visible shell (surface + two side + placed
@@ -76,7 +100,17 @@ export const FRONTIER_TICK_CAP = 16;
 /** The relief generation's version, stamped on the tile
  *  (frontier_relief). 0 = never generated (old flat curse,
  *  or player-shaped ground the generator must not touch). */
-export const FRONTIER_RELIEF_VERSION = 1;
+export const FRONTIER_RELIEF_VERSION = 2;
+/** Relief amplitude over the crown, whole hexes (Nigel,
+ *  2026-12-16, taller tops). Keeper measures. */
+export const FRONTIER_RELIEF_MIN = -4;
+export const FRONTIER_RELIEF_MAX = 5;
+/** The shore cap: a column dealt against original clean
+ *  ground (never frontier relief) stands at most this
+ *  high — erosion's step (PASSIVE.erosionOver = 3) — so
+ *  revealed relief never instantly sheds against flat
+ *  ground. Keeper measure. */
+export const FRONTIER_SHORE_CAP = 3;
 
 const COLUMN_LATTICE_STEP = 17;
 const AXIAL_DIRS: [number, number][] = [[1, 0], [1, -1], [0, -1], [-1, 0], [-1, 1], [0, 1]];
@@ -134,7 +168,11 @@ const OWNED_OFFSETS: { di: number; dj: number }[] = (() => {
  *  face. */
 export function frontierSeedFor(ownerKey: string): number {
   let h = 2166136261;
-  const s = `cursed-frontier-v${FRONTIER_RELIEF_VERSION}:${ownerKey}`;
+  // Pinned to v1 forever: the v2 taller dealing must grow
+  // out of the same mountains v1 tiles already stand with,
+  // or every new ring would cliff against the standing
+  // rim. The stamp version moves; the seed does not.
+  const s = `cursed-frontier-v1:${ownerKey}`;
   for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
   return h >>> 0;
 }
@@ -175,20 +213,33 @@ function fieldAt(seed: number, i: number, j: number) {
   const mountain = Math.max(0, (massif - 0.44) / 0.56);
   const valley = Math.max(0, 1 - channel / 0.13);
   const plain = fbm(seed ^ 0x3333, x / 22, y / 22);
-  return { mountain, ridge, valley, plain };
+  // The taller dealing's two new voices (2026-12-16):
+  // rolling hills at ~14-column grain so the plains
+  // themselves rise and fall a hex or two across a
+  // territory, and a broad ~90-column swell so whole
+  // stretches of frontier stand high country or low
+  // country. Both are gentle enough that the neighbour
+  // step stays inside erosion's law (drive-measured).
+  const hills = fbm(seed ^ 0x9e37, x / 18, y / 18);
+  const broad = fbm(seed ^ 0x2468, x / 90, y / 90);
+  return { mountain, ridge, valley, plain, hills, broad };
 }
 
 /** One column's relief: whole hexes over the tile crown,
- *  -2 (river floor) .. +3 (peak), 0 across the plains.
+ *  -4 (river floor) .. +5 (peak), rolling hills and
+ *  broad high/low country between — never one flat
+ *  plain dealt across a whole territory.
  *  Pure in the land's seed and the column's global
  *  address — continuity across every border by
  *  construction, and idempotent forever. */
 export function frontierReliefAt(seed: number, i: number, j: number): number {
-  const { mountain, ridge, valley, plain } = fieldAt(seed, i, j);
-  let h = Math.pow(mountain, 1.35) * 5.4 * (0.55 + 0.45 * ridge);
-  h -= valley * valley * 2.1 * (1 - mountain * 0.55);
-  if (mountain < 0.08 && valley < 0.25) h += (plain - 0.5) * 0.7;
-  return Math.max(-2, Math.min(3, Math.round(h)));
+  const { mountain, ridge, valley, plain, hills, broad } = fieldAt(seed, i, j);
+  let h = Math.pow(mountain, 1.2) * 8.6 * (0.45 + 0.55 * ridge);
+  h -= Math.pow(valley, 1.5) * 4.6 * (1 - mountain * 0.5);
+  h += (hills - 0.5) * 1.5 * (1 - mountain * 0.5) * (1 - valley * 0.5);
+  h += (plain - 0.5) * 1.1;
+  h += (broad - 0.5) * 1.2;
+  return Math.max(FRONTIER_RELIEF_MIN, Math.min(FRONTIER_RELIEF_MAX, Math.round(h)));
 }
 
 /** A frontier tile's element, read off the same field at
@@ -205,20 +256,64 @@ export function frontierElementAt(seed: number, q: number, r: number): string {
   return "root";
 }
 
+/** The tile address owning a lattice column — the owned
+ *  partition inverted (voxelGen columnOwnerQR's rule,
+ *  restated so this module stands alone). */
+function columnOwnerQR(i: number, j: number): { q: number; r: number } {
+  const owns = (di: number, dj: number) => {
+    const d0 = hexDist(di, dj);
+    for (const [dq, dr] of AXIAL_DIRS) {
+      const dn = hexDist(di - COLUMN_LATTICE_STEP * dq, dj - COLUMN_LATTICE_STEP * dr);
+      if (dn < d0) return false;
+      if (dn === d0 && dq * dj - dr * di <= 0) return false;
+    }
+    return true;
+  };
+  const q0 = Math.floor(i / COLUMN_LATTICE_STEP), r0 = Math.floor(j / COLUMN_LATTICE_STEP);
+  for (let q = q0 - 1; q <= q0 + 1; q++)
+    for (let r = r0 - 1; r <= r0 + 1; r++)
+      if (owns(i - COLUMN_LATTICE_STEP * q, j - COLUMN_LATTICE_STEP * r)) return { q, r };
+  return { q: q0, r: r0 };
+}
+
 /** The stored difference list for one tile: every owned
  *  column the field lifts or carves. Plains columns stand
  *  at the crown and store nothing — the list is the
  *  relief, not the whole 289. */
 export function frontierColumnsFor(
   seed: number, q: number, r: number,
+  shoreKeys?: ReadonlySet<string>,
 ): { i: number; j: number; offset: number; bottom: number }[] {
   const out: { i: number; j: number; offset: number; bottom: number }[] = [];
   for (const o of OWNED_OFFSETS) {
     const i = COLUMN_LATTICE_STEP * q + o.di;
     const j = COLUMN_LATTICE_STEP * r + o.dj;
-    const offset = frontierReliefAt(seed, i, j);
+    let offset = frontierReliefAt(seed, i, j);
+    // THE SHORE CAP: against original clean ground the
+    // field cannot slope in from the other side, so the
+    // border column itself stands within erosion's step
+    // of flat ground; one column in, the field's own
+    // slope law takes over again.
+    if (offset > FRONTIER_SHORE_CAP && shoreKeys?.size) {
+      for (const [di, dj] of AXIAL_DIRS) {
+        const owner = columnOwnerQR(i + di, j + dj);
+        if (shoreKeys.has(`${owner.q},${owner.r}`)) { offset = FRONTIER_SHORE_CAP; break; }
+      }
+    }
     if (offset !== 0) out.push({ i, j, offset, bottom: Math.max(0, offset) });
   }
+  return out;
+}
+
+/** The shore: ground-plane clean hexes that were never
+ *  frontier relief — the border the shore cap guards.
+ *  Purified frontier ground (frontier_relief > 0) is the
+ *  field's own and needs no cap. */
+function shoreKeysOf(tiles: { q: number; r: number; cursed: number; z?: number | null; frontierRelief?: number }[]): Set<string> {
+  const out = new Set<string>();
+  for (const t of tiles)
+    if (!t.cursed && (t.z ?? 0) === 0 && !(t.frontierRelief && t.frontierRelief > 0))
+      out.add(`${t.q},${t.r}`);
   return out;
 }
 
@@ -228,7 +323,11 @@ export function frontierColumnsFor(
  *  at home). Grouped inserts, one transaction. */
 export function stampFrontierRelief(ownerKey: string, tileId: number, q: number, r: number): number {
   const seed = frontierSeedFor(ownerKey);
-  const cols = frontierColumnsFor(seed, q, r);
+  const shore = shoreKeysOf(sqlite.prepare(
+    `SELECT q, r, cursed, z, frontier_relief AS frontierRelief
+     FROM territory_tiles WHERE owner_key = ?`,
+  ).all(ownerKey) as { q: number; r: number; cursed: number; z: number; frontierRelief: number }[]);
+  const cols = frontierColumnsFor(seed, q, r, shore);
   sqlite.transaction(() => {
     sqlite.prepare("UPDATE territory_tiles SET frontier_relief = ? WHERE id = ?")
       .run(FRONTIER_RELIEF_VERSION, tileId);
@@ -402,8 +501,9 @@ export function generateCursedFrontier(
     }
     pendingRows.length = 0;
   };
+  const shore = shoreKeysOf(tiles);
   const queueColumns = (tileId: number, q: number, r: number) => {
-    for (const c of frontierColumnsFor(seed, q, r)) {
+    for (const c of frontierColumnsFor(seed, q, r, shore)) {
       pendingRows.push([ownerKey, tileId, c.i, c.j, c.offset, c.bottom]);
       columnRows++;
     }

@@ -333,6 +333,114 @@ export function taperDepthCubes(dist: number, maxDist: number): number {
   return depth;
 }
 
+/** THE CURSED UNDERSIDE (Nigel, 2026-12-16: "i would like
+ *  to see the bottoms of the cursed lands mirror the top
+ *  more, like the purified lands do. and their stalactites
+ *  should be more uniform and shared. the more tiles that
+ *  are connected together the larger the underground mass
+ *  can be"). One joined mass under the whole connected
+ *  cursed region — never a per-territory flower pinched
+ *  shallow at every border: a column's taper depth is
+ *  dealt from its distance INWARD from the region's edge
+ *  (the shared field every connected tile reads), so the
+ *  stalactite profile runs unbroken across territory
+ *  junctions, uniform where the mass is wide, and the
+ *  more tiles stand connected the deeper and larger the
+ *  mass under them grows. The top mirrors underneath,
+ *  signed (the raise in generateTile): a raised column's
+ *  stored thickness pushes its bottom down by the same
+ *  count and a carved valley's underside rises by its
+ *  depth, so a cursed mountain carries its point below
+ *  and a river valley's mass thins under its floor. Keeper measures, flagged for Nigel's eye: one
+ *  extra taper layer per 2 columns inward, at most
+ *  CURSED_UNDERSIDE_MAX_EXTRA extra layers (a lone cursed
+ *  territory centres ~6 deep; a wide connected mass
+ *  reaches the 12-deep cap before the mountain push). */
+export const CURSED_UNDERSIDE_STEPS_PER_LAYER = 2;
+export const CURSED_UNDERSIDE_MAX_EXTRA = 10;
+export function cursedTaperDepthCubes(edgeDist: number): number {
+  return STRAIGHT_EDGE_HEXES + Math.min(
+    CURSED_UNDERSIDE_MAX_EXTRA,
+    Math.floor(Math.max(0, edgeDist) / CURSED_UNDERSIDE_STEPS_PER_LAYER));
+}
+
+interface CursedRegionDealing {
+  /** Taper depth per cursed column, by lattice address. */
+  depthByColumn: Map<string, number>;
+  /** Each cursed tile's region: its deepest column, the
+   *  region's greatest inward distance, and how many
+   *  territories stand connected in it. */
+  regionOf: Map<number, { centre: { i: number; j: number }; maxDist: number; tileCount: number }>;
+}
+
+/** Deal the cursed underside over every connected cursed
+ *  region in the served land: BFS inward from each
+ *  region's boundary columns (a column with any neighbour
+ *  outside the region stands at the straight edge), depth
+ *  growing with inward distance. Pure in the tile set —
+ *  the same served rim deals the same mass on every
+ *  machine. Ground beyond the served rim is not dealt:
+ *  the mass the seat draws is the mass it can see, and it
+ *  grows as purifying unlocks more cursed ground into
+ *  sight (the region re-deals whole on any membership
+ *  change, updateLand). */
+function cursedRegionDealing(tiles: TerritoryTile[]): CursedRegionDealing {
+  const depthByColumn = new Map<string, number>();
+  const regionOf: CursedRegionDealing["regionOf"] = new Map();
+  const cursedAt = new Map<string, TerritoryTile[]>();
+  for (const t of tiles) if (t.cursed) {
+    const k = `${t.q},${t.r}`;
+    const list = cursedAt.get(k) ?? [];
+    list.push(t); cursedAt.set(k, list);
+  }
+  const seenAt = new Set<string>();
+  for (const start of cursedAt.values()) {
+    const startKey = `${start[0].q},${start[0].r}`;
+    if (seenAt.has(startKey)) continue;
+    const members: TerritoryTile[] = [];
+    const stack = [...start];
+    seenAt.add(startKey);
+    while (stack.length) {
+      const m = stack.pop()!;
+      members.push(m);
+      for (const [dq, dr] of AXIAL_DIRS) {
+        const k = `${m.q + dq},${m.r + dr}`;
+        const ns = cursedAt.get(k);
+        if (ns && !seenAt.has(k)) { seenAt.add(k); stack.push(...ns); }
+      }
+    }
+    const cols = new Set<string>();
+    for (const m of members) {
+      const c = tileCentreLattice(m.q, m.r);
+      for (const off of OWNED_OFFSETS) cols.add(`${c.i + off.di},${c.j + off.dj}`);
+    }
+    const edgeDist = new Map<string, number>();
+    const queue: [number, number][] = [];
+    for (const key of cols) {
+      const [i, j] = key.split(",").map(Number);
+      for (const [di, dj] of AXIAL_DIRS) {
+        if (!cols.has(`${i + di},${j + dj}`)) { edgeDist.set(key, 0); queue.push([i, j]); break; }
+      }
+    }
+    for (let head = 0; head < queue.length; head++) {
+      const [i, j] = queue[head];
+      const d = edgeDist.get(`${i},${j}`)!;
+      for (const [di, dj] of AXIAL_DIRS) {
+        const k = `${i + di},${j + dj}`;
+        if (cols.has(k) && !edgeDist.has(k)) { edgeDist.set(k, d + 1); queue.push([i + di, j + dj]); }
+      }
+    }
+    let maxDist = 0, centre = { i: 0, j: 0 };
+    for (const [key, d] of edgeDist) {
+      depthByColumn.set(key, cursedTaperDepthCubes(d));
+      if (d > maxDist) { maxDist = d; const [i, j] = key.split(",").map(Number); centre = { i, j }; }
+    }
+    if (!edgeDist.size) centre = tileCentreLattice(members[0].q, members[0].r);
+    for (const m of members) regionOf.set(m.id, { centre, maxDist, tileCount: members.length });
+  }
+  return { depthByColumn, regionOf };
+}
+
 /* ── the generated land ─────────────────────────────────── */
 export interface GenColumn {
   /** Lattice axial address (global — neighbours share edges). */
@@ -377,8 +485,9 @@ export interface GenTile {
   /** THE APPROVED UNDERSIDE: this tile's island centre
    *  column (lattice address) and the island's farthest
    *  column distance from it — the joined taper is dealt
-   *  from these. Cursed ground that deals nothing carries
-   *  its own centre and 0. */
+   *  from these. Cursed ground carries its connected
+   *  region's deepest column and greatest inward distance
+   *  instead (the cursed underside, 2026-12-16). */
   islandCentre: { i: number; j: number };
   islandMaxDist: number;
   columns: GenColumn[];
@@ -542,6 +651,7 @@ function generateTile(
   t: TerritoryTile,
   byAxial: Map<string, TerritoryTile>,
   islandOf: Map<number, { centre: { i: number; j: number }; maxDist: number }>,
+  cursedDealing: CursedRegionDealing,
 ): GenTile {
   const crown = crownOf(t);
   const centre = tileCentreLattice(t.q, t.r);
@@ -557,10 +667,21 @@ function generateTile(
     // each small hex at crown + its own offset, exactly as
     // clean shaped columns stand; an unrelieved cursed tile
     // stands level at the crown. Settled rubble rides on
-    // top as cursed rock too. Underside: straight 2 then
-    // the joined taper toward the territory centre, a
-    // raised column pushing its bottom down by its stored
-    // thickness — depth under each small hex.
+    // top as cursed rock too. Underside (Nigel,
+    // 2026-12-16): ONE joined mass under the whole
+    // connected cursed region, dealt from each column's
+    // distance inward from the region's edge — uniform
+    // shared stalactites across territory junctions, no
+    // per-territory pinch, deeper the more tiles stand
+    // connected — and the top mirrored underneath, signed:
+    // a raised column pushes its bottom down by its stored
+    // thickness and a carved valley's underside rises by
+    // its depth, so the mass's lower face traces the
+    // relief above it (at least the straight 2 of thickness
+    // always stands). On purify the column joins the clean
+    // island's approved underside, where a dug valley keeps
+    // the taper depth — the cursed mirror is the stronger
+    // reading of Nigel's word, flagged for his eye.
     const shaped = new Map<string, number>();
     const shapedBottom = new Map<string, number>();
     if (t.columns) for (const c of t.columns) {
@@ -572,9 +693,11 @@ function generateTile(
       const i = centre.i + off.di, j = centre.j + off.dj;
       const w = latticeToWorld(i, j);
       const rubble = rubbleCubesAt(t, off.dist);
-      const taperDepth = taperDepthCubes(off.dist, PATCH_RADIUS);
+      const taperDepth = cursedDealing.depthByColumn.get(`${i},${j}`) ?? STRAIGHT_EDGE_HEXES;
       const offset = shaped.get(`${i},${j}`) ?? 0;
-      const raise = (shapedBottom.get(`${i},${j}`) ?? Math.max(0, offset)) + rubble;
+      const mirror = offset < 0 ? offset
+        : Math.max(shapedBottom.get(`${i},${j}`) ?? offset, offset);
+      const raise = mirror + rubble;
       const top = crown + offset + rubble;
       const bottom = Math.min(crown - taperDepth + 1 - raise, top - 1);
       cols.push({
@@ -583,7 +706,9 @@ function generateTile(
         tileId: t.id, dist: off.dist, rubble, raise, taperDepth,
       });
     }
-    return { tile: t, cx: cw.x, cy: cw.y, crown, waterTop: null, islandCentre: centre, islandMaxDist: PATCH_RADIUS, columns: cols };
+    const region = cursedDealing.regionOf.get(t.id);
+    return { tile: t, cx: cw.x, cy: cw.y, crown, waterTop: null,
+      islandCentre: region?.centre ?? centre, islandMaxDist: region?.maxDist ?? 0, columns: cols };
   }
   // The tile's shaped columns (Amendment 24): the served
   // difference list, by lattice address. A column named
@@ -737,10 +862,11 @@ export function generateLand(tiles: TerritoryTile[]): GenLand {
   const byAxial = new Map<string, TerritoryTile>();
   for (const t of tiles) byAxial.set(`${t.q},${t.r}`, t);
   const islandOf = islandMap(tiles);
+  const cursedDealing = cursedRegionDealing(tiles);
   const genTiles: GenTile[] = [];
   const columns = new Map<string, GenColumn>();
   for (const t of tiles) {
-    const gt = generateTile(t, byAxial, islandOf);
+    const gt = generateTile(t, byAxial, islandOf, cursedDealing);
     genTiles.push(gt);
     for (const col of gt.columns) columns.set(`${col.i},${col.j}`, col);
   }
@@ -859,24 +985,20 @@ export function updateLand(prev: GenLand | null, tiles: TerritoryTile[], changed
   const prevByQR = new Map<string, GenTile>();
   if (prev) for (const g of prev.tiles) prevByQR.set(`${g.tile.q},${g.tile.r}`, g);
 
-  // Membership: the clean tiles' identities at their
-  // addresses. Anything else — columns, founding, water,
-  // plane, height, element — leaves the taper dealing
-  // standing and updates in place.
+  // Membership: every tile's identity at its address,
+  // curse included — the clean islands' taper and the
+  // cursed regions' joined underside are both dealt from
+  // membership, so a tile cursed or cleansed, added,
+  // removed or moved re-deals whole. Anything else —
+  // columns, founding, water, plane, height, element —
+  // leaves both dealings standing and updates in place.
   let membershipStands = !!prev && prev.tiles.length === tiles.length;
   if (membershipStands && prev) {
-    const prevClean = new Map<number, string>();
-    for (const g of prev.tiles) if (!g.tile.cursed) prevClean.set(g.tile.id, `${g.tile.q},${g.tile.r}`);
-    let cleanCount = 0;
+    const prevSeat = new Map<number, string>();
+    for (const g of prev.tiles) prevSeat.set(g.tile.id, `${g.tile.q},${g.tile.r}:${g.tile.cursed ? 1 : 0}`);
     for (const t of tiles) {
-      if (t.cursed) continue;
-      cleanCount++;
-      if (prevClean.get(t.id) !== `${t.q},${t.r}`) { membershipStands = false; break; }
+      if (prevSeat.get(t.id) !== `${t.q},${t.r}:${t.cursed ? 1 : 0}`) { membershipStands = false; break; }
     }
-    if (cleanCount !== prevClean.size) membershipStands = false;
-    // a tile added or removed under the same count and
-    // clean set (a cursed swap) still re-frames the land
-    if (membershipStands) for (const t of tiles) if (!prev.byTileId.has(t.id)) { membershipStands = false; break; }
     // regenerating most of the land tile by tile costs
     // more than dealing it whole; the mesh-dirty reckoning
     // below is the same either way
@@ -905,6 +1027,14 @@ export function updateLand(prev: GenLand | null, tiles: TerritoryTile[], changed
   const islandOf = new Map<number, { centre: { i: number; j: number }; maxDist: number }>();
   for (const g of prev.tiles) if (!g.tile.cursed)
     islandOf.set(g.tile.id, { centre: g.islandCentre, maxDist: g.islandMaxDist });
+  // the standing cursed underside, read back off the
+  // standing columns — membership stands, so it is the
+  // dealing generateLand would deal again, exactly
+  const cursedDealing: CursedRegionDealing = { depthByColumn: new Map(), regionOf: new Map() };
+  for (const g of prev.tiles) if (g.tile.cursed) {
+    cursedDealing.regionOf.set(g.tile.id, { centre: g.islandCentre, maxDist: g.islandMaxDist, tileCount: 0 });
+    for (const col of g.columns) cursedDealing.depthByColumn.set(`${col.i},${col.j}`, col.taperDepth);
+  }
 
   const fresh = new Map<number, GenTile>();
   const freshCols = new Map<string, GenColumn>();
@@ -928,7 +1058,7 @@ export function updateLand(prev: GenLand | null, tiles: TerritoryTile[], changed
   // phase one: the changed tiles themselves
   for (const id of changedIds) {
     const t = tileById.get(id);
-    if (t) addFresh(generateTile(t, byAxial, islandOf));
+    if (t) addFresh(generateTile(t, byAxial, islandOf, cursedDealing));
   }
   for (const gt of fresh.values()) cliffClose(colAt, gt.columns);
 
@@ -976,7 +1106,7 @@ export function updateLand(prev: GenLand | null, tiles: TerritoryTile[], changed
   // phase two: those neighbours, and only those
   for (const id of neighbourRegen) {
     const t = tileById.get(id);
-    if (t) addFresh(generateTile(t, byAxial, islandOf));
+    if (t) addFresh(generateTile(t, byAxial, islandOf, cursedDealing));
   }
   for (const id of neighbourRegen) {
     const gt = fresh.get(id);

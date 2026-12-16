@@ -16,7 +16,12 @@
 //     sharing full edges; individual hex layers read (each
 //     layer its own prism with a dark foot seam, all tiers);
 //   · cursed ground deals its 289 small hex columns
-//     (Nigel, 2026-12-15), underside tapering per territory;
+//     (Nigel, 2026-12-15), underside ONE joined mass under
+//     the connected cursed region (Nigel, 2026-12-16:
+//     uniform shared stalactites, deeper the more tiles
+//     connected, bottom mirroring the top signed) — depth
+//     from each column's distance inward from the region
+//     edge, straight 2 + 1 per 2 columns inward, cap +10;
 //   · Push 124's law survives: no air band under a higher
 //     column above a lower neighbour's top, at any tier —
 //     a tall cliff extends its straight edge to close it.
@@ -341,16 +346,45 @@ export { buildNear, buildMid, buildFar, midPrisms, farPrisms, PRISM_R };
       }
       for (const m of members) islandOf.set(m.id, { centre, maxDist });
     }
+    // the cursed region dealing, recomputed: BFS inward
+    // from the connected region's boundary columns
+    const cursedDepth = new Map();
+    {
+      const regionCols = new Set();
+      for (const t of rows) if (t.cursed)
+        for (const o of OWNED) regionCols.add(`${17 * t.q + o.di},${17 * t.r + o.dj}`);
+      const edgeDist = new Map(); const queue = [];
+      for (const key of regionCols) {
+        const [i, j] = key.split(",").map(Number);
+        for (const [di, dj] of DIRS)
+          if (!regionCols.has(`${i + di},${j + dj}`)) { edgeDist.set(key, 0); queue.push([i, j]); break; }
+      }
+      for (let head = 0; head < queue.length; head++) {
+        const [i, j] = queue[head]; const d = edgeDist.get(`${i},${j}`);
+        for (const [di, dj] of DIRS) {
+          const k = `${i + di},${j + dj}`;
+          if (regionCols.has(k) && !edgeDist.has(k)) { edgeDist.set(k, d + 1); queue.push([i + di, j + dj]); }
+        }
+      }
+      for (const [k, d] of edgeDist) cursedDepth.set(k, 2 + Math.min(10, Math.floor(d / 2)));
+    }
     const cols = new Map();
     for (const t of rows) {
       const ci = 17 * t.q, cj = 17 * t.r;
       if (t.cursed) {
+        const shaped = new Map((t.columns ?? []).map((c) => [`${c.i},${c.j}`, c]));
         for (const o of OWNED) {
+          const i = ci + o.di, j = cj + o.dj;
           const rubble = rubbleAt(t, o.dist);
-          const td = taperDepth(o.dist, 8);
-          cols.set(`${ci + o.di},${cj + o.dj}`, {
-            top: rubble, bottom: Math.min(0 - td + 1 - rubble, rubble - 1),
-            raise: rubble, taperDepth: td,
+          const td = cursedDepth.get(`${i},${j}`) ?? 2;
+          const offset = shaped.get(`${i},${j}`)?.offset ?? 0;
+          const mirror = offset < 0 ? offset
+            : Math.max(shaped.get(`${i},${j}`)?.bottom ?? offset, offset);
+          const raise = mirror + rubble;
+          const top = offset + rubble;
+          cols.set(`${i},${j}`, {
+            top, bottom: Math.min(0 - td + 1 - raise, top - 1),
+            raise, taperDepth: td,
           });
         }
         continue;
