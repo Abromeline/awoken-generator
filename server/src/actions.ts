@@ -4755,9 +4755,14 @@ function territoryTilesForWire(ownerKey: string, tiles: any[], baseVersion: stri
  * only. Hierarchy: the strongest hands take the centre-out
  * work first, and a weaker hand tends to leave a stronger
  * placer's hex alone (placer standing is stored per
- * column). Erosion: a stack standing more than three hexes
- * above every neighbour is unsupported — its top slides to
- * the lowest neighbouring column, widening the base.
+ * column). Erosion (Nigel, 2026-12-15, towers standing):
+ * a stack standing more than three hexes above its LOWEST
+ * neighbour is unsupported — its top slides to that lowest
+ * neighbour, widening the base. The old reading (above
+ * EVERY neighbour) let clustered towers mutually support
+ * each other forever and never controlled thickness: now
+ * height must be bought with width, a narrow tower sheds
+ * to a slope and a wide mountain may stand tall.
  * Bastion ground (0,0) never erodes. No height cap.
  *
  * Keeper-set prices/paces, ONE place, flagged for Nigel's
@@ -5029,7 +5034,16 @@ function digBrick(ownerKey: string, tile: any, c: ColumnState, carrierPlacementI
   let row = sqlite.prepare(`SELECT id FROM brick_entities WHERE owner_key=? AND tile_id=? AND col_i=? AND col_j=?
     AND state='placed' AND side IN ('top','founding') ORDER BY level DESC LIMIT 1`)
     .get(ownerKey, tile.id, c.i, c.j) as any;
-  if (!row) return 0; // no surface brick entity, no dig — never conjured
+  if (!row) {
+    // Census repair (2026-12-15): columns shaped taller
+    // than the seeded shell (top + two side) had no entity
+    // for their upper bricks, so erosion/work moved offsets
+    // with no real brick. The brick is drawn and standing;
+    // its entity is restored, then dug as itself.
+    const id = insertBrick(ownerKey, tile.id, c.i, c.j, top, "top",
+      tile.element ?? "neutral", "placed", c.placerPower ?? null, c.placerAwakenedId ?? null);
+    row = { id };
+  }
   sqlite.prepare(`UPDATE brick_entities SET state='carried', carrier_placement_id=?, updated_at=? WHERE id=?`)
     .run(carrierPlacementId, brickNow(), row.id);
   // the brick below becomes the new surface, identity kept;
@@ -5280,37 +5294,52 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
   // Awokin moves it, by hand or by mind, and the erosion
   // law stands exactly as ruled.
   const erode = () => {
-    for (let guard = 0; guard < 24; guard++) {
+    // Slope law (Nigel, 2026-12-15): support is judged
+    // against the LOWEST neighbour, not the highest — a
+    // cliff face sheds until no step stands over
+    // erosionOver, so thickness controls height. Only
+    // shaped stacks (offset above crown) shed; a raised
+    // territory's crown is not eaten into pits. Sheds are
+    // capped per tick (write load) and spoken once.
+    let shed = 0;
+    const MAX_SHED_PER_TICK = 600;
+    for (let guard = 0; guard < 64 && shed < MAX_SHED_PER_TICK; guard++) {
       let fell = false;
+      const stacks: { tile: any; c: ColumnState; top: number }[] = [];
       for (const tile of clean) {
         if (tile.q === 0 && tile.r === 0) continue; // bastions never erode
-        for (const c of colsByTile.get(tile.id) ?? []) {
-          const top = crownHexesOf(tile) + c.offset;
-          let highestNeighbour = -Infinity, lowest: { tile: any; i: number; j: number; top: number } | null = null;
-          for (const [di, dj] of COLUMN_AXIAL_DIRS) {
-            const nt = ownerTileOfColumn(c.i + di, c.j + dj);
-            if (!nt) continue;
-            const ntTop = topOf(nt, c.i + di, c.j + dj);
-            highestNeighbour = Math.max(highestNeighbour, ntTop);
-            if (!lowest || ntTop < lowest.top) lowest = { tile: nt, i: c.i + di, j: c.j + dj, top: ntTop };
-          }
-          if (!lowest || highestNeighbour === -Infinity) continue;
-          if (top - highestNeighbour > PASSIVE.erosionOver) {
-            const dest = colOf(lowest.tile.id, lowest.i, lowest.j);
-            const fellBrick = digBrick(ownerKey, tile, c, 0, true);
-            c.offset -= 1; dest.offset += 1;
-            placeBrick(fellBrick, lowest.tile, lowest.i, lowest.j,
-              crownHexesOf(lowest.tile) + dest.offset, "top", c.placerPower ?? 0, c.placerAwakenedId ?? 0);
-            dest.bottom = Math.max(dest.bottom, Math.max(dest.offset, 0));
-            dest.placerPower = c.placerPower; dest.placerAwakenedId = c.placerAwakenedId;
-            persist(tile.id, c); persist(lowest.tile.id, dest);
-            events.push(`Erosion: an unsupported stack over three high shed its top sideways, widening its base.`);
-            fell = true;
-          }
+        for (const c of colsByTile.get(tile.id) ?? [])
+          if (c.offset > 0) stacks.push({ tile, c, top: crownHexesOf(tile) + c.offset });
+      }
+      stacks.sort((a, b) => b.top - a.top);
+      for (const { tile, c } of stacks) {
+        if (shed >= MAX_SHED_PER_TICK) break;
+        if (c.offset <= 0) continue;
+        const top = crownHexesOf(tile) + c.offset;
+        let lowest: { tile: any; i: number; j: number; top: number } | null = null;
+        for (const [di, dj] of COLUMN_AXIAL_DIRS) {
+          const nt = ownerTileOfColumn(c.i + di, c.j + dj);
+          if (!nt) continue;
+          const ntTop = topOf(nt, c.i + di, c.j + dj);
+          if (!lowest || ntTop < lowest.top) lowest = { tile: nt, i: c.i + di, j: c.j + dj, top: ntTop };
+        }
+        if (!lowest) continue;
+        if (top - lowest.top > PASSIVE.erosionOver) {
+          const dest = colOf(lowest.tile.id, lowest.i, lowest.j);
+          const fellBrick = digBrick(ownerKey, tile, c, 0, true);
+          if (!fellBrick) continue;
+          c.offset -= 1; dest.offset += 1;
+          placeBrick(fellBrick, lowest.tile, lowest.i, lowest.j,
+            crownHexesOf(lowest.tile) + dest.offset, "top", c.placerPower ?? 0, c.placerAwakenedId ?? 0);
+          dest.bottom = Math.max(dest.bottom, Math.max(dest.offset, 0));
+          dest.placerPower = c.placerPower; dest.placerAwakenedId = c.placerAwakenedId;
+          persist(tile.id, c); persist(lowest.tile.id, dest);
+          shed++; fell = true;
         }
       }
       if (!fell) break;
     }
+    if (shed) events.push(`Erosion: unsupported stacks shed ${shed} brick${shed > 1 ? "s" : ""} sideways, widening their bases into slopes.`);
   };
 
   const centroid = clean.length
@@ -6884,8 +6913,25 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     const cols = (colsByTile.get(home.id) ?? []).filter((c) => mayTouch(w, c));
     const srcs = [...cols].filter((c) => c.offset > PASSIVE.minOffset && !claimed("source", home.id, c.i, c.j, w))
       .sort((a, b) => a.offset - b.offset);
+    // No fight with erosion (Nigel, 2026-12-15): a whim
+    // never tops a column past its support (lowest
+    // neighbour + erosionOver) — that brick would only
+    // shed back. Supported targets first, tallest first;
+    // when none stand supported, the lowest columns are
+    // built on instead, widening the base so the peak
+    // may rise later. Thickness first, then height.
+    const supported = (c: ColumnState) => {
+      let lowestTop = Infinity;
+      for (const [di, dj] of COLUMN_AXIAL_DIRS) {
+        const nt = ownerTileOfColumn(c.i + di, c.j + dj);
+        if (nt) lowestTop = Math.min(lowestTop, topOf(nt, c.i + di, c.j + dj));
+      }
+      return lowestTop === Infinity ||
+        crownHexesOf(home) + c.offset + 1 - lowestTop <= PASSIVE.erosionOver;
+    };
     const tgts = [...cols].filter((c) => !claimed("target", home.id, c.i, c.j, w))
-      .sort((a, b) => b.offset - a.offset);
+      .sort((a, b) => Number(supported(b)) - Number(supported(a)) ||
+        (supported(a) ? b.offset - a.offset : a.offset - b.offset));
     const pairs: BrickPair[] = [];
     const usedSrc = new Set<ColumnState>(), usedTgt = new Set<ColumnState>();
     for (const src of srcs) {
