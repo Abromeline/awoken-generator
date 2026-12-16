@@ -82,6 +82,7 @@ function harnessFrom(fileText, genLabel) {
 import { hash3, LATTICE_S } from "./${genLabel}.mjs";
 import * as __gen from "./${genLabel}.mjs";
 const LAND_FLOOR: number = (__gen as any).LAND_FLOOR ?? -6;
+const cursedShadowFor: any = (__gen as any).cursedShadowFor ?? (() => undefined);
 ${prismHead}
 ${matter}
 ${sideDirs}
