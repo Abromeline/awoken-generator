@@ -31,7 +31,7 @@ const ok = (name, cond, extra = "") => {
   if (cond) { pass++; console.log("  ok -", name); }
   else { fail++; console.log("  FAIL -", name, extra); }
 };
-const SPECIES = /^(walker|mauler|worm|moth)(_m|_l)?$|^ghostwalker$/;
+const SPECIES = /^(walker|mauler|worm|moth|fray)(_m|_l)?$|^ghostwalker$/;
 
 console.log("§A census — no 2D enemy road remains");
 {
@@ -40,9 +40,9 @@ console.log("§A census — no 2D enemy road remains");
   const face = readFileSync("client/src/EnemyFace.tsx", "utf8");
   ok("actions: no kindPool anywhere", !actions.includes("kindPool"));
   ok("actions: no wanderer insert hard-codes an old kind",
-    !/INSERT INTO homeland_wanderers[^;]*'(fray|hollow|unraveler|tangle)'/.test(actions));
-  ok("actions: incursion roster is species (walker half)",
-    actions.includes('{ kind: "walker", share: 0.5') && !actions.includes('{ kind: "fray", share:'));
+    !/INSERT INTO homeland_wanderers[^;]*'(hollow|unraveler|tangle)'/.test(actions));
+  ok("actions: incursion roster is species (walker leads, Fray itself in column)",
+    actions.includes('{ kind: "walker", share: 0.4') && actions.includes('{ kind: "fray", share: 0.25'));
   const roads = (actions.match(/pickHomelandCursedKind\(/g) ?? []).length;
   ok(`actions: purify/seed/root/depth roads pick species (${roads} call sites)`, roads >= 4);
   ok("actions: conversion runs at wanderer/battle/weapon heads",
@@ -68,8 +68,9 @@ console.log("§B the homeland pick — walker-weighted, no large");
     if (k.endsWith("_l")) large++;
     if (k.endsWith("_m")) mediumAt1++;
   }
-  ok(`walker ~half and most frequent at intensity 1 (${JSON.stringify(tally)})`,
-    tally.walker > 9000 && tally.walker < 11000 && tally.walker > (tally.mauler ?? 0) * 2);
+  ok(`walker ~half and most frequent, Fray second at intensity 1 (${JSON.stringify(tally)})`,
+    tally.walker > 9000 && tally.walker < 11000 && tally.fray > 3000 && tally.fray < 5000 &&
+    tally.walker > tally.fray * 2 && tally.fray > (tally.mauler ?? 0));
   ok("no large, no medium at intensity 1", large === 0 && mediumAt1 === 0);
   let mediumAt4 = 0, largeAt4 = 0;
   for (let i = 0; i < 20000; i++) {
@@ -78,10 +79,11 @@ console.log("§B the homeland pick — walker-weighted, no large");
     if (k.endsWith("_l")) largeAt4++;
   }
   ok(`medium ~1/4 at intensity 4 (${mediumAt4}/20000), still never large`, mediumAt4 > 4000 && mediumAt4 < 6000 && largeAt4 === 0);
-  ok("replacement map fray->walker hollow->moth unraveler->mauler tangle->walker",
-    OLD_KIND_REPLACEMENT.fray === "walker" && OLD_KIND_REPLACEMENT.hollow === "moth" &&
+  ok("replacement hollow->moth unraveler->mauler tangle->walker; fray is itself, never converted",
+    OLD_KIND_REPLACEMENT.hollow === "moth" &&
     OLD_KIND_REPLACEMENT.unraveler === "mauler" && OLD_KIND_REPLACEMENT.tangle === "walker" &&
-    isOldDarkKind("fray") && !isOldDarkKind("walker"));
+    !isOldDarkKind("fray") && !isOldDarkKind("walker") &&
+    parseCursedKind("fray")?.species === "fray" && parseCursedKind("fray_l")?.size === 2);
 }
 
 process.env.DATA_DIR = mkdtempSync(join(tmpdir(), "awoken-drive-3d-enemies-"));
@@ -158,8 +160,8 @@ console.log("§C conversion — standing 2D rows become species in place");
   stamp(G.ownerKey);
   const land = await call("getTerritory", {}, G.token);
   const byId = new Map(rowsOf(G.ownerKey).map(r => [r.id, r]));
-  ok("fray -> walker, hp 2 kept, seed-rising mark kept, point kept",
-    byId.get(frayId)?.kind === "walker" && byId.get(frayId)?.hp === 2 &&
+  ok("fray stands as itself (3D body), hp 2 kept, seed-rising mark kept, point kept",
+    byId.get(frayId)?.kind === "fray" && byId.get(frayId)?.hp === 2 &&
     byId.get(frayId)?.seed_rising === 1 && Math.abs(byId.get(frayId)?.pos_q - 3.2) < 0.6,
     JSON.stringify(byId.get(frayId)));
   ok("hollow -> moth, defend mark kept, level-deepened max_hp",

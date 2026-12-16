@@ -41,32 +41,37 @@ const ok = (name, cond, extra = "") => {
 };
 
 console.log("§A species law");
-ok("boldness worm3 moth5 mauler1 walker2",
+ok("boldness worm3 moth5 mauler1 walker2 fray3(keeper)",
   CURSED_BOLDNESS.worm === 3 && CURSED_BOLDNESS.moth === 5 &&
-  CURSED_BOLDNESS.mauler === 1 && CURSED_BOLDNESS.walker === 2);
+  CURSED_BOLDNESS.mauler === 1 && CURSED_BOLDNESS.walker === 2 && CURSED_BOLDNESS.fray === 3);
+ok("fray small keeps standing body 3hp/1p/AC+1, large x4hp +3AC",
+  CURSED_STATS.fray[0].hp === 3 && CURSED_STATS.fray[0].power === 1 &&
+  CURSED_STATS.fray[0].acBonus === 1 && CURSED_STATS.fray[2].hp === 12 &&
+  CURSED_STATS.fray[2].acBonus === 4);
 ok("worm HP small3 medium9 large27",
   CURSED_STATS.worm[0].hp === 3 && CURSED_STATS.worm[1].hp === 9 && CURSED_STATS.worm[2].hp === 27);
 ok("large AC +3 over small, HP x4 (walker/mauler/moth)",
   ["walker", "mauler", "moth"].every(sp =>
     CURSED_STATS[sp][2].acBonus === CURSED_STATS[sp][0].acBonus + 3 &&
     CURSED_STATS[sp][2].hp === CURSED_STATS[sp][0].hp * 4));
-ok("caps walker10 mauler4 worm8 moth6 total20 (walker-dominant, total held)",
-  CURSED_CAPS.walker === 10 && CURSED_CAPS.mauler === 4 && CURSED_CAPS.worm === 8 &&
+ok("caps walker10 fray6 mauler4 worm8 moth6 total20 (walker-dominant, total held)",
+  CURSED_CAPS.walker === 10 && CURSED_CAPS.fray === 6 && CURSED_CAPS.mauler === 4 && CURSED_CAPS.worm === 8 &&
   CURSED_CAPS.moth === 6 && CURSED_TOTAL_CAP === 20);
-ok("walker most frequent: weights walker50 mauler18 worm18 moth14",
-  CURSED_SPAWN_WEIGHTS.walker === 50 && CURSED_SPAWN_WEIGHTS.mauler === 18 &&
-  CURSED_SPAWN_WEIGHTS.worm === 18 && CURSED_SPAWN_WEIGHTS.moth === 14 &&
-  CURSED_SPAWN_WEIGHTS.walker > CURSED_SPAWN_WEIGHTS.mauler + CURSED_SPAWN_WEIGHTS.moth);
+ok("walker most frequent, Fray second: weights walker50 fray20 mauler12 worm10 moth8",
+  CURSED_SPAWN_WEIGHTS.walker === 50 && CURSED_SPAWN_WEIGHTS.fray === 20 &&
+  CURSED_SPAWN_WEIGHTS.mauler === 12 && CURSED_SPAWN_WEIGHTS.worm === 10 &&
+  CURSED_SPAWN_WEIGHTS.moth === 8 &&
+  CURSED_SPAWN_WEIGHTS.walker > CURSED_SPAWN_WEIGHTS.fray * 2);
 ok("ghost armies bounded: 4/walker, 20/land, summon 6s, life 40s, budget 2/step",
   GHOST_CAP_PER_WALKER === 4 && GHOST_CAP_PER_LAND === 20 &&
   GHOST_SUMMON_MS === 6000 && GHOST_TTL_MS === 40000 && GHOST_SUMMON_BUDGET_PER_STEP === 2);
 {
   let seed = 7; const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
-  const tally = { walker: 0, mauler: 0, worm: 0, moth: 0 };
-  for (let i = 0; i < 20000; i++) tally[pickCursedSpecies(rnd, ["walker", "mauler", "worm", "moth"])]++;
-  ok(`spawn pick walker ~half and most frequent (${JSON.stringify(tally)})`,
-    tally.walker > 9000 && tally.walker < 11000 &&
-    tally.walker > tally.mauler * 2 && tally.walker > tally.worm * 2 && tally.walker > tally.moth * 2);
+  const tally = { walker: 0, mauler: 0, worm: 0, moth: 0, fray: 0 };
+  for (let i = 0; i < 20000; i++) tally[pickCursedSpecies(rnd, ["walker", "mauler", "worm", "moth", "fray"])]++;
+  ok(`spawn pick walker ~half, Fray second (${JSON.stringify(tally)})`,
+    tally.walker > 9000 && tally.walker < 11000 && tally.fray > 3000 && tally.fray < 5000 &&
+    tally.walker > tally.fray * 2 && tally.fray > tally.mauler);
 }
 ok("split 27->3x9, 9->3x3, 3->3x1, 1->null",
   JSON.stringify(wormSplitChildren(27)) === "[9,9,9]" &&

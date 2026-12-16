@@ -113,12 +113,12 @@ export function EnemyFaceSvgImage({ kind, art, x, y, width, height, opacity }: {
   // marker is the 2D face's reading until Nigel rules art
   // for it.
   const species = kind === "ghostwalker" ? "ghost"
-    : ["walker", "mauler", "worm", "moth"].find(sp => kind === sp || kind === `${sp}_m` || kind === `${sp}_l`);
+    : ["walker", "mauler", "worm", "moth", "fray"].find(sp => kind === sp || kind === `${sp}_m` || kind === `${sp}_l`);
   if (species) {
     const sizeK = kind.endsWith("_l") ? 1.35 : kind.endsWith("_m") ? 1.15 : 1;
     const cx = x + width / 2, baseY = y + height * 0.92;
     const bw = width * 0.62 * sizeK, bh = height * (species === "worm" ? 0.34 : species === "moth" ? 0.72 : 0.85) * sizeK;
-    const eye = species === "ghost" ? "#7dffb0" : species === "moth" ? "#e8d27a" : species === "worm" ? "#ff9a5c" : "#9fe8ff";
+    const eye = species === "ghost" ? "#7dffb0" : species === "moth" ? "#e8d27a" : species === "worm" ? "#ff9a5c" : species === "fray" ? "#ffa51f" : "#9fe8ff";
     const body = species === "ghost" ? "rgba(46,120,80,0.45)" : "rgba(10,16,22,0.92)";
     const eyes = species === "moth" ? [-0.16, -0.05, 0.05, 0.16] : [-0.11, 0.11];
     return (

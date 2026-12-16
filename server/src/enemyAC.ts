@@ -33,6 +33,7 @@ export const ENEMY_ARMOR_DEFAULTS: Record<string, number> = {
   mauler: 2, mauler_m: 3, mauler_l: 5,
   worm: 1, worm_m: 2, worm_l: 4,
   moth: 2, moth_m: 3, moth_l: 5,
+  fray_m: 2, fray_l: 4, // fray small = 1 above, its standing AC 11
   ghostwalker: 1,
 };
 

@@ -1,5 +1,6 @@
-/* ── THE FOUR CURSED-LAND ENEMIES (Nigel, 2026-12-16) ─────
- * Walker, mauler, worm, moth — the approved example rigs
+/* ── THE CURSED-LAND ENEMIES (Nigel, 2026-12-16) ─────
+ * Walker, mauler, worm, moth, and the Fray rebuilt in 3D
+ * (spike mass, eight chaotic spider legs) — approved rigs
  * (~/workspace/cursed-enemy-examples-2026-12-16) brought into
  * the real game. This module is the species law in one place:
  * sizes, stats, boldness, caps, spawn weights and the worm's
@@ -32,8 +33,8 @@
  * AC/HP/power/speed table, medium ~1/8, large ~1/25, and
  * the exact weights/caps that carry the walker ruling. */
 
-export type CursedSpecies = "walker" | "mauler" | "worm" | "moth";
-export const CURSED_SPECIES: CursedSpecies[] = ["walker", "mauler", "worm", "moth"];
+export type CursedSpecies = "walker" | "mauler" | "worm" | "moth" | "fray";
+export const CURSED_SPECIES: CursedSpecies[] = ["walker", "mauler", "worm", "moth", "fray"];
 
 /** Size class: 0 small (regular), 1 medium, 2 large (boss). */
 export type CursedSize = 0 | 1 | 2;
@@ -77,6 +78,14 @@ export const CURSED_STATS: Record<CursedSpecies, [CursedStats, CursedStats, Curs
     { acBonus: 3, hp: 8, power: 2, speed: 3, scale: 1.15 },
     { acBonus: 5, hp: 16, power: 3, speed: 3, scale: 1.55 },
   ],
+  /* The Fray as itself: small keeps its standing body
+   * exactly (3 hp / 1 power / AC 11 / speed 3 — the old
+   * kind's own numbers), medium x2, large x4 +3 AC. */
+  fray: [
+    { acBonus: 1, hp: 3, power: 1, speed: 3, scale: 0.62 },
+    { acBonus: 2, hp: 6, power: 2, speed: 3, scale: 0.85 },
+    { acBonus: 4, hp: 12, power: 3, speed: 3, scale: 1.15 },
+  ],
 };
 
 /** The ghost walker: same model, translucent ectoplasm. */
@@ -85,6 +94,7 @@ export const GHOST_STATS: CursedStats = { acBonus: 1, hp: 3, power: 1, speed: 4,
 /** Nigel's boldness: group size needed to attack, not wander. */
 export const CURSED_BOLDNESS: Record<CursedSpecies, number> = {
   worm: 3, moth: 5, mauler: 1, walker: 2,
+  fray: 3, // Keeper measure (no ruling yet): a knot of three dares the lunge
 };
 
 /** Alive caps per land (ghosts separate). Walker-dominant
@@ -92,7 +102,7 @@ export const CURSED_BOLDNESS: Record<CursedSpecies, number> = {
  *  cap held at 20, so the army grows by squeezing the
  *  other species, not by unbounded bodies (perf/write). */
 export const CURSED_CAPS: Record<CursedSpecies, number> = {
-  walker: 10, mauler: 4, worm: 8, moth: 6,
+  walker: 10, mauler: 4, worm: 8, moth: 6, fray: 6,
 };
 export const CURSED_TOTAL_CAP = 20;
 export const GHOST_CAP_PER_WALKER = 4;
@@ -101,7 +111,7 @@ export const GHOST_CAP_PER_LAND = 20;
 /** Spawn attempt weights: walker half of all spawns, the
  *  most frequent enemy by far (Nigel, 2026-12-16 11:37). */
 export const CURSED_SPAWN_WEIGHTS: Record<CursedSpecies, number> = {
-  walker: 50, mauler: 18, worm: 18, moth: 14,
+  walker: 50, fray: 20, mauler: 12, worm: 10, moth: 8,
 };
 
 /** One spawn attempt every 45–75 s while online (proposal). */
@@ -234,27 +244,27 @@ export function isBold(species: CursedSpecies, groupSize: number): boolean {
  * (purify defence, depth pressure, first-seed rising, the
  * Root's calling, a landed incursion column) births a cursed
  * species instead, walker-weighted on the director's weights.
- * The Fray's own 3D body is being built separately and is NOT
- * ready — no stand-in is invented for it here; when it lands
- * it can rejoin the pool as itself. The old kinds still stand
+ * The Fray has since rejoined as itself (Nigel, 2026-12-16:
+ * "Integrate Fray with 3D enemies") — its kind word is the
+ * species word, so a standing fray row IS the 3D Fray and is
+ * never converted. The other old kinds still stand
  * where they are 2D by nature: the Table's own dealt dark and
  * the battleground/tutorial faces (parity gap flagged in the
  * build report — one-map law). */
 
 /** The retired homeland kinds. Rows still wearing one are
  *  converted in place (convertOldDarkRows in actions.ts). */
-export const OLD_DARK_KINDS = ["fray", "hollow", "unraveler", "tangle"] as const;
+export const OLD_DARK_KINDS = ["hollow", "unraveler", "tangle"] as const;
 export function isOldDarkKind(kind: string): boolean {
   return (OLD_DARK_KINDS as readonly string[]).includes(kind);
 }
 
 /** What a standing old-kind row becomes, by nearest body:
- *  fray (3hp/1p) -> walker, the most frequent enemy, whose
- *  ghosts carry the swarm the Fray carried; hollow (4/1) ->
+ *  hollow (4/1) ->
  *  moth (4/1); unraveler (5/2) -> mauler (6/2); tangle
  *  (7/2) -> walker (8/2). Keeper measures, Nigel to strike. */
 export const OLD_KIND_REPLACEMENT: Record<string, string> = {
-  fray: "walker", hollow: "moth", unraveler: "mauler", tangle: "walker",
+  hollow: "moth", unraveler: "mauler", tangle: "walker",
 };
 
 /** One homeland birth off the old roads (purify defence,

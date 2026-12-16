@@ -3334,6 +3334,7 @@ const WANDERER_PACE: Record<string, { speed: number; climb: number }> = {
   worm: { speed: 1.0, climb: 1.2 }, worm_m: { speed: 0.95, climb: 1.2 }, worm_l: { speed: 0.9, climb: 1.2 },
   moth: { speed: 2.4, climb: 5.5 }, moth_m: { speed: 2.3, climb: 5.5 }, moth_l: { speed: 2.2, climb: 5.5 },
   ghostwalker: { speed: 3.0, climb: 4.0 },
+  fray: { speed: 2.8, climb: 3.0 }, fray_m: { speed: 2.6, climb: 3.0 }, fray_l: { speed: 2.4, climb: 3.0 },
 };
 function aspectElementOf(aw: Awakened | undefined): string | null {
   const l = aw?.layers?.find((x) => (x.category || "").toLowerCase() === "aspect") as { element?: string } | undefined;
@@ -3398,7 +3399,7 @@ function advanceRemainder(rt: Runtime) {
  * Web patches and worm scars ride the same pass. */
 const CURSED_MODE_MS: Record<string, number> = {
   pooling: 4000, emerging: 2500, scrape: 1200, charge: 1600,
-  stun: 2500, webtell: 1000, slam: 1200,
+  stun: 2500, webtell: 1000, slam: 1200, coil: 700, lunge: 650, recoil: 900,
 };
 const _qX90 = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI / 2);
 function advanceCursed(rt: Runtime, dt: number) {
@@ -3425,7 +3426,7 @@ function advanceCursed(rt: Runtime, dt: number) {
       let diff = target - entry.heading;
       while (diff > Math.PI) diff -= Math.PI * 2;
       while (diff < -Math.PI) diff += Math.PI * 2;
-      entry.heading += diff * Math.min(1, dt * (wd.species === "mauler" && wd.mode === "charge" ? 0 : 5));
+      entry.heading += diff * Math.min(1, dt * ((wd.species === "mauler" && wd.mode === "charge") || (wd.species === "fray" && wd.mode === "lunge") ? 0 : 5));
     }
     const size = Math.min(2, Math.max(0, wd.sizeClass ?? 0));
     const scale = (CURSED_MODEL_SCALE[wd.species]?.[size] ?? 1) * 1.6;

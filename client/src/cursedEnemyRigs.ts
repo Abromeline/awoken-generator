@@ -21,7 +21,7 @@ const ease = (k: number) => k * k * (3 - 2 * k);
 const es = (t: number, a: number, b: number) => ease(seg(t, a, b));
 const V = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
 
-export type CursedSpeciesName = "walker" | "mauler" | "worm" | "moth" | "ghost";
+export type CursedSpeciesName = "walker" | "mauler" | "worm" | "moth" | "fray" | "ghost";
 export interface CursedPose {
   /** seconds, free-running clock for idle/flap/wave */
   t: number;
@@ -155,8 +155,8 @@ class Bone {
 }
 class Ball {
   mesh: THREE.Mesh;
-  constructor(parent: THREE.Group, r: number, mat: THREE.Material) {
-    this.mesh = new THREE.Mesh(new THREE.SphereGeometry(r, 10, 8), mat);
+  constructor(parent: THREE.Group, r: number, mat: THREE.Material, w = 10, h = 8) {
+    this.mesh = new THREE.Mesh(new THREE.SphereGeometry(r, w, h), mat);
     this.mesh.castShadow = true; parent.add(this.mesh);
   }
   set(p: THREE.Vector3, sx = 1, sy = 1, sz = 1, q: THREE.Quaternion | null = null) {
@@ -825,6 +825,150 @@ function buildMoth(): CursedRig {
   return { group, species: "moth", pose, dispose: () => disposeGroup(group) };
 }
 
+/* ================= FRAY (ink mass, chaotic spider legs) =================
+ * Ported faithfully from the approved example
+ * (src/fray.js): overlapping ink lobes with gold-fleck wash,
+ * raked back spikes, dripping belly, amber eyes in sockets,
+ * splatter motes, eight three-segment pointed legs each on
+ * its own freq/phase with foot jitter, knees high. Modes:
+ * emerging = rises out of the ink; coil = twitching gather;
+ * lunge = front legs stab forward; recoil = shakes ink off. */
+const hashN = (a: number, b: number) => { const s = Math.sin(a * 127.1 + b * 311.7) * 43758.5453; return s - Math.floor(s); };
+let INK_TEX: THREE.Texture | null = null;
+function inkTexture() {
+  if (INK_TEX) return INK_TEX;
+  const cv = document.createElement("canvas"); cv.width = cv.height = 256;
+  const g = cv.getContext("2d")!;
+  g.fillStyle = "#17191c"; g.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 900; i++) {
+    const x = hashN(i, 1) * 256, y = hashN(i, 2) * 256, r = 4 + hashN(i, 3) * 42;
+    const gr = g.createRadialGradient(x, y, 0, x, y, r);
+    const tone = hashN(i, 4) > 0.5 ? "58,62,68" : "8,9,11";
+    gr.addColorStop(0, `rgba(${tone},${0.16 + hashN(i, 5) * 0.2})`);
+    gr.addColorStop(1, "rgba(0,0,0,0)");
+    g.fillStyle = gr; g.beginPath(); g.arc(x, y, r, 0, 7); g.fill();
+  }
+  for (let i = 0; i < 260; i++) {
+    g.fillStyle = `rgba(212,175,55,${0.25 + hashN(i, 9) * 0.6})`;
+    g.fillRect(hashN(i, 6) * 256, hashN(i, 7) * 256, 1.6, 1.6);
+  }
+  const tx = new THREE.CanvasTexture(cv);
+  tx.wrapS = tx.wrapT = THREE.RepeatWrapping;
+  tx.colorSpace = THREE.SRGBColorSpace;
+  INK_TEX = tx; return tx;
+}
+let FRAY_MATS: Mats | null = null;
+function frayMaterials(): Mats {
+  if (FRAY_MATS) return FRAY_MATS;
+  const inkTex = inkTexture();
+  FRAY_MATS = {
+    ink: new THREE.MeshStandardMaterial({ map: inkTex, color: 0x9aa0a6, roughness: 0.88, metalness: 0.02 }),
+    inkDark: new THREE.MeshStandardMaterial({ map: inkTex, color: 0x6d7278, roughness: 0.7 }),
+    leg: new THREE.MeshStandardMaterial({ color: 0x14161a, roughness: 0.5, metalness: 0.15 }),
+    gold: new THREE.MeshStandardMaterial({ color: 0x8a6a1c, emissive: 0xd4af37, emissiveIntensity: 0.85, roughness: 0.35, metalness: 0.7 }),
+    eye: new THREE.MeshStandardMaterial({ color: 0x2a1a05, emissive: 0xffa51f, emissiveIntensity: 2.6, roughness: 0.3 }),
+    socket: new THREE.MeshStandardMaterial({ color: 0x050607, roughness: 1 }),
+  };
+  return FRAY_MATS;
+}
+const FRAY_LOBES: [number, number, number, number][] = [
+  [1.55, 0.02, 0.42, 0.9], [1.05, 0.14, 0.58, 1.0], [0.4, 0.24, 0.72, 1.05],
+  [-0.35, 0.28, 0.78, 1.0], [-1.05, 0.22, 0.7, 0.95], [-1.6, 0.3, 0.52, 0.9],
+  [-1.95, 0.42, 0.36, 0.85], [-1.35, -0.28, 0.5, 0.8], [-0.5, -0.36, 0.58, 0.78],
+  [0.45, -0.3, 0.52, 0.8], [1.15, -0.18, 0.42, 0.85],
+];
+function buildFray(): CursedRig {
+  const group = new THREE.Group();
+  const MAT = frayMaterials();
+  const F = {
+    lobes: FRAY_LOBES.map(() => new Ball(group, 1, MAT.ink, 22, 16)),
+    spikes: Array.from({ length: 11 }, () => new Bone(group, 0.075, MAT.leg, 0.004)),
+    drips: Array.from({ length: 9 }, () => new Bone(group, 0.045, MAT.inkDark, 0.006)),
+    splats: Array.from({ length: 26 }, (_, i) =>
+      new Ball(group, 0.02 + hashN(i, 3) * 0.035, i % 3 ? MAT.inkDark : MAT.gold, 6, 5)),
+    eyeL: new Ball(group, 0.075, MAT.eye), eyeR: new Ball(group, 0.075, MAT.eye),
+    sockL: new Ball(group, 0.115, MAT.socket), sockR: new Ball(group, 0.115, MAT.socket),
+    browL: new Bone(group, 0.035, MAT.inkDark, 0.01), browR: new Bone(group, 0.035, MAT.inkDark, 0.01),
+    legs: Array.from({ length: 8 }, (_, i) => ({
+      side: i % 2 ? 1 : -1, row: Math.floor(i / 2),
+      segs: [new Bone(group, 0.062, MAT.leg), new Bone(group, 0.045, MAT.leg), new Bone(group, 0.03, MAT.leg, 0.003)],
+      joint: new Ball(group, 0.085, MAT.leg, 8, 6), joint2: new Ball(group, 0.06, MAT.leg, 8, 6),
+      freq: 2.6 + hashN(i, 11) * 2.4, phase: hashN(i, 12) * Math.PI * 2, jitter: hashN(i, 13) * 10,
+    })),
+  };
+  const pose = (p: CursedPose) => {
+    const t = p.t;
+    const bodyK = p.mode === "emerging" ? ease(p.modeK) : 1;
+    const lunge = p.mode === "lunge" ? Math.sin(Math.PI * clamp(p.modeK, 0, 1)) : 0;
+    const recoil = p.mode === "recoil" ? Math.sin(Math.PI * clamp(p.modeK, 0, 1)) : 0;
+    const coil = p.mode === "coil" ? Math.sin(Math.PI * clamp(p.modeK, 0, 1)) : 0;
+    const twitch = coil > 0 ? Math.sin(t * 34) * 0.05 * coil : 0;
+    const scuttle = p.moving ? 1.6 : 0.25;
+    const bob = Math.sin(t * 9.3) * 0.05 * (0.4 + scuttle) + Math.sin(t * 23.7) * 0.02;
+    const root = V(0, lerp(0.15, 1.28, bodyK) + bob - recoil * 0.18 - coil * 0.12, 0);
+    const yaw = Math.sin(t * 2.1) * 0.06 + twitch;
+    const pitch = Math.sin(t * 7.7) * 0.045 * (0.5 + scuttle) - lunge * 0.38 + recoil * 0.3 + coil * 0.14;
+    const roll = Math.sin(t * 8.9 + 1.3) * 0.07 * (0.5 + scuttle) + recoil * Math.sin(t * 26) * 0.06;
+    const b = basis(yaw, pitch, roll);
+    const atF = (r: number, u: number, f: number) => local(root, b, r, u, f);
+    const squash = 1 + Math.sin(t * 11.3) * 0.05 + lunge * 0.22 - recoil * 0.12 - coil * 0.08;
+    F.lobes.forEach((lobe, i) => {
+      const [along, u, r, sq] = FRAY_LOBES[i];
+      const wob = Math.sin(t * 6.1 + i * 1.7) * 0.035;
+      lobe.set(atF(wob, u + Math.sin(t * 8.3 + i) * 0.03, along),
+        r * bodyK * (2 - squash) * 1.02, r * bodyK * sq * 0.88, r * bodyK * squash * 1.3, b.q);
+    });
+    F.spikes.forEach((spike, i) => {
+      const along = 1.35 - i * 0.33, h = (0.34 + Math.sin(i / 10 * Math.PI) * 0.5) * bodyK * (1 + coil * 0.25);
+      const base = atF(Math.sin(i * 2.4) * 0.16, 0.62 - Math.abs(along) * 0.1, along);
+      spike.set(base, base.clone().addScaledVector(b.u, h).addScaledVector(b.f, -h * 0.55)
+        .addScaledVector(b.r, Math.sin(t * 13 + i * 2.1) * 0.05));
+    });
+    F.drips.forEach((drip, i) => {
+      const along = 1.1 - i * 0.3;
+      const base = atF(Math.sin(i * 3.1) * 0.3, -0.62, along);
+      const len = (0.3 + hashN(i, 5) * 0.45 + Math.sin(t * 5.7 + i * 2.3) * 0.12) * bodyK;
+      drip.set(base, base.clone().add(V(Math.sin(t * 4 + i) * 0.05, -len, 0)));
+    });
+    for (const side of [-1, 1]) {
+      const sock = side < 0 ? F.sockL : F.sockR, eye = side < 0 ? F.eyeL : F.eyeR;
+      const brow = side < 0 ? F.browL : F.browR;
+      sock.set(atF(side * 0.34, 0.18, 1.78), bodyK, bodyK * 0.85, bodyK * 0.6, b.q);
+      eye.set(atF(side * 0.36, 0.16, 1.86), bodyK, bodyK, bodyK, b.q);
+      brow.set(atF(side * 0.14, 0.38, 1.72), atF(side * 0.52, 0.3, 1.66));
+    }
+    F.splats.forEach((s, i) => {
+      const cyc = (t * (0.24 + hashN(i, 8) * 0.2) + hashN(i, 9)) % 1;
+      const back = -1.6 - cyc * 2.2;
+      const k = bodyK * (1 - cyc * 0.6);
+      s.set(atF(Math.sin(i * 4.7 + t) * (0.3 + cyc), 0.3 - cyc * 0.9 + Math.sin(cyc * 9 + i) * 0.14, back), k, k, k);
+    });
+    const legAmp = bodyK * (0.35 + scuttle * 0.75) + lunge * 0.5;
+    F.legs.forEach((leg) => {
+      const hipAlong = 1.15 - leg.row * 0.72;
+      const hip = atF(leg.side * 0.52, -0.42, hipAlong);
+      const ph = t * leg.freq * (1.6 + scuttle * 1.5) + leg.phase;
+      const step = Math.sin(ph), lift = Math.max(Math.sin(ph + 0.9), 0);
+      const reach = 1.32 + leg.row * 0.18;
+      const foot = atF(
+        leg.side * (reach + Math.sin(t * 3.1 + leg.jitter) * 0.22), 0,
+        hipAlong + step * 0.62 * legAmp + Math.sin(t * 4.3 + leg.jitter * 2) * 0.18);
+      foot.y = 0.04 + lift * lift * 0.85 * legAmp + (1 - bodyK) * -0.4;
+      if (lunge > 0.1 && leg.row === 0) {
+        foot.addScaledVector(b.f, lunge * 1.15); foot.y += lunge * 0.55;
+      }
+      const pole = b.u.clone().multiplyScalar(1.4).addScaledVector(b.r, leg.side * 0.9)
+        .addScaledVector(b.f, leg.row < 2 ? 0.35 : -0.35);
+      const knee = ik(hip, foot, 1.8, 2.1, pole, 1);
+      const mid = ik(knee, foot, 1.05, 1.0, pole.clone().add(V(0, 0.4, 0)), 1);
+      leg.segs[0].set(hip, knee); leg.segs[1].set(knee, mid); leg.segs[2].set(mid, foot);
+      leg.joint.set(knee, bodyK, bodyK, bodyK);
+      leg.joint2.set(mid, bodyK, bodyK, bodyK);
+    });
+  };
+  return { group, species: "fray", pose, dispose: () => disposeGroup(group) };
+}
+
 function disposeGroup(group: THREE.Group) {
   group.traverse((o) => {
     const mesh = o as THREE.Mesh;
@@ -840,6 +984,7 @@ export function buildCursedRig(species: CursedSpeciesName): CursedRig {
     case "mauler": return buildMauler();
     case "worm": return buildWorm();
     case "moth": return buildMoth();
+    case "fray": return buildFray();
   }
 }
 
@@ -850,6 +995,7 @@ export const CURSED_MODEL_SCALE: Record<string, [number, number, number]> = {
   mauler: [0.9, 1.2, 1.6],
   worm: [0.85, 1.2, 1.65],
   moth: [0.85, 1.15, 1.55],
+  fray: [0.62, 0.85, 1.15],
   ghost: [0.62, 0.62, 0.62],
 };
 

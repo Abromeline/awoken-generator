@@ -4870,7 +4870,8 @@ const PASSIVE = {
     // cursed-land four (Keeper measures; ghosts drop none —
     // fellDark never reaches the matter road for them)
     walker: 6, walker_m: 10, walker_l: 20, mauler: 5, mauler_m: 9, mauler_l: 18,
-    worm: 3, worm_m: 8, worm_l: 24, moth: 4, moth_m: 8, moth_l: 16 } as Record<string, number>,
+    worm: 3, worm_m: 8, worm_l: 24, moth: 4, moth_m: 8, moth_l: 16,
+    fray_m: 4, fray_l: 8 } as Record<string, number>,
   darkBitsPerHex: 30,     // Nigel: 30 bits = 1 neutral hex, never a column
   darkCoalesceDist: 0.55, // tiles: settled clumps closer than this join
   darkFallMs: 1600,       // Keeper-set: the fall from death height to ground
@@ -10178,9 +10179,10 @@ export function incursionRoster(size: number, powerTier: number) {
   // with the Table's dark marker until 3D bodies reach that
   // ground (parity gap, flagged).
   const kinds = [
-    { kind: "walker", share: 0.5, power: HOMELAND_DARK_POWER.walker, hp: HOMELAND_DARK_HP.walker },
-    { kind: "mauler", share: 0.25, power: HOMELAND_DARK_POWER.mauler, hp: HOMELAND_DARK_HP.mauler },
-    { kind: "worm", share: 0.15, power: HOMELAND_DARK_POWER.worm, hp: HOMELAND_DARK_HP.worm },
+    { kind: "walker", share: 0.4, power: HOMELAND_DARK_POWER.walker, hp: HOMELAND_DARK_HP.walker },
+    { kind: "fray", share: 0.25, power: HOMELAND_DARK_POWER.fray, hp: HOMELAND_DARK_HP.fray },
+    { kind: "mauler", share: 0.15, power: HOMELAND_DARK_POWER.mauler, hp: HOMELAND_DARK_HP.mauler },
+    { kind: "worm", share: 0.1, power: HOMELAND_DARK_POWER.worm, hp: HOMELAND_DARK_HP.worm },
     { kind: "moth", share: 0.1, power: HOMELAND_DARK_POWER.moth, hp: HOMELAND_DARK_HP.moth },
   ];
   const out: { kind: string; count: number; power: number; hp: number; armor: number }[] = [];
@@ -12501,7 +12503,7 @@ HOMELAND_DARK_POWER.ghostwalker = GHOST_STATS.power;
 HOMELAND_DARK_SPEED.ghostwalker = GHOST_STATS.speed;
 
 /** 3D ENEMIES ONLY (Nigel, 2026-12-16): a standing old-kind
- *  row (fray/hollow/unraveler/tangle — the 2D dark) is
+ *  row (hollow/unraveler/tangle — the remaining 2D dark) is
  *  CONVERTED IN PLACE to its cursed replacement
  *  (OLD_KIND_REPLACEMENT), never despawned: its wounds (hp
  *  kept exactly, so a half-beaten Fray stands as a wounded
@@ -12516,11 +12518,12 @@ HOMELAND_DARK_SPEED.ghostwalker = GHOST_STATS.speed;
  *  already standing). Runs at the head of settleWanderers
  *  and settleHomelandBattle, so no road — read, clock or
  *  battle — ever serves or fights a 2D kind again. Idempotent:
- *  converted rows no longer match. The Fray's 3D body is not
- *  ready (built separately); no stand-in stands for it. */
+ *  converted rows no longer match. The Fray is NOT converted:
+ *  its 3D body landed (Nigel, 2026-12-16) and a standing fray
+ *  row is the Fray itself, same body, same numbers. */
 function convertOldDarkRows(ownerKey: string): number {
   const rows = sqlite.prepare(
-    "SELECT id, kind, hp, lvl, pos_q AS posQ, pos_r AS posR, tile_id AS tileId FROM homeland_wanderers WHERE owner_key = ? AND kind IN ('fray','hollow','unraveler','tangle')"
+    "SELECT id, kind, hp, lvl, pos_q AS posQ, pos_r AS posR, tile_id AS tileId FROM homeland_wanderers WHERE owner_key = ? AND kind IN ('hollow','unraveler','tangle')"
   ).all(ownerKey) as any[];
   if (!rows.length) return 0;
   const upd = sqlite.prepare(
@@ -14255,6 +14258,7 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
         const errand = (d.defendTileId != null || d.seedRising > 0)
           && d.species !== "walker" && d.species !== "ghost"
           && d.mode !== "charge" && d.mode !== "scrape" && d.mode !== "stun"
+          && d.mode !== "coil" && d.mode !== "lunge" && d.mode !== "recoil"
           && d.mode !== "webtell" && d.mode !== "drink";
         if (errand) {
           let tgt: { q: number; r: number } | null = null;
@@ -14270,6 +14274,7 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
           if (!tgt && nearF) tgt = { q: nearF.q, r: nearF.r };
           if (!tgt) tgt = { q: d.homeQ, r: d.homeR };
           if (d.species === "mauler" && nearF && nearFD <= 6.5) { d.mode = "scrape"; d.modeUntil = tNow + 1_200; }
+          else if (d.species === "fray" && nearF && nearFD <= 4.5) { d.mode = "coil"; d.modeUntil = tNow + 700; }
           else { goal = tgt; holdAt = d.species === "moth" ? 1.6 : ENEMY_BITE_REACH; if (d.species === "worm") d.mode = "erupt"; }
         } else if (d.species === "ghost") {
           // Ghosts rush in at the nearest Awokin (or pure ground).
@@ -14338,6 +14343,36 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
               return nearT ? { q: nearT.q, r: nearT.r } : { q: d.homeQ, r: d.homeR };
             })();
             goal = tgt; holdAt = bastionPoint ? 2.4 : 1.6;
+          }
+        } else if (d.species === "fray") {
+          // Chaotic scuttle (Nigel's Fray): below boldness it
+          // darts about the cursed rim in bursts, never still;
+          // bold (a knot of three, Keeper measure) it coils,
+          // spike-lunges straight at the nearest Awokin — front
+          // legs stabbing, bite only on the lunge — then recoils
+          // shaking ink off before it can coil again.
+          if (d.mode === "lunge") {
+            pace *= 3.4;
+            goal = { q: d.q + d.dirQ * 5, r: d.r + d.dirR * 5 }; holdAt = 0;
+            if (tNow >= d.modeUntil) { d.mode = "recoil"; d.modeUntil = tNow + 900; goal = null; }
+          } else if (d.mode === "recoil") {
+            if (tNow >= d.modeUntil) { d.mode = ""; d.modeUntil = 0; }
+          } else if (d.mode === "coil") {
+            if (tNow >= d.modeUntil) {
+              const tgt = nearF ?? { q: d.homeQ, r: d.homeR };
+              const len = Math.hypot(tgt.q - d.q, tgt.r - d.r) || 1;
+              d.dirQ = (tgt.q - d.q) / len; d.dirR = (tgt.r - d.r) / len;
+              d.mode = "lunge"; d.modeUntil = tNow + 650;
+            }
+          } else if ((d.bold || d.sizeClass >= 2) && nearF && nearFD <= 4.5) {
+            d.mode = "coil"; d.modeUntil = tNow + 700;
+          } else if ((d.bold || d.sizeClass >= 2) && nearF) {
+            // Bold but out of lunge reach: dart in, erratic pace.
+            pace *= 1.5 + Math.max(0, Math.sin(tNow / 310 + d.id * 2.7)) * 1.3;
+            goal = { q: nearF.q, r: nearF.r }; holdAt = 3.2;
+          } else {
+            pace *= 1.2 + Math.max(0, Math.sin(tNow / 270 + d.id * 3.1)) * 1.6;
+            wanderCursed();
           }
         }
         if (!goal) continue;
@@ -14523,15 +14558,16 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
         if (d.species === "moth") continue;
         if (d.species !== "ghost" && !d.bold && d.sizeClass < 2) continue;
         if (d.species === "mauler" && d.mode !== "charge") continue;
+        if (d.species === "fray" && d.mode !== "lunge") continue; // the bite is the spike lunge
         if (d.species === "worm" && d.mode === "burrow") continue;
       }
       const wet = tNow < d.wetUntil;
       const interval = enemyStrikeMs(d.kind, wet) * crowdTax(crowdOf(d.tileId))
         * (d.species === "walker" ? 1.8 : 1);
-      if (d.lastStrikeAt === 0) { d.lastStrikeAt = tNow; if (d.species !== "mauler") continue; }
+      if (d.lastStrikeAt === 0) { d.lastStrikeAt = tNow; if (d.species !== "mauler" && d.species !== "fray") continue; }
       // The mauler's biting lunge is the charge itself: it
       // lands when the charge arrives, not on a cadence.
-      if (d.species !== "mauler" && tNow < d.lastStrikeAt + interval) continue;
+      if (d.species !== "mauler" && d.species !== "fray" && tNow < d.lastStrikeAt + interval) continue;
       d.lastStrikeAt += interval * Math.max(1, Math.floor((tNow - d.lastStrikeAt) / interval));
       // BULWARK (Recovery R12): a shield in its face is hit
       // the way a rock is hacked — the shield takes the
@@ -14641,7 +14677,7 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
       if (d.species === "walker" && inReach.length) { d.mode = "slam"; d.modeUntil = tNow + 1_200; }
       if (inReach.length) {
         let victim = inReach[0];
-        if (d.kind === "fray") victim = inReach.reduce((a, b) => (b.hp < a.hp ? b : a));
+        if (d.species === "fray") victim = inReach.reduce((a, b) => (b.hp < a.hp ? b : a));
         else if (d.kind === "unraveler") victim = inReach.reduce((a, b) => (b.power > a.power ? b : a));
         else victim = inReach.reduce((a, b) => (axialDist(d, b) < axialDist(d, a) ? b : a));
         const roll = homelandDN(20);
