@@ -26,9 +26,11 @@
  *    recursively until the division would be under 1
  *    (27 -> 3x9 -> 9x3 -> 27x1, and 1 HP just dies).
  *  · spawn only from cursed tiles, shadow pooling first.
+ *  · walker is the MOST FREQUENT enemy (2026-12-16 11:37):
+ *    armies of ghost skeletons wandering the cursed fields.
  * Keeper measures (flagged, Nigel to strike): the exact
- * AC/HP/power/speed table, medium ~1/8, large ~1/25,
- * caps and weights from the concepts proposal. */
+ * AC/HP/power/speed table, medium ~1/8, large ~1/25, and
+ * the exact weights/caps that carry the walker ruling. */
 
 export type CursedSpecies = "walker" | "mauler" | "worm" | "moth";
 export const CURSED_SPECIES: CursedSpecies[] = ["walker", "mauler", "worm", "moth"];
@@ -85,17 +87,21 @@ export const CURSED_BOLDNESS: Record<CursedSpecies, number> = {
   worm: 3, moth: 5, mauler: 1, walker: 2,
 };
 
-/** Alive caps per land (concepts proposal; ghosts separate). */
+/** Alive caps per land (ghosts separate). Walker-dominant
+ *  per Nigel 2026-12-16 11:37 — walker cap 10 of a total
+ *  cap held at 20, so the army grows by squeezing the
+ *  other species, not by unbounded bodies (perf/write). */
 export const CURSED_CAPS: Record<CursedSpecies, number> = {
-  mauler: 6, walker: 4, worm: 12, moth: 10,
+  walker: 10, mauler: 4, worm: 8, moth: 6,
 };
 export const CURSED_TOTAL_CAP = 20;
-export const GHOST_CAP_PER_WALKER = 3;
-export const GHOST_CAP_PER_LAND = 12;
+export const GHOST_CAP_PER_WALKER = 4;
+export const GHOST_CAP_PER_LAND = 20;
 
-/** Spawn attempt weights (concepts proposal). */
+/** Spawn attempt weights: walker half of all spawns, the
+ *  most frequent enemy by far (Nigel, 2026-12-16 11:37). */
 export const CURSED_SPAWN_WEIGHTS: Record<CursedSpecies, number> = {
-  mauler: 30, worm: 30, moth: 25, walker: 15,
+  walker: 50, mauler: 18, worm: 18, moth: 14,
 };
 
 /** One spawn attempt every 45–75 s while online (proposal). */
@@ -110,9 +116,16 @@ export const CURSED_MEDIUM_CHANCE = 1 / 8;
 export const CURSED_LARGE_CHANCE = 1 / 25;
 /** Never more than one large alive; 5 min cooldown after one dies. */
 export const CURSED_LARGE_COOLDOWN_MS = 5 * 60_000;
-/** Walker summons a ghost every ~8 s while bold; ghost lives ~30 s. */
-export const GHOST_SUMMON_MS = 8_000;
-export const GHOST_TTL_MS = 30_000;
+/** Walker summons a ghost every ~6 s while bold; ghost
+ *  lives ~40 s — long enough for armies to wander the
+ *  cursed fields, bounded by the caps above. */
+export const GHOST_SUMMON_MS = 6_000;
+export const GHOST_TTL_MS = 40_000;
+/** Perf/write guard: at most this many ghost rows inserted
+ *  per 500 ms battle step, however many walkers fall due
+ *  together — the army gathers over seconds, never in one
+ *  burst of inserts. Excess walkers retry a second later. */
+export const GHOST_SUMMON_BUDGET_PER_STEP = 2;
 /** Boldness group link distance, axial units (proposal ~3). */
 export const CURSED_GROUP_LINK = 3.5;
 

@@ -18,7 +18,9 @@ import { mkdtempSync, mkdirSync } from "node:fs";
 import Database from "../node_modules/better-sqlite3/lib/index.js";
 import {
   CURSED_STATS, CURSED_BOLDNESS, CURSED_CAPS, CURSED_TOTAL_CAP,
-  wormSplitChildren, boldGroupSizes, isBold, rollCursedSize,
+  CURSED_SPAWN_WEIGHTS, GHOST_CAP_PER_WALKER, GHOST_CAP_PER_LAND,
+  GHOST_SUMMON_MS, GHOST_TTL_MS, GHOST_SUMMON_BUDGET_PER_STEP,
+  wormSplitChildren, boldGroupSizes, isBold, rollCursedSize, pickCursedSpecies,
 } from "../server/dist/cursedEnemies.js";
 
 const OUT = "/tmp/cursed-enemies-proof";
@@ -48,9 +50,24 @@ ok("large AC +3 over small, HP x4 (walker/mauler/moth)",
   ["walker", "mauler", "moth"].every(sp =>
     CURSED_STATS[sp][2].acBonus === CURSED_STATS[sp][0].acBonus + 3 &&
     CURSED_STATS[sp][2].hp === CURSED_STATS[sp][0].hp * 4));
-ok("caps mauler6 walker4 worm12 moth10 total20",
-  CURSED_CAPS.mauler === 6 && CURSED_CAPS.walker === 4 && CURSED_CAPS.worm === 12 &&
-  CURSED_CAPS.moth === 10 && CURSED_TOTAL_CAP === 20);
+ok("caps walker10 mauler4 worm8 moth6 total20 (walker-dominant, total held)",
+  CURSED_CAPS.walker === 10 && CURSED_CAPS.mauler === 4 && CURSED_CAPS.worm === 8 &&
+  CURSED_CAPS.moth === 6 && CURSED_TOTAL_CAP === 20);
+ok("walker most frequent: weights walker50 mauler18 worm18 moth14",
+  CURSED_SPAWN_WEIGHTS.walker === 50 && CURSED_SPAWN_WEIGHTS.mauler === 18 &&
+  CURSED_SPAWN_WEIGHTS.worm === 18 && CURSED_SPAWN_WEIGHTS.moth === 14 &&
+  CURSED_SPAWN_WEIGHTS.walker > CURSED_SPAWN_WEIGHTS.mauler + CURSED_SPAWN_WEIGHTS.moth);
+ok("ghost armies bounded: 4/walker, 20/land, summon 6s, life 40s, budget 2/step",
+  GHOST_CAP_PER_WALKER === 4 && GHOST_CAP_PER_LAND === 20 &&
+  GHOST_SUMMON_MS === 6000 && GHOST_TTL_MS === 40000 && GHOST_SUMMON_BUDGET_PER_STEP === 2);
+{
+  let seed = 7; const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+  const tally = { walker: 0, mauler: 0, worm: 0, moth: 0 };
+  for (let i = 0; i < 20000; i++) tally[pickCursedSpecies(rnd, ["walker", "mauler", "worm", "moth"])]++;
+  ok(`spawn pick walker ~half and most frequent (${JSON.stringify(tally)})`,
+    tally.walker > 9000 && tally.walker < 11000 &&
+    tally.walker > tally.mauler * 2 && tally.walker > tally.worm * 2 && tally.walker > tally.moth * 2);
+}
 ok("split 27->3x9, 9->3x3, 3->3x1, 1->null",
   JSON.stringify(wormSplitChildren(27)) === "[9,9,9]" &&
   JSON.stringify(wormSplitChildren(9)) === "[3,3,3]" &&
@@ -225,6 +242,30 @@ console.log("§D walker holds ground, summons rushing ghosts; ghost pays no matt
     const matter1 = db.prepare("SELECT COUNT(*) AS n FROM dark_matter WHERE owner_key = ?").get(G.ownerKey).n;
     ok("ghost felled by the Awokin, drops NO matter", dead && matter1 === matter0, `dead=${dead} matter ${matter0}->${matter1}`);
   }
+}
+
+console.log("§D2 ghost army gathers under the per-step budget, never in one burst");
+{
+  const G = await claim("Cursed Ghost Army");
+  seedTile(G.ownerKey, 0, 0, 0);
+  seedTile(G.ownerKey, 2, 0, 0);
+  const c1 = seedTile(G.ownerKey, 4, 0, 1, "neutral");
+  seedTile(G.ownerKey, 5, 0, 1, "neutral");
+  // Six bold walkers all due to summon at once.
+  for (let i = 0; i < 6; i++) seedCursed(G.ownerKey, c1, "walker", 4 + (i % 3) * 0.5, Math.floor(i / 3) * 0.5);
+  await prime(G.ownerKey, G.token);
+  await advance(G.ownerKey, G.token, 1000); // two 500 ms steps
+  let ghosts = cursedRows(G.ownerKey).filter(x => x.kind === "ghostwalker");
+  ok(`budget: <=${GHOST_SUMMON_BUDGET_PER_STEP * 2} ghosts after 2 steps with 6 walkers due (got ${ghosts.length})`,
+    ghosts.length >= 1 && ghosts.length <= GHOST_SUMMON_BUDGET_PER_STEP * 2);
+  for (let i = 0; i < 8; i++) await advance(G.ownerKey, G.token, 10000);
+  ghosts = cursedRows(G.ownerKey).filter(x => x.kind === "ghostwalker");
+  ok(`army gathers over time, bounded by land cap (ghosts=${ghosts.length} <= ${GHOST_CAP_PER_LAND})`,
+    ghosts.length >= 6 && ghosts.length <= GHOST_CAP_PER_LAND);
+  const perWalker = new Map();
+  for (const g of ghosts) perWalker.set(g.parent_id, (perWalker.get(g.parent_id) ?? 0) + 1);
+  ok("no walker exceeds its ghost cap", [...perWalker.values()].every(n => n <= GHOST_CAP_PER_WALKER),
+    JSON.stringify([...perWalker.values()]));
 }
 
 console.log("§E mauler: scrape, straight charge, bite or stun");

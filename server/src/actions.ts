@@ -47,6 +47,7 @@ import {
   CURSED_SPECIES, CURSED_STATS, GHOST_STATS, CURSED_CAPS, CURSED_TOTAL_CAP,
   GHOST_CAP_PER_WALKER, GHOST_CAP_PER_LAND, CURSED_SPAWN_MIN_MS, CURSED_SPAWN_MAX_MS,
   CURSED_POOL_MS, CURSED_EMERGE_MS, CURSED_LARGE_COOLDOWN_MS, GHOST_SUMMON_MS, GHOST_TTL_MS,
+  GHOST_SUMMON_BUDGET_PER_STEP,
   cursedKind, parseCursedKind, isCursedKind, rollCursedSize, pickCursedSpecies,
   wormSplitChildren, wormSizeForHp, boldGroupSizes, isBold, type CursedSpecies,
 } from "./cursedEnemies.js";
@@ -14043,15 +14044,25 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
     }
     if (lit) return;
     // Walkers hold ground and summon ghosts (bold pair, or a
-    // large boss alone — Keeper reading, flagged).
+    // large boss alone — Keeper reading, flagged). Walker is
+    // the most frequent enemy (Nigel, 2026-12-16 11:37):
+    // armies of ghost skeletons, bounded by caps and by a
+    // per-step insert budget so the army gathers over
+    // seconds, never in one burst of writes.
+    let ghostBudget = GHOST_SUMMON_BUDGET_PER_STEP;
     for (const d of darks) {
       if (d.dead || d.species !== "walker" || d.mode === "pooling" || d.mode === "emerging") continue;
       if (!d.bold && d.sizeClass < 2) continue;
       if (tNow < d.modeUntil) continue;
       const mine = darks.filter(x => !x.dead && x.species === "ghost" && x.parentId === d.id).length;
       const allGhosts = darks.filter(x => !x.dead && x.species === "ghost").length;
+      if (mine >= GHOST_CAP_PER_WALKER || allGhosts >= GHOST_CAP_PER_LAND) {
+        d.modeUntil = tNow + GHOST_SUMMON_MS;
+        continue;
+      }
+      if (ghostBudget <= 0) { d.modeUntil = tNow + 1_000; continue; }
+      ghostBudget--;
       d.modeUntil = tNow + GHOST_SUMMON_MS;
-      if (mine >= GHOST_CAP_PER_WALKER || allGhosts >= GHOST_CAP_PER_LAND) continue;
       const info = sqlite.prepare(`INSERT INTO homeland_wanderers
         (owner_key, tile_id, kind, spawned_at, hp, pos_q, pos_r, power, lvl, size_class, max_hp, mode, mode_until, parent_id, home_q, home_r)
         VALUES (?, ?, 'ghostwalker', ?, ?, ?, ?, ?, 1, 0, ?, 'rush', ?, ?, ?, ?)`)
@@ -18493,8 +18504,9 @@ export const handlers = {
     /* ── THE CURSED SPAWN DIRECTOR (Nigel, 2026-12-16) ──
      * One director per land, online only (nothing gathers
      * offline — anti-Duolingo), lighthouse lit shuts it.
-     * Attempt every 45–75 s; species weighted mauler 30 /
-     * worm 30 / moth 25 / walker 15; medium ~1/8, large
+     * Attempt every 45–75 s; species weighted walker 50 /
+     * mauler 18 / worm 18 / moth 14 (walker most frequent,
+     * Nigel 2026-12-16 11:37); medium ~1/8, large
      * ~1/25, max one large alive + cooldown. Spawn ONLY
      * from a cursed rim tile (cursed, within 2 of purified
      * ground, not FIGHTING-lit): the row lands in 'pooling'

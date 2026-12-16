@@ -536,7 +536,8 @@ function buildWorm(): CursedRig {
   const MAT = materials(false);
   const WR = {
     segs: Array.from({ length: WORM_SEGS }, (_, i) => new Ball(group, 0.46 - i * 0.032, i % 2 ? MAT.bark : MAT.bark2)),
-    belly: Array.from({ length: WORM_SEGS - 1 }, () => new Bone(group, 0.034, MAT.glow)),
+    // No belly seam: the glowing line under the segments
+    // read as a blue stripe and is hidden (Nigel, 2026-12-16).
     spines: Array.from({ length: WORM_SEGS }, () => new Bone(group, 0.07, MAT.shard, 0.006)),
     gills: Array.from({ length: WORM_SEGS }, () => [new Bone(group, 0.028, MAT.glow), new Bone(group, 0.028, MAT.glow)]),
     head: new Ball(group, 0.52, MAT.bark),
@@ -565,14 +566,17 @@ function buildWorm(): CursedRig {
     const headP = V(0, 0.42 + arch - buried * 1.5, 0);
     const pts: THREE.Vector3[] = [];
     for (let i = 0; i < WORM_SEGS; i++) {
-      const back = i * 0.52;
+      // Segments pulled closer and the wave phase stretched
+      // (Nigel, 2026-12-16): neighbours stay overlapped as
+      // one body instead of separating into loose balls.
+      const back = i * 0.4;
       const emergeI = clamp(emerge * WORM_SEGS - i, 0, 1);
-      const wavePhase = t * 6.4 - i * 1.05;
-      const waveAmp = (1 - buried * 0.55) * (0.52 + Math.min(arch, 1) * 0.14);
+      const wavePhase = t * 6.4 - i * 0.72;
+      const waveAmp = (1 - buried * 0.55) * (0.44 + Math.min(arch, 1) * 0.12);
       const wave = Math.sin(wavePhase) * waveAmp + sway * Math.sin(i * 0.6) * 0.3;
       const lift = arch * Math.max(0, 1 - i * 0.22) * (i === 0 ? 1 : 0.82);
       const pp = headP.clone().addScaledVector(fr.f, -back).addScaledVector(fr.r, wave);
-      const waveLift = Math.max(0, Math.sin(wavePhase + 0.7)) * 0.62 * (1 - buried)
+      const waveLift = Math.max(0, Math.sin(wavePhase + 0.7)) * 0.52 * (1 - buried)
         + Math.sin(wavePhase) * 0.1 * (1 - buried);
       pp.y = 0.4 + lift + waveLift - buried * 1.5 - (1 - emergeI) * 1.6;
       if (i === 0) { pp.copy(headP); pp.y -= (1 - emergeI) * 1.6; }
@@ -580,8 +584,8 @@ function buildWorm(): CursedRig {
     }
     pts.forEach((pp, i) => {
       const squash = 1 - buried * 0.2;
-      const surge = 1 + Math.sin(t * 6.4 - i * 1.05) * 0.13 * (1 - buried);
-      WR.segs[i].set(pp, surge, 0.88 * squash / surge, 1.22);
+      const surge = 1 + Math.sin(t * 6.4 - i * 0.72) * 0.13 * (1 - buried);
+      WR.segs[i].set(pp, surge, 0.88 * squash / surge, 1.42);
       const spineBase = pp.clone().add(V(0, 0.34 - i * 0.02, 0));
       WR.spines[i].set(spineBase, spineBase.clone().add(V(0, 0.34 - i * 0.025, 0)).addScaledVector(fr.f, -0.2));
       for (let s = 0; s < 2; s++) {
@@ -589,11 +593,6 @@ function buildWorm(): CursedRig {
         WR.gills[i][s].set(
           pp.clone().addScaledVector(fr.r, side * r).add(V(0, 0.1, 0)).addScaledVector(fr.f, 0.12),
           pp.clone().addScaledVector(fr.r, side * r).add(V(0, -0.14, 0)).addScaledVector(fr.f, -0.1));
-      }
-      if (i < WORM_SEGS - 1) {
-        WR.belly[i].set(
-          pp.clone().add(V(0, -0.36 + i * 0.02, 0)),
-          pts[i + 1].clone().add(V(0, -0.34 + i * 0.02, 0)));
       }
     });
     const hp = pts[0];
