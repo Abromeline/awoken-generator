@@ -5052,6 +5052,94 @@ function fallingBrickFlight(args: {
     tumbleAxisDeg: ((axisDeg % 360) + 360) % 360,
   };
 }
+/* ── THE SUPPORT LAW, EVERY RAISING ROAD (Nigel,
+ * 2026-12-15, sheer cliff/platform on a pillar) ──
+ * Erosion's slope law — a column may stand at most three
+ * hexes above its LOWEST neighbour; height is bought with
+ * width — binds not only erosion and the mountain whim
+ * (which already obeyed it) but every road that raises a
+ * column: banked tile rise, attunement column raise,
+ * growth bricks, Terraform Raise marks, the Tender's hand
+ * and Terraform settle. Diagnosis: those roads raised
+ * with no neighbour reckoning at all, so a tile/column
+ * could be lifted into a sheer cliff erosion then had to
+ * shed back (and at a cursed/empty boundary, where erosion
+ * finds no lowest neighbour, the cliff stood forever).
+ * The world is written in its smaller hex columns: each
+ * column's top is its tile's crown plus its own offset,
+ * varied heights inside one territory are the land's true
+ * shape, and no road may snap or lift them flat into a
+ * cliff. A missing neighbour (island rim, cursed ground,
+ * open sky) is no support and no bar — the island's edge
+ * is its own form; the law binds where land meets land.
+ * Bricks fused with the territory stand; a brick let go
+ * falls (falling-brick gravity, above). */
+const SUPPORT_MAX_STEP = 3; // = PASSIVE.erosionOver, the same law
+interface SupportMap {
+  topAt(i: number, j: number): number | null;
+  ownerAt(i: number, j: number): number | null;
+  lowestNeighbour(i: number, j: number): { i: number; j: number; top: number } | null;
+  /** May this column rise by delta and still stand within
+   *  SUPPORT_MAX_STEP of its lowest neighbour? Overrides
+   *  name neighbour tops as they will stand after the act
+   *  (the hand's dug source column, beside its dest). */
+  canRaise(i: number, j: number, delta?: number,
+    overrides?: Map<string, number>): boolean;
+  noteRaise(i: number, j: number, delta?: number): void;
+}
+function supportMapOf(ownerKey: string): SupportMap {
+  const tiles = sqlite.prepare(
+    `SELECT id, q, r, cursed, founding, sealed_trays AS sealedTrays
+     FROM territory_tiles WHERE owner_key=?`).all(ownerKey) as any[];
+  const colsByTile = columnStatesByTile(ownerKey);
+  const tops = new Map<string, number>();
+  const owners = new Map<string, number>();
+  for (const tile of tiles) {
+    if (tile.cursed) continue; // cursed ground deals no columns
+    const crown = crownHexesOf(tile);
+    const byKey = new Map((colsByTile.get(tile.id) ?? []).map((c) => [`${c.i},${c.j}`, c]));
+    for (const o of COLUMN_OWNED_OFFSETS) {
+      const i = COLUMN_LATTICE_STEP * tile.q + o.di;
+      const j = COLUMN_LATTICE_STEP * tile.r + o.dj;
+      const key = `${i},${j}`;
+      if (owners.has(key)) continue; // earliest tile wins a shared column
+      const c = byKey.get(key);
+      // Founding ground: only placed base columns stand.
+      if (tile.founding && !c) continue;
+      owners.set(key, tile.id);
+      tops.set(key, crown + (c?.offset ?? 0));
+    }
+  }
+  const topAt = (i: number, j: number) => tops.get(`${i},${j}`) ?? null;
+  const lowestNeighbour = (i: number, j: number) => {
+    let best: { i: number; j: number; top: number } | null = null;
+    for (const [di, dj] of COLUMN_AXIAL_DIRS) {
+      const top = topAt(i + di, j + dj);
+      if (top !== null && (!best || top < best.top))
+        best = { i: i + di, j: j + dj, top };
+    }
+    return best;
+  };
+  return {
+    topAt,
+    ownerAt: (i, j) => owners.get(`${i},${j}`) ?? null,
+    lowestNeighbour,
+    canRaise(i, j, delta = 1, overrides) {
+      const top = topAt(i, j);
+      if (top === null) return false;
+      let lowest: number | null = null;
+      for (const [di, dj] of COLUMN_AXIAL_DIRS) {
+        const nt = overrides?.get(`${i + di},${j + dj}`) ?? topAt(i + di, j + dj);
+        if (nt !== null && nt !== undefined && (lowest === null || nt < lowest)) lowest = nt;
+      }
+      return lowest === null || top + delta - lowest <= SUPPORT_MAX_STEP;
+    },
+    noteRaise(i, j, delta = 1) {
+      const key = `${i},${j}`;
+      if (tops.has(key)) tops.set(key, tops.get(key)! + delta);
+    },
+  };
+}
 /* ── BRICK ENTITIES (Nigel, 2026-12-10 21:32) ──
  * Literally move a brick: the SAME row is dug from its
  * column, carried in hand (carried_brick_id on the life),
@@ -5131,7 +5219,14 @@ function digBrick(ownerKey: string, tile: any, c: ColumnState, carrierPlacementI
  *  rising at once (Nigel screenshot, 2026-12-10 21:34:
  *  full territories rising rather than blocks added to
  *  columns). 30 growth points = one level over the whole
- *  territory = 289 bricks, so a point lays ~10 bricks. */
+ *  territory = 289 bricks, so a point lays ~10 bricks.
+ *  SUPPORT LAW (2026-12-15): a growth brick never raises a
+ *  column past three above its lowest neighbour — edge
+ *  columns against lower land are passed over and the
+ *  brick widens supported ground instead, so growth
+ *  builds slopes, never sheer cliffs. Varied column
+ *  heights inside the territory stand as dealt/stored;
+ *  lowest-first fills, it does not snap flat. */
 function layGrowthBricks(ownerKey: string, tile: any, count: number, element: string,
     placerPower: number | null = null, placerId: number | null = null): number {
   if (count <= 0 || tile.cursed || tile.founding) return 0;
@@ -5141,19 +5236,25 @@ function layGrowthBricks(ownerKey: string, tile: any, count: number, element: st
   const spots = COLUMN_OWNED_OFFSETS.map((o) => {
     const i = COLUMN_LATTICE_STEP * tile.q + o.di, j = COLUMN_LATTICE_STEP * tile.r + o.dj;
     return { i, j, d: columnHexDist(o.di, o.dj), c: byKey.get(`${i},${j}`) ?? null };
-  }).sort((a, b) => (a.c?.offset ?? 0) - (b.c?.offset ?? 0) || a.d - b.d);
+  });
+  const support = supportMapOf(ownerKey);
   // Push 148: the laid bricks commit once for the whole
   // laying, not once per brick (synchronous stretch).
   let laid = 0;
   batchWrites(() => {
-    for (const spot of spots) {
-      if (laid >= count) break;
+    while (laid < count) {
+      const ordered = [...spots].sort((a, b) =>
+        (support.topAt(a.i, a.j) ?? 0) - (support.topAt(b.i, b.j) ?? 0) || a.d - b.d);
+      const spot = ordered.find((s) => support.canRaise(s.i, s.j));
+      if (!spot) break; // no supported ground: growth waits, no cliff is built
       const c = spot.c ?? columnStateOf(ownerKey, tile.id, spot.i, spot.j);
+      spot.c = c;
       c.offset += 1;
       if (placerPower !== null) { c.placerPower = placerPower; c.placerAwakenedId = placerId; }
       persistColumnState(ownerKey, tile.id, c);
       insertBrick(ownerKey, tile.id, spot.i, spot.j, crownHexesOf(tile) + c.offset, "top",
         element, "placed", placerPower, placerId);
+      support.noteRaise(spot.i, spot.j);
       laid++;
     }
   });
@@ -6612,9 +6713,30 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
             placeBrick(f.brick_id, tgtTile, tgt.i, tgt.j, -tgt.bottom, "bottom",
               f.placer_power ?? 0, f.awakened_id);
           } else if (f.dest_kind === "top") {
-            tgt.offset += 1;
-            placeBrick(f.brick_id, tgtTile, tgt.i, tgt.j,
-              crownHexesOf(tgtTile) + tgt.offset, "top", f.placer_power ?? 0, f.awakened_id);
+            // SUPPORT LAW at landing (2026-12-15): if the
+            // ground shifted while the brick flew and its
+            // column would now stand a sheer cliff, the
+            // brick settles on the lowest neighbour instead
+            // — widening the base, matter conserved.
+            let landTile = tgtTile, landCol = tgt;
+            {
+              const top = crownHexesOf(tgtTile) + tgt.offset;
+              let lowest: { tile: any; i: number; j: number; top: number } | null = null;
+              for (const [di, dj] of COLUMN_AXIAL_DIRS) {
+                const nt = ownerTileOfColumn(tgt.i + di, tgt.j + dj);
+                if (!nt) continue;
+                const ntTop = topOf(nt, tgt.i + di, tgt.j + dj);
+                if (!lowest || ntTop < lowest.top) lowest = { tile: nt, i: tgt.i + di, j: tgt.j + dj, top: ntTop };
+              }
+              if (lowest && top + 1 - lowest.top > SUPPORT_MAX_STEP) {
+                landTile = lowest.tile;
+                landCol = colOf(lowest.tile.id, lowest.i, lowest.j);
+              }
+            }
+            landCol.offset += 1;
+            placeBrick(f.brick_id, landTile, landCol.i, landCol.j,
+              crownHexesOf(landTile) + landCol.offset, "top", f.placer_power ?? 0, f.awakened_id);
+            if (landCol !== tgt) { landCol.placerPower = f.placer_power; landCol.placerAwakenedId = f.awakened_id; persist(landTile.id, landCol); }
             topped = true;
           } else if (f.dest_kind === "founding") {
             tgt.offset = 0; tgt.bottom = 0;
@@ -6949,13 +7071,36 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
    * a cluster never names one column twice. Count is
    * Nigel's bricks-at-once for this hand. */
   const raisePairs = (w: Worker): BrickPair[] => {
+    // SUPPORT LAW (2026-12-15): a Raise mark on an
+    // unsupported column waits — the Awokin never top it
+    // into a sheer cliff. Supported marks (centre-out
+    // order kept) work first, widening the base until the
+    // marked column stands supported; pending raises in
+    // this same cluster count against support.
+    const pending = new Map<string, number>();
+    const supportedRaise = (m: { tile: any; c: ColumnState }) => {
+      const top = crownHexesOf(m.tile) + m.c.offset + (pending.get(`${m.c.i},${m.c.j}`) ?? 0);
+      let lowest: number | null = null;
+      for (const [di, dj] of COLUMN_AXIAL_DIRS) {
+        const nt = ownerTileOfColumn(m.c.i + di, m.c.j + dj);
+        if (!nt) continue;
+        const ntTop = topOf(nt, m.c.i + di, m.c.j + dj) + (pending.get(`${m.c.i + di},${m.c.j + dj}`) ?? 0);
+        if (lowest === null || ntTop < lowest) lowest = ntTop;
+      }
+      return lowest === null || top + 1 - lowest <= SUPPORT_MAX_STEP;
+    };
     const raiseMarks = marks("raise").filter((m) => !claimed("target", m.tile.id, m.c.i, m.c.j, w));
     const mineMarks = marks("mine").filter((m) =>
       !claimed("source", m.tile.id, m.c.i, m.c.j, w) && mayTouch(w, m.c) && m.c.offset > PASSIVE.minOffset);
-    const n = Math.min(telekineticBricksAtOnce(w.power), raiseMarks.length, mineMarks.length);
-    return Array.from({ length: n }, (_, k) => ({
-      srcTile: mineMarks[k].tile, src: mineMarks[k].c,
-      tgtTile: raiseMarks[k].tile, tgt: raiseMarks[k].c }));
+    const pairs: BrickPair[] = [];
+    for (const m of raiseMarks) {
+      if (pairs.length >= Math.min(telekineticBricksAtOnce(w.power), mineMarks.length)) break;
+      if (!supportedRaise(m)) continue;
+      pending.set(`${m.c.i},${m.c.j}`, (pending.get(`${m.c.i},${m.c.j}`) ?? 0) + 1);
+      pairs.push({ srcTile: mineMarks[pairs.length].tile, src: mineMarks[pairs.length].c,
+        tgtTile: m.tile, tgt: m.c });
+    }
+    return pairs;
   };
   const minePairs = (w: Worker): BrickPair[] =>
     marks("mine").filter((m) =>
@@ -19269,6 +19414,12 @@ export const handlers = {
     if (!columnOwnedByTile(tile, colI, colJ)) badRequest("That column is not part of that hex.");
     const state = columnStateOf(ownerKey, tile.id, colI, colJ);
     if (!state.ready) badRequest("That column is not ready — a rise takes 10 each of Root, Air, Tide and Rock.");
+    // SUPPORT LAW (2026-12-15): no column rises into a
+    // sheer cliff — past three above its lowest neighbour
+    // the rise is refused and its bank is kept whole.
+    // Widen the base first; height is bought with width.
+    if (!supportMapOf(ownerKey).canRaise(colI, colJ, COLUMN_RISE_CUBES))
+      badRequest("That column stands unsupported — it would rise more than three hexes above its lowest neighbour. Widen its base first; its bank is kept.");
     state.offset += COLUMN_RISE_CUBES;
     state.bank = emptyRiseBank();
     persistColumnState(ownerKey, tile.id, state);
@@ -19316,10 +19467,48 @@ export const handlers = {
     const bank = riseBankOf(tile);
     if (!riseBankReady(bank)) badRequest("That hex is not ready — its bank takes 10 each of Root, Air, Tide and Rock.");
     if ((tile.sealedTrays ?? 0) >= TRAY_CAP) badRequest("That hex already stands at the tray cap — its bank is kept.");
+    // SUPPORT LAW (2026-12-15): the whole tile rises only
+    // where its edge still stands within three of the land
+    // beside it — a banked rise never lifts a territory
+    // into a sheer platform over lower neighbours. Refused
+    // whole, bank kept; raise/widen the neighbours first.
+    // (Interior steps are unchanged by a whole-tile rise;
+    // only boundary columns are judged, against outside land.)
+    {
+      const support = supportMapOf(ownerKey);
+      for (const o of COLUMN_OWNED_OFFSETS) {
+        const i = COLUMN_LATTICE_STEP * tile.q + o.di, j = COLUMN_LATTICE_STEP * tile.r + o.dj;
+        const top = support.topAt(i, j);
+        if (top === null) continue;
+        for (const [di, dj] of COLUMN_AXIAL_DIRS) {
+          if (support.ownerAt(i + di, j + dj) === tile.id) continue;
+          const nt = support.topAt(i + di, j + dj);
+          if (nt !== null && top + 1 - nt > SUPPORT_MAX_STEP)
+            badRequest("That hex would rise into a sheer cliff over the lower land beside it — widen or raise its neighbours first. Its bank is kept.");
+        }
+      }
+    }
     // Nigel's banked law lifts the whole tile — as bricks:
-    // one new brick entity on every column, offsets ride up
-    // together, no territory slab rises (2026-12-10 21:34).
-    layGrowthBricks(ownerKey, tile, COLUMN_OWNED_OFFSETS.length, tile.element ?? "neutral", 9999, null);
+    // one new brick entity on every column at its new top,
+    // offsets ride up unchanged, no territory slab rises
+    // (2026-12-10 21:34). The crown alone lifts the tops by
+    // exactly one: the old road also raised every offset,
+    // lifting the tile TWO hexes per banked rise — half
+    // the cliff fault, named and struck (2026-12-15).
+    {
+      const cols = columnStatesByTile(ownerKey).get(tile.id) ?? [];
+      ensureTileBricks(ownerKey, tile, cols);
+      const byKey = new Map(cols.map((c) => [`${c.i},${c.j}`, c]));
+      const newCrown = Math.min(6, (tile.sealedTrays ?? 0) + 2); // crown after the seal, capped as crownHexesOf caps it
+      batchWrites(() => {
+        for (const o of COLUMN_OWNED_OFFSETS) {
+          const i = COLUMN_LATTICE_STEP * tile.q + o.di, j = COLUMN_LATTICE_STEP * tile.r + o.dj;
+          const offset = byKey.get(`${i},${j}`)?.offset ?? 0;
+          insertBrick(ownerKey, tile.id, i, j, newCrown + offset, "top",
+            tile.element ?? "neutral", "placed", 9999, null);
+        }
+      });
+    }
     tile.sealedTrays = (tile.sealedTrays ?? 0) + 1;
     await persistTray(tile);
     const empty = emptyRiseBank();
@@ -19381,6 +19570,17 @@ export const handlers = {
     const to = columnStateOf(ownerKey, toTile.id, toI, toJ);
     if (from.offset - 1 < TERRAFORM_MIN_OFFSET)
       badRequest("That column is dug as deep as the hand may dig — lift from higher ground.");
+    // SUPPORT LAW (2026-12-15): the hand never places a hex
+    // into a sheer cliff — refused before energy is spent,
+    // judged with the source column already dug.
+    {
+      const support = supportMapOf(ownerKey);
+      const fromTop = support.topAt(fromI, fromJ);
+      const overrides = fromTop === null ? undefined
+        : new Map([[`${fromI},${fromJ}`, fromTop - 1]]);
+      if (!support.canRaise(toI, toJ, 1, overrides))
+        badRequest("That column stands unsupported — placing there would raise it more than three hexes above its lowest neighbour. Widen its base first.");
+    }
     const purse = actorKeyFor(ctx);
     if (!(await spendEnergy(purse, TERRAFORM_HAND_ENERGY)))
       badRequest(`Moving a hex by hand costs ${TERRAFORM_HAND_ENERGY} energy — your pool holds ${Math.floor(await getEnergyFor(purse))}.`);
@@ -19601,16 +19801,25 @@ export const handlers = {
         spots.push({ tile, i, j, d: Math.hypot(i + j / 2 - px, (Math.sqrt(3) / 2) * j - py) });
       }
     spots.sort((a, b) => a.d - b.d);
+    // SUPPORT LAW (2026-12-15): a falling brick settles on
+    // the nearest SUPPORTED column — never raising a sheer
+    // cliff where it lands; unsupported spots are passed
+    // over for widening ground, matter conserved.
+    const support = supportMapOf(ownerKey);
+    const takenSpots = new Set<string>();
     const landed: { id: number; tileId: number; i: number; j: number; top: number }[] = [];
     // FALLING-BRICK GRAVITY (Nigel, 2026-12-15): released
     // bricks fall from the orbit under gravity — measured
     // and served here, settled above exactly as before.
     const fallingBricks: FallingBrickFlight[] = [];
     const fallStart = Date.now();
-    held.forEach((b: any, k: number) => {
-      const spot = spots[Math.min(k, spots.length - 1)];
+    held.forEach((b: any) => {
+      const spot = spots.find((sp) => !takenSpots.has(`${sp.i},${sp.j}`) && support.canRaise(sp.i, sp.j))
+        ?? spots.find((sp) => !takenSpots.has(`${sp.i},${sp.j}`)) ?? spots[spots.length - 1];
+      takenSpots.add(`${spot.i},${spot.j}`);
       const c = columnStateOf(ownerKey, spot.tile.id, spot.i, spot.j);
       c.offset += 1;
+      support.noteRaise(spot.i, spot.j);
       placeBrick(b.id, spot.tile, spot.i, spot.j, crownHexesOf(spot.tile) + c.offset, "top", 9999, 0);
       c.bottom = Math.max(c.bottom, Math.max(c.offset, 0));
       c.placerPower = 9999; c.placerAwakenedId = null;
@@ -19660,15 +19869,22 @@ export const handlers = {
     for (const tile of clean)
       for (const o of COLUMN_OWNED_OFFSETS)
         spots.push({ tile, i: COLUMN_LATTICE_STEP * tile.q + o.di, j: COLUMN_LATTICE_STEP * tile.r + o.dj });
+    // SUPPORT LAW (2026-12-15): settled/thrown line bricks
+    // land on the nearest supported column, as the drop.
+    const support = supportMapOf(ownerKey);
     const nearestSpot = (i: number, j: number, taken: Set<string>) => {
       const px = i + j / 2, py = (Math.sqrt(3) / 2) * j;
       let best: { tile: any; i: number; j: number; d: number } | null = null;
+      let bestSupported: { tile: any; i: number; j: number; d: number } | null = null;
       for (const sp of spots) {
         if (taken.has(`${sp.i},${sp.j}`)) continue;
         const d = Math.hypot(sp.i + sp.j / 2 - px, (Math.sqrt(3) / 2) * sp.j - py);
         if (!best || d < best.d) best = { ...sp, d };
+        if ((!bestSupported || d < bestSupported.d) && support.canRaise(sp.i, sp.j))
+          bestSupported = { ...sp, d };
       }
-      return best;
+      const chosen = bestSupported ?? best;
+      return chosen ? { ...chosen, nearestD: best?.d ?? chosen.d } : null;
     };
     const foes = sqlite.prepare(
       "SELECT id, kind, hp, lvl, tile_id AS tileId, pos_q AS posQ, pos_r AS posR FROM homeland_wanderers WHERE owner_key=?")
@@ -19690,7 +19906,7 @@ export const handlers = {
       taken.add(`${spot.i},${spot.j}`);
       // Over a hex: a clean column stands within 4 columns
       // of the point. Beyond that the point is air/outside.
-      const thrown = spot.d > 4;
+      const thrown = (spot.nearestD ?? spot.d) > 4; // judged by the point, settled by support
       if (thrown) {
         const pq = pt.i / COLUMN_LATTICE_STEP, pr = pt.j / COLUMN_LATTICE_STEP;
         for (const foe of foes) {
@@ -19721,6 +19937,7 @@ export const handlers = {
       }
       const c = columnStateOf(ownerKey, spot.tile.id, spot.i, spot.j);
       c.offset += 1;
+      support.noteRaise(spot.i, spot.j);
       placeBrick(b.id, spot.tile, spot.i, spot.j, crownHexesOf(spot.tile) + c.offset, "top", 9999, 0);
       c.bottom = Math.max(c.bottom, Math.max(c.offset, 0));
       c.placerPower = 9999; c.placerAwakenedId = null;

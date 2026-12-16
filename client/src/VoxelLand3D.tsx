@@ -2648,6 +2648,24 @@ function buildChunk(rt: Runtime, job: TileBuildJob, deadline = Infinity): boolea
     // drawn — the curse beneath it still is not.
     if (t.cursed && !gt.columns.length) { st.tileIndex++; st.colIndex = 0; continue; }
     const isDark = darkTiles.has(t.id);
+    // NO FLAT-TOP LOCK (Nigel, 2026-12-15, his hypothesis
+    // tested): the far grain drew ONE flat prism per
+    // territory at its crown, overriding every column
+    // offset — a shaped territory read as a sheer flat
+    // platform from afar, however its columns truly stood.
+    // The world is written in its smaller hex columns: a
+    // far territory whose columns vary in height now draws
+    // at the mid grain (seven prisms over the columns they
+    // cover), so its relief survives the distance. A truly
+    // flat territory keeps its one prism, exactly as before.
+    const farRelief = job.tier === TIER_FAR && gt.columns.length > 1
+      ? Math.max(...gt.columns.map((c) => c.top)) - Math.min(...gt.columns.map((c) => c.top))
+      : 0;
+    if (job.tier === TIER_FAR && farRelief > 0) {
+      buildMidTile(land, gt, isDark, bucketFor, waterBucket);
+      st.tileIndex++; st.colIndex = 0;
+      continue;
+    }
     if (job.tier === TIER_FAR) {
       const skin: Skin = t.cursed ? "scree" : isDark ? "darkgrowth" : t.building ? "pad"
         : t.element === "root" ? "grass" : t.element === "stone" ? "rock" : t.element === "sky" ? "skyrock" : t.element === "tide" ? "wetrock" : t.element === "fire" ? "clay" : "dirt";
