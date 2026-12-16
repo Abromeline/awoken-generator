@@ -1099,9 +1099,8 @@ export interface IncursionsView {
 }
 export interface DarkMatterView {
   id: number; bits: number; state: string; q: number; r: number; z: number;
-  angle?: number; radius?: number; updatedAt?: number; fallEndsAt?: number;
-  fromQ?: number; fromR?: number; centreQ?: number; centreR?: number;
-  orbitSpeed?: number; orbitRing?: number;
+  updatedAt?: number; fallEndsAt?: number; fallMs?: number;
+  fromQ?: number; fromR?: number;
 }
 export interface LootView {
   id: number; kind: string; itemKey?: string; element?: string;
