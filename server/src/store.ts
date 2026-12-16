@@ -1263,6 +1263,17 @@ sqlite.exec(`CREATE TABLE IF NOT EXISTS tender_resources (
   energy INTEGER NOT NULL DEFAULT 5,
   updated_at INTEGER NOT NULL
 );`);
+// ENERGY REGEN WATERMARK (2026-12-15): regen accrues from
+// regen_at, seeded from updated_at so no Tender gains or
+// loses a whole interval at the migration. After the
+// CREATE so fresh databases get it too.
+{
+  const resCols = sqlite.prepare(`PRAGMA table_info(tender_resources)`).all() as { name: string }[];
+  if (!resCols.some((c) => c.name === "regen_at")) {
+    sqlite.exec(`ALTER TABLE tender_resources ADD COLUMN regen_at INTEGER`);
+    sqlite.exec(`UPDATE tender_resources SET regen_at = updated_at WHERE regen_at IS NULL`);
+  }
+}
 sqlite.exec(`CREATE TABLE IF NOT EXISTS tender_progress (
   owner_key TEXT PRIMARY KEY,
   total_exp INTEGER NOT NULL DEFAULT 0,

@@ -4798,8 +4798,8 @@ function territoryTilesForWire(ownerKey: string, tiles: any[], baseVersion: stri
  * Awokin in the 3D seat (or a room's round-robin dealing,
  * which stands untouched). */
 const PASSIVE = {
-  carryJobEnergy: 2,   // Keeper-set: per Raise pair (bottom+top), flown by mind
-  mineJobEnergy: 1,    // Keeper-set: per hex dug and streamed underneath
+  carryJobEnergy: 1,   // Keeper-set 2026-12-15: per telekinetic cluster act, not per brick
+  mineJobEnergy: 1,    // Keeper-set: per telekinetic cluster act
   whimEnergy: 1,       // Keeper-set: one element whim worked
   minOffset: -2,       // Keeper-set dig bound, as the hand's
   // Nigel 2026-12-14 23:40: Awokin movement twice as fast.
@@ -4822,6 +4822,7 @@ const PASSIVE = {
   // only a share of hands retrieve at once — one hand in
   // three, at least one — so the rest visibly cluster
   // bricks (Raise/Mine marks still stand first for all).
+  markReserve: 40, // Keeper-set: pool held for Raise/Mine marks; whims spend only above it
   retrievalHandsShare: 6, // Keeper-set: 1 retrieval hand per this many hands
   islandWhimEnergyPerTile: 3, // Air sets a floating island drifting, per tile
   lakeWaterPerRain: 0.25, // hexes of standing water per Tide rain
@@ -6875,9 +6876,16 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
    * the cluster, gliding from the source side to the
    * destination side while the bricks flow. */
   const tryLaunchBrickWork = async (w: Worker, intent: string, pairs: BrickPair[],
-      costPerPair: number, note: string, arrived = false, prepaid = 0): Promise<boolean> => {
+      clusterCost: number, note: string, arrived = false, prepaid = 0): Promise<boolean> => {
     // prepaid: pairs a legacy carrier life already paid for
     // before conversion (2026-12-15) — charged once, ever.
+    // Pool judged BEFORE moving closer (2026-12-15): on a
+    // spent pool hands looped toRange -> unaffordable ->
+    // wander -> toRange, moving forever, bricks never.
+    if (!prepaid && (await getEnergyFor(purse)) < clusterCost) {
+      chooseWander(w, "The pool is spent — work eases off to wandering until it refills.");
+      return true;
+    }
     const range = telekineticRangeTiles(w.power);
     const pos = lifePosAt(w.life, now);
     const ptDist = (a: { q: number; r: number }, b: { q: number; r: number }) =>
@@ -6914,14 +6922,14 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
       chooseWander(w, "No surface brick stands where the work names — none is conjured.");
       return true;
     }
-    const energy = await getEnergyFor(purse);
-    const affordable = prepaid + Math.floor(energy / Math.max(1, costPerPair));
-    if (affordable < 1) {
-      chooseWander(w, "The pool is spent — work eases off to wandering.");
-      return true;
-    }
-    const batch = chosen.slice(0, affordable);
-    const charge = costPerPair * Math.max(0, batch.length - prepaid);
+    // One cluster, one act of mind, one price (Keeper
+    // re-price 2026-12-15): charging per brick made a
+    // Power-6 hand drain the pool three times as fast for
+    // the same act, and the pool — refilling a point
+    // every few minutes — could never keep clusters in
+    // the air. Strength now buys bricks per act.
+    const batch = chosen;
+    const charge = prepaid ? 0 : clusterCost;
     if (charge > 0 && !(await spendEnergy(purse, charge))) {
       chooseWander(w, "The pool is spent — work eases off to wandering.");
       return true;
@@ -7358,6 +7366,13 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     // inside range — on arrival the nearest full cluster
     // flows, however the pieces lie scattered.
     const want = Math.min(atOnce, cands.length);
+    if (!prepaid && (await getEnergyFor(purse)) <
+        (kind === "dark" ? PASSIVE.darkJobEnergy : PASSIVE.lootJobEnergy)) {
+      chooseWander(w, kind === "dark"
+        ? "The pool is spent — the dark hexes keep their orbit."
+        : "The pool is spent — the loot lies where it fell.");
+      return true;
+    }
     if (inRange.length < want && !arrived) {
       const first = cands[0];
       const dist = Math.hypot(first.at.q - pos.q, first.at.r - pos.r) || 1;
@@ -7480,6 +7495,15 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
           false, prepaid);
         return;
       }
+    }
+    // MARK RESERVE (2026-12-15): while the Tender's
+    // Raise/Mine marks stand, whims and retrieval spend
+    // only above the reserve — they drained the pool to
+    // zero and the marked mining Nigel ordered never ran.
+    if ((marks("raise").length || marks("mine").length) && !prepaid &&
+        (await getEnergyFor(purse)) <= PASSIVE.markReserve) {
+      chooseWander(w, "The pool is held for the marked work — whims wait until it rises.");
+      return;
     }
     // ── REMAINDER standing work, before whims — CAPPED AND
     // BEHIND BUILDING (Nigel, 2026-12-15: "why are they
@@ -9991,10 +10015,49 @@ async function getEnergyFor(ownerKey: string): Promise<number> {
   const res = await db.select().from(schema.tenderResources)
     .where(eq(schema.tenderResources.ownerKey, ownerKey)).limit(1);
   if (!res.length) {
-    await db.insert(schema.tenderResources).values({ ownerKey, energy: 10 });
+    await db.insert(schema.tenderResources).values({ ownerKey, energy: 10, regenAt: new Date() });
     return 10;
   }
-  return res[0].energy;
+  // REGEN ACCRUES HERE (2026-12-15, Nigel: "mining doesnt
+  // seem to be removing bricks, i dont see any awokin
+  // moving bricks"): regen used to accrue only in the
+  // getEnergy action, judged from updated_at — which every
+  // spend re-stamps. Active play therefore reset the regen
+  // clock with every cluster launched, the pool drained to
+  // zero and never refilled, and every hand looped
+  // "moves closer" into a launch it could not afford.
+  // Now every read of the pool first accrues whole regen
+  // intervals from the regen_at watermark (spends never
+  // touch it), advancing the watermark by exactly the
+  // intervals paid so the remainder is never lost.
+  const row = res[0];
+  const now = Date.now();
+  const watermark = row.regenAt ? new Date(row.regenAt).getTime()
+    : row.updatedAt ? new Date(row.updatedAt).getTime() : now;
+  const lastSeen = row.lastSeenAt ? new Date(row.lastSeenAt).getTime() : 0;
+  const isOnline = (now - lastSeen) < 5 * 60 * 1000;
+  const regenCfg = await loadGameConfig().catch(() => null) as any;
+  const onlineRegenMinutes = regenCfg?.timers?.energyRegenMinutes ?? 4;
+  let standingShrooms = 0;
+  try {
+    const srow = sqlite.prepare("SELECT COUNT(*) AS n FROM moon_shrooms WHERE owner_key = ? AND growth > 0").get(ownerKey) as any;
+    standingShrooms = Number(srow?.n ?? 0);
+  } catch { standingShrooms = 0; }
+  const shroomOnlineMinutes = Math.max(1, onlineRegenMinutes - standingShrooms);
+  const intervalMs = (isOnline ? shroomOnlineMinutes : shroomOnlineMinutes * 3) * 60 * 1000;
+  const intervals = Math.floor((now - watermark) / intervalMs);
+  if (intervals < 1) {
+    if (!row.regenAt)
+      await db.update(schema.tenderResources).set({ regenAt: new Date(watermark) })
+        .where(eq(schema.tenderResources.ownerKey, ownerKey));
+    return row.energy;
+  }
+  const maxEnergy = await calculateMaxEnergy(ownerKey);
+  const energy = Math.min(row.energy + intervals, maxEnergy);
+  await db.update(schema.tenderResources)
+    .set({ energy, regenAt: new Date(watermark + intervals * intervalMs) })
+    .where(eq(schema.tenderResources.ownerKey, ownerKey));
+  return energy;
 }
 
 async function spendEnergy(ownerKey: string, amount: number): Promise<boolean> {
@@ -23847,56 +23910,22 @@ export const handlers = {
 
   async getEnergy(args: unknown, ctx?: ActionContext) {
     const ownerKey = ownerKeyFor(ctx);
-    let res = await db.select().from(schema.tenderResources)
-      .where(eq(schema.tenderResources.ownerKey, ownerKey)).limit(1);
-    if (!res.length) {
-      const [row] = await db.insert(schema.tenderResources).values({ ownerKey, energy: 10 }).returning();
-      res = [row];
-    }
+    // Regen accrues inside getEnergyFor from the regen_at
+    // watermark (2026-12-15) — one accrual road for the
+    // seat, passive work and every spend. Online rate is
+    // the workshop timer (default 4 min, Moon Shrooms
+    // shorten it, floor 1); offline is 3x slower.
+    let energy = await getEnergyFor(ownerKey);
     const maxEnergy = await calculateMaxEnergy(ownerKey);
-    let energy = res[0].energy;
-    const updatedAt = res[0].updatedAt ? new Date(res[0].updatedAt).getTime() : Date.now();
-    const lastSeen = res[0].lastSeenAt ? new Date(res[0].lastSeenAt).getTime() : 0;
-    const now = Date.now();
-    // Online detection: if last seen within 5 min, Tender is online.
-    // Regen rate is the workshop timer (default 4 min online); offline
-    // regen is 3x slower, as it has always been.
-    const isOnline = (now - lastSeen) < 5 * 60 * 1000;
-    const regenCfg = await loadGameConfig();
-    const onlineRegenMinutes = regenCfg.timers.energyRegenMinutes ?? 4;
-    // THE MOON SHROOM'S GIFT (Nigel, 2026-11-10): a standing
-    // Moon Shroom raises the Tender's passive energy regen —
-    // READ as: each shroom standing (growth above zero) on
-    // the Tender's own land takes one minute off the online
-    // interval, to a floor of one minute; the offline rate
-    // stays three times the online, as it has always been.
-    let standingShrooms = 0;
-    try {
-      const srow = sqlite.prepare("SELECT COUNT(*) AS n FROM moon_shrooms WHERE owner_key = ? AND growth > 0").get(ownerKey) as any;
-      standingShrooms = Number(srow?.n ?? 0);
-    } catch { standingShrooms = 0; }
-    const shroomOnlineMinutes = Math.max(1, onlineRegenMinutes - standingShrooms);
-    const regenMinutes = isOnline ? shroomOnlineMinutes : shroomOnlineMinutes * 3;
-    const elapsedMin = (now - updatedAt) / (1000 * 60);
-    const regen = Math.floor(elapsedMin / regenMinutes);
-    if (regen > 0 && energy < maxEnergy) {
-      energy = Math.min(energy + regen, maxEnergy);
-      await db.update(schema.tenderResources)
-        .set({ energy, updatedAt: new Date(), lastSeenAt: new Date() })
-        .where(eq(schema.tenderResources.ownerKey, ownerKey));
-    } else {
-      // Update lastSeen even if no regen
-      await db.update(schema.tenderResources)
-        .set({ lastSeenAt: new Date() })
-        .where(eq(schema.tenderResources.ownerKey, ownerKey));
-    }
     if (energy > maxEnergy) {
-      // Clamp to max (in case max decreased)
       await db.update(schema.tenderResources)
         .set({ energy: maxEnergy })
         .where(eq(schema.tenderResources.ownerKey, ownerKey));
       energy = maxEnergy;
     }
+    await db.update(schema.tenderResources)
+      .set({ lastSeenAt: new Date() })
+      .where(eq(schema.tenderResources.ownerKey, ownerKey));
     return { energy, maxEnergy };
   },
 

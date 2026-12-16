@@ -1185,6 +1185,12 @@ export const tenderResources = sqliteTable("tender_resources", {
     .$defaultFn(() => new Date()),
   lastSeenAt: integer("last_seen_at", { mode: "timestamp_ms" })
     .$defaultFn(() => new Date()),
+  // Regen watermark: the moment energy regen last accrued
+  // to. Its own column (2026-12-15) because updated_at is
+  // stamped by every spend — judging regen from it meant
+  // active play reset the clock forever and the pool,
+  // once drained, never refilled while the Tender played.
+  regenAt: integer("regen_at", { mode: "timestamp_ms" }),
 });
 
 // Territory buildings: placed by Tenders on purified tiles.
