@@ -1433,7 +1433,6 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
     } catch (e) { showHexNotice(refusalText(e, "The mark would not take.")); }
   };
   const tfTap = async (t: { id: number }, tap: { colI?: number; colJ?: number }, mods: { shift: boolean; ctrl: boolean }) => {
-    if (tap.colI == null || tap.colJ == null) { showHexNotice("Tap a column of the land to choose it."); return; }
     if (t.id === 0) { tfApplySelection([`ghost:${tap.colI}:${tap.colJ}`], mods); return; }
     const tile = tiles.find((x) => x.id === t.id);
     if (tile?.cursed) { showHexNotice("That ground is still cursed — it takes no Terraform orders. Win it first."); return; }
@@ -1442,6 +1441,7 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
     }
     if ((tile as any)?.founding) { showHexNotice("That territory is still founding — it takes no orders until its columns stand complete."); return; }
     if (tile?.baked) { showHexNotice("That ground is baked sealed — it takes no Terraform orders."); return; }
+    if (tap.colI == null || tap.colJ == null) { showHexNotice("Tap a column of the land to choose it."); return; }
     const key = `${t.id}:${tap.colI}:${tap.colJ}`;
     if (tfHeld && !mods.shift && !mods.ctrl && key !== tfHeld) {
       const from = tfParse(tfHeld); const to = tfParse(key);
@@ -11726,7 +11726,7 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
         <div style={{ position: "absolute", left: 12, top: 64, zIndex: 95, display: "flex", flexDirection: "column", gap: 6, alignItems: "flex-start" }}>
           <button className="abtn small" aria-pressed={terraformMode}
             style={terraformMode ? { background: "#6b5410", color: "#ffeebb" } : undefined}
-            onClick={() => { setTerraformMode((v) => !v); setTfHeld(null); if (terraformMode) setTfSelection([]); }}>
+            onClick={() => { setTerraformMode((v) => !v); setTenderTerraformArmed(false); setTfHeld(null); if (terraformMode) setTfSelection([]); }}>
             ⛏ Terraform
           </button>
           {terraformMode && (
