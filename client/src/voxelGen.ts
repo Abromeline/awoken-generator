@@ -79,6 +79,57 @@ export const HEX_EDGE = LATTICE_S / Math.sqrt(3);
 export const HEX_HEIGHT = HEX_EDGE;
 /** A height counted in hexes → world z. */
 export function hexZ(hexes: number): number { return hexes * HEX_HEIGHT; }
+
+/** THE CURSED SHADOW (Nigel, 2026-12-16: "put a shadow over
+ *  the cursed lands to add atmosphere, make the shadow fade
+ *  at the edge of purified land"). A vertex-colour multiplier
+ *  dealt at mesh build — no extra mesh, light or draw call:
+ *  nothing at the purified edge, deepening smoothly across
+ *  the first cursed territory to CURSED_SHADOW_DEPTH, full
+ *  shadow beyond. The fade completing inside one territory
+ *  is load-bearing: purifying a tile already mesh-dirties
+ *  its ring of neighbours (reckonMeshDirty), so the fade
+ *  re-deals around the new edge with no wider rebuild.
+ *  Depth and reach are Keeper measures for Nigel's eye. */
+export const CURSED_SHADOW_DEPTH = 0.36;
+export const CURSED_SHADOW_FADE = TILE_CENTRE_SPACING;
+export function cursedShadowAt(
+  x: number, y: number,
+  cleanCentres: readonly { x: number; y: number }[],
+): [number, number, number] {
+  let nearest = Infinity;
+  for (const c of cleanCentres) {
+    const d = Math.hypot(x - c.x, y - c.y);
+    if (d < nearest) nearest = d;
+  }
+  // depth into the curse past the purified edge: a clean
+  // territory's apothem is half the centre spacing
+  const depth = nearest - TILE_CENTRE_SPACING / 2;
+  const t = Math.min(1, Math.max(0, depth / CURSED_SHADOW_FADE));
+  const s = t * t * (3 - 2 * t); // smoothstep: no visible seam either end
+  const f = 1 - (1 - CURSED_SHADOW_DEPTH) * s;
+  // the shadow cools as it deepens — blue holds, red sinks
+  return [f * (1 - 0.14 * s), f * (1 - 0.04 * s), Math.min(1, f * (1 + 0.1 * s))];
+}
+export type CursedShadowFn = (x: number, y: number) => [number, number, number];
+/** The shadow over one cursed tile, reckoned against the
+ *  purified centres near enough to lighten it; undefined
+ *  over clean ground. Cached by vertex seat — the same
+ *  seat repeats every hex layer of a column. */
+export function cursedShadowFor(land: GenLand, gt: GenTile): CursedShadowFn | undefined {
+  if (!gt.tile.cursed) return undefined;
+  const reach = TILE_CENTRE_SPACING * 2.6;
+  const clean = land.tiles
+    .filter((g) => !g.tile.cursed && Math.hypot(g.cx - gt.cx, g.cy - gt.cy) < reach)
+    .map((g) => ({ x: g.cx, y: g.cy }));
+  const cache = new Map<string, [number, number, number]>();
+  return (x, y) => {
+    const k = `${x.toFixed(3)},${y.toFixed(3)}`;
+    let v = cache.get(k);
+    if (!v) { v = cursedShadowAt(x, y, clean); cache.set(k, v); }
+    return v;
+  };
+}
 /** THE APPROVED UNDERSIDE (Nigel, 2026-12-10 14:15–14:33,
  *  approved on pictures): the straight edge runs 2 hexes
  *  below the surface and after −2 the hexes begin stepping

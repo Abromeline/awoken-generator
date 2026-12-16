@@ -68,7 +68,7 @@ function harnessFrom(fileText) {
   const midTile = lift(fileText, "function buildMidTile", "function addWaterPrism", "mid tile").replaceAll("addStretchedPrism", "addLayeredPrism");
   const water = lift(fileText, "function addWaterPrism", "/* props access", "water");
   return `
-import { hash3, LATTICE_S, HEX_HEIGHT, hexZ } from "./voxelGen.mjs";
+import { hash3, LATTICE_S, HEX_HEIGHT, hexZ, cursedShadowFor } from "./voxelGen.mjs";
 ${prismHead}
 ${matter}
 ${sideDirs}

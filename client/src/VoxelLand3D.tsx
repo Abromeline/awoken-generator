@@ -86,7 +86,7 @@ import * as THREE from "three";
 import type { Awakened, DarkGrowth, DarkMatterView, EnemyArtMap, FieldPlacement, HomelandStrike, LootView, MoonShroom, RuneStanding, Shrub, TerritoryTile, PassiveLife, TelekineticFlight, FallingBrickFlight } from "./api";
 import { fallingPoseAt, fallingEndsAt } from "./fallingBrickLaw";
 import {
-  updateLand, tileStructKey, seatTopAt, tileDeal, hash3, mulberry32, rubbleCubesAt, HEX_HEIGHT, hexZ, TILE_CENTRE_SPACING,
+  updateLand, tileStructKey, seatTopAt, tileDeal, hash3, mulberry32, rubbleCubesAt, HEX_HEIGHT, hexZ, TILE_CENTRE_SPACING, cursedShadowFor, type CursedShadowFn,
   LATTICE_S, PATCH_RADIUS, type GenColumn, type GenLand, type GenTile, type Skin,
 } from "./voxelGen";
 import { loadImage } from "./wakeShared";
@@ -278,7 +278,15 @@ class Bucket {
 // 60+60k degrees, and the lattice dirs land on the same six
 // bearings) — the culling table
 const SIDE_DIRS = [[0, 1], [-1, 1], [-1, 0], [0, -1], [1, -1], [1, 0]] as const;
-function addPrism(topB: Bucket, sideB: Bucket, cx: number, cy: number, z: number, rad: number, span: number, sideMask = 0b111111, top = true, bottom = true, layerH = HEX_HEIGHT) {
+/** The cursed shadow (Nigel, 2026-12-16): a per-vertex
+ *  colour multiplier over cursed ground, fading to nothing
+ *  at the purified edge (voxelGen cursedShadowFor). Baked
+ *  into the vertex colours the buckets already carry — no
+ *  shadow mesh, no light, no extra draw call, and the
+ *  relief still reads through it. The crust's teal emissive
+ *  is NOT multiplied: the glow breathes through the shadow. */
+const NO_SHADOW: [number, number, number] = [1, 1, 1];
+function addPrism(topB: Bucket, sideB: Bucket, cx: number, cy: number, z: number, rad: number, span: number, sideMask = 0b111111, top = true, bottom = true, layerH = HEX_HEIGHT, shadow?: CursedShadowFn) {
   // z counts hex layers; the world top face stands at z·layerH
   // and the foot one layer below — a terrain hex is one EDGE
   // tall (Nigel, 2026-12-10); bastion/held-peak prisms keep
@@ -286,11 +294,13 @@ function addPrism(topB: Bucket, sideB: Bucket, cx: number, cy: number, z: number
   const zw = z * layerH, zb = (z - 1) * layerH;
   const uOff = hash3(cx * 3.1, cy * 2.3, z) * 3.0, vOff = hash3(cx * 1.7, cy * 4.1, z) * 3.0;
   if (top) {
-    const cen = topB.vert(cx, cy, zw, 0, 0, 1, cx / span + uOff, cy / span + vOff, 1, 1, 1);
+    const sc = shadow ? shadow(cx, cy) : NO_SHADOW;
+    const cen = topB.vert(cx, cy, zw, 0, 0, 1, cx / span + uOff, cy / span + vOff, sc[0], sc[1], sc[2]);
     const ring: number[] = [];
     for (let k = 0; k < 6; k++) {
       const px = cx + CORNERS[k][0] * rad, py = cy + CORNERS[k][1] * rad;
-      ring.push(topB.vert(px, py, zw, 0, 0, 1, px / span + uOff, py / span + vOff, 1, 1, 1));
+      const sp = shadow ? shadow(px, py) : NO_SHADOW;
+      ring.push(topB.vert(px, py, zw, 0, 0, 1, px / span + uOff, py / span + vOff, sp[0], sp[1], sp[2]));
     }
     for (let k = 0; k < 6; k++) topB.tri(cen, ring[k], ring[(k + 1) % 6]);
   }
@@ -308,18 +318,21 @@ function addPrism(topB: Bucket, sideB: Bucket, cx: number, cy: number, z: number
     // continuous prism
     const f = shadeF[k] * (0.92 + 0.16 * hash3(cx * 5.3, cy * 3.9, z * 1.7));
     const u1 = (ax + ay) / span + uOff, u2 = (bx + by) / span + uOff, vT = zw / span, vB = zb / span;
-    const a1 = sideB.vert(ax, ay, zw, nx, ny, 0, u1, vT, f, f, f);
-    const b1 = sideB.vert(bx, by, zw, nx, ny, 0, u2, vT, f, f, f);
-    const b0 = sideB.vert(bx, by, zb, nx, ny, 0, u2, vB, f * 0.5, f * 0.5, f * 0.5);
-    const a0 = sideB.vert(ax, ay, zb, nx, ny, 0, u1, vB, f * 0.5, f * 0.5, f * 0.5);
+    const sa = shadow ? shadow(ax, ay) : NO_SHADOW, sb = shadow ? shadow(bx, by) : NO_SHADOW;
+    const a1 = sideB.vert(ax, ay, zw, nx, ny, 0, u1, vT, f * sa[0], f * sa[1], f * sa[2]);
+    const b1 = sideB.vert(bx, by, zw, nx, ny, 0, u2, vT, f * sb[0], f * sb[1], f * sb[2]);
+    const b0 = sideB.vert(bx, by, zb, nx, ny, 0, u2, vB, f * 0.5 * sb[0], f * 0.5 * sb[1], f * 0.5 * sb[2]);
+    const a0 = sideB.vert(ax, ay, zb, nx, ny, 0, u1, vB, f * 0.5 * sa[0], f * 0.5 * sa[1], f * 0.5 * sa[2]);
     sideB.quad(a1, b1, b0, a0);
   }
   if (bottom) {
-    const cenB = sideB.vert(cx, cy, zb, 0, 0, -1, cx / span + uOff, cy / span + vOff, 0.7, 0.7, 0.7);
+    const scB = shadow ? shadow(cx, cy) : NO_SHADOW;
+    const cenB = sideB.vert(cx, cy, zb, 0, 0, -1, cx / span + uOff, cy / span + vOff, 0.7 * scB[0], 0.7 * scB[1], 0.7 * scB[2]);
     const ringB: number[] = [];
     for (let k = 0; k < 6; k++) {
       const px = cx + CORNERS[k][0] * rad, py = cy + CORNERS[k][1] * rad;
-      ringB.push(sideB.vert(px, py, zb, 0, 0, -1, px / span + uOff, py / span + vOff, 0.7, 0.7, 0.7));
+      const sp = shadow ? shadow(px, py) : NO_SHADOW;
+      ringB.push(sideB.vert(px, py, zb, 0, 0, -1, px / span + uOff, py / span + vOff, 0.7 * sp[0], 0.7 * sp[1], 0.7 * sp[2]));
     }
     for (let k = 0; k < 6; k++) sideB.tri(cenB, ringB[(k + 1) % 6], ringB[k]);
   }
@@ -330,16 +343,18 @@ function addPrism(topB: Bucket, sideB: Bucket, cx: number, cy: number, z: number
  *  the taper's mean depth, and every layer reads with its
  *  own tint and dark foot seam, as at the near grain.
  *  zBot is the bottom FACE; layers stand zBot+1 … zTop. */
-function addLayeredPrism(b: Bucket, cx: number, cy: number, zTop: number, zBot: number, rad: number, span: number, topTint: [number, number, number], sideTint: [number, number, number]) {
+function addLayeredPrism(b: Bucket, cx: number, cy: number, zTop: number, zBot: number, rad: number, span: number, topTint: [number, number, number], sideTint: [number, number, number], shadow?: CursedShadowFn) {
   const shadeF = [0.94, 0.86, 0.99, 0.94, 0.86, 0.99];
   for (let z = zTop; z > zBot; z--) {
     const uOff = hash3(cx * 3.1, cy * 2.3, z) * 3.0, vOff = hash3(cx * 1.7, cy * 4.1, z) * 3.0;
     if (z === zTop) {
-      const cen = b.vert(cx, cy, hexZ(z), 0, 0, 1, cx / span + uOff, cy / span + vOff, topTint[0], topTint[1], topTint[2]);
+      const sc = shadow ? shadow(cx, cy) : NO_SHADOW;
+      const cen = b.vert(cx, cy, hexZ(z), 0, 0, 1, cx / span + uOff, cy / span + vOff, topTint[0] * sc[0], topTint[1] * sc[1], topTint[2] * sc[2]);
       const ring: number[] = [];
       for (let k = 0; k < 6; k++) {
         const px = cx + CORNERS[k][0] * rad, py = cy + CORNERS[k][1] * rad;
-        ring.push(b.vert(px, py, hexZ(z), 0, 0, 1, px / span + uOff, py / span + vOff, topTint[0], topTint[1], topTint[2]));
+        const sp = shadow ? shadow(px, py) : NO_SHADOW;
+        ring.push(b.vert(px, py, hexZ(z), 0, 0, 1, px / span + uOff, py / span + vOff, topTint[0] * sp[0], topTint[1] * sp[1], topTint[2] * sp[2]));
       }
       for (let k = 0; k < 6; k++) b.tri(cen, ring[k], ring[(k + 1) % 6]);
     }
@@ -350,18 +365,21 @@ function addLayeredPrism(b: Bucket, cx: number, cy: number, zTop: number, zBot: 
       const bx = cx + CORNERS[k2][0] * rad, by = cy + CORNERS[k2][1] * rad;
       const mx = (ax + bx) / 2 - cx, my = (ay + by) / 2 - cy, ml = Math.hypot(mx, my) || 1;
       const f = shadeF[k] * layerTint;
-      const a1 = b.vert(ax, ay, hexZ(z), mx / ml, my / ml, 0, (ax + ay) / span + uOff, hexZ(z) / span, sideTint[0] * f, sideTint[1] * f, sideTint[2] * f);
-      const b1 = b.vert(bx, by, hexZ(z), mx / ml, my / ml, 0, (bx + by) / span + uOff, hexZ(z) / span, sideTint[0] * f, sideTint[1] * f, sideTint[2] * f);
-      const b0 = b.vert(bx, by, hexZ(z - 1), mx / ml, my / ml, 0, (bx + by) / span + uOff, hexZ(z - 1) / span, sideTint[0] * f * 0.5, sideTint[1] * f * 0.5, sideTint[2] * f * 0.5);
-      const a0 = b.vert(ax, ay, hexZ(z - 1), mx / ml, my / ml, 0, (ax + ay) / span + uOff, hexZ(z - 1) / span, sideTint[0] * f * 0.5, sideTint[1] * f * 0.5, sideTint[2] * f * 0.5);
+      const sa = shadow ? shadow(ax, ay) : NO_SHADOW, sb = shadow ? shadow(bx, by) : NO_SHADOW;
+      const a1 = b.vert(ax, ay, hexZ(z), mx / ml, my / ml, 0, (ax + ay) / span + uOff, hexZ(z) / span, sideTint[0] * f * sa[0], sideTint[1] * f * sa[1], sideTint[2] * f * sa[2]);
+      const b1 = b.vert(bx, by, hexZ(z), mx / ml, my / ml, 0, (bx + by) / span + uOff, hexZ(z) / span, sideTint[0] * f * sb[0], sideTint[1] * f * sb[1], sideTint[2] * f * sb[2]);
+      const b0 = b.vert(bx, by, hexZ(z - 1), mx / ml, my / ml, 0, (bx + by) / span + uOff, hexZ(z - 1) / span, sideTint[0] * f * 0.5 * sb[0], sideTint[1] * f * 0.5 * sb[1], sideTint[2] * f * 0.5 * sb[2]);
+      const a0 = b.vert(ax, ay, hexZ(z - 1), mx / ml, my / ml, 0, (ax + ay) / span + uOff, hexZ(z - 1) / span, sideTint[0] * f * 0.5 * sa[0], sideTint[1] * f * 0.5 * sa[1], sideTint[2] * f * 0.5 * sa[2]);
       b.quad(a1, b1, b0, a0);
     }
     if (z === zBot + 1) {
-      const cenB = b.vert(cx, cy, hexZ(zBot), 0, 0, -1, cx / span + uOff, cy / span + vOff, sideTint[0] * 0.55, sideTint[1] * 0.55, sideTint[2] * 0.55);
+      const scB = shadow ? shadow(cx, cy) : NO_SHADOW;
+      const cenB = b.vert(cx, cy, hexZ(zBot), 0, 0, -1, cx / span + uOff, cy / span + vOff, sideTint[0] * 0.55 * scB[0], sideTint[1] * 0.55 * scB[1], sideTint[2] * 0.55 * scB[2]);
       const ringB: number[] = [];
       for (let k = 0; k < 6; k++) {
         const px = cx + CORNERS[k][0] * rad, py = cy + CORNERS[k][1] * rad;
-        ringB.push(b.vert(px, py, hexZ(zBot), 0, 0, -1, px / span + uOff, py / span + vOff, sideTint[0] * 0.55, sideTint[1] * 0.55, sideTint[2] * 0.55));
+        const sp = shadow ? shadow(px, py) : NO_SHADOW;
+        ringB.push(b.vert(px, py, hexZ(zBot), 0, 0, -1, px / span + uOff, py / span + vOff, sideTint[0] * 0.55 * sp[0], sideTint[1] * 0.55 * sp[1], sideTint[2] * 0.55 * sp[2]));
       }
       for (let k = 0; k < 6; k++) b.tri(cenB, ringB[(k + 1) % 6], ringB[k]);
     }
@@ -2860,6 +2878,7 @@ function buildChunk(rt: Runtime, job: TileBuildJob, deadline = Infinity): boolea
       continue;
     }
     // ── NEAR: the full grain, the shell rule ──
+    const shadow = cursedShadowFor(land, gt);
     while (st.colIndex < gt.columns.length) {
       const col = gt.columns[st.colIndex];
       const drawCol: GenColumn = isDark ? { ...col, skin: col.skin.startsWith("crust") ? col.skin : "darkgrowth" } : col;
@@ -2883,7 +2902,7 @@ function buildChunk(rt: Runtime, job: TileBuildJob, deadline = Infinity): boolea
         const topB = bucketFor(m);
         // a grass prism wears dirt sides, as the studies drew it
         const sideB = drawCol.skin === "grass" ? bucketFor("dirt") : topB;
-        addPrism(topB, sideB, cx, cy, z, rad, def.span, sideMask, isTop, isBottom);
+        addPrism(topB, sideB, cx, cy, z, rad, def.span, sideMask, isTop, isBottom, HEX_HEIGHT, shadow);
       }
       // water over the low columns of a basin tile
       if (gt.waterTop !== null && col.top < gt.waterTop) {
@@ -2967,6 +2986,7 @@ function buildMidTile(land: GenLand, gt: GenTile, isDark: boolean, bucketFor: (s
   const offs = [[0, 0], [5, 0], [5, -5], [0, -5], [-5, 0], [-5, 5], [0, 5]] as const;
   // the tile's centre column, to anchor lattice offsets
   const centre = gt.columns.reduce((best, c) => (c.dist < best.dist ? c : best), gt.columns[0]);
+  const shadow = cursedShadowFor(land, gt);
   for (const [oi, oj] of offs) {
     const anchor = land.columns.get(`${centre.i + oi},${centre.j + oj}`) ?? centre;
     const covered = gt.columns.filter((c) => Math.max(Math.abs(c.i - anchor.i), Math.abs(c.j - anchor.j), Math.abs((c.i - anchor.i) + (c.j - anchor.j))) <= 3);
@@ -2989,7 +3009,7 @@ function buildMidTile(land: GenLand, gt: GenTile, isDark: boolean, bucketFor: (s
     for (const [s, n] of skinCount) if (n > bestN) { bestN = n; skin = s; }
     if (isDark && !skin.startsWith("crust")) skin = "darkgrowth";
     const def = MATTER[skin];
-    addLayeredPrism(bucketFor(skin), anchor.x, anchor.y, top, bottom, MID_PRISM_R, def.span, [1, 1, 1], [0.82, 0.82, 0.82]);
+    addLayeredPrism(bucketFor(skin), anchor.x, anchor.y, top, bottom, MID_PRISM_R, def.span, [1, 1, 1], [0.82, 0.82, 0.82], shadow);
   }
   if (gt.waterTop !== null) {
     // one broad sheet over the basin, at the mid grain

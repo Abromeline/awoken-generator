@@ -78,6 +78,7 @@ import * as __gen from "./${genLabel}.mjs";
 const HEX_HEIGHT: number = (__gen as any).HEX_HEIGHT ?? 1;
 const hexZ: (n: number) => number = (__gen as any).hexZ ?? ((n: number) => n);
 const rubbleCubesAt: any = __gen.rubbleCubesAt;
+const cursedShadowFor: any = (__gen as any).cursedShadowFor ?? (() => undefined);
 const LAND_FLOOR: number = (__gen as any).LAND_FLOOR ?? -6;
 ${prismHead}
 ${matter}

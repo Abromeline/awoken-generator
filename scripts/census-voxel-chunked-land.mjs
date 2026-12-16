@@ -90,6 +90,8 @@ function harnessFrom(fileText, genLabel) {
   return `
 import * as THREE from ${JSON.stringify(join(root, "node_modules/three/build/three.module.js"))};
 import { hash3, mulberry32, hexZ, HEX_HEIGHT, LATTICE_S, PATCH_RADIUS, tileDeal, rubbleCubesAt } from "./${genLabel}.mjs";
+import * as __genShadow from "./${genLabel}.mjs";
+const cursedShadowFor: any = (__genShadow as any).cursedShadowFor ?? (() => undefined);
 const TIER_NEAR = 0, TIER_MID = 1, TIER_FAR = 2;
 ${matter}
 ${hashStr}
