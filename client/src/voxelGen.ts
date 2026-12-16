@@ -37,9 +37,10 @@
 // the 2026-12-06 invisibility): a cursed territory is made
 // of the same multiple small hex columns as clean ground,
 // wearing dark deep blue-green cursed rock — never one territory
-// prism, never empty sky a figure hovers over. The seat's
-// detail tiers carry the cost (fine columns near, seven
-// prisms mid/far); generation deals the columns once.
+// prism, never empty sky a figure hovers over. And never
+// low detail either (Nigel, 2026-12-16): cursed ground
+// keeps its small hex columns at every distance — the
+// seat's per-tile chunking carries the cost.
 
 import type { TerritoryTile } from "./api";
 
