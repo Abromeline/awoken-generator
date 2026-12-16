@@ -31,7 +31,7 @@ const ok = (name, cond, extra = "") => {
   if (cond) { pass++; console.log("  ok -", name); }
   else { fail++; console.log("  FAIL -", name, extra); }
 };
-const SPECIES = /^(walker|mauler|worm|moth|fray)(_m|_l)?$|^ghostwalker$/;
+const SPECIES = /^(walker|mauler|worm|moth|fray|creeper)(_m|_l)?$|^ghostwalker$/;
 
 console.log("§A census — no 2D enemy road remains");
 {
@@ -42,7 +42,7 @@ console.log("§A census — no 2D enemy road remains");
   ok("actions: no wanderer insert hard-codes an old kind",
     !/INSERT INTO homeland_wanderers[^;]*'(hollow|unraveler|tangle)'/.test(actions));
   ok("actions: incursion roster is species (walker leads, Fray itself in column)",
-    actions.includes('{ kind: "walker", share: 0.4') && actions.includes('{ kind: "fray", share: 0.25'));
+    actions.includes('{ kind: "walker", share: 0.38') && actions.includes('{ kind: "fray", share: 0.18') && actions.includes('{ kind: "creeper", share: 0.14'));
   const roads = (actions.match(/pickHomelandCursedKind\(/g) ?? []).length;
   ok(`actions: purify/seed/root/depth roads pick species (${roads} call sites)`, roads >= 4);
   ok("actions: conversion runs at wanderer/battle/weapon heads",
@@ -69,8 +69,8 @@ console.log("§B the homeland pick — walker-weighted, no large");
     if (k.endsWith("_m")) mediumAt1++;
   }
   ok(`walker ~half and most frequent, Fray second at intensity 1 (${JSON.stringify(tally)})`,
-    tally.walker > 9000 && tally.walker < 11000 && tally.fray > 3000 && tally.fray < 5000 &&
-    tally.walker > tally.fray * 2 && tally.fray > (tally.mauler ?? 0));
+    tally.walker > 9000 && tally.walker < 11000 && tally.fray > 2000 && tally.fray < 3600 &&
+    tally.walker > tally.fray * 2 && tally.fray > (tally.creeper ?? 0) && tally.creeper > (tally.mauler ?? 0));
   ok("no large, no medium at intensity 1", large === 0 && mediumAt1 === 0);
   let mediumAt4 = 0, largeAt4 = 0;
   for (let i = 0; i < 20000; i++) {

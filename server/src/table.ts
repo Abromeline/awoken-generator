@@ -616,6 +616,7 @@ export const ENEMY_STATS: Record<string, { power: number; hp: number }> = {
   worm: { power: 1, hp: 3 }, worm_m: { power: 2, hp: 9 }, worm_l: { power: 3, hp: 27 },
   moth: { power: 1, hp: 4 }, moth_m: { power: 2, hp: 8 }, moth_l: { power: 3, hp: 16 },
   fray_m: { power: 2, hp: 6 }, fray_l: { power: 3, hp: 12 },
+  creeper: { power: 1, hp: 4 }, creeper_m: { power: 2, hp: 8 }, creeper_l: { power: 3, hp: 16 },
   ghostwalker: { power: 1, hp: 3 },
 };
 
@@ -961,7 +962,7 @@ function marchSecondsPerHexFor(card: TableCard): number {
 const DARK_GAIT: Record<string, number> = { fray: 1.4, hollow: 2.2, tangle: 2.8, unraveler: 3.4,
   walker: 2.8, walker_m: 2.8, walker_l: 3.2, mauler: 1.2, mauler_m: 1.3, mauler_l: 1.4,
   worm: 2.8, worm_m: 3.0, worm_l: 3.2, moth: 1.4, moth_m: 1.5, moth_l: 1.6, ghostwalker: 1.1,
-  fray_m: 1.4, fray_l: 1.6 };
+  fray_m: 1.4, fray_l: 1.6, creeper: 1.2, creeper_m: 1.3, creeper_l: 1.4 };
 /** Strike cadences on the clock (the old speed gauges, made
  *  time): a base beat of 2.8s, quickened by the striker's
  *  speed on the same 1–5 scale FATE already uses. */
@@ -1542,7 +1543,7 @@ export const DARK_ARMOR: Record<string, number> = Object.fromEntries(
 const DARK_SPEED: Record<string, number> = { fray: 3, unraveler: 2, hollow: 0, tangle: 1,
   walker: 1, walker_m: 1, walker_l: 1, mauler: 3, mauler_m: 3, mauler_l: 3,
   worm: 1, worm_m: 1, worm_l: 1, moth: 3, moth_m: 3, moth_l: 3, ghostwalker: 4,
-  fray_m: 3, fray_l: 3 };
+  fray_m: 3, fray_l: 3, creeper: 3, creeper_m: 3, creeper_l: 3 };
 function dN(sides: number): number { return 1 + Math.floor(Math.random() * sides); }
 function fateLevelBonus(level: number): number { return Math.floor(Math.max(1, level) / 3); }
 function fateMitigate(raw: number, armor: number, attackerLevel: number): number {

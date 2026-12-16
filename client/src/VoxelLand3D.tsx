@@ -3396,6 +3396,7 @@ const WANDERER_PACE: Record<string, { speed: number; climb: number }> = {
   moth: { speed: 2.4, climb: 5.5 }, moth_m: { speed: 2.3, climb: 5.5 }, moth_l: { speed: 2.2, climb: 5.5 },
   ghostwalker: { speed: 3.0, climb: 4.0 },
   fray: { speed: 2.8, climb: 3.0 }, fray_m: { speed: 2.6, climb: 3.0 }, fray_l: { speed: 2.4, climb: 3.0 },
+  creeper: { speed: 2.8, climb: 3.0 }, creeper_m: { speed: 2.6, climb: 3.0 }, creeper_l: { speed: 2.4, climb: 3.0 },
   dougie: { speed: 0.55, climb: 1.0 }, // gargantuan and slow (server pace 0.32 axial/s)
 };
 function aspectElementOf(aw: Awakened | undefined): string | null {
@@ -3488,7 +3489,7 @@ function advanceCursed(rt: Runtime, dt: number) {
       let diff = target - entry.heading;
       while (diff > Math.PI) diff -= Math.PI * 2;
       while (diff < -Math.PI) diff += Math.PI * 2;
-      entry.heading += diff * Math.min(1, dt * ((wd.species === "mauler" && wd.mode === "charge") || (wd.species === "fray" && wd.mode === "lunge") ? 0 : 5));
+      entry.heading += diff * Math.min(1, dt * ((wd.species === "mauler" && wd.mode === "charge") || ((wd.species === "fray" || wd.species === "creeper") && wd.mode === "lunge") ? 0 : 5));
     }
     const size = Math.min(2, Math.max(0, wd.sizeClass ?? 0));
     const scale = (CURSED_MODEL_SCALE[wd.species]?.[size] ?? 1) * 1.6;

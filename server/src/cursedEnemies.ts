@@ -1,6 +1,11 @@
 /* ── THE CURSED-LAND ENEMIES (Nigel, 2026-12-16) ─────
- * Walker, mauler, worm, moth, and the Fray rebuilt in 3D
- * (spike mass, eight chaotic spider legs) — approved rigs
+ * Walker, mauler, worm, moth, the true Fray (Nigel's
+ * flipbook: tall full-width spike branching like a bastion
+ * crown, six twig legs bending at three joints, spider
+ * tripod gait) and the Creeper (the ink-mass beetle Nigel
+ * kept and renamed 2026-12-16 — it was built by mistake
+ * from the old AI-generated fray image, quarantined; it is
+ * NOT the Fray) — approved rigs
  * (~/workspace/cursed-enemy-examples-2026-12-16) brought into
  * the real game. This module is the species law in one place:
  * sizes, stats, boldness, caps, spawn weights and the worm's
@@ -33,8 +38,8 @@
  * AC/HP/power/speed table, medium ~1/8, large ~1/25, and
  * the exact weights/caps that carry the walker ruling. */
 
-export type CursedSpecies = "walker" | "mauler" | "worm" | "moth" | "fray";
-export const CURSED_SPECIES: CursedSpecies[] = ["walker", "mauler", "worm", "moth", "fray"];
+export type CursedSpecies = "walker" | "mauler" | "worm" | "moth" | "fray" | "creeper";
+export const CURSED_SPECIES: CursedSpecies[] = ["walker", "mauler", "worm", "moth", "fray", "creeper"];
 
 /** Size class: 0 small (regular), 1 medium, 2 large (boss). */
 export type CursedSize = 0 | 1 | 2;
@@ -82,9 +87,16 @@ export const CURSED_STATS: Record<CursedSpecies, [CursedStats, CursedStats, Curs
    * exactly (3 hp / 1 power / AC 11 / speed 3 — the old
    * kind's own numbers), medium x2, large x4 +3 AC. */
   fray: [
-    { acBonus: 1, hp: 3, power: 1, speed: 3, scale: 0.62 },
-    { acBonus: 2, hp: 6, power: 2, speed: 3, scale: 0.85 },
-    { acBonus: 4, hp: 12, power: 3, speed: 3, scale: 1.15 },
+    { acBonus: 1, hp: 3, power: 1, speed: 3, scale: 0.55 },
+    { acBonus: 2, hp: 6, power: 2, speed: 3, scale: 0.75 },
+    { acBonus: 4, hp: 12, power: 3, speed: 3, scale: 1.0 },
+  ],
+  /* The Creeper (Keeper measures, Nigel to strike): the
+   * kept beetle body, a step tougher than the Fray. */
+  creeper: [
+    { acBonus: 2, hp: 4, power: 1, speed: 3, scale: 0.62 },
+    { acBonus: 3, hp: 8, power: 2, speed: 3, scale: 0.85 },
+    { acBonus: 5, hp: 16, power: 3, speed: 3, scale: 1.15 },
   ],
 };
 
@@ -129,6 +141,7 @@ export const GHOST_STATS: CursedStats = { acBonus: 1, hp: 3, power: 1, speed: 4,
 export const CURSED_BOLDNESS: Record<CursedSpecies, number> = {
   worm: 3, moth: 5, mauler: 1, walker: 2,
   fray: 3, // Keeper measure (no ruling yet): a knot of three dares the lunge
+  creeper: 2, // Keeper measure (no ruling yet)
 };
 
 /** Alive caps per land (ghosts separate). Walker-dominant
@@ -136,7 +149,7 @@ export const CURSED_BOLDNESS: Record<CursedSpecies, number> = {
  *  cap held at 20, so the army grows by squeezing the
  *  other species, not by unbounded bodies (perf/write). */
 export const CURSED_CAPS: Record<CursedSpecies, number> = {
-  walker: 10, mauler: 4, worm: 8, moth: 6, fray: 6,
+  walker: 10, mauler: 4, worm: 8, moth: 6, fray: 6, creeper: 4,
 };
 export const CURSED_TOTAL_CAP = 20;
 export const GHOST_CAP_PER_WALKER = 4;
@@ -145,7 +158,7 @@ export const GHOST_CAP_PER_LAND = 20;
 /** Spawn attempt weights: walker half of all spawns, the
  *  most frequent enemy by far (Nigel, 2026-12-16 11:37). */
 export const CURSED_SPAWN_WEIGHTS: Record<CursedSpecies, number> = {
-  walker: 50, fray: 20, mauler: 12, worm: 10, moth: 8,
+  walker: 50, fray: 14, creeper: 12, mauler: 10, worm: 8, moth: 6,
 };
 
 /** One spawn attempt every 45–75 s while online (proposal). */

@@ -4874,7 +4874,7 @@ const PASSIVE = {
     // fellDark never reaches the matter road for them)
     walker: 6, walker_m: 10, walker_l: 20, mauler: 5, mauler_m: 9, mauler_l: 18,
     worm: 3, worm_m: 8, worm_l: 24, moth: 4, moth_m: 8, moth_l: 16,
-    fray_m: 4, fray_l: 8, dougie: 24 } as Record<string, number>,
+    fray_m: 4, fray_l: 8, creeper: 3, creeper_m: 6, creeper_l: 12, dougie: 24 } as Record<string, number>,
   darkBitsPerHex: 30,     // Nigel: 30 bits = 1 neutral hex, never a column
   darkCoalesceDist: 0.55, // tiles: settled clumps closer than this join
   darkFallMs: 1600,       // Keeper-set: the fall from death height to ground
@@ -10229,11 +10229,12 @@ export function incursionRoster(size: number, powerTier: number) {
   // with the Table's dark marker until 3D bodies reach that
   // ground (parity gap, flagged).
   const kinds = [
-    { kind: "walker", share: 0.4, power: HOMELAND_DARK_POWER.walker, hp: HOMELAND_DARK_HP.walker },
-    { kind: "fray", share: 0.25, power: HOMELAND_DARK_POWER.fray, hp: HOMELAND_DARK_HP.fray },
-    { kind: "mauler", share: 0.15, power: HOMELAND_DARK_POWER.mauler, hp: HOMELAND_DARK_HP.mauler },
-    { kind: "worm", share: 0.1, power: HOMELAND_DARK_POWER.worm, hp: HOMELAND_DARK_HP.worm },
-    { kind: "moth", share: 0.1, power: HOMELAND_DARK_POWER.moth, hp: HOMELAND_DARK_HP.moth },
+    { kind: "walker", share: 0.38, power: HOMELAND_DARK_POWER.walker, hp: HOMELAND_DARK_HP.walker },
+    { kind: "fray", share: 0.18, power: HOMELAND_DARK_POWER.fray, hp: HOMELAND_DARK_HP.fray },
+    { kind: "creeper", share: 0.14, power: HOMELAND_DARK_POWER.creeper, hp: HOMELAND_DARK_HP.creeper },
+    { kind: "mauler", share: 0.12, power: HOMELAND_DARK_POWER.mauler, hp: HOMELAND_DARK_HP.mauler },
+    { kind: "worm", share: 0.09, power: HOMELAND_DARK_POWER.worm, hp: HOMELAND_DARK_HP.worm },
+    { kind: "moth", share: 0.09, power: HOMELAND_DARK_POWER.moth, hp: HOMELAND_DARK_HP.moth },
   ];
   const out: { kind: string; count: number; power: number; hp: number; armor: number }[] = [];
   let left = size;
@@ -14374,7 +14375,7 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
           if (!tgt && nearF) tgt = { q: nearF.q, r: nearF.r };
           if (!tgt) tgt = { q: d.homeQ, r: d.homeR };
           if (d.species === "mauler" && nearF && nearFD <= 6.5) { d.mode = "scrape"; d.modeUntil = tNow + 1_200; }
-          else if (d.species === "fray" && nearF && nearFD <= 4.5) { d.mode = "coil"; d.modeUntil = tNow + 700; }
+          else if ((d.species === "fray" || d.species === "creeper") && nearF && nearFD <= 4.5) { d.mode = "coil"; d.modeUntil = tNow + 700; }
           else { goal = tgt; holdAt = d.species === "moth" ? 1.6 : ENEMY_BITE_REACH; if (d.species === "worm") d.mode = "erupt"; }
         } else if (d.species === "dougie") {
           // Locked heading across the columns, slow and
@@ -14452,7 +14453,7 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
             })();
             goal = tgt; holdAt = bastionPoint ? 2.4 : 1.6;
           }
-        } else if (d.species === "fray") {
+        } else if ((d.species === "fray" || d.species === "creeper")) {
           // Chaotic scuttle (Nigel's Fray): below boldness it
           // darts about the cursed rim in bursts, never still;
           // bold (a knot of three, Keeper measure) it coils,
@@ -14668,16 +14669,16 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
         if (d.species === "dougie") continue; // his attack is the raising, never a bite
         if (d.species !== "ghost" && !d.bold && d.sizeClass < 2) continue;
         if (d.species === "mauler" && d.mode !== "charge") continue;
-        if (d.species === "fray" && d.mode !== "lunge") continue; // the bite is the spike lunge
+        if ((d.species === "fray" || d.species === "creeper") && d.mode !== "lunge") continue; // the bite is the spike lunge
         if (d.species === "worm" && d.mode === "burrow") continue;
       }
       const wet = tNow < d.wetUntil;
       const interval = enemyStrikeMs(d.kind, wet) * crowdTax(crowdOf(d.tileId))
         * (d.species === "walker" ? 1.8 : 1);
-      if (d.lastStrikeAt === 0) { d.lastStrikeAt = tNow; if (d.species !== "mauler" && d.species !== "fray") continue; }
+      if (d.lastStrikeAt === 0) { d.lastStrikeAt = tNow; if (d.species !== "mauler" && d.species !== "fray" && d.species !== "creeper") continue; }
       // The mauler's biting lunge is the charge itself: it
       // lands when the charge arrives, not on a cadence.
-      if (d.species !== "mauler" && d.species !== "fray" && tNow < d.lastStrikeAt + interval) continue;
+      if (d.species !== "mauler" && d.species !== "fray" && d.species !== "creeper" && tNow < d.lastStrikeAt + interval) continue;
       d.lastStrikeAt += interval * Math.max(1, Math.floor((tNow - d.lastStrikeAt) / interval));
       // BULWARK (Recovery R12): a shield in its face is hit
       // the way a rock is hacked — the shield takes the
@@ -14787,7 +14788,7 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
       if (d.species === "walker" && inReach.length) { d.mode = "slam"; d.modeUntil = tNow + 1_200; }
       if (inReach.length) {
         let victim = inReach[0];
-        if (d.species === "fray") victim = inReach.reduce((a, b) => (b.hp < a.hp ? b : a));
+        if ((d.species === "fray" || d.species === "creeper")) victim = inReach.reduce((a, b) => (b.hp < a.hp ? b : a));
         else if (d.kind === "unraveler") victim = inReach.reduce((a, b) => (b.power > a.power ? b : a));
         else victim = inReach.reduce((a, b) => (axialDist(d, b) < axialDist(d, a) ? b : a));
         const roll = homelandDN(20);

@@ -54,24 +54,27 @@ ok("large AC +3 over small, HP x4 (walker/mauler/moth)",
   ["walker", "mauler", "moth"].every(sp =>
     CURSED_STATS[sp][2].acBonus === CURSED_STATS[sp][0].acBonus + 3 &&
     CURSED_STATS[sp][2].hp === CURSED_STATS[sp][0].hp * 4));
-ok("caps walker10 fray6 mauler4 worm8 moth6 total20 (walker-dominant, total held)",
-  CURSED_CAPS.walker === 10 && CURSED_CAPS.fray === 6 && CURSED_CAPS.mauler === 4 && CURSED_CAPS.worm === 8 &&
+ok("caps walker10 fray6 creeper4 mauler4 worm8 moth6 total20 (walker-dominant, total held)",
+  CURSED_CAPS.walker === 10 && CURSED_CAPS.fray === 6 && CURSED_CAPS.creeper === 4 && CURSED_CAPS.mauler === 4 && CURSED_CAPS.worm === 8 &&
   CURSED_CAPS.moth === 6 && CURSED_TOTAL_CAP === 20);
-ok("walker most frequent, Fray second: weights walker50 fray20 mauler12 worm10 moth8",
-  CURSED_SPAWN_WEIGHTS.walker === 50 && CURSED_SPAWN_WEIGHTS.fray === 20 &&
-  CURSED_SPAWN_WEIGHTS.mauler === 12 && CURSED_SPAWN_WEIGHTS.worm === 10 &&
-  CURSED_SPAWN_WEIGHTS.moth === 8 &&
+ok("creeper is its own species (kept beetle, not Fray): 4hp/1p/AC+2 small, boldness2(keeper)",
+  CURSED_STATS.creeper[0].hp === 4 && CURSED_STATS.creeper[0].power === 1 &&
+  CURSED_STATS.creeper[0].acBonus === 2 && CURSED_BOLDNESS.creeper === 2);
+ok("walker most frequent, Fray second: weights walker50 fray14 creeper12 mauler10 worm8 moth6",
+  CURSED_SPAWN_WEIGHTS.walker === 50 && CURSED_SPAWN_WEIGHTS.fray === 14 &&
+  CURSED_SPAWN_WEIGHTS.creeper === 12 && CURSED_SPAWN_WEIGHTS.mauler === 10 &&
+  CURSED_SPAWN_WEIGHTS.worm === 8 && CURSED_SPAWN_WEIGHTS.moth === 6 &&
   CURSED_SPAWN_WEIGHTS.walker > CURSED_SPAWN_WEIGHTS.fray * 2);
 ok("ghost armies bounded: 4/walker, 20/land, summon 6s, life 40s, budget 2/step",
   GHOST_CAP_PER_WALKER === 4 && GHOST_CAP_PER_LAND === 20 &&
   GHOST_SUMMON_MS === 6000 && GHOST_TTL_MS === 40000 && GHOST_SUMMON_BUDGET_PER_STEP === 2);
 {
   let seed = 7; const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
-  const tally = { walker: 0, mauler: 0, worm: 0, moth: 0, fray: 0 };
-  for (let i = 0; i < 20000; i++) tally[pickCursedSpecies(rnd, ["walker", "mauler", "worm", "moth", "fray"])]++;
+  const tally = { walker: 0, mauler: 0, worm: 0, moth: 0, fray: 0, creeper: 0 };
+  for (let i = 0; i < 20000; i++) tally[pickCursedSpecies(rnd, ["walker", "mauler", "worm", "moth", "fray", "creeper"])]++;
   ok(`spawn pick walker ~half, Fray second (${JSON.stringify(tally)})`,
-    tally.walker > 9000 && tally.walker < 11000 && tally.fray > 3000 && tally.fray < 5000 &&
-    tally.walker > tally.fray * 2 && tally.fray > tally.mauler);
+    tally.walker > 9000 && tally.walker < 11000 && tally.fray > 2000 && tally.fray < 3600 &&
+    tally.walker > tally.fray * 2 && tally.fray > tally.creeper && tally.creeper > tally.mauler);
 }
 ok("split 27->3x9, 9->3x3, 3->3x1, 1->null",
   JSON.stringify(wormSplitChildren(27)) === "[9,9,9]" &&
@@ -148,7 +151,7 @@ function seedCursed(ownerKey, tileId, kind, q, r, opts = {}) {
 }
 const row = (id) => db.prepare("SELECT * FROM homeland_wanderers WHERE id = ?").get(id);
 const cursedRows = (ownerKey) => db.prepare(
-  "SELECT * FROM homeland_wanderers WHERE owner_key = ? AND (kind LIKE 'walker%' OR kind LIKE 'mauler%' OR kind LIKE 'worm%' OR kind LIKE 'moth%' OR kind = 'ghostwalker') ORDER BY id").all(ownerKey);
+  "SELECT * FROM homeland_wanderers WHERE owner_key = ? AND (kind LIKE 'walker%' OR kind LIKE 'mauler%' OR kind LIKE 'worm%' OR kind LIKE 'moth%' OR kind LIKE 'fray%' OR kind LIKE 'creeper%' OR kind = 'ghostwalker') ORDER BY id").all(ownerKey);
 async function advance(ownerKey, token, ms) {
   // Simulate ms of lived time: watermark back, and every
   // absolute mode/cadence clock back with it (the settle

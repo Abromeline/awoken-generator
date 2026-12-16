@@ -34,6 +34,7 @@ export const ENEMY_ARMOR_DEFAULTS: Record<string, number> = {
   worm: 1, worm_m: 2, worm_l: 4,
   moth: 2, moth_m: 3, moth_l: 5,
   fray_m: 2, fray_l: 4, // fray small = 1 above, its standing AC 11
+  creeper: 2, creeper_m: 3, creeper_l: 5, // the kept beetle, renamed (Nigel, 2026-12-16)
   ghostwalker: 1,
   dougie: 4, // gargantuan sky manta (Nigel, 2026-12-16); mirror of DOUGIE_STATS
 };

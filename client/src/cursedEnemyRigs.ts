@@ -21,7 +21,7 @@ const ease = (k: number) => k * k * (3 - 2 * k);
 const es = (t: number, a: number, b: number) => ease(seg(t, a, b));
 const V = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
 
-export type CursedSpeciesName = "walker" | "mauler" | "worm" | "moth" | "fray" | "ghost" | "dougie";
+export type CursedSpeciesName = "walker" | "mauler" | "worm" | "moth" | "fray" | "creeper" | "ghost" | "dougie";
 export interface CursedPose {
   /** seconds, free-running clock for idle/flap/wave */
   t: number;
@@ -825,9 +825,13 @@ function buildMoth(): CursedRig {
   return { group, species: "moth", pose, dispose: () => disposeGroup(group) };
 }
 
-/* ================= FRAY (ink mass, chaotic spider legs) =================
+/* ================= CREEPER (ink mass, chaotic spider legs) =================
+ * The kept beetle (Nigel, 2026-12-16: "we need to call it
+ * the creeper") — built by mistake from the old AI-generated
+ * fray image (quarantined), kept on its own merits. NOT the
+ * Fray; the true Fray is buildFray below, from his flipbook.
  * Ported faithfully from the approved example
- * (src/fray.js): overlapping ink lobes with gold-fleck wash,
+ * (src/creeper.js): overlapping ink lobes with gold-fleck wash,
  * raked back spikes, dripping belly, amber eyes in sockets,
  * splatter motes, eight three-segment pointed legs each on
  * its own freq/phase with foot jitter, knees high. Modes:
@@ -857,11 +861,11 @@ function inkTexture() {
   tx.colorSpace = THREE.SRGBColorSpace;
   INK_TEX = tx; return tx;
 }
-let FRAY_MATS: Mats | null = null;
-function frayMaterials(): Mats {
-  if (FRAY_MATS) return FRAY_MATS;
+let CREEPER_MATS: Mats | null = null;
+function creeperMaterials(): Mats {
+  if (CREEPER_MATS) return CREEPER_MATS;
   const inkTex = inkTexture();
-  FRAY_MATS = {
+  CREEPER_MATS = {
     ink: new THREE.MeshStandardMaterial({ map: inkTex, color: 0x9aa0a6, roughness: 0.88, metalness: 0.02 }),
     inkDark: new THREE.MeshStandardMaterial({ map: inkTex, color: 0x6d7278, roughness: 0.7 }),
     leg: new THREE.MeshStandardMaterial({ color: 0x14161a, roughness: 0.5, metalness: 0.15 }),
@@ -869,19 +873,19 @@ function frayMaterials(): Mats {
     eye: new THREE.MeshStandardMaterial({ color: 0x2a1a05, emissive: 0xffa51f, emissiveIntensity: 2.6, roughness: 0.3 }),
     socket: new THREE.MeshStandardMaterial({ color: 0x050607, roughness: 1 }),
   };
-  return FRAY_MATS;
+  return CREEPER_MATS;
 }
-const FRAY_LOBES: [number, number, number, number][] = [
+const CREEPER_LOBES: [number, number, number, number][] = [
   [1.55, 0.02, 0.42, 0.9], [1.05, 0.14, 0.58, 1.0], [0.4, 0.24, 0.72, 1.05],
   [-0.35, 0.28, 0.78, 1.0], [-1.05, 0.22, 0.7, 0.95], [-1.6, 0.3, 0.52, 0.9],
   [-1.95, 0.42, 0.36, 0.85], [-1.35, -0.28, 0.5, 0.8], [-0.5, -0.36, 0.58, 0.78],
   [0.45, -0.3, 0.52, 0.8], [1.15, -0.18, 0.42, 0.85],
 ];
-function buildFray(): CursedRig {
+function buildCreeper(): CursedRig {
   const group = new THREE.Group();
-  const MAT = frayMaterials();
+  const MAT = creeperMaterials();
   const F = {
-    lobes: FRAY_LOBES.map(() => new Ball(group, 1, MAT.ink, 22, 16)),
+    lobes: CREEPER_LOBES.map(() => new Ball(group, 1, MAT.ink, 22, 16)),
     spikes: Array.from({ length: 11 }, () => new Bone(group, 0.075, MAT.leg, 0.004)),
     drips: Array.from({ length: 9 }, () => new Bone(group, 0.045, MAT.inkDark, 0.006)),
     splats: Array.from({ length: 26 }, (_, i) =>
@@ -913,7 +917,7 @@ function buildFray(): CursedRig {
     const atF = (r: number, u: number, f: number) => local(root, b, r, u, f);
     const squash = 1 + Math.sin(t * 11.3) * 0.05 + lunge * 0.22 - recoil * 0.12 - coil * 0.08;
     F.lobes.forEach((lobe, i) => {
-      const [along, u, r, sq] = FRAY_LOBES[i];
+      const [along, u, r, sq] = CREEPER_LOBES[i];
       const wob = Math.sin(t * 6.1 + i * 1.7) * 0.035;
       lobe.set(atF(wob, u + Math.sin(t * 8.3 + i) * 0.03, along),
         r * bodyK * (2 - squash) * 1.02, r * bodyK * sq * 0.88, r * bodyK * squash * 1.3, b.q);
@@ -964,6 +968,107 @@ function buildFray(): CursedRig {
       leg.segs[0].set(hip, knee); leg.segs[1].set(knee, mid); leg.segs[2].set(mid, foot);
       leg.joint.set(knee, bodyK, bodyK, bodyK);
       leg.joint2.set(mid, bodyK, bodyK, bodyK);
+    });
+  };
+  return { group, species: "creeper", pose, dispose: () => disposeGroup(group) };
+}
+
+
+/* ================= FRAY (true, from Nigel's flipbook) =================
+ * Ported from the approved fray-3d-v3 example
+ * (src/fray-v3.js, Nigel 2026-12-16): one tall spike as wide
+ * at its base as the body knot, tapering up and branching at
+ * the top like a bastion crown; small ink-splatter knot; six
+ * twig legs, FOUR segments bending at THREE clear joints
+ * (knee high up/out, second joint dipping down/in, third
+ * kicking up/out, pointed foot), alternating tripod spider
+ * gait. No beetle body, no eyes. Modes: emerging rises,
+ * coil crouches the spike, lunge throws it forward, recoil
+ * shakes it back. */
+function buildFray(): CursedRig {
+  const group = new THREE.Group();
+  const ink = new THREE.MeshStandardMaterial({ color: 0x0a0b0c, roughness: 0.82 });
+  const inkSoft = new THREE.MeshStandardMaterial({ color: 0x14171a, roughness: 0.95 });
+  const trunk = [new Bone(group, 0.315, ink, 0.205), new Bone(group, 0.205, ink, 0.125), new Bone(group, 0.125, ink, 0.062)];
+  const branches = Array.from({ length: 5 }, () => new Bone(group, 0.052, ink, 0.004));
+  const twiglets = Array.from({ length: 8 }, () => new Bone(group, 0.026, ink, 0.002));
+  const knot = new Ball(group, 0.30, inkSoft, 14, 10);
+  const splats = Array.from({ length: 9 }, (_, i) => new Ball(group, 0.05 + hashN(i, 7) * 0.07, inkSoft, 10, 8));
+  const legs = Array.from({ length: 6 }, () => ({
+    segs: [new Bone(group, 0.038, ink), new Bone(group, 0.030, ink), new Bone(group, 0.023, ink), new Bone(group, 0.016, ink, 0.002)],
+    j1: new Ball(group, 0.048, ink, 8, 6), j2: new Ball(group, 0.040, ink, 8, 6), j3: new Ball(group, 0.032, ink, 8, 6),
+  }));
+  const LEGZ = [-0.42, -0.05, 0.34, 0.34, -0.05, -0.42];
+  const FOOTX = [1.56, 0.98, 0.64, 0.64, 0.98, 1.56];
+  const PHASE = [0, 0.5, 0, 0.5, 0, 0.5].map((v, i) => v + i * 0.045);
+  const STEP = 1.35;
+  const pose = (p: CursedPose) => {
+    const t = p.t;
+    const emerge = p.mode === "emerging" ? ease(p.modeK) : 1;
+    const lunge = p.mode === "lunge" ? Math.sin(Math.PI * clamp(p.modeK, 0, 1)) : 0;
+    const recoil = p.mode === "recoil" ? Math.sin(Math.PI * clamp(p.modeK, 0, 1)) : 0;
+    const coil = p.mode === "coil" ? Math.sin(Math.PI * clamp(p.modeK, 0, 1)) : 0;
+    // gait clock: travelled distance when moving (tripods carry
+    // it), slow idle prowl otherwise
+    const clock = p.moving ? p.dist * 0.85 : t * 0.32;
+    const bob = Math.sin(clock / STEP * Math.PI * 4) * 0.04;
+    const sway = Math.sin((clock / 1.64) * Math.PI * 2 + 1.2) * 0.05
+      + coil * Math.sin(t * 30) * 0.03 + recoil * Math.sin(t * 24) * 0.05;
+    const rootY = lerp(0.25, 1.18, emerge) + bob - coil * 0.22 - recoil * 0.1;
+    const rootZ = lunge * 0.85 - recoil * 0.3;
+    const pitch = lunge * 0.5 - recoil * 0.25 + coil * 0.18;
+    const b = basis(0, pitch, sway * 0.6);
+    const root = V(0, rootY, rootZ);
+    const atF = (x: number, y: number, z: number) => local(root, b, x, y, z);
+    knot.set(atF(0, -0.05, 0), 1.15 * emerge, 0.8 * emerge, emerge, b.q);
+    splats.forEach((sp, i) => {
+      const a = i / 9 * Math.PI * 2;
+      sp.set(atF(Math.cos(a) * 0.30, -0.16 + hashN(i, 3) * 0.14, Math.sin(a) * 0.26),
+        1.4 * emerge, 0.55 * emerge, 1.4 * emerge, b.q);
+    });
+    const tp = [[0, -0.02, 0], [sway * 0.5, 0.78, 0], [sway * 1.15, 1.48, -0.02], [sway * 1.7, 2.02, -0.03]]
+      .map(([x, y, z]) => atF(x, y * emerge, z));
+    trunk.forEach((bone, i) => bone.set(tp[i], tp[i + 1]));
+    const crown = tp[3];
+    const limbTips = [[sway * 2.3, 2.95, -0.04], [-0.62 + sway * 1.8, 2.72, 0.10], [0.58 + sway * 1.8, 2.78, -0.12],
+      [-0.30 + sway * 1.8, 2.62, -0.42], [0.34 + sway * 1.8, 2.58, 0.40]]
+      .map(([x, y, z]) => atF(x * emerge, y * emerge, z));
+    branches.forEach((bone, i) => bone.set(crown, limbTips[i]));
+    twiglets.forEach((bone, i) => {
+      const tip = limbTips[1 + (i >> 1)], k = 0.45 + (i % 2) * 0.3;
+      const from = crown.clone().lerp(tip, k);
+      const dir = tip.clone().sub(crown).normalize();
+      const to = from.clone().addScaledVector(dir, 0.34)
+        .add(V((i % 2 ? 1 : -1) * 0.20, 0.22, (i % 3 - 1) * 0.14));
+      bone.set(from, to);
+    });
+    legs.forEach((leg, li) => {
+      const side = li < 3 ? -1 : 1;
+      const ph = (((clock / STEP) + PHASE[li]) % 1 + 1) % 1;
+      const swing = ph >= 0.62;
+      const swingK = clamp((ph - 0.62) / 0.38, 0, 1);
+      const lift = swing ? Math.sin(swingK * Math.PI) : 0;
+      const stanceK = clamp(ph / 0.62, 0, 1);
+      const fz = swing ? lerp(0.34, -0.34, swingK * swingK * (3 - 2 * swingK)) : lerp(-0.34, 0.34, stanceK);
+      const fx = side * (FOOTX[li] - lift * 0.34);
+      const fy = -1.04 + lift * 0.52;
+      const z = LEGZ[li];
+      const hip = atF(side * 0.15, -0.10, z);
+      const foot = atF(fx, fy, z * 1.55 + fz);
+      foot.y = Math.max(foot.y, 0.02 + lift * 0.3) * emerge;
+      const fold = swing ? Math.sin(Math.min(swingK * 1.15, 1) * Math.PI) : 0;
+      const P = (k: number, dy: number, dx: number, dz: number) => atF(
+        lerp(side * 0.15, fx, k) + side * dx,
+        lerp(-0.10, fy, k) + dy,
+        lerp(z, z * 1.55 + fz, k) + dz);
+      const j1 = P(0.26, 0.62 + lift * 0.22, 0.20, -0.04);
+      const j2 = P(0.52, -0.16 - fold * 0.10, -0.16, 0.05);
+      const j3 = P(0.78, 0.34 + lift * 0.18, 0.13, -0.03);
+      leg.segs[0].set(hip, j1); leg.segs[1].set(j1, j2);
+      leg.segs[2].set(j2, j3); leg.segs[3].set(j3, foot);
+      leg.j1.set(j1, emerge, emerge, emerge);
+      leg.j2.set(j2, emerge, emerge, emerge);
+      leg.j3.set(j3, emerge, emerge, emerge);
     });
   };
   return { group, species: "fray", pose, dispose: () => disposeGroup(group) };
@@ -1107,6 +1212,7 @@ export function buildCursedRig(species: CursedSpeciesName): CursedRig {
     case "worm": return buildWorm();
     case "moth": return buildMoth();
     case "fray": return buildFray();
+    case "creeper": return buildCreeper();
     case "dougie": return buildDougie();
   }
 }
@@ -1118,7 +1224,8 @@ export const CURSED_MODEL_SCALE: Record<string, [number, number, number]> = {
   mauler: [0.9, 1.2, 1.6],
   worm: [0.85, 1.2, 1.65],
   moth: [0.85, 1.15, 1.55],
-  fray: [0.62, 0.85, 1.15],
+  fray: [0.55, 0.75, 1.0],
+  creeper: [0.62, 0.85, 1.15],
   ghost: [0.62, 0.62, 0.62],
   dougie: [1, 1, 1],
 };
