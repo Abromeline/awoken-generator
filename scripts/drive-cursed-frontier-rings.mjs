@@ -75,6 +75,12 @@ const shapedId = tileIds.get("2,0");
 db.prepare("INSERT INTO territory_column_state (owner_key,tile_id,col_i,col_j,offset_cubes,bottom_offset) VALUES (?,?,51,0,2,2)")
   .run(ownerKey, shapedId);
 const rubbleId = tileIds.get("0,2");
+// Far standing curse beyond the seen rim (Nigel, 2026-12-15:
+// only a rim of two cursed tiles seen; the rest unlocks as
+// land is purified). (6,0) stands 5 rings from the clean
+// heart's edge: generation must not relieve it, the snapshot
+// must not serve it, and no tick may mint toward it.
+const farId = Number(ins.run(ownerKey, 6, 0, "neutral", 1, now, 0, 0, 0, 20, 20, 0).lastInsertRowid);
 
 const counts = () => ({
   tiles: db.prepare("SELECT COUNT(*) c FROM territory_tiles WHERE owner_key=?").get(ownerKey).c,
@@ -148,6 +154,14 @@ for (let q = -8; q <= 8; q++) for (let r = -8; r <= 8; r++) {
   if (t.cursed && t.fr === 0 && t.id !== rubbleId) unrelieved.push(`${q},${r}`);
 }
 check("frontier whole: no missing hex within depth of clean", missing === 0, `missing=${missing} minted=${totalMinted}`);
+check("rim is two cursed tiles (Nigel, 2026-12-15)", frontier.FRONTIER_DEPTH === 2,
+  `depth=${frontier.FRONTIER_DEPTH}`);
+const farRow = db.prepare("SELECT frontier_relief AS fr FROM territory_tiles WHERE id=?").get(farId);
+const beyondRim = tiles.filter(t => t.cursed && t.id !== farId
+  && !cleanHexes.some(c => hd(t.q - c.q, t.r - c.r) <= frontier.FRONTIER_DEPTH));
+check("nothing generated beyond the rim; far curse unrelieved, untouched",
+  farRow.fr === 0 && beyondRim.length === 0,
+  `farFr=${farRow.fr} beyondRim=${beyondRim.map(t => `${t.q},${t.r}`).join(" ")}`);
 check("standing cursed relieved in place (backfill)", unrelieved.length === 0, unrelieved.join(" "));
 const rubbleRow = db.prepare("SELECT frontier_relief AS fr FROM territory_tiles WHERE id=?").get(rubbleId);
 check("rubble cursed tile still untouched after all ticks", rubbleRow.fr === 0, `fr=${rubbleRow.fr}`);
@@ -210,11 +224,18 @@ check("adjacent step inside erosion law (<=3)", maxStep <= 3, `maxStep=${maxStep
 check("relief continuous across territory borders", borderPairs > 100 && maxBorderStep <= 2,
   `borderPairs=${borderPairs} maxBorderStep=${maxBorderStep}`);
 
-// Elements dealt by the field: tide valleys / stone mountains exist.
-const elements = db.prepare("SELECT element, COUNT(*) c FROM territory_tiles WHERE owner_key=? AND frontier_relief>0 GROUP BY element").all(ownerKey);
+// Elements dealt by the field: tide valleys / stone mountains
+// exist in the field. (Standing cursed tiles relieved in
+// place keep the element they stood with; only minted
+// frontier tiles are dealt a field element — checked on the
+// purify-minted ring below. The two-tile rim mints nothing
+// before purify, so the field itself is scanned here.)
+const fieldElements = new Set();
+for (let q = -12; q <= 12; q++) for (let r = -12; r <= 12; r++)
+  fieldElements.add(frontier.frontierElementAt(seed, q, r));
 check("field deals elements (tide + stone present)",
-  elements.some(e => e.element === "tide") && elements.some(e => e.element === "stone"),
-  JSON.stringify(elements));
+  fieldElements.has("tide") && fieldElements.has("stone"),
+  [...fieldElements].join(","));
 
 // No bricks minted while cursed.
 check("no brick entities minted for cursed frontier", counts().bricks === 0, `bricks=${counts().bricks}`);
@@ -231,6 +252,13 @@ for (const t of servedCursed) {
 check("snapshot serves cursed relief columns + stamp, matching DB",
   servedCursed.length > 0 && servedMismatch === 0 && servedCols > 1000,
   `cursedRelieved=${servedCursed.length} servedCols=${servedCols} mismatches=${servedMismatch}`);
+const servedAll = snap.tiles ?? [];
+const servedBeyondRim = servedAll.filter(t => t.cursed && (t.z ?? 0) === 0
+  && !servedAll.some(c => !c.cursed && hd(t.q - c.q, t.r - c.r) <= frontier.FRONTIER_DEPTH));
+check("snapshot sees only the two-tile rim; far curse hidden, not deleted",
+  servedBeyondRim.length === 0 && !servedAll.some(t => t.id === farId)
+    && !!db.prepare("SELECT 1 FROM territory_tiles WHERE id=?").get(farId),
+  `servedBeyondRim=${servedBeyondRim.length} served=${servedAll.length}`);
 
 // 5. PURIFY THE EDGE — relief persists, next ring deals.
 const edge = db.prepare(`SELECT t.id,t.q,t.r,COUNT(c.id) AS cols FROM territory_tiles t
@@ -250,17 +278,34 @@ const tilesAfterPurify = counts().tiles;
 const newTiles = db.prepare("SELECT q,r,cursed,frontier_relief AS fr FROM territory_tiles WHERE owner_key=?").all(ownerKey)
   .filter(t => hd(t.q - edge.q, t.r - edge.r) <= frontier.FRONTIER_DEPTH);
 const stillMissing = [];
-for (let dq = -5; dq <= 5; dq++) for (let dr = -5; dr <= 5; dr++) {
-  if (hd(dq, dr) > 5) continue;
+for (let dq = -frontier.FRONTIER_DEPTH; dq <= frontier.FRONTIER_DEPTH; dq++)
+for (let dr = -frontier.FRONTIER_DEPTH; dr <= frontier.FRONTIER_DEPTH; dr++) {
+  if (hd(dq, dr) > frontier.FRONTIER_DEPTH) continue;
   if (!byHex.has(`${edge.q + dq},${edge.r + dr}`) &&
       !db.prepare("SELECT 1 FROM territory_tiles WHERE owner_key=? AND q=? AND r=?").get(ownerKey, edge.q + dq, edge.r + dr))
     stillMissing.push(`${edge.q + dq},${edge.r + dr}`);
 }
 check("purify deals the next ring outward (capped event)",
-  tilesAfterPurify > tilesBeforePurify && tilesAfterPurify - tilesBeforePurify <= frontier.FRONTIER_EVENT_CAP,
-  `minted=${tilesAfterPurify - tilesBeforePurify} cap=${frontier.FRONTIER_EVENT_CAP} stillMissingWithin5=${stillMissing.length}`);
+  tilesAfterPurify > tilesBeforePurify && tilesAfterPurify - tilesBeforePurify <= frontier.FRONTIER_EVENT_CAP
+    && stillMissing.length === 0,
+  `minted=${tilesAfterPurify - tilesBeforePurify} cap=${frontier.FRONTIER_EVENT_CAP} stillMissingWithinRim=${stillMissing.length}`);
 check("new ring stands relieved", newTiles.filter(t => t.cursed).every(t => t.fr > 0 || (t.q === 0 && t.r === 2)),
   `ringTiles=${newTiles.length}`);
+const mintedRing = db.prepare("SELECT q,r,element FROM territory_tiles WHERE owner_key=? AND cursed=1 AND frontier_relief>0").all(ownerKey)
+  .filter(t => !byHex.has(`${t.q},${t.r}`));
+check("minted ring dealt its field element",
+  mintedRing.length > 0 && mintedRing.every(t => t.element === frontier.frontierElementAt(seed, t.q, t.r)),
+  JSON.stringify(mintedRing));
+// Unlock, seen: the newly dealt rim rides the snapshot, and
+// nothing beyond two rings of clean ground is served still.
+const snap2 = await call("getTerritory", {}, token);
+const served2 = snap2.tiles ?? [];
+const served2Beyond = served2.filter(t => t.cursed && (t.z ?? 0) === 0
+  && !served2.some(c => !c.cursed && hd(t.q - c.q, t.r - c.r) <= frontier.FRONTIER_DEPTH));
+check("purify unlocks the next rim into sight, far curse still hidden",
+  served2.length > servedAll.length && served2Beyond.length === 0
+    && !served2.some(t => t.id === farId),
+  `served ${servedAll.length} -> ${served2.length} beyondRim=${served2Beyond.length}`);
 
 // 6. BRICK CENSUS — passive tick seeds the purified tile's
 // shell from its relief columns (visible shell only).

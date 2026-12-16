@@ -83,7 +83,8 @@ import {
 // cursedFrontier.ts; the doors are expandFrontier (purify /
 // claim events) and frontierTick (master clock), below.
 import {
-  generateCursedFrontier, FRONTIER_EVENT_CAP, FRONTIER_TICK_CAP,
+  generateCursedFrontier, frontierVisibleTiles,
+  FRONTIER_EVENT_CAP, FRONTIER_TICK_CAP,
 } from "./cursedFrontier.js";
 
 export interface ActionContext {
@@ -8902,7 +8903,9 @@ function corruptionToughness(q: number, r: number): number {
  *
  *  - expandFrontier, on a purify/claim event: the rings
  *    around the newly won hex are brought to the law
- *    (FRONTIER_DEPTH rings, Nigel's 2026-10-20 tuning),
+ *    (FRONTIER_DEPTH = a rim of two cursed tiles seen,
+ *    Nigel 2026-12-15; the rest generates/unlocks as
+ *    more land is purified),
  *    missing hexes minted cursed WITH their relief,
  *    standing unshaped cursed hexes relieved in place,
  *    capped per event.
@@ -19041,7 +19044,14 @@ export const handlers = {
     // merged land is this same snapshot either way
     // (territoryTilesForWire). Every other slice below
     // rides whole, untouched.
-    const wireTiles = territoryTilesForWire(ownerKey, tiles as any[], tilesBaseVersion);
+    // THE SEEN RIM (Nigel, 2026-12-15): only a rim of two
+    // cursed tiles is seen beyond purified ground. Cursed
+    // tiles standing farther out stay in the record and
+    // unlock as purifying advances the rim; the delta road
+    // carries them out (removedTileIds) and back in as
+    // changed rows when they unlock. Generation likewise
+    // mints nothing beyond the rim (FRONTIER_DEPTH).
+    const wireTiles = territoryTilesForWire(ownerKey, frontierVisibleTiles(tiles as any[]), tilesBaseVersion);
     return { guestAwoken, tiles: wireTiles.tiles, tilesVersion: wireTiles.tilesVersion, tilesDelta: wireTiles.tilesDelta, removedTileIds: wireTiles.removedTileIds, ...(wireTiles.tileOrder ? { tileOrder: wireTiles.tileOrder } : {}), placements, buildings, mood, workings, islandMarches: this.islandMarchView(ownerKey), bricks: brickViews, levitations, peakFlight, tender: tenderView, wanderers: wandererViews, weaponStrike: weaponStrikeView, weaponStrikes: recentHomelandWeaponStrikes(ownerKey), strikes: recentHomelandStrikes(ownerKey), rainFalls: recentHomelandRainFalls(ownerKey), terrainBank: await terrainBankFor(ownerKey), elsewhere, summoning, battle: await battleStateView(ownerKey), pack: inventoryView(ctx?.room ? actorKeyFor(ctx) : ownerKey), dropNotices: drainDropNotices(ctx?.room ? actorKeyFor(ctx) : ownerKey), loot: homelandPackView(ownerKey), dropEvents: drainDropEvents(ownerKey), buildPieces, moonShrooms, runes, shrubs, purifies, darkGrowth, warding: wardingView(ownerKey, ctx?.room ? actorKeyFor(ctx) : ownerKey, Date.now()), alchemy: alchemyView(ctx?.room ? actorKeyFor(ctx) : ownerKey), defenceWorks: [...(sqlite.prepare("SELECT id, placement_id AS placementId, kind, nodes FROM defence_works WHERE owner_key = ?").all(ownerKey) as any[]).map(w => { let nodes: { q: number; r: number; hp: number; maxHp: number; mote?: number; pq?: number; pr?: number; born?: number; bank?: number }[] = []; try { nodes = JSON.parse(w.nodes ?? "[]"); } catch { nodes = []; } return { id: Number(w.id), placementId: Number(w.placementId), kind: String(w.kind), nodes }; }), ...shrubWorks] };
   },
 

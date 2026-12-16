@@ -50,9 +50,15 @@
 import { sqlite } from "./store.js";
 
 /** Rings of cursed frontier kept beyond purified ground.
- *  Nigel's tuning of 2026-10-20 stands: at three the curse
- *  stood on his doorstep; five it is. */
-export const FRONTIER_DEPTH = 5;
+ *  Nigel, 2026-12-15, superseding his 2026-10-20 five:
+ *  "I only want a rim of two cursed tiles to be seen. And
+ *  the rest would generate or 'unlock' as more land is
+ *  purified." Two rings are generated and seen; beyond
+ *  the rim nothing is minted and standing cursed ground
+ *  is not served (frontierVisibleTiles) until purifying
+ *  advances the rim over it — then it unlocks, and the
+ *  next ring generates beyond it. */
+export const FRONTIER_DEPTH = 2;
 /** Tiles one purify/claim event may mint or relieve. A
  *  purify normally owes only the new outer segment; the
  *  cap binds the first event on an old land, whose whole
@@ -76,6 +82,27 @@ const COLUMN_LATTICE_STEP = 17;
 const AXIAL_DIRS: [number, number][] = [[1, 0], [1, -1], [0, -1], [-1, 0], [-1, 1], [0, 1]];
 const hexDist = (dq: number, dr: number) =>
   (Math.abs(dq) + Math.abs(dr) + Math.abs(dq + dr)) / 2;
+
+/** The seen rim (Nigel, 2026-12-15): clean ground always
+ *  stands; cursed ground-plane tiles are served only
+ *  within FRONTIER_DEPTH rings of purified ground.
+ *  Standing cursed tiles beyond the rim (an old land's
+ *  far curse) stay in the record untouched and unlock —
+ *  served again, relief and all — as purifying advances
+ *  the rim over them. A land with no purified ground yet
+ *  (the first seed, all cursed) serves whole: the rim is
+ *  reckoned from purified ground, and there is none to
+ *  reckon from. Pure read; writes nothing. */
+export function frontierVisibleTiles<T extends { q: number; r: number; cursed: number; z?: number | null }>(
+  tiles: T[],
+): T[] {
+  const clean = tiles.filter((t) => !t.cursed);
+  if (!clean.length) return tiles;
+  return tiles.filter((t) => {
+    if (!t.cursed || (t.z ?? 0) !== 0) return true;
+    return clean.some((c) => hexDist(t.q - c.q, t.r - c.r) <= FRONTIER_DEPTH);
+  });
+}
 
 /** The owned-column offsets of one tile: the client's
  *  voxelGen partition rule in exact integer arithmetic
