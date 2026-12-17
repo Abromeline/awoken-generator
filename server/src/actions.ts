@@ -19954,16 +19954,15 @@ export const handlers = {
         }
       }
     }
-    // THE ROAD RULE (Dark Builds, Build 2, 2026-11-20):
-    // the Tender's own travel obeys the same law as his
-    // company's roads — cursed ground is entered under the
-    // warding or not at all. A step onto a cursed tile that
-    // is not KEPT is refused while the warding is down; his
-    // present stand is never judged (leaving cursed ground,
-    // or standing still in it, is always lawful).
-    if ((next as any).cursed && bodyRow?.prevId !== next.id && !keptTileIds(ownerKey, Date.now()).has(next.id) && !wardingRaised(ownerKey)) {
-      badRequest("Cursed ground — raise the Warding before you walk into the curse.");
-    }
+    // WALK THE CURSE AS LONG AS YOU SURVIVE (Nigel,
+    // 2026-12-17: "the tender should also be able to walk
+    // out there for as long as they can survive"): cursed
+    // ground no longer refuses his step for want of the
+    // Warding. The curse itself is the gate — settleTenderBody
+    // withers him on it (deeper ring, faster), the dark
+    // bites him, and the fall wakes him at the bastion.
+    // The raised Warding / a KEPT tile / a veil still
+    // shelter him there; they are protection, not permission.
     if (seq != null) {
       sqlite.prepare("UPDATE tender_progress SET tender_tile_id = ?, tender_anchor_seq = ? WHERE owner_key = ?").run(parsed.data.tileId, seq, ownerKey);
     } else {

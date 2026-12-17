@@ -3188,8 +3188,10 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
     // in silence, and the next read snapped him back to his
     // old hex centre: rubber-band, read as "cannot move".
     if ((b as any).buildStage === 1) return true;
-    if (b.cursed && a.id !== b.id && !wardingRef.current.raised &&
-        !wardingRef.current.keptTileIds.includes(b.id)) return true;
+    // Cursed ground does NOT refuse his step (Nigel,
+    // 2026-12-17): he walks out there as long as he can
+    // survive — the curse withers him and the dark bites,
+    // the Warding shelters but no longer permits.
     if (tileFloats(b)) return !jumpApex(eng, now);
     if (hexDistOf(a, b) === 1) {
       if (((b.height ?? 1) - (a.height ?? 1)) >= 2 && !jumpAirborne(eng, now)) return true;
@@ -4304,7 +4306,6 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
         if (now - strideRefusalAtRef.current > 4000) {
           strideRefusalAtRef.current = now;
           if ((there as any).buildStage === 1) showHexNotice("The stone has not finished gathering — that ground cannot hold you yet.", true);
-          else if (there.cursed && !wardingRef.current.raised) showHexNotice("Cursed ground — raise the Warding before you walk into the curse.", true);
           else if (tileFloats(there)) showHexNotice("No road climbs to the floating isle — leap, and land at its height.", true);
           else showHexNotice("That rise stands two trays tall — no walking climbs it. Leap.", true);
         }

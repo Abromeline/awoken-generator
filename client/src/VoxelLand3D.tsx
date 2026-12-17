@@ -95,6 +95,7 @@ import { buildingImage, wheatStageImage, dreamWeedStageImage } from "./BuildingM
 import { faceForDrop, orbDiameter } from "./dropFaces";
 import { buildCursedRig, makeShadowPool, makeWebPatch, CURSED_MODEL_SCALE, type CursedRig, type CursedSpeciesName } from "./cursedEnemyRigs";
 import { detailDistance, getDetailLevel, onDetailChange, setDetailLevel } from "./voxelDetail";
+import { weaponImg, shieldImg, type WeaponKey } from "./weaponArt";
 import shrubArt from "./assets/shrubs/shrub.png";
 import seedBeaconArt from "./assets/starseed/beacon.png";
 import rockColor from "./assets/voxel/rock-color.jpg";
@@ -636,7 +637,7 @@ export interface VoxelLand3DProps {
   /** The freshest landed peak's flight, served briefly —
    *  flown once as a body, shattered where it lands. */
   peakFlight?: { id: number; fromTileId: number; toTileId: number; at: number; hexWorths: number; kind: "throw" | "fall" } | null;
-  tenderStand: { tileId: number; classKey: string } | null;
+  tenderStand: { tileId: number; classKey: string; weaponKey?: string | null } | null;
   seeds: { tileId: number; stage: string; state: string; level?: number; fedEnergy?: number }[];
   /** THE BEACON'S SWITCH STATE (Nigel, 2026-12-06 — the
    *  beacon's light missing from the 3D world): whether the
@@ -853,6 +854,16 @@ interface Runtime {
   /** TENDER TERRAFORM hold: bricks orbiting the pointer
    *  point (column coords), or falling after release. */
   tenderHold: { bricks: { id: number; grp: THREE.Group; phase: number }[]; i: number; j: number; loosed?: boolean } | null;
+  /** THE TENDER'S RUNIC WEAPON in 3D (Nigel, 2026-12-17:
+   *  "the tenders weapon is missing from the 3d version"):
+   *  it floats at his side like an Awokin of its own (the
+   *  choosing's law), shield opposite for sword & shield,
+   *  and lunges at the foe the server's weapon referee
+   *  struck — drawn from served weaponStrikes, never a
+   *  second simulated fight. */
+  weapon: { spr: THREE.Sprite; shieldSpr: THREE.Sprite | null; key: string;
+    flight: { tx: number; ty: number; tz: number; t: number; dur: number } | null;
+    queue: { tx: number; ty: number; tz: number }[]; lunges: number } | null;
   /** FALLING-BRICK GRAVITY: bricks falling under gravity
    *  from served flights, by brick+start. Fire-and-forget:
    *  a mesh lives until its own settle ends, whatever the
@@ -1564,7 +1575,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     const rt: Runtime = {
       renderer, scene, camera, worldGroup, figureGroup, stillGroup, flightGroup, rockGroup,
       peaks: new Map(), flownPeaks: new Set(),
-      glides: new Map(), remainderMeshes: new Map(), cursedRigs: new Map(), webPatchMeshes: new Map(), scarMeshes: new Map(), telekineticMeshes: new Map(), tenderHold: null, fallingMeshes: new Map(), ringGroup, rings: new Map(), flights: [], glowLights: [], beaconLight, glowMat, glowBarkMat,
+      glides: new Map(), remainderMeshes: new Map(), cursedRigs: new Map(), webPatchMeshes: new Map(), scarMeshes: new Map(), telekineticMeshes: new Map(), tenderHold: null, weapon: null, fallingMeshes: new Map(), ringGroup, rings: new Map(), flights: [], glowLights: [], beaconLight, glowMat, glowBarkMat,
       shroomLights: [], shroomStemMat, shroomCapMat,
       shardTex: shardTexture(), hemi, keyLight: key, rain: null,
       tileKeys: null, strikesInit: false, lastStrikeId: 0, lastWeaponAt: 0,
@@ -1603,6 +1614,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
       const now = performance.now();
       const dt = Math.min(0.1, (now - lastT) / 1000); lastT = now;
       advanceGlides(rt, dt);
+      advanceWeapon(rt, dt);
       advanceRemainder(rt);
       advanceCursed(rt, dt);
       advanceTelekinetic(rt);
@@ -3700,7 +3712,8 @@ function updateFigures(rt: Runtime, p: VoxelLand3DProps) {
       tg.tenderClass = art.id;
       if (body) { tg.curQ = body.q; tg.curR = body.r; tg.tgtQ = body.q; tg.tgtR = body.r; }
     }
-  }
+    syncWeapon(rt, p.tenderStand.weaponKey ?? null);
+  } else syncWeapon(rt, null);
   // THE WANDERERS OF THE WAR — 3D ENEMIES ONLY (Nigel,
   // 2026-12-16: "remove current 2D enemies from the 3D game,
   // replace with 3D additions"). Every homeland enemy wears
@@ -4586,6 +4599,71 @@ function lifeRoadPosAt(road: { fromQ: number; fromR: number; fromZ: number;
     r: road.fromR + (road.toR - road.fromR) * t,
     z: road.fromZ + (road.toZ - road.fromZ) * t };
 }
+function syncWeapon(rt: Runtime, key: string | null) {
+  if (!key) {
+    if (rt.weapon) {
+      rt.figureGroup.remove(rt.weapon.spr);
+      (rt.weapon.spr.material as THREE.Material).dispose();
+      if (rt.weapon.shieldSpr) { rt.figureGroup.remove(rt.weapon.shieldSpr); (rt.weapon.shieldSpr.material as THREE.Material).dispose(); }
+      rt.weapon = null;
+    }
+    return;
+  }
+  if (rt.weapon?.key === key) return;
+  syncWeapon(rt, null);
+  const spr = makeSprite(2.6, 0.62);
+  spr.center.set(0.5, 0.5);
+  faceTexture(weaponImg(key as WeaponKey), (tex) => { if (spr.parent) dressSprite(spr, tex, 2.6); });
+  rt.figureGroup.add(spr);
+  let shieldSpr: THREE.Sprite | null = null;
+  if (key === "swordshield") {
+    shieldSpr = makeSprite(2.2, 0.8);
+    shieldSpr.center.set(0.5, 0.5);
+    const sh = shieldSpr;
+    faceTexture(shieldImg(), (tex) => { if (sh.parent) dressSprite(sh, tex, 2.2); });
+    rt.figureGroup.add(shieldSpr);
+  }
+  rt.weapon = { spr, shieldSpr, key, flight: null, queue: [], lunges: 0 };
+}
+function advanceWeapon(rt: Runtime, dt: number) {
+  const w = rt.weapon; if (!w) return;
+  const tenderG = rt.glides.get("tender");
+  if (!tenderG) { w.spr.visible = false; if (w.shieldSpr) w.shieldSpr.visible = false; return; }
+  w.spr.visible = true; if (w.shieldSpr) w.shieldSpr.visible = true;
+  const now = Date.now() / 1000;
+  const ang = now * 0.85;
+  const home = {
+    x: tenderG.spr.position.x + Math.cos(ang) * 2.3,
+    y: tenderG.spr.position.y + Math.sin(ang) * 2.3,
+    z: tenderG.spr.position.z + TENDER_FIGURE_H * 0.58 + Math.sin(now * 2.1) * 0.22,
+  };
+  if (!w.flight && w.queue.length) {
+    const t = w.queue.shift()!;
+    const dist = Math.hypot(t.tx - home.x, t.ty - home.y);
+    w.flight = { ...t, t: 0, dur: Math.max(0.42, Math.min(1.1, dist * 0.045)) };
+    w.lunges++;
+  }
+  if (w.flight) {
+    w.flight.t += dt / w.flight.dur;
+    if (w.flight.t >= 1) { w.flight = null; w.spr.position.set(home.x, home.y, home.z); }
+    else {
+      // out and back on one arc: it spears the foe at the
+      // arc's heart and returns to his side
+      const k = Math.sin(Math.PI * w.flight.t);
+      const ease = k * k * (3 - 2 * k);
+      w.spr.position.set(
+        home.x + (w.flight.tx - home.x) * ease,
+        home.y + (w.flight.ty - home.y) * ease,
+        home.z + (w.flight.tz - home.z) * ease + Math.sin(Math.PI * w.flight.t) * 1.1,
+      );
+    }
+  } else w.spr.position.set(home.x, home.y, home.z);
+  if (w.shieldSpr) w.shieldSpr.position.set(
+    tenderG.spr.position.x - Math.cos(ang) * 2.3,
+    tenderG.spr.position.y - Math.sin(ang) * 2.3,
+    tenderG.spr.position.z + TENDER_FIGURE_H * 0.5 + Math.cos(now * 2.1) * 0.18,
+  );
+}
 function advanceGlides(rt: Runtime, dt: number) {
   const land = rt.land; if (!land || dt <= 0) return;
   for (const [gkey, g] of rt.glides) {
@@ -4853,10 +4931,17 @@ function noteStrikes(rt: Runtime, p: VoxelLand3DProps) {
     if (s.at <= rt.lastWeaponAt) continue;
     rt.lastWeaponAt = Math.max(rt.lastWeaponAt, s.at);
     const gt = land.byTileId.get(s.tileId);
-    const tenderG = rt.glides.get("tender");
-    if (!gt || !tenderG) continue;
-    const from = axialWorld(tenderG.curQ, tenderG.curR);
-    spawnFlight(rt, from.x, from.y, seatTopAt(land, tenderG.curQ, tenderG.curR) + 4.2, gt.cx, gt.cy, hexZ(gt.crown) + 2.4, "#ffd98a", 1);
+    if (!gt) continue;
+    // The weapon itself lunges (advanceWeapon flies it out
+    // and back); only a seat with no weapon drawn keeps
+    // the old gold shard's telling.
+    if (rt.weapon) rt.weapon.queue.push({ tx: gt.cx, ty: gt.cy, tz: hexZ(gt.crown) + 2.2 });
+    else {
+      const tenderG = rt.glides.get("tender");
+      if (!tenderG) continue;
+      const from = axialWorld(tenderG.curQ, tenderG.curR);
+      spawnFlight(rt, from.x, from.y, seatTopAt(land, tenderG.curQ, tenderG.curR) + 4.2, gt.cx, gt.cy, hexZ(gt.crown) + 2.4, "#ffd98a", 1);
+    }
   }
 }
 
@@ -5095,6 +5180,11 @@ function readStats(rt: Runtime) {
     triangles: info.triangles,
     drawCalls: info.calls,
     projectiles: rt.flights.length,
+    weapon: rt.weapon ? { key: rt.weapon.key, lunges: rt.weapon.lunges,
+      x: Math.round(rt.weapon.spr.position.x * 100) / 100,
+      y: Math.round(rt.weapon.spr.position.y * 100) / 100,
+      z: Math.round(rt.weapon.spr.position.z * 100) / 100,
+      shield: !!rt.weapon.shieldSpr } : null,
     glides: rt.glides.size,
     telekineticBricksVisible: rt.telekineticMeshes.size,
     telekineticBrickMeasure: [...rt.telekineticMeshes.values()].map((e) => {
