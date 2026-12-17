@@ -4840,8 +4840,15 @@ function territoryTilesForWire(ownerKey: string, tiles: any[], baseVersion: stri
  * Awokin in the 3D seat (or a room's round-robin dealing,
  * which stands untouched). */
 const PASSIVE = {
-  carryJobEnergy: 1,   // Keeper-set 2026-12-15: per telekinetic cluster act, not per brick
-  mineJobEnergy: 1,    // Keeper-set: per telekinetic cluster act
+  // MINING AND MOVING BRICKS ARE FREE (Nigel, 2026-12-17:
+  // "remove the energy cost from mining and moving bricks"):
+  // every brick-work price below stands at 0 — Raise, Mine,
+  // founding, land-tending clusters, dark-hex retrieval,
+  // the Tender's hand and Tender Terraform. Loot pieces are
+  // not bricks and keep their price; whims that move no
+  // bricks (rain, plant, imbue, island drift) keep theirs.
+  carryJobEnergy: 0,
+  mineJobEnergy: 0,
   whimEnergy: 1,       // Keeper-set: one element whim worked
   minTopLevel: -2,     // Keeper-set dig floor: WORLD level of a column top,
   // not crown-relative (Nigel, 2026-12-17: marks he saw on the top layer
@@ -4858,9 +4865,9 @@ const PASSIVE = {
   airSpeed: (0.62 / 3) * 4,  // Air floats fastest (the float law)
   erosionOver: 3,      // Nigel: stacks over three unsupported fall
   // ── remainder prices/paces, Keeper-set, ONE place ──
-  foundingJobEnergy: 2,   // per base brick streamed out to found a column
+  foundingJobEnergy: 0,   // free (Nigel, 2026-12-17)
   lootJobEnergy: 1,       // per loot piece flown by mind to the Tender
-  darkJobEnergy: 2,       // per coalesced hex flown by mind to founding ground
+  darkJobEnergy: 0,       // a coalesced hex is a brick — free (Nigel, 2026-12-17)
   // ALL WORK TELEKINETIC (Nigel, 2026-12-15): retrieval
   // backlogs (18 dark hexes, 441 loot on his land) starved
   // every brick whim because every free hand took the
@@ -4869,7 +4876,6 @@ const PASSIVE = {
   // only a share of hands retrieve at once — one hand in
   // three, at least one — so the rest visibly cluster
   // bricks (Raise/Mine marks still stand first for all).
-  markReserve: 40, // Keeper-set: pool held for Raise/Mine marks; whims spend only above it
   retrievalHandsShare: 6, // Keeper-set: 1 retrieval hand per this many hands
   islandWhimEnergyPerTile: 3, // Air sets a floating island drifting, per tile
   lakeWaterPerRain: 0.25, // hexes of standing water per Tide rain
@@ -7563,7 +7569,7 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     }
     const perPiece = kind === "dark" ? PASSIVE.darkJobEnergy : PASSIVE.lootJobEnergy;
     const energy = await getEnergyFor(purse);
-    const affordable = prepaid + Math.floor(energy / Math.max(1, perPiece));
+    const affordable = perPiece === 0 ? atOnce : prepaid + Math.floor(energy / perPiece);
     if (affordable < 1) {
       chooseWander(w, kind === "dark"
         ? "The pool is spent — the dark hexes rest where they fell."
@@ -7688,15 +7694,11 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
       chooseWait(w, "The Tender's mining and raising orders stand first — whims wait until the marks are worked.");
       return;
     }
-    // MARK RESERVE (2026-12-15): while the Tender's
-    // Raise/Mine marks stand, whims and retrieval spend
-    // only above the reserve — they drained the pool to
-    // zero and the marked mining Nigel ordered never ran.
-    if ((marks("raise").length || marks("mine").length) && !prepaid &&
-        (await getEnergyFor(purse)) <= PASSIVE.markReserve) {
-      chooseWait(w, "The pool is held for the marked work — whims wait until it rises.");
-      return;
-    }
+    // MARK RESERVE STRUCK (Nigel, 2026-12-17): mining and
+    // moving bricks cost no energy, so no pool needs holding
+    // back for the marked work — orders stand first by the
+    // orders-hold law above, and whims/retrieval answer to
+    // their own prices alone.
     // ── REMAINDER standing work, before whims — CAPPED AND
     // BEHIND BUILDING (Nigel, 2026-12-15: "why are they
     // all just bringing hexes back to the Tender?"): dark/loot backlogs starved all
@@ -7800,7 +7802,7 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
       // hands shape land and loot-to-Tender is background.
       const pairs = mountainPairs(w);
       if (pairs.length) {
-        await tryLaunchBrickWork(w, "mountain", pairs, PASSIVE.whimEnergy,
+        await tryLaunchBrickWork(w, "mountain", pairs, 0,
           `${w.aw.name} tends the land by mind — ${pairs.length} brick${pairs.length > 1 ? "s" : ""} flowing at once.`,
           false, prepaid);
         return;
@@ -8053,7 +8055,7 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
         const cost = intent === "raise" ? PASSIVE.carryJobEnergy
           : intent === "mine" ? PASSIVE.mineJobEnergy
           : intent === "founding" ? PASSIVE.foundingJobEnergy
-          : PASSIVE.whimEnergy;
+          : 0; // mountain land-tending moves bricks — free
         await tryLaunchBrickWork(w, intent, pairs, cost,
           `${w.aw.name} is in range — ${pairs.length} brick${pairs.length > 1 ? "s pull" : " pulls"} out by mind and flow${pairs.length > 1 ? "" : "s"} to the work.`,
           true);
@@ -20495,7 +20497,7 @@ export const handlers = {
    * the hand price and the offset bounds below. Marking is
    * an order and costs nothing; the work spends energy. */
   async terraformMoveHex(args: unknown, ctx?: ActionContext) {
-    const TERRAFORM_HAND_ENERGY = 2; // Keeper-set price per hex moved by hand
+    const TERRAFORM_HAND_ENERGY = 0; // free — moving bricks costs no energy (Nigel, 2026-12-17)
     // Dig floor is the top's world level (PASSIVE.minTopLevel), not crown-relative.
     // NO HEIGHT CAP (Nigel, 2026-12-10 15:06): the old Keeper
     // stacking bound (+12) is struck — a column may rise as
@@ -20540,8 +20542,6 @@ export const handlers = {
         badRequest("That column stands unsupported — placing there would raise it more than three hexes above its lowest neighbour. Widen its base first.");
     }
     const purse = actorKeyFor(ctx);
-    if (!(await spendEnergy(purse, TERRAFORM_HAND_ENERGY)))
-      badRequest(`Moving a hex by hand costs ${TERRAFORM_HAND_ENERGY} energy — your pool holds ${Math.floor(await getEnergyFor(purse))}.`);
     const handBrick = digBrick(ownerKey, fromTile, from, 0);
     from.offset -= 1;
     if (from.mark === "mine") { from.mark = null; from.markOrder = null; }
@@ -20725,12 +20725,9 @@ export const handlers = {
     candidates.sort((a, b) => a.d - b.d || b.top - a.top);
     if (!candidates.length)
       badRequest("No bricks within reach of that point on your finished clean ground.");
-    const energy = await getEnergyFor(purse);
-    const count = Math.min(cap, candidates.length, Math.floor(energy));
-    if (count < 1)
-      badRequest(`Terraform costs 1 energy per brick lifted — your pool holds ${Math.floor(energy)}.`);
-    if (!(await spendEnergy(purse, count)))
-      badRequest("Your energy would not carry that lift.");
+    // Free (Nigel, 2026-12-17): the lift answers to the
+    // level cap and reach alone, never the pool.
+    const count = Math.min(cap, candidates.length);
     const bricks: { id: number; element: string; i: number; j: number; top: number }[] = [];
     for (const cand of candidates.slice(0, count)) {
       const brickId = digBrick(ownerKey, cand.tile, cand.c, 0);
@@ -20744,7 +20741,7 @@ export const handlers = {
       bricks.push({ id: brickId, element: row?.element ?? "neutral", i: cand.c.i, j: cand.c.j, top: cand.top });
     }
     return { ok: true as const, bricks, cap, level: progress.level,
-      energySpent: count, energy: await getEnergyFor(purse) };
+      energySpent: 0, energy: await getEnergyFor(purse) };
   },
 
   /** Release the held bricks: each falls where it is let go

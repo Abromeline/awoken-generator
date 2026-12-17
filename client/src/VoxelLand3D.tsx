@@ -3659,7 +3659,10 @@ function updateFigures(rt: Runtime, p: VoxelLand3DProps) {
       waypoints: life.waypoints ?? null,
       toQ: life.toQ, toR: life.toR, toZ: life.toZ, startedAt: life.startedAt, endsAt: life.endsAt } : null;
     g.lifePhase = life?.phase ?? null;
-    if (life) { g.curQ = q; g.curR = r; g.tgtQ = q; g.tgtR = r; }
+    // Existing figures keep their drawn place and ease to
+    // the road in advanceGlides (no snap, 2026-12-17); a
+    // brand-new figure was seated by upsert at q,r already.
+    if (life) { g.tgtQ = g.curQ; g.tgtR = g.curR; }
     // The carried brick is the MAP brick itself (Nigel,
     // 2026-12-10 23:47: no pale spinning stand-in): same
     // lattice radius, one edge tall, corners 30°+60k°,
@@ -4587,9 +4590,28 @@ function advanceGlides(rt: Runtime, dt: number) {
   const land = rt.land; if (!land || dt <= 0) return;
   for (const [gkey, g] of rt.glides) {
     if (g.lifeRoad) {
+      // NO SNAP TO A NEW ROAD (Nigel, 2026-12-17: "awokin
+      // jump to different positions frequently as if
+      // reloading"): a fresh road's from-point is where
+      // the server reckoned the body when the tick ran;
+      // the drawn figure has since travelled the old road
+      // on, so seating it straight on the new road's
+      // reckoning teleported it back/forward every tick.
+      // The figure now EASES to the road's reckoning at
+      // its own pace plus a catch-up share — a true
+      // teleport (recall/spawn, >3 tiles) still seats at
+      // once.
       const pos = lifeRoadPosAt(g.lifeRoad, Date.now());
-      g.curQ = pos.q; g.curR = pos.r;
-      g.lifeZ = hexZ(pos.z);
+      const dq = pos.q - g.curQ, dr = pos.r - g.curR;
+      const d = Math.hypot(dq, dr);
+      if (d > 3) { g.curQ = pos.q; g.curR = pos.r; }
+      else if (d > 0.0001) {
+        const step = Math.min(d, Math.min(g.speed, 1.2) * dt + d * Math.min(1, dt * 3));
+        g.curQ += (dq / d) * step; g.curR += (dr / d) * step;
+      }
+      const wantZ = hexZ(pos.z);
+      if (g.lifeZ === null || Math.abs(wantZ - g.lifeZ) > hexZ(6)) g.lifeZ = wantZ;
+      else g.lifeZ += (wantZ - g.lifeZ) * Math.min(1, dt * 4);
       g.tgtQ = g.curQ; g.tgtR = g.curR;
     }
     // THE BODY DRIVES THE FIGURE (2026-12-17): where the
@@ -4716,7 +4738,16 @@ function advanceGlides(rt: Runtime, dt: number) {
       g.hangBelow = 0;
       g.spr.center.set(0.5, 0);
     } else if (g.floater) {
-      g.spr.position.set(w.x, w.y, surf + FIGURE_HOVER + bob);
+      // SPACE LEAPS IN 3D (Nigel, 2026-12-17: "now we need
+      // space to work"): the stride engine publishes the
+      // jump arc's height (demo px, figure ~117 tall) on
+      // tenderBodyRef; the 3D figure rides it scaled to its
+      // own height, so Space visibly leaps here as on the
+      // flat face — and the traversal law (two-tray rises,
+      // floating isles) judges the same airborne body.
+      const jumpZ = gkey === "tender" && tenderBody
+        ? (tenderBody.jh / 117) * TENDER_FIGURE_H : 0;
+      g.spr.position.set(w.x, w.y, surf + FIGURE_HOVER + bob + jumpZ);
       g.dispZ = surf;
     } else {
       // the dark's kinds climb as their types allow: their
@@ -5109,7 +5140,7 @@ function readStats(rt: Runtime) {
         h: Math.round(size.z * 1000) / 1000, rotZ: g.carriedMesh!.rotation.z,
         prismR: Math.round(PRISM_R * 1000) / 1000, hexH: Math.round(HEX_HEIGHT * 1000) / 1000 };
     }),
-    glideList: [...rt.glides.entries()].map(([k, g]) => ({ k, cur: [Math.round(g.curQ * 100) / 100, Math.round(g.curR * 100) / 100], tgt: [g.tgtQ, g.tgtR] })),
+    glideList: [...rt.glides.entries()].map(([k, g]) => ({ k, cur: [Math.round(g.curQ * 100) / 100, Math.round(g.curR * 100) / 100], tgt: [g.tgtQ, g.tgtR], z: Math.round(g.spr.position.z * 1000) / 1000 })),
     tufts,
     chunks: rt.chunks.size,
     queued: rt.buildQueue.length,

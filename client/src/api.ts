@@ -976,13 +976,34 @@ function throwApiError(response: Response, data: { error?: string }): never {
   throw Object.assign(new Error(data.error ?? `Request failed (${response.status}).`), { status: response.status });
 }
 
+
+// A truncated or empty reply (a deploy swap mid-answer, a
+// dropped connection under write load) once surfaced raw
+// as "Unexpected end of JSON input" in a popup (Nigel,
+// 2026-12-17). Parse by hand: a broken body becomes one
+// plain, retryable word — refresh loops ask again on
+// their next beat, and no mutation is ever silently
+// retried here (the server may have done the work).
+async function readApiJson(response: Response): Promise<{ error?: string }> {
+  const text = await response.text().catch(() => "");
+  if (!text) throw Object.assign(
+    new Error("The land did not answer — try again in a moment."),
+    { status: response.status, retryable: true });
+  try { return JSON.parse(text) as { error?: string }; }
+  catch {
+    throw Object.assign(
+      new Error("The land's answer was cut short — try again in a moment."),
+      { status: response.status, retryable: true });
+  }
+}
+
 async function post<T>(name: string, args: unknown): Promise<T> {
   const response = await fetch(`/api/${name}`, {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-Visitor-Id": visitorId(), "X-Workshop-Token": workshopToken() ?? "", "X-Tender-Token": tenderToken() ?? "", "X-Room-Seat": roomSeatToken() ?? "" },
     body: JSON.stringify(args ?? {}),
   });
-  const data = (await response.json()) as { error?: string };
+  const data = await readApiJson(response);
   if (!response.ok) noteWorkshopFaded(response, data);
   if (!response.ok) throwApiError(response, data);
   return data as T;
@@ -1641,7 +1662,7 @@ async function postPath<T>(path: string, args?: unknown): Promise<T> {
     headers: { "Content-Type": "application/json", "X-Visitor-Id": visitorId(), "X-Workshop-Token": workshopToken() ?? "", "X-Tender-Token": tenderToken() ?? "", "X-Room-Seat": roomSeatToken() ?? "" },
     body: args === undefined ? undefined : JSON.stringify(args),
   });
-  const data = (await response.json()) as { error?: string };
+  const data = await readApiJson(response);
   if (!response.ok) noteWorkshopFaded(response, data);
   if (!response.ok) throwApiError(response, data);
   return data as T;

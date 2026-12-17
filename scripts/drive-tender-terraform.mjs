@@ -68,7 +68,7 @@ const lift = await call("tenderTerraformLift", { i: 0, j: 0 }, token);
 lap(`lift level=${lift.level} cap=${lift.cap} bricks=${lift.bricks.length} energy ${e0}->${energy()}`);
 check("lift count = 5 + Tender level", lift.bricks.length === 5 + lift.level && lift.cap === 5 + lift.level,
   `level=${lift.level} lifted=${lift.bricks.length}`);
-check("energy 1 per brick", e0 - energy() === lift.bricks.length, `${e0}->${energy()}`);
+check("lift free (Nigel 2026-12-17)", energy() === e0 && lift.energySpent === 0, `${e0}->${energy()}`);
 check("held bricks stored tender-held", held() === lift.bricks.length, `held=${held()}`);
 const totalAfterLift = brickTotal(), sumAfterLift = offsetSum();
 check("columns dug by exactly the lifted count", sumAfterLift === -lift.bricks.length, `offsetSum=${sumAfterLift}`);
@@ -117,11 +117,11 @@ check("each thrown brick hits for 1d6", throwRes.hits.length === liftThrow.brick
 check("thrown bricks conserved on nearest clean ground", held() === 0 && offsetSum() === 0,
   `held=${held()} offsetSum=${offsetSum()}`);
 db.prepare("DELETE FROM homeland_wanderers WHERE owner_key=?").run(ownerKey);
-// Energy gate: empty pool refuses plainly.
+// Free lift: empty pool still lifts (Nigel, 2026-12-17).
 db.prepare("UPDATE tender_resources SET energy=0 WHERE owner_key=?").run(ownerKey);
-let refused = "";
-try { await call("tenderTerraformLift", { i: 0, j: 0 }, token); } catch (e) { refused = String(e.message); }
-check("empty pool refuses naming the price", /1 energy per brick/.test(refused), refused.slice(0, 140));
+const freeLift = await call("tenderTerraformLift", { i: 0, j: 0 }, token);
+check("empty pool still lifts free", freeLift.bricks.length > 0 && energy() === 0, `bricks=${freeLift.bricks.length} energy=${energy()}`);
+await call("tenderTerraformDrop", { brickIds: freeLift.bricks.map((b) => b.id), i: 0, j: 0 }, token);
 db.prepare("UPDATE tender_resources SET energy=500 WHERE owner_key=?").run(ownerKey);
 
 if (process.env.TENDER_TERRAFORM_SERVER_ONLY) {

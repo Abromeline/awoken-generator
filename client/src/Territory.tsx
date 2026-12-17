@@ -1494,7 +1494,7 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
         const r = await api.terraformMoveHex({ fromTileId: from.tileId, fromI: from.i, fromJ: from.j, toTileId: to.tileId, toI: to.i, toJ: to.j });
         setTfHeld(null); setTfSelection([key]);
         await refreshTerritory();
-        showHexNotice(`The hex is placed — ${r.energySpent} energy spent, ${Math.floor(r.energy)} left.`);
+        showHexNotice("The hex is placed.");
       } catch (e) { showHexNotice(refusalText(e, "The hex would not move.")); }
       return;
     }
@@ -3450,7 +3450,7 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
       // SPACE LEAPS (Nigel, 2026-10-19): the jump is the body's
       // own verb — it answers even mid-glide, and the Runewright
       // answers it again off his rune.
-      if (e.key === " ") {
+      if (e.key === " " || e.code === "Space") {
         if (isTextTarget(e) || tenderInputBlockedRef.current || !tenderStandRef.current) return;
         e.preventDefault();
         // Held, not just pressed: the Witch's hover reads the
@@ -3477,7 +3477,7 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
       tenderTargetRef.current = null; // the hand outranks the tap
     };
     const up = (e: KeyboardEvent) => {
-      if (e.key === " ") spaceHeldRef.current = false;
+      if (e.key === " " || e.code === "Space") spaceHeldRef.current = false;
       const CODE_KEYS: Record<string, string> = { KeyW: "w", KeyA: "a", KeyS: "s", KeyD: "d" };
       tenderKeysRef.current.delete(CODE_KEYS[e.code] ?? e.key.toLowerCase());
     };
@@ -3666,7 +3666,7 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
             if (tenderTerraformArmed) { setTenderTerraformArmed(false); showHexNotice("Terraform set down."); return; }
             endMapCastRun(); setAttuneElement(null); setTerraformMode(false);
             setTenderTerraformArmed(true);
-            showHexNotice("Terraform — hold a point on your land: the nearest top bricks pull out and orbit it. Drag to carry them, release and they fall where you let go. 1 energy per brick; more bricks as your level grows.");
+            showHexNotice("Terraform — hold a point on your land: the nearest top bricks pull out and orbit it. Drag to carry them, release and they fall where you let go. No energy cost; more bricks as your level grows.");
           } },
         { key: "findme", emoji: "🧭", label: "Find me", pinKey: "findme", dragKey: "findme", act: () => findMyTender() },
       ];
@@ -4263,7 +4263,7 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
         // A leap in place still rides the clock: the figure
         // rises, hangs, and lands where it stands.
         const fig = tenderFigPoint(pos, now);
-        publishTenderBody(false, jh);
+        publishTenderBody(false, jpose.h);
         if (jpose.active) {
           setTenderFig(f => (f ? { ...f, x: fig.x, y: fig.y, walking: false, jh, flipU: jpose.flipU } : f));
         } else {
@@ -4310,7 +4310,7 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
         }
         tenderTargetRef.current = null;
         const fig = tenderFigPoint(pos, now);
-        publishTenderBody(false, jh);
+        publishTenderBody(false, jpose.h);
         setTenderFig(f => (f ? { ...f, x: fig.x, y: fig.y, walking: false, jh, flipU: jpose.flipU } : f));
         return;
       }
@@ -4361,7 +4361,7 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
       pos.x = nx;
       pos.y = ny;
       tenderFacingRef.current = tenderDirOf(vx, vy);
-      publishTenderBody(true, jh);
+      publishTenderBody(true, jpose.h);
       const fig = tenderFigPoint(pos, now);
       setTenderFig({
         x: fig.x, y: fig.y, dir: tenderFacingRef.current, walking: true,
@@ -11970,7 +11970,7 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
           {terraformMode && (
             <div style={{ background: "rgba(12,10,24,0.88)", border: "1px solid #b89b5e", borderRadius: 10, padding: 8, color: "#ffeebb", maxWidth: 240 }}>
               <div style={{ fontSize: 13, marginBottom: 6 }}>
-                {tfHeld ? "Hex lifted — tap a column to place it (2 energy)."
+                {tfHeld ? "Hex lifted — tap a column to place it."
                   : `${tfSelection.length} column${tfSelection.length === 1 ? "" : "s"} chosen. Draw a lasso round the hex tops; Shift adds, Ctrl toggles.`}
               </div>
               <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
