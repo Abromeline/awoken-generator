@@ -6142,6 +6142,23 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
         if (c.mark === mark) out.push({ tile, c });
     return out.sort((a, b) => (a.c.markOrder ?? 0) - (b.c.markOrder ?? 0));
   };
+  /* NEAREST WORK FIRST (Nigel, 2026-12-17: mining "taking
+   * way too long, move a lot without doing anything"):
+   * marks were taken in global centre-out order, so a hand
+   * crossed the land to the first-marked tile, moved its
+   * 1-2 bricks (Power 3-5 hands), then crossed again —
+   * 14-22 s of toRange travel per act on his live land,
+   * against 0.6-1.9 s of actual brick flight. A hand now
+   * takes the nearest workable marks to where it stands;
+   * centre-out order still breaks ties within reach. */
+  const nearestMarks = (w: Worker, list: { tile: any; c: ColumnState }[]) => {
+    const pos = lifePosAt(w.life, now);
+    return [...list].sort((a, b) => {
+      const da = Math.hypot(pos.q - a.c.i / COLUMN_LATTICE_STEP, pos.r - a.c.j / COLUMN_LATTICE_STEP);
+      const db = Math.hypot(pos.q - b.c.i / COLUMN_LATTICE_STEP, pos.r - b.c.j / COLUMN_LATTICE_STEP);
+      return da - db || (a.c.markOrder ?? 0) - (b.c.markOrder ?? 0);
+    });
+  };
   const mayTouch = (w: Worker, c: ColumnState) =>
     c.placerPower === null || c.placerPower <= w.standing;
 
@@ -7250,6 +7267,23 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     leg(w, "wander", { q, r, z }, w.wanderSpeed);
   };
 
+  /* WAIT NEAR THE WORK (2026-12-17): a hand held by the
+   * orders hold or the mark reserve once took a full
+   * random wander leg — 44-69 s across the land at wander
+   * pace on Nigel's live land — then had to travel back
+   * before it could mine. It now hovers a short local leg
+   * where it stands and re-asks in seconds. Ordinary
+   * wandering (living world, pool spent with no marks)
+   * keeps its long legs. */
+  const chooseWait = (w: Worker, note: string) => {
+    w.life.intent = "wander"; w.life.carried = 0; w.life.job_ref = null;
+    w.life.source_tile_id = w.life.target_tile_id = null;
+    w.life.note = note;
+    const pos = lifePosAt(w.life, now);
+    const a = Math.random() * Math.PI * 2;
+    leg(w, "wander", { q: pos.q + Math.cos(a) * 0.35, r: pos.r + Math.sin(a) * 0.35, z: pos.z }, w.wanderSpeed);
+  };
+
   /* Cluster pair builders: centre-out mark order stands,
    * top-layer selection stands (marks name surface
    * columns; digBrick takes the surface brick only), and
@@ -7274,9 +7308,9 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
       }
       return lowest === null || top + 1 - lowest <= SUPPORT_MAX_STEP;
     };
-    const raiseMarks = marks("raise").filter((m) => !claimed("target", m.tile.id, m.c.i, m.c.j, w));
-    const mineMarks = marks("mine").filter((m) =>
-      !claimed("source", m.tile.id, m.c.i, m.c.j, w) && mayTouch(w, m.c) && m.c.offset > PASSIVE.minOffset);
+    const raiseMarks = nearestMarks(w, marks("raise").filter((m) => !claimed("target", m.tile.id, m.c.i, m.c.j, w)));
+    const mineMarks = nearestMarks(w, marks("mine").filter((m) =>
+      !claimed("source", m.tile.id, m.c.i, m.c.j, w) && mayTouch(w, m.c) && m.c.offset > PASSIVE.minOffset));
     const pairs: BrickPair[] = [];
     for (const m of raiseMarks) {
       if (pairs.length >= Math.min(telekineticBricksAtOnce(w.power), mineMarks.length)) break;
@@ -7288,8 +7322,8 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     return pairs;
   };
   const minePairs = (w: Worker): BrickPair[] =>
-    marks("mine").filter((m) =>
-      !claimed("source", m.tile.id, m.c.i, m.c.j, w) && mayTouch(w, m.c) && m.c.offset > PASSIVE.minOffset)
+    nearestMarks(w, marks("mine").filter((m) =>
+      !claimed("source", m.tile.id, m.c.i, m.c.j, w) && mayTouch(w, m.c) && m.c.offset > PASSIVE.minOffset))
       .slice(0, telekineticBricksAtOnce(w.power))
       .map((m) => ({ srcTile: m.tile, src: m.c, tgtTile: m.tile, tgt: m.c }));
   const foundingPairs = (w: Worker, founding: any): BrickPair[] => {
@@ -7328,7 +7362,13 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     return pairs;
   };
   const mountainPairs = (w: Worker): BrickPair[] => {
-    const home = cleanById.get(w.p.tileId) ?? clean[0];
+    // The tile under the hand, not its placement tile
+    // (2026-12-17): a wandered hand once travelled 14-22 s
+    // back to its placement tile to move 1-2 bricks.
+    const pos = lifePosAt(w.life, now);
+    const home = [...clean].sort((a, b) =>
+      Math.hypot(pos.q - a.q, pos.r - a.r) - Math.hypot(pos.q - b.q, pos.r - b.r))[0]
+      ?? cleanById.get(w.p.tileId);
     if (!home) return [];
     const cols = (colsByTile.get(home.id) ?? []).filter((c) => mayTouch(w, c));
     const srcs = [...cols].filter((c) => c.offset > PASSIVE.minOffset && !claimed("source", home.id, c.i, c.j, w))
@@ -7626,7 +7666,7 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     // instead of spending pool or hands on whims,
     // retrieval, founding or land-tending.
     if (!prepaid && ordersWorkable()) {
-      chooseWander(w, "The Tender's mining and raising orders stand first — whims wait until the marks are worked.");
+      chooseWait(w, "The Tender's mining and raising orders stand first — whims wait until the marks are worked.");
       return;
     }
     // MARK RESERVE (2026-12-15): while the Tender's
@@ -7635,7 +7675,7 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     // zero and the marked mining Nigel ordered never ran.
     if ((marks("raise").length || marks("mine").length) && !prepaid &&
         (await getEnergyFor(purse)) <= PASSIVE.markReserve) {
-      chooseWander(w, "The pool is held for the marked work — whims wait until it rises.");
+      chooseWait(w, "The pool is held for the marked work — whims wait until it rises.");
       return;
     }
     // ── REMAINDER standing work, before whims — CAPPED AND
