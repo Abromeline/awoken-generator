@@ -914,6 +914,10 @@ interface Runtime {
   /** Whether onLandStanding has fired for the current
    *  whole-land build (reset when a whole-land build queues). */
   standingFired: boolean;
+  /** Drawn tiles in the current land — the standing reckoning:
+   *  the land stands when its chunks cover the drawn tiles,
+   *  whatever rebuilds still queue behind living change. */
+  drawnTileCount: number;
   land: GenLand | null;
   raf: number;
   settleTimer: number;
@@ -1560,7 +1564,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
       skyGroup, skySpin, skyMats, detailDist: detailDistance(),
       cam: { az: Math.PI / 4, el: 0.62, radius: 190, tx: 0, ty: 0, tz: 0 },
       goal: { az: Math.PI / 4, el: 0.62, radius: 190, tx: 0, ty: 0, tz: 0 },
-      chunks: new Map(), buildQueue: [], land: null, raf: 0, settleTimer: 0, disposed: false, standingFired: false,
+      chunks: new Map(), buildQueue: [], land: null, raf: 0, settleTimer: 0, disposed: false, standingFired: false, drawnTileCount: 0,
     };
     rtRef.current = rt;
 
@@ -1640,11 +1644,18 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
       // place the world can reach or the camera can leave
       rt.skyGroup.position.copy(camera.position);
       renderer.render(scene, camera);
-      // the land is standing: a whole-land build was queued,
-      // the queue has drained, and this frame rendered with
-      // the land up — the seat's own readiness, reported to
-      // the curtain that covers this load
-      if (!rt.standingFired && rt.land && rt.buildQueue.length === 0) {
+      // the land is standing: its chunks cover the drawn
+      // tiles and this frame rendered with the land up — the
+      // seat's own readiness, reported to the curtain that
+      // covers this load. NOT "the build queue is empty":
+      // living change (passive brick work, delta reads)
+      // re-queues rebuilds forever on a busy land, so an
+      // empty-queue gate left the curtain standing over the
+      // whole screen and every Tender click died on it
+      // (Nigel, 2026-12-17: nothing with the Tender worked
+      // in 3D, no summoning — WASD walked behind the curtain).
+      if (!rt.standingFired && rt.land && rt.drawnTileCount > 0
+          && rt.chunks.size >= rt.drawnTileCount) {
         rt.standingFired = true;
         propsRef.current.onLandStanding?.();
       }
@@ -1753,6 +1764,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     }
     const drawn = (gt: GenTile) => gt.columns.length > 0;
     const drawnTiles = land.tiles.filter(drawn);
+    rt.drawnTileCount = drawnTiles.length;
     const tileJob = (gt: GenTile): TileBuildJob => ({
       key: `tile:${gt.tile.id}`, tiles: [gt], tier: tierForTile(rt, gt), cx: gt.cx, cy: gt.cy,
     });
@@ -2024,9 +2036,11 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
         // there); a press on an Awokin, or Shift/Ctrl,
         // still chooses with the band.
         const hp = hostPoint(e.clientX, e.clientY);
-        const onAwokin = !!(rt && hostRef.current && pickFigureKey(rt, hostRef.current, hp.x, hp.y)?.startsWith("aw:"));
+        const figKey = rt && hostRef.current ? pickFigureKey(rt, hostRef.current, hp.x, hp.y) : null;
+        const onAwokin = !!figKey?.startsWith("aw:");
+        const onTender = figKey === "tender";
         if (propsRef.current.marchDefaultIds?.length && !propsRef.current.terraformMode
-            && !e.shiftKey && !e.ctrlKey && !e.metaKey && !onAwokin && rt && hostRef.current) {
+            && !e.shiftKey && !e.ctrlKey && !e.metaKey && !onAwokin && !onTender && rt && hostRef.current) {
           const ax = groundAxial(rt, hostRef.current, hp.x, hp.y);
           gesture.current = { ...base, kind: "marchline", path: [hp], axialPath: ax ? [ax] : [] };
         } else {

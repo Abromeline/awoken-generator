@@ -1251,6 +1251,7 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
   // hand's cast mode for the tap-to-cast on the land.
   const touchForm = coarsePointer();
   const [tenderCtl, setTenderCtl] = useState(false);
+  const tenderTouchRef = useRef<{ x: number; y: number } | null>(null);
   const [tenderRadial, setTenderRadial] = useState<{ x: number; y: number } | null>(null);
   // THE WHEEL, RESTORED (Nigel, 2026-10-20): the branch
   // standing open on the Ground's two-tier radial — the tab
@@ -9998,9 +9999,13 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
     const check = () => {
       if (Date.now() - territoryLoadedAtRef.current < CURTAIN_WATCHDOG_MS) return;
       if (face3d) {
-        const w = window as unknown as { __v08Stats?: { tiles?: number; queued?: number } };
+        const w = window as unknown as { __v08Stats?: { tiles?: number; queued?: number; chunks?: number } };
         const s = w.__v08Stats;
-        if (document.querySelector(".voxel-land-3d canvas") && s && (s.tiles ?? 0) > 0 && s.queued === 0) setViewStands(true);
+        // NOT queued === 0: living change re-queues rebuilds
+        // forever, so that gate never opened on a busy land
+        // and the curtain ate every click (Nigel, 2026-12-17).
+        // Canvas up + tiles in census + chunks built = standing.
+        if (document.querySelector(".voxel-land-3d canvas") && s && (s.tiles ?? 0) > 0 && (s.chunks ?? 0) > 0) setViewStands(true);
       } else {
         // The flat face's own census: the world frame the
         // view itself writes on every snapshot it applies —
@@ -10930,6 +10935,7 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
                 // him to move): a tap on the Tender pops his
                 // controller — pad to move, wheel on its ✦.
                 territoryMapRef.current?.focus({ preventScroll: true });
+                tenderTouchRef.current = { x: cx, y: cy };
                 setTenderCtl(true);
               }}
               onTileTap={(t, pt) => { void handleHexTap(t, pt); }}
@@ -11386,7 +11392,14 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
             </div>
             <div className="tender-ctl-side">
               <button type="button" className="tender-ctl-btn" aria-label="Open the Tender's wheel"
-                onClick={() => { if (tenderFig) { setTenderRadial({ x: tenderFig.x, y: tenderFig.y }); } }}>✦</button>
+                onClick={() => {
+                  // In 3D the radial's point is a CLIENT point
+                  // (wheelClientPoint); tenderFig is flat-map
+                  // measure and bloomed the wheel at the wrong
+                  // place. Use where he was touched.
+                  if (face3d && tenderTouchRef.current) setTenderRadial({ ...tenderTouchRef.current });
+                  else if (tenderFig) setTenderRadial({ x: tenderFig.x, y: tenderFig.y });
+                }}>✦</button>
               <button type="button" className="tender-ctl-btn" aria-label="Leap — Space's own verb, under the thumb"
                 onClick={() => pressTenderJump()}>⤒</button>
               <button type="button" className="tender-ctl-btn small" aria-label="Put the controller away"
