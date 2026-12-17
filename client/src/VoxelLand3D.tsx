@@ -993,7 +993,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     props.seeds.map((s) => `${s.tileId}:${s.stage}`).join("|"),
     (props.passiveLives ?? []).map((l) => `${l.placementId}:${l.intent}:${l.phase}:${l.carried}:${l.carriedBrickId ?? ""}:${l.startedAt}:${l.endsAt}:${l.fromQ.toFixed(2)},${l.fromR.toFixed(2)},${l.fromZ.toFixed(2)}>${l.toQ.toFixed(2)},${l.toR.toFixed(2)},${l.toZ.toFixed(2)}`).join("|"),
     (props.darkMatter ?? []).map((d) => `${d.id}:${d.state}:${d.bits}:${d.q.toFixed(1)},${d.r.toFixed(1)}`).join("|"),
-    (props.lootWaiting ?? []).map((l) => `${l.id}:${l.state}`).join("|"),
+    (props.lootWaiting ?? []).map((l) => `${l.id}:${l.state}:${l.q.toFixed(2)},${l.r.toFixed(2)}`).join("|"), // position rides the sig: drifting loot must redraw (2026-12-17)
     (props.telekineticFlights ?? []).map((f) => `${f.id}:${f.brickId}:${f.startedAt}:${f.endsAt}`).join("|"),
     (props.fallingBricks ?? []).map((f) => `${f.brickId}:${f.startedAt}`).join("|"),
   ].join("#"), [props.placements, props.wanderers, props.tenderStand, props.seeds, props.passiveLives, props.darkMatter, props.lootWaiting, props.telekineticFlights, props.fallingBricks]);
@@ -3498,6 +3498,13 @@ const INVADER_FIGURE_H = 6.8;
 function advanceRemainder(rt: Runtime) {
   const now = Date.now();
   for (const m of rt.remainderMeshes.values()) {
+    const lt = m.userData.lootTarget as { x: number; y: number; z: number } | undefined;
+    if (lt) {
+      const k = 0.045; // slow slide, matching the drift's pace
+      m.position.x += (lt.x - m.position.x) * k;
+      m.position.y += (lt.y - m.position.y) * k;
+      m.position.z += (lt.z - m.position.z) * k;
+    }
     const d = m.userData.dark as import("./api").DarkMatterView | undefined;
     if (!d) continue;
     let z = d.z + (d.state === "hex" ? 0 : 0.45);
@@ -3777,7 +3784,17 @@ function updateFigures(rt: Runtime, p: VoxelLand3DProps) {
     let m = rt.remainderMeshes.get(key);
     if (!m) { m = make(); rt.figureGroup.add(m); rt.remainderMeshes.set(key, m); }
     const w = axialWorld(q, r);
-    m.position.set(w.x, w.y, hexZ(zHexes));
+    // LOOT DRIFT (2026-12-17): a waiting piece eases toward
+    // its served place frame by frame (advanceRemainder), so
+    // the server's per-tick drift reads as a slow slide to
+    // the Awokin/Tender, never a jump. First sight snaps.
+    if (key.startsWith("loot:") && m.userData.lootTarget) {
+      m.userData.lootTarget = { x: w.x, y: w.y, z: hexZ(zHexes) };
+    } else {
+      m.position.set(w.x, w.y, hexZ(zHexes));
+      if (key.startsWith("loot:"))
+        m.userData.lootTarget = { x: w.x, y: w.y, z: hexZ(zHexes) };
+    }
     m.scale.setScalar(scale);
     m.rotation.z = 0;
   };

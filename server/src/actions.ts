@@ -5020,8 +5020,27 @@ const PASSIVE = {
   telekineticRangeBase: 0.9,    // tiles, before Power
   telekineticRangePerPower: 0.22, // tiles per point of Power
   telekineticStaggerMs: 170,    // stream spacing between bricks
-  telekineticSpeedMult: 10,      // brick pace = worker pace x this
-  telekineticMinFlightMs: 350,  // a short hop still reads as flight (halved with the 2x pace, 2026-12-14)
+  // VISIBLE FLIGHT RESTORED (Nigel, 2026-12-17: "bricks no
+  // longer fly telekinesis"): flight pace rode paceSpeed, so
+  // doubling Awokin movement (e766f09) halved every flight to
+  // ~0.4-0.9 s — over before the eye (or the 1.2 s tick) could
+  // catch it, bricks reading as teleports. Flight pace is
+  // decoupled from movement pace: mult halved and the floor
+  // doubled, restoring the pre-doubling ~1-1.7 s visible arc.
+  // Movement stays doubled; only the bricks' air time returns.
+  telekineticSpeedMult: 5,       // brick pace = worker pace x this
+  telekineticMinFlightMs: 700,   // a short hop still reads as flight
+  // LOOT DRIFT (Nigel, 2026-12-17: "loot close to an awokin
+  // can drift slowly to it so that they can pick it up...
+  // the tender should also be able to collect loot"): waiting
+  // loot inside these radii drifts toward the nearest Awokin
+  // or the Tender each passive tick and is picked up whole on
+  // arrival — no porter leg, no per-piece energy (Keeper
+  // measures, flagged). Far loot keeps the porter road.
+  lootDriftRadiusAwokin: 3,      // tiles
+  lootDriftRadiusTender: 2.2,    // tiles
+  lootDriftStepTiles: 0.45,      // per passive tick (~1.2 s seat beat)
+  lootPickupRadius: 0.5,         // tiles: arrival = picked up
   // ── BRICK COLLISION SPHERES (Nigel, 2026-12-14) ──
   // Each brick is an item creating collision: a small
   // invisible sphere rides every flying cluster brick and
@@ -7330,7 +7349,17 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     const stand = sqlite.prepare("SELECT tender_tile_id AS tileId FROM tender_progress WHERE owner_key=?")
       .get(ownerKey) as any;
     const t = stand?.tileId ? tileById.get(Number(stand.tileId)) : null;
-    return t ? { q: t.q, r: t.r, z: crownHexesOf(t) + 2.5 } : { ...mainCentre, z: 3 };
+    if (!t) return { ...mainCentre, z: 3 };
+    // The body's fractional place where reported (purify-
+    // under-body road), clamped to the stand tile's reach —
+    // loot drifts to the Tender himself, not the tile centre.
+    const posRow = (() => { try { return sqlite.prepare(
+      "SELECT tender_pos_q AS q, tender_pos_r AS r FROM tender_progress WHERE owner_key=?")
+      .get(ownerKey) as any; } catch { return null; } })();
+    const pq = posRow?.q != null ? Number(posRow.q) : t.q;
+    const pr = posRow?.r != null ? Number(posRow.r) : t.r;
+    const near = Math.hypot(pq - t.q, pr - t.r) <= 1.5;
+    return { q: near ? pq : t.q, r: near ? pr : t.r, z: crownHexesOf(t) + 2.5 };
   };
   const landLootWithTender = async (row: any): Promise<string> => {
     const drop: FellDrop = { kind: row.kind, itemKey: row.item_key ?? undefined,
@@ -7352,6 +7381,55 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     }
     await addAspectPoints(purse, (drop.element ?? "root") as AttunementElement, drop.qty);
     return `A drizzle of ${drop.element} attunement joins your pools.`;
+  };
+  /* LOOT DRIFT + TENDER COLLECTS (Nigel, 2026-12-17):
+   * waiting loot close to an Awokin drifts slowly to it and
+   * is picked up whole; loot close to the Tender drifts to
+   * him and he collects it himself. Pickup lands through
+   * the same landLootWithTender road (inventory/purse/pools,
+   * Pack overflow) — conserved, never conjured. Drift moves
+   * the row's own q/r, so the seat draws the piece sliding
+   * in; far loot is untouched and keeps the porter road. */
+  const driftLoot = async () => {
+    const rows = sqlite.prepare(
+      "SELECT * FROM loot_retrievals WHERE owner_key=? AND state='waiting' ORDER BY id")
+      .all(ownerKey) as any[];
+    if (!rows.length) return;
+    const tender = tenderPoint();
+    const attractors = [
+      ...workers.map((w) => { const pos = lifePosAt(w.life, now);
+        return { q: pos.q, r: pos.r, radius: PASSIVE.lootDriftRadiusAwokin,
+          who: w.aw.name as string }; }),
+      { q: tender.q, r: tender.r, radius: PASSIVE.lootDriftRadiusTender,
+        who: "The Tender" },
+    ];
+    let picked = 0;
+    for (const row of rows) {
+      let best: { q: number; r: number; radius: number; who: string } | null = null;
+      let bestDist = Infinity;
+      for (const a of attractors) {
+        const d = Math.hypot(row.q - a.q, row.r - a.r);
+        if (d <= a.radius && d < bestDist) { best = a; bestDist = d; }
+      }
+      if (!best) continue;
+      if (bestDist <= PASSIVE.lootPickupRadius) {
+        sqlite.prepare("DELETE FROM loot_retrievals WHERE id=?").run(row.id);
+        const landed = await landLootWithTender(row);
+        picked++;
+        changed = true;
+        events.push(best.who === "The Tender"
+          ? `Loot drifts to the Tender and he collects it. ${landed}`
+          : `Loot drifts to ${best.who} and is picked up. ${landed}`);
+      } else {
+        const step = Math.min(PASSIVE.lootDriftStepTiles,
+          bestDist - PASSIVE.lootPickupRadius * 0.6);
+        const nq = row.q + ((best.q - row.q) / bestDist) * step;
+        const nr = row.r + ((best.r - row.r) / bestDist) * step;
+        sqlite.prepare("UPDATE loot_retrievals SET q=?, r=? WHERE id=?")
+          .run(nq, nr, row.id);
+      }
+    }
+    void picked;
   };
   // Floating islands Air may set drifting: the ordered
   // island-march law's own gates (level past 3, Air in the
@@ -8370,6 +8448,7 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
   // cluster that just landed flows into the next cluster
   // in the same beat — no dwell between streams.
   await withWriteContext("passive-telekinetic", () => settleFlights());
+  await withWriteContext("passive-loot-drift", () => driftLoot());
   for (const w of workers) {
     // Legacy carrier lives convert before any leg completes
     // (2026-12-15): the brick in hand flies, or the hand

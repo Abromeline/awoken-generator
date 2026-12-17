@@ -84,17 +84,20 @@ for (let k = 0; k < 12; k++)
     .run(ownerKey, 0.2 + (k % 4) * 0.15, 0.8 + Math.floor(k / 4) * 0.15, now);
 for (let k = 0; k < 5; k++)
   db.prepare(`INSERT INTO loot_retrievals (owner_key,kind,item_key,element,qty,q,r,state,created_at)
-    VALUES (?,'item','reagent:root-sap',NULL,1,2,?, 'waiting',?)`)
-    .run(ownerKey, k * 0.1, now);
+    VALUES (?,'item','reagent:root-sap',NULL,1,5,?, 'waiting',?)`)
+    .run(ownerKey, k * 0.1, now); // beyond drift radii too (2026-12-17)
 const invBefore = inv();
 let t = await tick();
 const nearFlights = t.telekineticFlights.filter((f) =>
   f.intent === "loot" && f.placementId === HANDS[0].placementId);
 console.log(`lives=${t.lives.map((l) => `${l.name}:${l.intent}/${l.phase}/c${l.carried}`).join(" ")} lootFlights=${t.telekineticFlights.filter((f) => f.intent === "loot").length}`);
-check("all 12 near pieces lift in one act (Power 4, old cap 2)",
-  nearFlights.length === 12, `nearFlights=${nearFlights.length}`);
+// Drift (2026-12-17) may pick up the closest pieces before
+// the lift; lifted + already-in-inventory must total 12.
+check("all 12 near pieces lift or drift-pick in one act (Power 4, old cap 2)",
+  nearFlights.length + (inv() - invBefore) === 12,
+  `nearFlights=${nearFlights.length} driftPicked=${inv() - invBefore}`);
 check("far loot not swept up by the near hand",
-  db.prepare("SELECT COUNT(*) AS n FROM loot_retrievals WHERE owner_key=? AND state='waiting' AND q>=2").get(ownerKey).n === 5);
+  db.prepare("SELECT COUNT(*) AS n FROM loot_retrievals WHERE owner_key=? AND state='waiting' AND q>=5").get(ownerKey).n === 5);
 // Settle flights; pieces land with the Tender.
 for (let round = 0; round < 10 && lootLeft() > 5; round++) {
   db.prepare("UPDATE telekinetic_flights SET ends_at=? WHERE owner_key=?").run(Date.now() - 1, ownerKey);
