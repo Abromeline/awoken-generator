@@ -725,6 +725,15 @@ export interface VoxelLand3DProps {
    *  reports the anchor sequenced, exactly as on the flat
    *  face. Null at rest. */
   tenderStrideRef?: { current: { x: number; y: number } | null };
+  /** THE BODY ITSELF (Nigel, 2026-12-17): Territory's stride
+   *  engine publishes the Tender body's true fractional axial
+   *  place every tick. The 3D figure stands THERE — not on
+   *  the server's stand tile, which only changes after a
+   *  whole-tile crossing and a snapshot, and never changes
+   *  at all when the crossing refuses (his stand is ringed
+   *  by height 4-6 and cursed neighbours, so W/A refused
+   *  half a tile out and the figure read as WASD-dead). */
+  tenderBodyRef?: { current: { q: number; r: number; walking: boolean; dir: TenderDir; jh: number } | null };
   /** Mobile joystick screen vector (x right, y down), read
    *  camera-relative alongside WASD (Nigel, 2026-12-15). */
   tenderJoystickRef?: { current: { x: number; y: number } | null };
@@ -3680,11 +3689,13 @@ function updateFigures(rt: Runtime, p: VoxelLand3DProps) {
     const gt = land.byTileId.get(p.tenderStand.tileId);
     if (gt) {
       const art = TENDER_CLASSES[(p.tenderStand.classKey as TenderClassId) in TENDER_CLASSES ? (p.tenderStand.classKey as TenderClassId) : "warden"];
-      const tg = upsert("tender", gt.tile.q, gt.tile.r, TENDER_FIGURE_H, 1.0, 0, true, (spr) => {
+      const body = p.tenderBodyRef?.current;
+      const tg = upsert("tender", body?.q ?? gt.tile.q, body?.r ?? gt.tile.r, TENDER_FIGURE_H, 1.0, 0, true, (spr) => {
         const pose = tenderPose(art, "S", false, 0);
         faceTexture(pose.src, (tex) => dressSprite(spr, tex, TENDER_FIGURE_H));
       });
       tg.tenderClass = art.id;
+      if (body) { tg.curQ = body.q; tg.curR = body.r; tg.tgtQ = body.q; tg.tgtR = body.r; }
     }
   }
   // THE WANDERERS OF THE WAR — 3D ENEMIES ONLY (Nigel,
@@ -4581,6 +4592,14 @@ function advanceGlides(rt: Runtime, dt: number) {
       g.lifeZ = hexZ(pos.z);
       g.tgtQ = g.curQ; g.tgtR = g.curR;
     }
+    // THE BODY DRIVES THE FIGURE (2026-12-17): where the
+    // stride engine publishes the body, the figure IS the
+    // body — every frame, fractional tile and all — so WASD
+    // answers in the same instant on open ground and at a
+    // refused crossing alike. The tile glide below remains
+    // only for a seat with no body published.
+    const tenderBody = gkey === "tender" ? _propsRef?.current?.tenderBodyRef?.current : null;
+    if (tenderBody) { g.tgtQ = tenderBody.q; g.tgtR = tenderBody.r; }
     const dx = g.tgtQ - g.curQ, dy = g.tgtR - g.curR;
     const dist = Math.hypot(dx, dy);
     // Traverse feel: the Tender eases into and out of his
@@ -4594,16 +4613,19 @@ function advanceGlides(rt: Runtime, dt: number) {
     }
     let movedQ = 0, movedR = 0;
     if (dist > 0.0001) {
-      const step = Math.min(dist, pace * dt);
+      const step = tenderBody ? dist : Math.min(dist, pace * dt);
       movedQ = (dx / dist) * step; movedR = (dy / dist) * step;
       g.curQ += movedQ; g.curR += movedR;
     }
     if (gkey === "tender" && g.tenderClass) {
       const art = TENDER_CLASSES[g.tenderClass];
-      const walking = dist > 0.02;
+      const walking = tenderBody ? tenderBody.walking : dist > 0.02;
       if (walking) {
-        const a = axialWorld(0, 0), b = axialWorld(dx, dy);
-        g.tenderDir = tenderDirOf(b.x - a.x, -(b.y - a.y));
+        if (tenderBody) g.tenderDir = tenderBody.dir;
+        else {
+          const a = axialWorld(0, 0), b = axialWorld(dx, dy);
+          g.tenderDir = tenderDirOf(b.x - a.x, -(b.y - a.y));
+        }
         g.strideAccum = (g.strideAccum ?? 0) + Math.hypot(movedQ, movedR);
       }
       // Stride steps on distance travelled (~0.24 tile/step),

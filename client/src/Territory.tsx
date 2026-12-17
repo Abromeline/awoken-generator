@@ -1295,6 +1295,18 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
   // below walks it with the same collision and sequenced
   // anchor reports as the flat face. Null at rest.
   const tenderStrideVecRef = useRef<{ x: number; y: number } | null>(null);
+  // THE BODY ITSELF, for the 3D face (Nigel, 2026-12-17:
+  // "the tender is still not responding to wasd"): the 3D
+  // figure once stood on the SERVER's stand tile alone, so
+  // it never moved until the body crossed a whole territory
+  // tile and the snapshot returned — and on his stand
+  // (height 1, neighbours height 4-6 and cursed) W and A
+  // walk half a tile and refuse at the crossing, so the
+  // figure never moved at all and WASD read dead, though
+  // the body walked and the refusal was spoken. The stride
+  // engine publishes the body's true fractional place here
+  // every tick; the 3D figure stands where the body stands.
+  const tenderBodyRef = useRef<{ q: number; r: number; walking: boolean; dir: TenderDir; jh: number } | null>(null);
   // THE MOBILE JOYSTICK (Nigel, 2026-12-15): a digital thumb
   // stick standing on the left of the screen on touch hands.
   // Screen vector (x right, y down); VoxelLand3D reads it
@@ -1902,7 +1914,15 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
   // silent return or a console line the player will never see.
   const [hexNotice, setHexNotice] = useState<string | null>(null);
   const hexNoticeTimer = useRef<number | null>(null);
-  const showHexNotice = (msg: string) => {
+  // A REFUSAL OUTRANKS WHIM CHATTER (2026-12-17): one notice
+  // slot, and passive-work notices overwrote the stride's
+  // refusal within the second — Nigel's WASD refused at his
+  // ringed stand and the reason never stayed on screen.
+  // Priority notices hold the slot; ordinary ones wait.
+  const hexNoticePriorityUntilRef = useRef(0);
+  const showHexNotice = (msg: string, priority = false) => {
+    if (!priority && Date.now() < hexNoticePriorityUntilRef.current) return;
+    if (priority) hexNoticePriorityUntilRef.current = Date.now() + 4000;
     setHexNotice(msg);
     if (hexNoticeTimer.current) window.clearTimeout(hexNoticeTimer.current);
     hexNoticeTimer.current = window.setTimeout(() => setHexNotice(null), 7000);
@@ -3138,6 +3158,15 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
     const t = tenderTilesRef.current.find(t => t.id === tileId);
     return t ? tileGroundCenterScreen(t, tenderPanRef.current, tenderZoomRef.current) : null;
   };
+  /** Publish the body's fractional axial place for the 3D
+   *  figure — ground-plane pos through the map's own inverse,
+   *  so the figure and the stride can never disagree. */
+  const publishTenderBody = (walking: boolean, jh = 0) => {
+    const pos = tenderPosRef.current;
+    if (!pos) { tenderBodyRef.current = null; return; }
+    const a = screenToAxial(pos.x, pos.y, tenderPanRef.current, tenderZoomRef.current);
+    tenderBodyRef.current = { q: a.q, r: a.r, walking, dir: tenderFacingRef.current, jh };
+  };
 
   // ── THE TRAVERSAL LAW, the client's half (Nigel, 2026-10-19) ──
   // The same judgements the server makes on the anchor report,
@@ -3279,7 +3308,7 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
       if (stand) tenderAnchorRef.current = stand.tileId;
       if (Date.now() - strideRefusalAtRef.current > 4000) {
         strideRefusalAtRef.current = Date.now();
-        showHexNotice(err instanceof Error ? err.message : "That ground will not hold you.");
+        showHexNotice(err instanceof Error ? err.message : "That ground will not hold you.", true);
       }
     });
     if (tenderRefreshTimerRef.current) clearTimeout(tenderRefreshTimerRef.current);
@@ -3321,6 +3350,8 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
         tenderPosRef.current = { x: g.cx, y: g.cy };
         tenderAnchorRef.current = tenderStand.tileId;
         setTenderFig({ x: c.cx, y: c.cy, dir: tenderFacingRef.current, walking: false, step: 0 });
+      publishTenderBody(false);
+        publishTenderBody(false);
       }
       return;
     }
@@ -3336,6 +3367,7 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
       tenderPosRef.current = { x: g.cx, y: g.cy };
       tenderAnchorRef.current = tenderStand.tileId;
       setTenderFig({ x: c.cx, y: c.cy, dir: tenderFacingRef.current, walking: false, step: 0 });
+      publishTenderBody(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tenderStand]);
@@ -4231,6 +4263,7 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
         // A leap in place still rides the clock: the figure
         // rises, hangs, and lands where it stands.
         const fig = tenderFigPoint(pos, now);
+        publishTenderBody(false, jh);
         if (jpose.active) {
           setTenderFig(f => (f ? { ...f, x: fig.x, y: fig.y, walking: false, jh, flipU: jpose.flipU } : f));
         } else {
@@ -4270,13 +4303,14 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
       if (here && there && there.id !== here.id && crossingBlocked(here, there, now)) {
         if (now - strideRefusalAtRef.current > 4000) {
           strideRefusalAtRef.current = now;
-          if ((there as any).buildStage === 1) showHexNotice("The stone has not finished gathering — that ground cannot hold you yet.");
-          else if (there.cursed && !wardingRef.current.raised) showHexNotice("Cursed ground — raise the Warding before you walk into the curse.");
-          else if (tileFloats(there)) showHexNotice("No road climbs to the floating isle — leap, and land at its height.");
-          else showHexNotice("That rise stands two trays tall — no walking climbs it. Leap.");
+          if ((there as any).buildStage === 1) showHexNotice("The stone has not finished gathering — that ground cannot hold you yet.", true);
+          else if (there.cursed && !wardingRef.current.raised) showHexNotice("Cursed ground — raise the Warding before you walk into the curse.", true);
+          else if (tileFloats(there)) showHexNotice("No road climbs to the floating isle — leap, and land at its height.", true);
+          else showHexNotice("That rise stands two trays tall — no walking climbs it. Leap.", true);
         }
         tenderTargetRef.current = null;
         const fig = tenderFigPoint(pos, now);
+        publishTenderBody(false, jh);
         setTenderFig(f => (f ? { ...f, x: fig.x, y: fig.y, walking: false, jh, flipU: jpose.flipU } : f));
         return;
       }
@@ -4327,6 +4361,7 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
       pos.x = nx;
       pos.y = ny;
       tenderFacingRef.current = tenderDirOf(vx, vy);
+      publishTenderBody(true, jh);
       const fig = tenderFigPoint(pos, now);
       setTenderFig({
         x: fig.x, y: fig.y, dir: tenderFacingRef.current, walking: true,
@@ -10895,6 +10930,7 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
                 if (refused?.length) showHexNotice(`Some ground was left out: ${refused.join("; ")}.`); }}
               cameraCtlRef={camera3dCtlRef}
               tenderStrideRef={tenderStrideVecRef}
+              tenderBodyRef={tenderBodyRef}
               tenderJoystickRef={tenderJoystickRef}
               onFigureTap={(t, cx, cy, tap, awakenedId) => {
                 // A tap on a fielded Awokin's ground is a tap
