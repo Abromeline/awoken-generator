@@ -3822,7 +3822,7 @@ async function claimIfAllColumnsPurified(
  *  tile-grain server-side, so centre-out is the honest
  *  reading of "under them" until a column-grain stand is
  *  served. Returns columns cleansed this call. */
-function purifyColumnsUnderTender(ownerKey: string, tile: any, count: number): number {
+function purifyColumnsUnderTender(ownerKey: string, tile: any, count: number, pos?: { q: number; r: number } | null): number {
   if (!tile?.cursed || count <= 0) return 0;
   const done = new Set<string>(
     (sqlite.prepare(
@@ -3830,8 +3830,13 @@ function purifyColumnsUnderTender(ownerKey: string, tile: any, count: number): n
     ).all(ownerKey, tile.id) as any[]).map((r) => `${r.i},${r.j}`),
   );
   const centreI = COLUMN_LATTICE_STEP * tile.q, centreJ = COLUMN_LATTICE_STEP * tile.r;
+  // Columns UNDER HIM (Nigel, 2026-12-17): nearest to his
+  // fractional body first, never the tile centre by default.
+  const bodyI = pos ? COLUMN_LATTICE_STEP * pos.q : centreI;
+  const bodyJ = pos ? COLUMN_LATTICE_STEP * pos.r : centreJ;
   const targets = [...COLUMN_OWNED_OFFSETS]
-    .sort((a, b) => columnHexDist(a.di, a.dj) - columnHexDist(b.di, b.dj) || a.di - b.di || a.dj - b.dj)
+    .sort((a, b) => columnHexDist(centreI + a.di - bodyI, centreJ + a.dj - bodyJ)
+      - columnHexDist(centreI + b.di - bodyI, centreJ + b.dj - bodyJ) || a.di - b.di || a.dj - b.dj)
     .map((o) => ({ i: centreI + o.di, j: centreJ + o.dj }))
     .filter((c) => !done.has(`${c.i},${c.j}`))
     .slice(0, count);
@@ -4846,7 +4851,11 @@ function territoryTilesForWire(ownerKey: string, tiles: any[], baseVersion: stri
   for (const t of tiles)
     hashes.set(Number(t.id), createHash("sha256").update(JSON.stringify(t)).digest("hex"));
   const order = tiles.map((t) => Number(t.id));
-  const version = randomUUID();
+  // Content stamp, not a random one (Nigel, 2026-12-17
+  // jitter): an unchanged land keeps its version, so the
+  // client can skip the whole tile set on idle beats.
+  const version = createHash("sha256")
+    .update(order.map((id) => `${id}:${hashes.get(id)}`).join("|")).digest("hex").slice(0, 32);
   tilesVersionCache.set(`${ownerKey}\n${version}`, { hashes, order, at: now });
   // Bounded: stale stamps out first, then the oldest.
   for (const [key, entry] of tilesVersionCache)
@@ -4857,7 +4866,10 @@ function territoryTilesForWire(ownerKey: string, tiles: any[], baseVersion: stri
     tilesVersionCache.delete(oldest);
   }
   const base = baseVersion ? tilesVersionCache.get(`${ownerKey}\n${baseVersion}`) : undefined;
-  if (!base || baseVersion === version) {
+  if (baseVersion === version) {
+    return { tiles: [], tilesVersion: version, tilesDelta: true, removedTileIds: [] };
+  }
+  if (!base) {
     return { tiles, tilesVersion: version, tilesDelta: false, removedTileIds: [] };
   }
   const changed = tiles.filter((t) => base.hashes.get(Number(t.id)) !== hashes.get(Number(t.id)));
@@ -7765,7 +7777,7 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
   // no hand can work (dug to the floor, or placed by a
   // stronger hand than any standing) does not freeze the
   // land: the mark reserve below still guards the pool.
-  const ordersWorkable = () => purifyMarks().length > 0 || marks("mine").some((m) =>
+  const ordersWorkable = () => (!beaconHeld(ownerKey, now) && purifyMarks().length > 0) || marks("mine").some((m) =>
     canDigColumn(m.tile, m.c) && workers.some((o) => mayTouch(o, m.c)));
 
   const chooseNext = async (w: Worker, prepaid = 0): Promise<void> => {
@@ -7786,8 +7798,8 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     // cleanses a Power-sized cluster there for 1 energy.
     // A spent pool holds the hand near the work, spoken.
     {
-      const pMarks = nearestMarks(w, purifyMarks().filter((m) =>
-        !claimed("target", m.tile.id, m.c.i, m.c.j, w)));
+      const pMarks = beaconHeld(ownerKey, now) ? [] : nearestMarks(w, purifyMarks().filter((m) =>
+        !claimed("target", m.tile.id, m.c.i, m.c.j, w))); // beacon held (lit/offline): no ground gained
       if (pMarks.length) {
         if (!(await spendEnergy(purse, PURIFY_COLUMN_ENERGY_PER_ACT))) {
           chooseWait(w, "The pool is spent — purification waits for energy.");
@@ -8245,7 +8257,7 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
         // PURIFY_COLUMNS_MIN_PER_ACT (Keeper measures).
         const cap = Math.max(PURIFY_COLUMNS_MIN_PER_ACT, Math.floor(w.power));
         const pos = lifePosAt(l, now);
-        const targets = nearestMarks(w, purifyMarks()).slice(0, cap);
+        const targets = beaconHeld(ownerKey, now) ? [] : nearestMarks(w, purifyMarks()).slice(0, cap);
         const touchedTiles = new Map<number, any>();
         for (const m of targets) {
           m.c.purified = true;
@@ -13250,7 +13262,7 @@ async function battleStateView(ownerKey: string): Promise<BattleStateView> {
   return {
     shadowMatter: Math.max(0, Number(row.shadow) || 0),
     protectionBankMs: Math.max(0, Number(row.bank) || 0),
-    lighthouseLit: Number(row.lit) === 1,
+    lighthouseLit: beaconHeld(ownerKey, Date.now()), // lit by hand OR held lit while offline (master clock)
     waveIntensity: Math.max(1, Number(row.intensity) || 1),
     bastionDim: Number(row.dimUntil) > Date.now() ? Math.max(0, Math.min(1, Number(row.dim) || 0)) : 0,
   };
@@ -18679,8 +18691,10 @@ export const handlers = {
       // claim). If the last column cleanses, the territory
       // claims whole. Passive-tree curse resistance /
       // purify speed buff noted for later, not built.
-      const cleansed = purifyColumnsUnderTender(ownerKey,
-        tile, Math.max(1, Math.round(TENDER_PURIFY_COLUMNS_PER_BEAT * beats)));
+      const posRow = (() => { try { return sqlite.prepare("SELECT tender_pos_q AS q, tender_pos_r AS r FROM tender_progress WHERE owner_key = ?").get(ownerKey) as any; } catch { return null; } })();
+      const cleansed = beaconHeld(opts?.landKey ?? ownerKey, now) ? 0 : purifyColumnsUnderTender(ownerKey,
+        tile, Math.max(1, Math.round(TENDER_PURIFY_COLUMNS_PER_BEAT * beats)),
+        posRow?.q != null && posRow?.r != null ? { q: Number(posRow.q), r: Number(posRow.r) } : null);
       if (cleansed > 0) {
         hp -= maxHp * TENDER_PURIFY_HARM_PER_BEAT * beats;
         if (hp <= 0) {
@@ -18814,7 +18828,7 @@ export const handlers = {
     const byId = new Map<number, any>(tiles.map((t: any) => [t.id, t]));
     const hexDist = (a: any, b: any) => (Math.abs(a.q - b.q) + Math.abs(a.q + a.r - b.q - b.r) + Math.abs(a.r - b.r)) / 2;
     const prow = sqlite.prepare("SELECT lighthouse_lit AS lit, wave_intensity AS intensity FROM tender_progress WHERE owner_key = ?").get(ownerKey) as any;
-    const lit = Number(prow?.lit) === 1;
+    const lit = beaconHeld(ownerKey, now); // offline = beacon lit: no spawns/director/Dougie (Nigel, 2026-12-17)
     // The STANDING wave intensity, as the protection settle
     // left it. The early-entry raise below reads ONE STEP
     // hotter than this into a local reckoning only — the
@@ -20126,7 +20140,7 @@ export const handlers = {
   async setTenderTile(args: unknown, ctx?: ActionContext) {
     if (!ctx?.tender) throw Object.assign(new Error("Claim your secret code first."), { status: 403 });
     const ownerKey = landKeyFor(ctx);
-    const parsed = z.object({ tileId: z.number().int().positive(), airborne: z.boolean().optional(), seq: z.number().int().nonnegative().optional() }).safeParse(args);
+    const parsed = z.object({ tileId: z.number().int().positive(), airborne: z.boolean().optional(), seq: z.number().int().nonnegative().optional(), posQ: z.number().finite().optional(), posR: z.number().finite().optional() }).safeParse(args);
     if (!parsed.success) badRequest("A hex is needed.");
     const tiles = await db.select().from(schema.territoryTiles).where(eq(schema.territoryTiles.ownerKey, ownerKey));
     const next = tiles.find((t: any) => t.id === parsed.data.tileId) as any;
@@ -20181,10 +20195,14 @@ export const handlers = {
     // bites him, and the fall wakes him at the bastion.
     // The raised Warding / a KEPT tile / a veil still
     // shelter him there; they are protection, not permission.
+    // Fractional body place, clamped to the stand tile's
+    // own ground — purify-under-him reads it.
+    const posQ = parsed.data.posQ != null ? Math.max(next.q - 0.6, Math.min(next.q + 0.6, parsed.data.posQ)) : null;
+    const posR = parsed.data.posR != null ? Math.max(next.r - 0.6, Math.min(next.r + 0.6, parsed.data.posR)) : null;
     if (seq != null) {
-      sqlite.prepare("UPDATE tender_progress SET tender_tile_id = ?, tender_anchor_seq = ? WHERE owner_key = ?").run(parsed.data.tileId, seq, ownerKey);
+      sqlite.prepare("UPDATE tender_progress SET tender_tile_id = ?, tender_anchor_seq = ?, tender_pos_q = COALESCE(?, tender_pos_q), tender_pos_r = COALESCE(?, tender_pos_r) WHERE owner_key = ?").run(parsed.data.tileId, seq, posQ, posR, ownerKey);
     } else {
-      sqlite.prepare("UPDATE tender_progress SET tender_tile_id = ? WHERE owner_key = ?").run(parsed.data.tileId, ownerKey);
+      sqlite.prepare("UPDATE tender_progress SET tender_tile_id = ?, tender_pos_q = COALESCE(?, tender_pos_q), tender_pos_r = COALESCE(?, tender_pos_r) WHERE owner_key = ?").run(parsed.data.tileId, posQ, posR, ownerKey);
     }
     return { ok: true, tileId: parsed.data.tileId };
   },

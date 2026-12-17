@@ -2745,64 +2745,67 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
   /** Apply one whole snapshot. Returns false when the read
    *  was overtaken by a newer applied snapshot — its moment
    *  must not rewind the land. */
+  // STRUCTURAL SHARING (Nigel, 2026-12-17: "page stop
+  // loading where everything is every 3s causing jitter"):
+  // a snapshot slice whose record did not change keeps its
+  // very object, so signatures, effects and the voxel seat
+  // see the same land and do no work for a read that moved
+  // nothing. Only changed slices are set.
+  const sliceJsonRef = useRef(new Map<string, string>());
+  const tilesVersionRef = useRef<string | null>(null);
   const applyWorldSnapshot = (snap: WorldSnapshot): boolean => {
     if (snap.token < appliedTokenRef.current) return false;
     appliedTokenRef.current = snap.token;
     const refreshed = snap.t;
-    setTiles(refreshed.tiles); setPlacements(refreshed.placements); setElsewhere(refreshed.elsewhere ?? []);
-    // The snapshot's battle view is the beacon switch's
-    // record: keep it, and hand it up to a host carrying the
-    // switch (the 3D seat) in the same batch — a light lit,
-    // doused, or burned out on the server's own settle is
-    // standing on the seat's switch and in the voxel land's
-    // beacon light with this very snapshot, no second read.
-    setBeaconBattle(refreshed.battle ?? null);
-    onBeaconBattleRef.current?.(refreshed.battle ?? null);
-    setIslandMarches(refreshed.islandMarches ?? []);
-    setBrickStands(refreshed.bricks ?? []);
-    setLevitations(refreshed.levitations ?? []);
-    setPeakFlight(refreshed.peakFlight ?? null);
-    setBuildPieces(refreshed.buildPieces ?? []);
-    setMoonShrooms(refreshed.moonShrooms ?? []);
-    setPurifies(refreshed.purifies ?? []);
-    setRunes(refreshed.runes ?? []);
-    setWorkings(refreshed.workings ?? []);
-    // In a room, a guest's figure stands at their SEAT's stand —
-    // the payload's Tender stand is the land Tender's, and
-    // drawing it would put the host's figure in the guest's
-    // hands. (The host's own seat carries no override: their
-    // stand in the payload IS their stand, one record.)
-    setTenderStand(roomSelfStandRef.current ?? refreshed.tender ?? null);
-    // The read carries the server's accepted anchor sequence:
-    // seed the report counter upward from it, so this page's
-    // reports always speak newer than the record (2026-12-03).
+    let anyChanged = false;
+    const setIfChanged = (key: string, value: unknown, setter: (v: any) => void) => {
+      const j = JSON.stringify(value ?? null);
+      if (sliceJsonRef.current.get(key) !== j) {
+        sliceJsonRef.current.set(key, j); setter(value); anyChanged = true;
+      }
+    };
+    if ((refreshed as any).tilesVersion !== tilesVersionRef.current) {
+      tilesVersionRef.current = (refreshed as any).tilesVersion ?? null;
+      setTiles(refreshed.tiles); anyChanged = true;
+    }
+    setIfChanged("placements", refreshed.placements, setPlacements);
+    setIfChanged("elsewhere", refreshed.elsewhere ?? [], setElsewhere);
+    setIfChanged("beaconBattle", refreshed.battle ?? null, (v) => {
+      setBeaconBattle(v); onBeaconBattleRef.current?.(v);
+    });
+    setIfChanged("islandMarches", refreshed.islandMarches ?? [], setIslandMarches);
+    setIfChanged("brickStands", refreshed.bricks ?? [], setBrickStands);
+    setIfChanged("levitations", refreshed.levitations ?? [], setLevitations);
+    setIfChanged("peakFlight", refreshed.peakFlight ?? null, setPeakFlight);
+    setIfChanged("buildPieces", refreshed.buildPieces ?? [], setBuildPieces);
+    setIfChanged("moonShrooms", refreshed.moonShrooms ?? [], setMoonShrooms);
+    setIfChanged("purifies", refreshed.purifies ?? [], setPurifies);
+    setIfChanged("runes", refreshed.runes ?? [], setRunes);
+    setIfChanged("workings", refreshed.workings ?? [], setWorkings);
+    setIfChanged("tenderStand", roomSelfStandRef.current ?? refreshed.tender ?? null, setTenderStand);
     const anchorSeqSeen = (refreshed.tender as { anchorSeq?: number } | null)?.anchorSeq;
     if (typeof anchorSeqSeen === "number" && anchorSeqSeen > tenderReportSeqRef.current) {
       tenderReportSeqRef.current = anchorSeqSeen;
     }
-    setSummoning(refreshed.summoning ?? { company: [], reinforcements: [], summonersPower: 0, standCursed: false });
-    setWanderers(refreshed.wanderers ?? []);
-    setWebPatches(refreshed.webPatches ?? []);
-    // THE SMOOTH GLIDE: this snapshot's wanderers fold into
-    // the glide store at the moment they land — the fold's
-    // arrival moment is the glide interval's own end.
+    setIfChanged("summoning", refreshed.summoning ?? { company: [], reinforcements: [], summonersPower: 0, standCursed: false }, setSummoning);
+    setIfChanged("wanderers", refreshed.wanderers ?? [], setWanderers);
+    setIfChanged("webPatches", refreshed.webPatches ?? [], setWebPatches);
     foldEnemyGlide(enemyGlideRef.current, refreshed.wanderers ?? [], Date.now());
     battleLiveRef.current = (refreshed.wanderers ?? []).length > 0;
     noteDropNotices(refreshed);
-    setDefenceWorks(refreshed.defenceWorks ?? []);
-    setShrubs(refreshed.shrubs ?? []);
-    setDarkGrowth(refreshed.darkGrowth ?? { root: null, tendrils: [] });
-    setWarding(refreshed.warding ?? { raised: false, veil: null, keptTileIds: [] });
-    setAlchemy(refreshed.alchemy ?? { families: [] });
+    setIfChanged("defenceWorks", refreshed.defenceWorks ?? [], setDefenceWorks);
+    setIfChanged("shrubs", refreshed.shrubs ?? [], setShrubs);
+    setIfChanged("darkGrowth", refreshed.darkGrowth ?? { root: null, tendrils: [] }, setDarkGrowth);
+    setIfChanged("warding", refreshed.warding ?? { raised: false, veil: null, keptTileIds: [] }, setWarding);
+    setIfChanged("alchemy", refreshed.alchemy ?? { families: [] }, setAlchemy);
     noteWeaponStrikes(refreshed.weaponStrikes, refreshed.weaponStrike);
     notePlacementStrikes(refreshed.strikes, refreshed.tiles);
     noteRainFalls(refreshed.rainFalls);
     if (typeof refreshed.terrainBank === "number") setTerrainBank(refreshed.terrainBank);
     noteFieldLosses(refreshed);
-    if (snap.seeds) setMapSeeds(snap.seeds);
-    if (snap.columns) setMapColumns(snap.columns);
-    frameIdRef.current += 1;
-    setFrameId(frameIdRef.current);
+    if (snap.seeds) setIfChanged("seeds", snap.seeds, setMapSeeds);
+    if (snap.columns) setIfChanged("columns", snap.columns, setMapColumns);
+    if (anyChanged) { frameIdRef.current += 1; setFrameId(frameIdRef.current); }
     // The frame's census, kept where a drive (or a curious
     // hand in the console) can read it: the counts the map
     // is painting from, under the frame's one number.
@@ -2850,11 +2853,15 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
       try {
         const r = await api.passiveLivesTick();
         if (!alive) return;
-        setPassiveLives(r.lives);
-        setTelekineticFlights(r.telekineticFlights ?? []);
-        if (r.fallingBricks?.length) setFallingBricks(r.fallingBricks);
-        setDarkMatter(r.darkMatter ?? []);
-        setLootWaiting(r.loot ?? []);
+        const keep = (key: string, value: unknown, setter: (v: any) => void) => {
+          const j = JSON.stringify(value ?? null);
+          if (sliceJsonRef.current.get(key) !== j) { sliceJsonRef.current.set(key, j); setter(value); }
+        };
+        keep("passiveLives", r.lives, setPassiveLives);
+        keep("telekineticFlights", r.telekineticFlights ?? [], setTelekineticFlights);
+        if (r.fallingBricks?.length) keep("fallingBricks", r.fallingBricks, setFallingBricks);
+        keep("darkMatter", r.darkMatter ?? [], setDarkMatter);
+        keep("lootWaiting", r.loot ?? [], setLootWaiting);
         setEnergy(r.energy);
         const telling = r.events.find((e) => /Erosion|found|complete|lake|loot|dark|island|tosses|orbit|coalesce/i.test(e));
         if (telling) showHexNotice(telling);
@@ -3274,7 +3281,17 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
     const now = Date.now();
     const best = tileUnderPoint(pos.x, pos.y, now);
     if (!best) return;
-    if (best.id === tenderAnchorRef.current) return;
+    if (best.id === tenderAnchorRef.current) {
+      // Same tile, new fractional place: report it (throttled)
+      // so purify-under-him cleanses the columns under his
+      // body, not the tile centre (Nigel, 2026-12-17).
+      if (now - tenderReportRef.current < 1000) return;
+      const a = screenToAxial(pos.x, pos.y, tenderPanRef.current, tenderZoomRef.current);
+      tenderReportRef.current = now;
+      const seq2 = ++tenderReportSeqRef.current;
+      void api.setTenderTile({ tileId: best.id, seq: seq2, posQ: a.q, posR: a.r }).catch(() => {});
+      return;
+    }
     // The reach is the lattice's own nearest-neighbour spacing: a
     // body between its land's hexes belongs to the nearest one, and
     // a body past the land's edge keeps its last true stand.
@@ -3304,7 +3321,7 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
       reported.push(best.id);
       if (reported.length > 64) reported.splice(0, reported.length - 64);
     }
-    void api.setTenderTile({ tileId: best.id, seq, ...(airborne ? { airborne: true } : {}) }).catch((err) => {
+    void api.setTenderTile({ tileId: best.id, seq, posQ: screenToAxial(pos.x, pos.y, tenderPanRef.current, tenderZoomRef.current).q, posR: screenToAxial(pos.x, pos.y, tenderPanRef.current, tenderZoomRef.current).r, ...(airborne ? { airborne: true } : {}) }).catch((err) => {
       // A refused report is spoken, never silent (2026-12-15):
       // the anchor returns to the server's stand so the next
       // read does not drag the body back without a word.
@@ -8678,7 +8695,7 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
       // weapon lunges at that foe's hex and comes back — the
       // arc below only ever plays a blow the server struck.
       const weaponKey = (tenderStand.weaponKey ?? null) as WeaponKey | null;
-      const wh = 30 * zoom;
+      const wh = (weaponKey === "arrow" ? 20 : 30) * zoom; // his golden arrow at two-thirds (2026-10-22)
       // THE GROUND'S MEASURE, PORTED (Nigel, 2026-10-20 — the
       // weapon-motion build): the Proving Ground's weapon rides
       // an elliptical orbit with a sin bob, its shield counter-
@@ -10864,7 +10881,22 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
             moves, and a stamp that changed with every applied
             snapshot would break it. The root is outside the
             land; the census on the window carries the rest. */}
-        {face3d ? (
+        {face3d ? (<>
+          {tenderStand && tenderStand.hp != null && tenderStand.maxHp ? (
+            <div className="tender-health-hud" role="status" aria-label={`Tender health ${Math.ceil(tenderStand.hp)} of ${tenderStand.maxHp}`}
+              style={{ position: "absolute", top: 10, left: 10, zIndex: 40, width: 190, padding: "6px 9px",
+                background: "rgba(8,2,4,0.78)", border: "1px solid rgba(201,162,39,0.55)", borderRadius: 8,
+                color: "#e8dcc3", fontSize: 12, pointerEvents: "none" }}>
+              <div style={{ display: "flex", justifyContent: "space-between" }}>
+                <span>♥ Tender</span><span>{Math.ceil(tenderStand.hp)} / {tenderStand.maxHp}</span>
+              </div>
+              <div style={{ height: 9, marginTop: 4, background: "rgba(255,255,255,0.14)", borderRadius: 5, overflow: "hidden" }}>
+                <div style={{ height: "100%", width: `${Math.max(0, Math.min(100, tenderStand.hp / tenderStand.maxHp * 100))}%`,
+                  background: tenderStand.hp / tenderStand.maxHp <= 0.35 ? "#d05a3a" : "#9dc08b", transition: "width 300ms" }} />
+              </div>
+              {tenderStand.down && <div style={{ color: "#e8a49a", marginTop: 3 }}>fallen — he wakes at the bastion</div>}
+            </div>
+          ) : null}
           <Suspense fallback={null}>
             <VoxelLand3D
               tiles={tiles}
@@ -10985,7 +11017,7 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
               }}
             />
           </Suspense>
-        ) : (
+        </>) : (
         <svg ref={svgRef} viewBox="0 0 500 340" className="territory-svg" data-frame={frameId} style={{ width: "100%", height: "100%" }}
           onContextMenu={(e) => e.preventDefault()}
           onMouseDown={(e) => {

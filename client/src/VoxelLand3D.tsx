@@ -863,6 +863,14 @@ interface Runtime {
    *  second simulated fight. */
   weapon: { spr: THREE.Sprite; shieldSpr: THREE.Sprite | null; key: string;
     flight: { tx: number; ty: number; tz: number; t: number; dur: number } | null;
+    /** THE HOMING ARROW's circuit (the Ground's law, ported
+     *  to 3D 2026-12-17 — Nigel: "didn't implement its flight
+     *  path correctly"): steered out through the foe, loops
+     *  wide home; never the bladed lunge. */
+    arrowFlight: { tx: number; ty: number; tz: number; x: number; y: number; z: number;
+      heading: number; phase: "out" | "loop"; bornAt: number } | null;
+    trail: { x: number; y: number; z: number; t: number }[];
+    trailLine: THREE.Line | null;
     queue: { tx: number; ty: number; tz: number }[]; lunges: number } | null;
   /** FALLING-BRICK GRAVITY: bricks falling under gravity
    *  from served flights, by brick+start. Fire-and-forget:
@@ -953,15 +961,31 @@ const TIER_NEAR = 0, TIER_MID = 1, TIER_FAR = 2;
  *  pays for the re-deal (Nigel, 2026-12-06). */
 const MID_REACH = 170;
 
+// Per-tile signature fragments cached on the tile object
+// itself: an unchanged tile (structural sharing keeps its
+// object) never re-stringifies its columns on a snapshot.
+const _tileSigCache = new WeakMap<object, string>();
+function tileSigFragment(t: any): string {
+  let v = _tileSigCache.get(t);
+  if (v === undefined) {
+    v = `${t.id}:${t.q},${t.r}:${t.cursed}:${t.height ?? ""}:${t.traysSealed ?? ""}:${t.rubbleHeight ?? 0}:${t.element}:${t.building ?? ""}:${t.founding ?? 0}:${t.waterLevel ?? 0}:${t.z ?? 0}:${t.mix ? `${Math.round(t.mix.sky)}/${Math.round(t.mix.stone)}/${Math.round(t.mix.tide)}/${Math.round(t.mix.root)}` : ""}:${t.attuneElement ?? ""}${t.attunePoints == null ? "" : Math.round(t.attunePoints)}:${t.columns ? t.columns.map((c: any) => `${c.i},${c.j}+${c.offset}/${c.bottom ?? ""}`).join(",") : ""}`;
+    _tileSigCache.set(t, v);
+  }
+  return v;
+}
+const _tileLightCache = new WeakMap<object, string>();
+function tileLightFragment(t: any): string {
+  let v = _tileLightCache.get(t);
+  if (v === undefined) { v = `${t.id}:${t.light ?? ""}`; _tileLightCache.set(t, v); }
+  return v;
+}
 export default function VoxelLand3D(props: VoxelLand3DProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const rtRef = useRef<Runtime | null>(null);
   const propsRef = useRef(props);
   propsRef.current = props;
   _propsRef = propsRef;
-  const terrainSig = useMemo(() => props.tiles.map((t) =>
-    `${t.id}:${t.q},${t.r}:${t.cursed}:${t.height ?? ""}:${t.traysSealed ?? ""}:${t.rubbleHeight ?? 0}:${t.element}:${t.building ?? ""}:${t.founding ?? 0}:${t.waterLevel ?? 0}:${t.z ?? 0}:${t.mix ? `${Math.round(t.mix.sky)}/${Math.round(t.mix.stone)}/${Math.round(t.mix.tide)}/${Math.round(t.mix.root)}` : ""}:${t.attuneElement ?? ""}${t.attunePoints == null ? "" : Math.round(t.attunePoints)}:${t.columns ? t.columns.map((c) => `${c.i},${c.j}+${c.offset}/${c.bottom ?? ""}`).join(",") : ""}`,
-  ).join("|") + `#${props.darkGrowth.root?.tileId ?? ""}:${props.darkGrowth.tendrils.map((x) => x.tileId).join(",")}` + `#${props.buildings.map((b) => `${b.tileId}:${b.buildingType}`).join(",")}`, [props.tiles, props.darkGrowth, props.buildings]);
+  const terrainSig = useMemo(() => { (window as any).__v08SigComputes = ((window as any).__v08SigComputes ?? 0) + 1; return props.tiles.map((t) => tileSigFragment(t)).join("|") + `#${props.darkGrowth.root?.tileId ?? ""}:${props.darkGrowth.tendrils.map((x) => x.tileId).join(",")}` + `#${props.buildings.map((b) => `${b.tileId}:${b.buildingType}`).join(",")}`; }, [props.tiles, props.darkGrowth, props.buildings]);
   const figureSig = useMemo(() => [
     props.placements.map((p) => `${p.awakenedId}@${p.posQ ?? ""},${p.posR ?? ""}:${p.tileId}`).join("|"),
     props.wanderers.map((w) => `${w.id}@${w.posQ},${w.posR}:${w.buriedUntil ?? 0}`).join("|"),
@@ -985,7 +1009,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     // whose only change is the light (a lighting, a dousing,
     // the burn settling) still rebuilds the stills and the
     // light moves with the record, never with a reload
-    props.tiles.map((t) => `${t.id}:${t.light ?? ""}`).join("|"),
+    props.tiles.map((t) => tileLightFragment(t)).join("|"),
   ].join("#"), [props.buildings, props.seeds, props.moonShrooms, props.shrubs, props.runes, props.tiles]);
 
   /* ── scene stand-up (once) ── */
@@ -4606,15 +4630,17 @@ function syncWeapon(rt: Runtime, key: string | null) {
       rt.figureGroup.remove(rt.weapon.spr);
       (rt.weapon.spr.material as THREE.Material).dispose();
       if (rt.weapon.shieldSpr) { rt.figureGroup.remove(rt.weapon.shieldSpr); (rt.weapon.shieldSpr.material as THREE.Material).dispose(); }
+      if (rt.weapon.trailLine) { rt.figureGroup.remove(rt.weapon.trailLine); rt.weapon.trailLine.geometry.dispose(); (rt.weapon.trailLine.material as THREE.Material).dispose(); }
       rt.weapon = null;
     }
     return;
   }
   if (rt.weapon?.key === key) return;
   syncWeapon(rt, null);
-  const spr = makeSprite(2.6, 0.62);
+  const wH = key === "arrow" ? 2.6 * (2 / 3) : 2.6; // his golden arrow at two-thirds
+  const spr = makeSprite(wH, 0.62);
   spr.center.set(0.5, 0.5);
-  faceTexture(weaponImg(key as WeaponKey), (tex) => { if (spr.parent) dressSprite(spr, tex, 2.6); });
+  faceTexture(weaponImg(key as WeaponKey), (tex) => { if (spr.parent) dressSprite(spr, tex, wH); });
   rt.figureGroup.add(spr);
   let shieldSpr: THREE.Sprite | null = null;
   if (key === "swordshield") {
@@ -4624,7 +4650,7 @@ function syncWeapon(rt: Runtime, key: string | null) {
     faceTexture(shieldImg(), (tex) => { if (sh.parent) dressSprite(sh, tex, 2.2); });
     rt.figureGroup.add(shieldSpr);
   }
-  rt.weapon = { spr, shieldSpr, key, flight: null, queue: [], lunges: 0 };
+  rt.weapon = { spr, shieldSpr, key, flight: null, arrowFlight: null, trail: [], trailLine: null, queue: [], lunges: 0 };
 }
 function advanceWeapon(rt: Runtime, dt: number) {
   const w = rt.weapon; if (!w) return;
@@ -4638,13 +4664,54 @@ function advanceWeapon(rt: Runtime, dt: number) {
     y: tenderG.spr.position.y + Math.sin(ang) * 2.3,
     z: tenderG.spr.position.z + TENDER_FIGURE_H * 0.58 + Math.sin(now * 2.1) * 0.22,
   };
-  if (!w.flight && w.queue.length) {
+  if (!w.flight && !w.arrowFlight && w.queue.length) {
     const t = w.queue.shift()!;
-    const dist = Math.hypot(t.tx - home.x, t.ty - home.y);
-    w.flight = { ...t, t: 0, dur: Math.max(0.42, Math.min(1.1, dist * 0.045)) };
+    if (w.key === "arrow") {
+      w.arrowFlight = { ...t, x: home.x, y: home.y, z: home.z,
+        heading: Math.atan2(t.ty - home.y, t.tx - home.x), phase: "out", bornAt: now };
+      w.trail = [];
+    } else {
+      const dist = Math.hypot(t.tx - home.x, t.ty - home.y);
+      w.flight = { ...t, t: 0, dur: Math.max(0.42, Math.min(1.1, dist * 0.045)) };
+    }
     w.lunges++;
   }
-  if (w.flight) {
+  if (w.arrowFlight) {
+    // Steered homing circuit: out through the foe at
+    // 26 u/s turning 3.6 rad/s, loop home at 22 turning
+    // 2.5 — the Ground's rates carried to world units.
+    // Catch read off the swept segment; 4 s bound.
+    const f = w.arrowFlight;
+    const tgt = f.phase === "out" ? { x: f.tx, y: f.ty, z: f.tz } : home;
+    const speed = f.phase === "out" ? 26 : 22;
+    const turn = (f.phase === "out" ? 3.6 : 2.5) * dt;
+    const want = Math.atan2(tgt.y - f.y, tgt.x - f.x);
+    let diff = want - f.heading;
+    while (diff > Math.PI) diff -= 2 * Math.PI;
+    while (diff < -Math.PI) diff += 2 * Math.PI;
+    f.heading += Math.max(-turn, Math.min(turn, diff));
+    const nx = f.x + Math.cos(f.heading) * speed * dt;
+    const ny = f.y + Math.sin(f.heading) * speed * dt;
+    const nz = f.z + Math.max(-speed * dt, Math.min(speed * dt, tgt.z - f.z));
+    const segD = (() => {
+      const dx = nx - f.x, dy = ny - f.y, len2 = dx * dx + dy * dy;
+      const u = len2 > 0 ? Math.max(0, Math.min(1, ((tgt.x - f.x) * dx + (tgt.y - f.y) * dy) / len2)) : 0;
+      return Math.hypot(tgt.x - (f.x + u * dx), tgt.y - (f.y + u * dy));
+    })();
+    f.x = nx; f.y = ny; f.z = nz;
+    w.spr.position.set(f.x, f.y, f.z);
+    // Tip on the heading: project the velocity to screen,
+    // nose sits 28° above the image axis (Ground measure).
+    const a3 = new THREE.Vector3(f.x, f.y, f.z).project(rt.camera);
+    const b3 = new THREE.Vector3(f.x + Math.cos(f.heading), f.y + Math.sin(f.heading), f.z).project(rt.camera);
+    (w.spr.material as THREE.SpriteMaterial).rotation =
+      Math.atan2(b3.y - a3.y, b3.x - a3.x) + 28 * Math.PI / 180;
+    w.trail.push({ x: f.x, y: f.y, z: f.z, t: now });
+    if (segD < 1.7 || now - f.bornAt > 4) {
+      if (f.phase === "out" && now - f.bornAt <= 4) f.phase = "loop";
+      else { w.arrowFlight = null; (w.spr.material as THREE.SpriteMaterial).rotation = 0; }
+    }
+  } else if (w.flight) {
     w.flight.t += dt / w.flight.dur;
     if (w.flight.t >= 1) { w.flight = null; w.spr.position.set(home.x, home.y, home.z); }
     else {
@@ -4659,6 +4726,17 @@ function advanceWeapon(rt: Runtime, dt: number) {
       );
     }
   } else w.spr.position.set(home.x, home.y, home.z);
+  // The tracer: flown path, 420 ms memory, fading gold.
+  w.trail = w.trail.filter((pt) => now - pt.t <= 0.42);
+  if (w.key === "arrow" && w.trail.length > 1) {
+    if (!w.trailLine) {
+      w.trailLine = new THREE.Line(new THREE.BufferGeometry(),
+        new THREE.LineBasicMaterial({ color: 0xffecb4, transparent: true, opacity: 0.55, depthWrite: false }));
+      rt.figureGroup.add(w.trailLine);
+    }
+    w.trailLine.visible = true;
+    w.trailLine.geometry.setFromPoints(w.trail.map((pt) => new THREE.Vector3(pt.x, pt.y, pt.z)));
+  } else if (w.trailLine) w.trailLine.visible = false;
   if (w.shieldSpr) w.shieldSpr.position.set(
     tenderG.spr.position.x - Math.cos(ang) * 2.3,
     tenderG.spr.position.y - Math.sin(ang) * 2.3,

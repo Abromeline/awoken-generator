@@ -4,13 +4,17 @@
  * Awokin and lunges on its own at what comes within its reach.
  *
  * The swords wear the game's own drawn blade (the Written Light
- * blade glyph — Nigel's sword, by his word). Spear, arrow and
- * shield are plain first sketches in the same ink, drawn on a
- * canvas at first load in the proving-ground demo's manner,
- * awaiting his hand. The arrow is a LONE arrow — no bow; it
- * hangs in the air and flies itself (Nigel, 2026-10-19).
+ * blade glyph — Nigel's sword, by his word). The arrow is HIS
+ * tall golden arrow from Artwork 2 (Nigel, 2026-10-22/26/27,
+ * restated 2026-12-17 — "third time now you've used the wrong
+ * arrow"): cropped to its bounds and turned so its tip axis
+ * sits at −28°, as the Proving Ground proved it. Never the
+ * plain ink sketch again. Spear and shield remain plain first
+ * sketches awaiting his hand. The arrow is a LONE arrow — no
+ * bow; it hangs in the air and flies itself (2026-10-19).
  */
 import bladeGlyph from "./assets/glyphs/blade.png";
+import goldenArrow from "./assets/weapons/golden-arrow.png";
 
 export type WeaponKey = "swordshield" | "sword" | "spear" | "arrow";
 
@@ -69,30 +73,10 @@ const SPEAR_IMG = inkCanvas(90, 150, (g) => {
   g.beginPath(); g.moveTo(52, 58); g.lineTo(38, 66); g.stroke();
 });
 
-/** A LONE ARROW, angled up-right as if already loosed — drawn
- *  plain by Nigel's word (2026-10-19): shaft, leaf head, and
- *  cream fletching lying along the shaft. No coloured marks. */
-const ARROW_IMG = inkCanvas(150, 110, (g) => {
-  g.translate(75, 55); g.rotate(-Math.PI / 6); g.lineCap = "round";
-  // The shaft, with its grain line.
-  g.strokeStyle = "#e8dcc3"; g.lineWidth = 2.6;
-  g.beginPath(); g.moveTo(-64, 0); g.lineTo(38, 0); g.stroke();
-  g.strokeStyle = "rgba(60,40,10,.5)"; g.lineWidth = 1.6;
-  g.beginPath(); g.moveTo(-62, 2.2); g.lineTo(36, 2.2); g.stroke();
-  // The leaf head.
-  g.fillStyle = "#ffe9ad"; g.strokeStyle = "#8a6d35"; g.lineWidth = 1.8;
-  g.beginPath(); g.moveTo(30, 0); g.quadraticCurveTo(46, -10, 70, 0);
-  g.quadraticCurveTo(46, 10, 30, 0); g.closePath(); g.fill(); g.stroke();
-  g.strokeStyle = "rgba(138,109,53,.8)"; g.beginPath(); g.moveTo(36, 0); g.lineTo(64, 0); g.stroke();
-  // The fletching — plain cream feathers lying along the shaft,
-  //  angled back toward the tail as a flying arrow wears them.
-  g.strokeStyle = "#e8dcc3"; g.lineWidth = 1.8;
-  g.beginPath(); g.moveTo(-38, 0); g.lineTo(-60, -14); g.stroke();
-  g.beginPath(); g.moveTo(-38, 0); g.lineTo(-60, 14); g.stroke();
-  g.lineWidth = 1.4;
-  g.beginPath(); g.moveTo(-46, 0); g.lineTo(-62, -9); g.stroke();
-  g.beginPath(); g.moveTo(-46, 0); g.lineTo(-62, 9); g.stroke();
-});
+/** HIS GOLDEN ARROW (Artwork 2), tip axis at −28° — the
+ *  Proving Ground's own crop. Displayed at two-thirds size
+ *  where it serves as UI (Nigel, 2026-10-22). */
+const ARROW_IMG = goldenArrow;
 
 const SHIELD_IMG = inkCanvas(100, 112, (g) => {
   g.fillStyle = "rgba(232,220,195,.07)"; g.strokeStyle = "#e8dcc3"; g.lineWidth = 3;
@@ -109,7 +93,7 @@ const SHIELD_IMG = inkCanvas(100, 112, (g) => {
 });
 
 /** The weapon's picture: the game's own blade glyph for the two
- *  swords, the ink sketches for spear and the lone arrow. */
+ *  swords, his golden arrow, the ink sketch for the spear. */
 export function weaponImg(key: WeaponKey): string {
   switch (key) {
     case "swordshield":

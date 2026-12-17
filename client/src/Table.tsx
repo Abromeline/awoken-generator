@@ -3288,7 +3288,7 @@ export default function Table({ campaignDoor = false }: { campaignDoor?: boolean
           <ellipse cx={gx} cy={gy + 1} rx={13 * (1 - 0.32 * Math.min(1, jh / (JPHYS.sage.peak * (58 / 117))))} ry={3.5 * (1 - 0.32 * Math.min(1, jh / (JPHYS.sage.peak * (58 / 117))))} fill="rgba(0,0,0,0.35)" fillOpacity={1 - 0.35 * Math.min(1, jh / (JPHYS.sage.peak * (58 / 117)))} />
           {pose.flip ? <g transform={`translate(${2 * gx} 0) scale(-1 1)`}>{img}</g> : img}
           {weaponKey && WEAPONS[weaponKey] && (
-            <image className="ts-weapon-bob" href={weaponImg(weaponKey)} x={gx + 17} y={gy - 47} width={30} height={30}
+            <image className="ts-weapon-bob" href={weaponImg(weaponKey)} x={gx + 17} y={gy - 47} width={weaponKey === "arrow" ? 20 : 30} height={weaponKey === "arrow" ? 20 : 30}
               preserveAspectRatio="xMidYMid meet" style={{ filter: "drop-shadow(0 0 5px rgba(255,215,100,0.55))" }} />
           )}
           {weaponKey === "swordshield" && (

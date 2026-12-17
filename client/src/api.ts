@@ -1464,7 +1464,7 @@ export const api = {
   /** The Tender's body on the homeland (2026-10-19): the client
    *  reports the hex his figure has entered; followers are ordered
    *  to muster to his ring (or released from the order). */
-  setTenderTile: (args: { tileId: number; airborne?: boolean; seq?: number }) => {
+  setTenderTile: (args: { tileId: number; airborne?: boolean; seq?: number; posQ?: number; posR?: number }) => {
     // In a room, the figure's walk is the seat's stand (the
     // server refuses the solo walk on room calls by law).
     // The report's sequence rides both roads (2026-12-03).
