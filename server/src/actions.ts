@@ -7539,11 +7539,18 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     const atOnce = telekineticBricksAtOnce(w.power);
     const inRange = cands.filter((c) =>
       Math.hypot(c.at.q - pos.q, c.at.r - pos.r) <= range);
+    // ALL LOOT NEAR THEM (Nigel, 2026-12-17: "allow
+    // awokin to collect all loot near then not just one
+    // thing at a time"): loot is not Power-capped like
+    // bricks — every piece inside telepathic range flies
+    // in the one act. Dark hexes keep the cluster law.
     // A cluster's worth waits: move closer first rather
     // than launch a single piece because only one stood
     // inside range — on arrival the nearest full cluster
-    // flows, however the pieces lie scattered.
-    const want = Math.min(atOnce, cands.length);
+    // flows, however the pieces lie scattered. Loot
+    // already near needs no such wait: it all goes now.
+    const want = kind === "loot" ? inRange.length
+      : Math.min(atOnce, cands.length);
     if (!prepaid && (await getEnergyFor(purse)) <
         (kind === "dark" ? PASSIVE.darkJobEnergy : PASSIVE.lootJobEnergy)) {
       chooseWander(w, kind === "dark"
@@ -7551,7 +7558,7 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
         : "The pool is spent — the loot lies where it fell.");
       return true;
     }
-    if (inRange.length < want && !arrived) {
+    if ((kind === "loot" ? inRange.length === 0 : inRange.length < want) && !arrived) {
       const first = cands[0];
       const dist = Math.hypot(first.at.q - pos.q, first.at.r - pos.r) || 1;
       const step = Math.min(range * 0.7, dist / 2);
@@ -7569,7 +7576,8 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     }
     const perPiece = kind === "dark" ? PASSIVE.darkJobEnergy : PASSIVE.lootJobEnergy;
     const energy = await getEnergyFor(purse);
-    const affordable = perPiece === 0 ? atOnce : prepaid + Math.floor(energy / perPiece);
+    const cap = kind === "loot" ? cands.length : atOnce;
+    const affordable = perPiece === 0 ? cap : prepaid + Math.floor(energy / perPiece);
     if (affordable < 1) {
       chooseWander(w, kind === "dark"
         ? "The pool is spent — the dark hexes rest where they fell."
@@ -7578,8 +7586,11 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     }
     // On arrival the nearest full cluster flows, even if
     // only its first piece stood inside range at staging.
-    let batch = (arrived || inRange.length >= want ? cands : inRange)
-      .slice(0, Math.min(atOnce, affordable));
+    // Loot: every piece near the hand flows (2026-12-17),
+    // bounded only by the pool's per-piece price.
+    let batch = (kind === "loot" ? (inRange.length ? inRange : cands.slice(0, 1))
+      : arrived || inRange.length >= want ? cands : inRange)
+      .slice(0, Math.min(cap, affordable));
     const spots = kind === "dark" ? reserveFoundingSpots(w, batch.length) : [];
     if (kind === "dark") {
       if (!spots.length) return false; // ground vanished: hex rests, hand free
@@ -7717,6 +7728,18 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     const retrievalHands = workers.filter((o) => o !== w &&
       (o.life.intent === "dark" || o.life.intent === "loot") &&
       (o.life.phase === "telekinetic" || o.life.phase === "toRange")).length;
+    // ALL LOOT NEAR THEM (Nigel, 2026-12-17): any Awokin
+    // standing with loot inside telepathic range gathers
+    // it all at once — no waiting for the designated
+    // porter, no one-piece-at-a-time. Orders above still
+    // stand first; far loot still waits for the porter.
+    {
+      const pos = lifePosAt(w.life, now);
+      const range = telekineticRangeTiles(w.power);
+      const nearLoot = lootCandidates(w).some((c) =>
+        Math.hypot(c.at.q - pos.q, c.at.r - pos.r) <= range);
+      if (nearLoot && await tryLaunchRetrieval(w, "loot", false, prepaid)) return;
+    }
     // One rotating designated hand retrieves (minute
     // rotation, so no Awokin is the permanent porter);
     // every other hand builds. A sole hand retrieves.
