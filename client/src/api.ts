@@ -1477,7 +1477,7 @@ export const api = {
    *  for the Awokin, stored server-side with its centre-out
    *  order (rank 0 = the middle of the shape). */
   terraformMark: (args: { mark: "raise" | "mine" | null; columns: { tileId: number; i: number; j: number }[] }) =>
-    post<{ ok: true; mark: "raise" | "mine" | null; marked: number; centre: { tileId: number; i: number; j: number } | null; territories: number }>("terraformMark", args),
+    post<{ ok: true; mark: "raise" | "mine" | null; marked: number; skippedAtFloor?: number; centre: { tileId: number; i: number; j: number } | null; territories: number }>("terraformMark", args),
   terraformFound: (args: { coords: { q: number; r: number }[] }) =>
     post<{ ok: true; founded: { id: number; q: number; r: number }[] }>("terraformFound", args),
   /** TENDER TERRAFORM (Nigel, 2026-12-15): hold a point and

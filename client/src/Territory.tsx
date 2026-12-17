@@ -1474,7 +1474,7 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
       await refreshTerritory();
       showHexNotice(mark === null ? `The mark is lifted from ${r.marked} columns.`
         : mark === "raise" ? `${r.marked} columns marked Raise — the Awokin will bring blocks here, from the middle out, and a peak will grow in your shape.`
-        : `${r.marked} columns marked Mine — the Awokin will dig here, from the middle out, and carry the blocks to your Raise ground.`);
+        : `${r.marked} columns marked Mine — the Awokin will remove the top brick here, from the middle out, and carry the blocks to your Raise ground.${r.skippedAtFloor ? ` ${r.skippedAtFloor} already stand at the dig floor, so no mark was laid there.` : ""}`);
     } catch (e) { showHexNotice(refusalText(e, "The mark would not take.")); }
   };
   const tfTap = async (t: { id: number }, tap: { colI?: number; colJ?: number }, mods: { shift: boolean; ctrl: boolean }) => {

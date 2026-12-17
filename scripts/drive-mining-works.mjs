@@ -131,9 +131,9 @@ check("marks worked off: bricks removed and settled, matter conserved",
 
 // Phase 4: reserve — marks stand, pool under reserve,
 // no whim/retrieval drain (mine sources dug to bound so
-// marked work itself cannot launch this tick).
+// marked work itself cannot launch this tick; crown 2 + offset -4 = top -2, the dig floor).
 await call("terraformMark", { mark: "mine", columns: cols.map(([di, dj]) => ({ tileId: T(1, 0), i: 17 + di, j: dj })) }, token);
-db.prepare("UPDATE territory_column_state SET offset_cubes=-2 WHERE owner_key=? AND terraform_mark='mine'").run(ownerKey);
+db.prepare("UPDATE territory_column_state SET offset_cubes=-4 WHERE owner_key=? AND terraform_mark='mine'").run(ownerKey);
 setPool(10, 0);
 db.prepare("DELETE FROM passive_lives WHERE owner_key=?").run(ownerKey);
 db.prepare("DELETE FROM telekinetic_flights WHERE owner_key=?").run(ownerKey);

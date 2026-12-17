@@ -4843,7 +4843,12 @@ const PASSIVE = {
   carryJobEnergy: 1,   // Keeper-set 2026-12-15: per telekinetic cluster act, not per brick
   mineJobEnergy: 1,    // Keeper-set: per telekinetic cluster act
   whimEnergy: 1,       // Keeper-set: one element whim worked
-  minOffset: -2,       // Keeper-set dig bound, as the hand's
+  minTopLevel: -2,     // Keeper-set dig floor: WORLD level of a column top,
+  // not crown-relative (Nigel, 2026-12-17: marks he saw on the top layer
+  // read offset -2 on a crown-6 tile — top level 4 — yet mining refused
+  // them. Selection stores tile+column only, no level; offset is top
+  // minus crown. The floor is the top's own level, so a marked top
+  // brick is minable until the column top itself stands at -2.)
   // Nigel 2026-12-14 23:40: Awokin movement twice as fast.
   // Every pace below doubles together, so the element ratios
   // (Sky fastest, Rock slowest, by the march ladder paceSpeed
@@ -5025,6 +5030,10 @@ const LIFE_PERSISTED_FIELDS = [
 const lifeSnapshot = (l: LifeRow) =>
   JSON.stringify(LIFE_PERSISTED_FIELDS.map((f) => (l as any)[f] ?? null));
 const crownHexesOf = (tile: any) => Math.max(0, Math.min(6, trayStackHeight(tile)));
+/** May this column's TOP brick be dug? Judged on the top's
+ *  world level (crown + offset), never offset alone. */
+const canDigColumn = (tile: any, c: ColumnState) =>
+  crownHexesOf(tile) + c.offset > PASSIVE.minTopLevel;
 const colPoint = (tile: any, i: number, j: number) => ({
   q: i / COLUMN_LATTICE_STEP, r: j / COLUMN_LATTICE_STEP,
 });
@@ -5564,6 +5573,7 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
           const fellBrick = digBrick(ownerKey, tile, c, 0, true);
           if (!fellBrick) continue;
           c.offset -= 1; dest.offset += 1;
+          if (c.mark === "mine") { c.mark = null; c.markOrder = null; } // top brick gone: order fulfilled
           placeBrick(fellBrick, lowest.tile, lowest.i, lowest.j,
             crownHexesOf(lowest.tile) + dest.offset, "top", c.placerPower ?? 0, c.placerAwakenedId ?? 0);
           dest.bottom = Math.max(dest.bottom, Math.max(dest.offset, 0));
@@ -6778,11 +6788,18 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
       pairs: BrickPair[], streamStartAt: number) => {
     const launched: { brickId: number; endsAt: number }[] = [];
     pairs.forEach((pair, seq) => {
-      if (pair.src.offset <= PASSIVE.minOffset || !mayTouch(w, pair.src)) return;
+      if (!canDigColumn(pair.srcTile, pair.src) || !mayTouch(w, pair.src)) return;
       const brickId = digBrick(ownerKey, pair.srcTile, pair.src, w.p.id, true);
       if (!brickId) return; // no surface brick entity, no dig — never conjured
       pair.src.offset -= 1;
       if (intent === "mine" && destKind === "bottom") {
+        pair.src.mark = null; pair.src.markOrder = null;
+      }
+      // A dig that reaches the floor fulfils a Mine mark
+      // standing on the column (Raise digs a source twice —
+      // bottom, then top; the second dig may be refused at
+      // the floor, and the mark must not strand there dead).
+      if (!canDigColumn(pair.srcTile, pair.src) && pair.src.mark === "mine") {
         pair.src.mark = null; pair.src.markOrder = null;
       }
       if (destKind === "top") {
@@ -7039,7 +7056,7 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     // an empty launch would re-pick the same marks and
     // drain the pool one cluster-price at a time.
     const chosen = (inRange.length ? inRange : pairs).filter((pair) =>
-      pair.src.offset > PASSIVE.minOffset && mayTouch(w, pair.src) &&
+      canDigColumn(pair.srcTile, pair.src) && mayTouch(w, pair.src) &&
       sqlite.prepare(`SELECT id FROM brick_entities WHERE owner_key=? AND tile_id=?
         AND col_i=? AND col_j=? AND state='placed' AND side IN ('top','founding') LIMIT 1`)
         .get(ownerKey, pair.srcTile.id, pair.src.i, pair.src.j));
@@ -7312,7 +7329,7 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     };
     const raiseMarks = nearestMarks(w, marks("raise").filter((m) => !claimed("target", m.tile.id, m.c.i, m.c.j, w)));
     const mineMarks = nearestMarks(w, marks("mine").filter((m) =>
-      !claimed("source", m.tile.id, m.c.i, m.c.j, w) && mayTouch(w, m.c) && m.c.offset > PASSIVE.minOffset));
+      !claimed("source", m.tile.id, m.c.i, m.c.j, w) && mayTouch(w, m.c) && canDigColumn(m.tile, m.c)));
     const pairs: BrickPair[] = [];
     for (const m of raiseMarks) {
       if (pairs.length >= Math.min(telekineticBricksAtOnce(w.power), mineMarks.length)) break;
@@ -7325,7 +7342,7 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
   };
   const minePairs = (w: Worker): BrickPair[] =>
     nearestMarks(w, marks("mine").filter((m) =>
-      !claimed("source", m.tile.id, m.c.i, m.c.j, w) && mayTouch(w, m.c) && m.c.offset > PASSIVE.minOffset))
+      !claimed("source", m.tile.id, m.c.i, m.c.j, w) && mayTouch(w, m.c) && canDigColumn(m.tile, m.c)))
       .slice(0, telekineticBricksAtOnce(w.power))
       .map((m) => ({ srcTile: m.tile, src: m.c, tgtTile: m.tile, tgt: m.c }));
   const foundingPairs = (w: Worker, founding: any): BrickPair[] => {
@@ -7333,7 +7350,7 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     const stored: { tile: any; c: ColumnState }[] = [];
     for (const tile of clean)
       for (const c of colsByTile.get(tile.id) ?? [])
-        if (c.offset > PASSIVE.minOffset && mayTouch(w, c) && !claimed("source", tile.id, c.i, c.j, w))
+        if (canDigColumn(tile, c) && mayTouch(w, c) && !claimed("source", tile.id, c.i, c.j, w))
           stored.push({ tile, c });
     stored.sort((a, b) => a.c.offset - b.c.offset);
     const srcs = stored.slice(0, telekineticBricksAtOnce(w.power));
@@ -7373,7 +7390,7 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
       ?? cleanById.get(w.p.tileId);
     if (!home) return [];
     const cols = (colsByTile.get(home.id) ?? []).filter((c) => mayTouch(w, c));
-    const srcs = [...cols].filter((c) => c.offset > PASSIVE.minOffset && !claimed("source", home.id, c.i, c.j, w))
+    const srcs = [...cols].filter((c) => canDigColumn(home, c) && !claimed("source", home.id, c.i, c.j, w))
       .sort((a, b) => a.offset - b.offset);
     // No fight with erosion (Nigel, 2026-12-15): a whim
     // never tops a column past its support (lowest
@@ -7625,14 +7642,14 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
   // stronger hand than any standing) does not freeze the
   // land: the mark reserve below still guards the pool.
   const ordersWorkable = () => marks("mine").some((m) =>
-    m.c.offset > PASSIVE.minOffset && workers.some((o) => mayTouch(o, m.c)));
+    canDigColumn(m.tile, m.c) && workers.some((o) => mayTouch(o, m.c)));
 
   const chooseNext = async (w: Worker, prepaid = 0): Promise<void> => {
     // prepaid: one pair/piece a legacy carrier life already
     // paid for before conversion (2026-12-15).
     const raiseMarks = marks("raise").filter((m) => !claimed("target", m.tile.id, m.c.i, m.c.j, w));
     const mineMarks = marks("mine").filter((m) =>
-      !claimed("source", m.tile.id, m.c.i, m.c.j, w) && mayTouch(w, m.c) && m.c.offset > PASSIVE.minOffset);
+      !claimed("source", m.tile.id, m.c.i, m.c.j, w) && mayTouch(w, m.c) && canDigColumn(m.tile, m.c));
     // Air keeps first claim on dark-hex retrieval below,
     // but no hand defers the Tender's orders to a free Air
     // friend any more (2026-12-16): orders are top
@@ -8169,7 +8186,7 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
         // re-leg its wander) every tick.
         (w.life.intent !== "wander" || marks("mine").some((m) =>
           !claimed("source", m.tile.id, m.c.i, m.c.j, w) &&
-          mayTouch(w, m.c) && m.c.offset > PASSIVE.minOffset))) {
+          mayTouch(w, m.c) && canDigColumn(m.tile, m.c)))) {
       // ORDERS INTERRUPT (2026-12-16): a hand mid-whim or
       // on its way to retrieval/founding/land-tending
       // drops that work the beat workable mining/raising
@@ -20479,7 +20496,7 @@ export const handlers = {
    * an order and costs nothing; the work spends energy. */
   async terraformMoveHex(args: unknown, ctx?: ActionContext) {
     const TERRAFORM_HAND_ENERGY = 2; // Keeper-set price per hex moved by hand
-    const TERRAFORM_MIN_OFFSET = -2; // Keeper-set: how far below the crown a column may be dug
+    // Dig floor is the top's world level (PASSIVE.minTopLevel), not crown-relative.
     // NO HEIGHT CAP (Nigel, 2026-12-10 15:06): the old Keeper
     // stacking bound (+12) is struck — a column may rise as
     // high as matter and erosion allow.
@@ -20509,8 +20526,8 @@ export const handlers = {
     if (!columnOwnedByTile(toTile, toI, toJ)) badRequest("That column is not part of that territory.");
     const from = columnStateOf(ownerKey, fromTile.id, fromI, fromJ);
     const to = columnStateOf(ownerKey, toTile.id, toI, toJ);
-    if (from.offset - 1 < TERRAFORM_MIN_OFFSET)
-      badRequest("That column is dug as deep as the hand may dig — lift from higher ground.");
+    if (!canDigColumn(fromTile, from))
+      badRequest("That column top stands at the dig floor — lift from higher ground.");
     // SUPPORT LAW (2026-12-15): the hand never places a hex
     // into a sheer cliff — refused before energy is spent,
     // judged with the source column already dug.
@@ -20527,7 +20544,9 @@ export const handlers = {
       badRequest(`Moving a hex by hand costs ${TERRAFORM_HAND_ENERGY} energy — your pool holds ${Math.floor(await getEnergyFor(purse))}.`);
     const handBrick = digBrick(ownerKey, fromTile, from, 0);
     from.offset -= 1;
+    if (from.mark === "mine") { from.mark = null; from.markOrder = null; }
     to.offset += 1;
+    if (to.mark === "raise") { to.mark = null; to.markOrder = null; }
     placeBrick(handBrick, toTile, toI, toJ, crownHexesOf(toTile) + to.offset, "top", 9999, 0);
     // One block on top, one underneath (Nigel, 2026-12-10):
     // the destination's stored thickness grows with its top.
@@ -20590,15 +20609,27 @@ export const handlers = {
     const ordered = [...columns].sort((a, b) =>
       ((wx(a) - cx) ** 2 + (wy(a) - cy) ** 2) - ((wx(b) - cx) ** 2 + (wy(b) - cy) ** 2)
       || a.i - b.i || a.j - b.j || a.tileId - b.tileId);
+    // A Mine mark names a column, never a level (selection
+    // stores tileId:i:j only): mining removes that column's
+    // top brick. A column whose top already stands at the
+    // dig floor has no top brick to take — laying a mark
+    // there would strand a dead ring on the surface, so it
+    // is skipped and counted, spoken by the seat.
+    let marked = 0, skippedAtFloor = 0;
     ordered.forEach((c, rank) => {
       const state = columnStateOf(ownerKey, c.tileId, c.i, c.j);
+      if (mark === "mine" && !canDigColumn(tiles.get(c.tileId), state)) {
+        skippedAtFloor++;
+        return;
+      }
       state.mark = mark;
       state.markOrder = mark === null ? null : rank;
       persistColumnState(ownerKey, c.tileId, state);
+      marked++;
     });
     return {
-      ok: true as const, mark, marked: columns.length,
-      centre: mark === null ? null : ordered[0],
+      ok: true as const, mark, marked, skippedAtFloor,
+      centre: mark === null || marked === 0 ? null : ordered[0],
       territories: tileIds.length,
     };
   },
@@ -20687,7 +20718,7 @@ export const handlers = {
         const d = Math.hypot(x - px, y - py);
         if (d > RADIUS) continue;
         const c = byKey.get(`${i},${j}`) ?? columnStateOf(ownerKey, tile.id, i, j);
-        if (c.offset - 1 < -2) continue;
+        if (!canDigColumn(tile, c)) continue;
         candidates.push({ tile, c, d, top: crownHexesOf(tile) + c.offset });
       }
     }
@@ -20705,6 +20736,7 @@ export const handlers = {
       const brickId = digBrick(ownerKey, cand.tile, cand.c, 0);
       if (!brickId) continue;
       cand.c.offset -= 1;
+      if (cand.c.mark === "mine") { cand.c.mark = null; cand.c.markOrder = null; }
       persistColumnState(ownerKey, cand.tile.id, cand.c);
       sqlite.prepare("UPDATE brick_entities SET state='tender-held', carrier_placement_id=NULL, updated_at=? WHERE id=?")
         .run(brickNow(), brickId);

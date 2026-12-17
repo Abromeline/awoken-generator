@@ -140,7 +140,7 @@ check("no whim/retrieval spend while workable orders stand",
 // Phase 4: marks dug to the floor are unworkable — the
 // reserve still guards the pool (mining-works law).
 db.prepare("DELETE FROM telekinetic_flights WHERE owner_key=?").run(ownerKey);
-db.prepare("UPDATE territory_column_state SET offset_cubes=-2 WHERE owner_key=? AND terraform_mark='mine'").run(ownerKey);
+db.prepare("UPDATE territory_column_state SET offset_cubes=-4 WHERE owner_key=? AND terraform_mark='mine'").run(ownerKey);
 setPool(10, 0);
 db.prepare("DELETE FROM passive_lives WHERE owner_key=?").run(ownerKey);
 t = await tick();
