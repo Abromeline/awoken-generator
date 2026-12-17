@@ -794,6 +794,8 @@ export const territoryColumnState = sqliteTable("territory_column_state", {
   bottomOffset: integer("bottom_offset").notNull().default(0),
   placerPower: real("placer_power"),
   placerAwakenedId: integer("placer_awakened_id"),
+  // PURIFY COLUMN BY COLUMN (Nigel, 2026-12-17).
+  purified: integer("purified").notNull().default(0),
 });
 
 // BRICK ENTITIES (Nigel, 2026-12-10 21:32): each brick an

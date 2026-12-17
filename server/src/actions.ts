@@ -3752,6 +3752,98 @@ async function breakCurseForPurify(ownerKey: string, tile: any, breakerAwakenedI
   await grantEventXp(xpById, breakerAwakenedId, XP_PER_HEX_TAKEN);
 }
 
+/* ── PURIFY COLUMN BY COLUMN (Nigel, 2026-12-17) ──────
+ * "3d version doesnt seem to have a way to purify tiles
+ * ... i like the idea of purifyin column by column to
+ * eventually claim the full territory" — option B chosen:
+ * Awokin work ordered (marked) cursed columns and
+ * purification costs energy; the Tender may also purify
+ * the land under him, and doing so damages his health.
+ * A territory is claimed only when ALL 289 owned columns
+ * stand purified; until then it stays cursed ground with
+ * cleansed columns standing clean inside it. Keeper
+ * measures, flagged for Nigel's play: one Awokin act
+ * cleanses a Power-sized cluster (at least 3 columns)
+ * for 1 energy; the Tender cleanses 3 columns per 2.8 s
+ * beat under him at an extra 0.5% of his greatest health
+ * per beat, on top of the curse's own withering. A later
+ * passive-tree buff may raise curse resistance and
+ * purify speed (Nigel: "if we keep it we will add buff
+ * in the passive tree") — noted, not built here. */
+export const PURIFY_COLUMN_ENERGY_PER_ACT = 1;
+export const PURIFY_COLUMNS_MIN_PER_ACT = 3;
+export const TENDER_PURIFY_COLUMNS_PER_BEAT = 3;
+export const TENDER_PURIFY_HARM_PER_BEAT = 0.005;
+
+function purifiedColumnCount(ownerKey: string, tileId: number): number {
+  const row = sqlite.prepare(
+    "SELECT COUNT(*) AS n FROM territory_column_state WHERE owner_key = ? AND tile_id = ? AND purified = 1",
+  ).get(ownerKey, tileId) as any;
+  return Number(row?.n ?? 0);
+}
+
+/** Claim a cursed territory whose every owned column now
+ *  stands purified. Returns true when the claim landed.
+ *  An Awokin breaker claims through the standing break
+ *  (its element, deed, advance, XP, frontier reveal); the
+ *  Tender's own underfoot cleansing claims as root, the
+ *  standing default, through the same fields. */
+async function claimIfAllColumnsPurified(
+  ownerKey: string, tile: any,
+  breaker?: { awakenedId: number; placementId: number },
+): Promise<boolean> {
+  if (!tile?.cursed) return false;
+  if (purifiedColumnCount(ownerKey, tile.id) < COLUMN_OWNED_OFFSETS.length) return false;
+  sqlite.prepare(
+    "UPDATE territory_column_state SET terraform_mark = NULL, terraform_order = NULL WHERE owner_key = ? AND tile_id = ? AND terraform_mark = 'purify'",
+  ).run(ownerKey, tile.id);
+  sqlite.prepare("DELETE FROM purifies WHERE owner_key = ? AND tile_id = ?").run(ownerKey, tile.id);
+  if (breaker) {
+    await breakCurseForPurify(ownerKey, tile, breaker.awakenedId, breaker.placementId);
+    return true;
+  }
+  const sparked = Math.random() < 0.05;
+  await db.update(schema.territoryTiles)
+    .set({ cursed: 0, element: "root", curseHp: null, curseMaxHp: null, curseDrain: 0, spark: sparked ? 1 : 0, ...PURIFIED_TILE_FIELDS })
+    .where(eq(schema.territoryTiles.id, tile.id));
+  tile.cursed = 0; tile.element = "root"; tile.curseHp = null; tile.curseMaxHp = null;
+  tile.curseDrain = 0; tile.spark = sparked ? 1 : 0;
+  Object.assign(tile, PURIFIED_TILE_FIELDS);
+  try { sqlite.prepare("UPDATE territory_tiles SET worm_scar = 0 WHERE id = ?").run(tile.id); } catch { /* pre-scar db */ }
+  (tile as any).wormScar = 0;
+  await grantRootSprigBaseline(tile);
+  await expandFrontier(ownerKey, tile.q, tile.r);
+  return true;
+}
+
+/** The Tender purifies the land under him (Nigel,
+ *  2026-12-17, a trial): the nearest unpurified columns to
+ *  the territory's centre cleanse first — his stand is
+ *  tile-grain server-side, so centre-out is the honest
+ *  reading of "under them" until a column-grain stand is
+ *  served. Returns columns cleansed this call. */
+function purifyColumnsUnderTender(ownerKey: string, tile: any, count: number): number {
+  if (!tile?.cursed || count <= 0) return 0;
+  const done = new Set<string>(
+    (sqlite.prepare(
+      "SELECT col_i AS i, col_j AS j FROM territory_column_state WHERE owner_key = ? AND tile_id = ? AND purified = 1",
+    ).all(ownerKey, tile.id) as any[]).map((r) => `${r.i},${r.j}`),
+  );
+  const centreI = COLUMN_LATTICE_STEP * tile.q, centreJ = COLUMN_LATTICE_STEP * tile.r;
+  const targets = [...COLUMN_OWNED_OFFSETS]
+    .sort((a, b) => columnHexDist(a.di, a.dj) - columnHexDist(b.di, b.dj) || a.di - b.di || a.dj - b.dj)
+    .map((o) => ({ i: centreI + o.di, j: centreJ + o.dj }))
+    .filter((c) => !done.has(`${c.i},${c.j}`))
+    .slice(0, count);
+  for (const c of targets) {
+    const state = columnStateOf(ownerKey, tile.id, c.i, c.j);
+    state.purified = true;
+    if (state.mark === "purify") { state.mark = null; state.markOrder = null; }
+    persistColumnState(ownerKey, tile.id, state);
+  }
+  return targets.length;
+}
+
 /** Settle every purify order on the land against the clock —
  *  the lazy reckoning, run at the read and on the master
  *  clock's slow gear like the channels'. Each order is
@@ -4631,40 +4723,40 @@ async function persistRiseBank(tile: any, bank: RiseBank): Promise<void> {
 // requires +1 bottom). placer*: standing of the last
 // hand that placed a hex here — weaker Awokin tend to
 // leave stronger work alone (Nigel, 2026-12-10).
-type ColumnState = { i: number; j: number; offset: number; bank: RiseBank; ready: boolean; mark: "raise" | "mine" | null; markOrder: number | null; bottom: number; placerPower: number | null; placerAwakenedId: number | null };
+type ColumnState = { i: number; j: number; offset: number; bank: RiseBank; ready: boolean; mark: "raise" | "mine" | "purify" | null; markOrder: number | null; bottom: number; placerPower: number | null; placerAwakenedId: number | null; purified: boolean };
 // Lower was renamed Mine (Nigel, 2026-12-10 14:45); rows
 // written before the rename read as mine, writes say mine.
-const readMark = (v: unknown): "raise" | "mine" | null => v === "raise" ? "raise" : v === "mine" || v === "lower" ? "mine" : null;
+const readMark = (v: unknown): "raise" | "mine" | "purify" | null => v === "raise" ? "raise" : v === "mine" || v === "lower" ? "mine" : v === "purify" ? "purify" : null;
 function columnStateOf(ownerKey: string, tileId: number, colI: number, colJ: number): ColumnState {
   const row = sqlite.prepare(`SELECT offset_cubes AS offset, bank_root AS root, bank_tide AS tide,
       bank_sky AS sky, bank_stone AS stone, terraform_mark AS mark, terraform_order AS markOrder,
-      bottom_offset AS bottom, placer_power AS placerPower, placer_awakened_id AS placerAwakenedId FROM territory_column_state
+      bottom_offset AS bottom, placer_power AS placerPower, placer_awakened_id AS placerAwakenedId, purified FROM territory_column_state
     WHERE owner_key = ? AND tile_id = ? AND col_i = ? AND col_j = ?`)
     .get(ownerKey, tileId, colI, colJ) as any;
   const bank = emptyRiseBank();
   if (row) for (const el of RISE_BANK_ELEMENTS)
     bank[el] = Math.min(RISE_PER_ELEMENT_POINTS, Math.max(0, Number(row[el]) || 0));
-  return { i: colI, j: colJ, offset: row?.offset ?? 0, bank, ready: riseBankReady(bank), mark: readMark(row?.mark), markOrder: row?.markOrder ?? null, bottom: row?.bottom ?? 0, placerPower: row?.placerPower ?? null, placerAwakenedId: row?.placerAwakenedId ?? null };
+  return { i: colI, j: colJ, offset: row?.offset ?? 0, bank, ready: riseBankReady(bank), mark: readMark(row?.mark), markOrder: row?.markOrder ?? null, bottom: row?.bottom ?? 0, placerPower: row?.placerPower ?? null, placerAwakenedId: row?.placerAwakenedId ?? null, purified: !!row?.purified };
 }
 function persistColumnState(ownerKey: string, tileId: number, state: ColumnState): void {
   sqlite.prepare(`INSERT INTO territory_column_state
-      (owner_key, tile_id, col_i, col_j, offset_cubes, bank_root, bank_tide, bank_sky, bank_stone, terraform_mark, terraform_order, bottom_offset, placer_power, placer_awakened_id)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      (owner_key, tile_id, col_i, col_j, offset_cubes, bank_root, bank_tide, bank_sky, bank_stone, terraform_mark, terraform_order, bottom_offset, placer_power, placer_awakened_id, purified)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT (owner_key, tile_id, col_i, col_j) DO UPDATE SET
       offset_cubes = excluded.offset_cubes, bank_root = excluded.bank_root,
       bank_tide = excluded.bank_tide, bank_sky = excluded.bank_sky, bank_stone = excluded.bank_stone,
       terraform_mark = excluded.terraform_mark, terraform_order = excluded.terraform_order,
       bottom_offset = excluded.bottom_offset, placer_power = excluded.placer_power,
-      placer_awakened_id = excluded.placer_awakened_id`)
+      placer_awakened_id = excluded.placer_awakened_id, purified = excluded.purified`)
     .run(ownerKey, tileId, state.i, state.j, state.offset,
       roundMix(state.bank.root), roundMix(state.bank.tide), roundMix(state.bank.sky), roundMix(state.bank.stone), state.mark, state.markOrder,
-      state.bottom ?? 0, state.placerPower ?? null, state.placerAwakenedId ?? null);
+      state.bottom ?? 0, state.placerPower ?? null, state.placerAwakenedId ?? null, state.purified ? 1 : 0);
   state.ready = riseBankReady(state.bank);
 }
 function columnStatesByTile(ownerKey: string): Map<number, ColumnState[]> {
   const rows = sqlite.prepare(`SELECT tile_id AS tileId, col_i AS i, col_j AS j, offset_cubes AS offset,
       bank_root AS root, bank_tide AS tide, bank_sky AS sky, bank_stone AS stone, terraform_mark AS mark, terraform_order AS markOrder,
-      bottom_offset AS bottom, placer_power AS placerPower, placer_awakened_id AS placerAwakenedId
+      bottom_offset AS bottom, placer_power AS placerPower, placer_awakened_id AS placerAwakenedId, purified
     FROM territory_column_state WHERE owner_key = ? ORDER BY col_i, col_j`).all(ownerKey) as any[];
   const byTile = new Map<number, ColumnState[]>();
   for (const row of rows) {
@@ -4672,7 +4764,7 @@ function columnStatesByTile(ownerKey: string): Map<number, ColumnState[]> {
     for (const el of RISE_BANK_ELEMENTS)
       bank[el] = Math.min(RISE_PER_ELEMENT_POINTS, Math.max(0, Number(row[el]) || 0));
     const list = byTile.get(row.tileId) ?? [];
-    list.push({ i: row.i, j: row.j, offset: row.offset, bank, ready: riseBankReady(bank), mark: readMark(row.mark), markOrder: row.markOrder ?? null, bottom: row.bottom ?? 0, placerPower: row.placerPower ?? null, placerAwakenedId: row.placerAwakenedId ?? null });
+    list.push({ i: row.i, j: row.j, offset: row.offset, bank, ready: riseBankReady(bank), mark: readMark(row.mark), markOrder: row.markOrder ?? null, bottom: row.bottom ?? 0, placerPower: row.placerPower ?? null, placerAwakenedId: row.placerAwakenedId ?? null, purified: !!row.purified });
     byTile.set(row.tileId, list);
   }
   return byTile;
@@ -4699,11 +4791,13 @@ function columnStatesByTile(ownerKey: string): Map<number, ColumnState[]> {
  *  ~80 marked. */
 type ColumnSnapshotView = {
   i: number; j: number; offset: number; ready: boolean; bottom: number;
-  mark?: "raise" | "mine"; markOrder?: number | null;
+  mark?: "raise" | "mine" | "purify"; markOrder?: number | null;
+  purified?: 1;
 };
 function columnSnapshotView(c: ColumnState): ColumnSnapshotView {
   const view: ColumnSnapshotView = { i: c.i, j: c.j, offset: c.offset, ready: c.ready, bottom: c.bottom ?? 0 };
   if (c.mark) { view.mark = c.mark; view.markOrder = c.markOrder ?? null; }
+  if (c.purified) view.purified = 1;
   return view;
 }
 
@@ -6158,6 +6252,19 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     for (const tile of clean)
       for (const c of colsByTile.get(tile.id) ?? [])
         if (c.mark === mark) out.push({ tile, c });
+    return out.sort((a, b) => (a.c.markOrder ?? 0) - (b.c.markOrder ?? 0));
+  };
+  /* PURIFY ORDERS (Nigel, 2026-12-17, option B): marked
+   * cursed columns are standing work like Raise/Mine —
+   * top priority, nearest first, costing energy per act.
+   * A cleansed column's mark clears as it purifies; the
+   * territory claims when its last column cleanses. */
+  const purifyMarks = () => {
+    const out: { tile: any; c: ColumnState }[] = [];
+    for (const tile of tiles)
+      if (tile.cursed)
+        for (const c of colsByTile.get(tile.id) ?? [])
+          if (c.mark === "purify" && !c.purified) out.push({ tile, c });
     return out.sort((a, b) => (a.c.markOrder ?? 0) - (b.c.markOrder ?? 0));
   };
   /* NEAREST WORK FIRST (Nigel, 2026-12-17: mining "taking
@@ -7658,7 +7765,7 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
   // no hand can work (dug to the floor, or placed by a
   // stronger hand than any standing) does not freeze the
   // land: the mark reserve below still guards the pool.
-  const ordersWorkable = () => marks("mine").some((m) =>
+  const ordersWorkable = () => purifyMarks().length > 0 || marks("mine").some((m) =>
     canDigColumn(m.tile, m.c) && workers.some((o) => mayTouch(o, m.c)));
 
   const chooseNext = async (w: Worker, prepaid = 0): Promise<void> => {
@@ -7674,6 +7781,32 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     const airFree = workers.some((o) => o !== w && o.element === "sky" &&
       (o.life.phase === "wander" || o.life.ends_at <= now) &&
       !["raise", "mine", "mountain"].includes(o.life.intent));
+    // PURIFY FIRST among orders (Nigel, 2026-12-17): a
+    // hand flies to the nearest marked cursed column and
+    // cleanses a Power-sized cluster there for 1 energy.
+    // A spent pool holds the hand near the work, spoken.
+    {
+      const pMarks = nearestMarks(w, purifyMarks().filter((m) =>
+        !claimed("target", m.tile.id, m.c.i, m.c.j, w)));
+      if (pMarks.length) {
+        if (!(await spendEnergy(purse, PURIFY_COLUMN_ENERGY_PER_ACT))) {
+          chooseWait(w, "The pool is spent — purification waits for energy.");
+          return;
+        }
+        const m = pMarks[0];
+        w.life.intent = "purify"; w.life.carried = 0; w.life.job_ref = null;
+        w.life.source_tile_id = null; w.life.source_i = w.life.source_j = null;
+        w.life.target_tile_id = m.tile.id; w.life.target_i = m.c.i; w.life.target_j = m.c.j;
+        w.life.note = `${w.aw.name} flies to the marked curse to purify it column by column.`;
+        events.push(w.life.note);
+        leg(w, "toPurify", { ...colPoint(m.tile, m.c.i, m.c.j),
+          z: crownHexesOf(m.tile) + m.c.offset + 2.5 });
+        // The cleansing itself takes a breath at the column.
+        w.life.ends_at += 2500;
+        changed = true;
+        return;
+      }
+    }
     // Mine feeds Raise, centre-out, strongest hands first —
     // telekinetically now: the cluster pulls out at once,
     // bottoms stream underneath first, tops follow.
@@ -8106,6 +8239,35 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
         await chooseNext(w);
         return;
       }
+      case "toPurify": {
+        // Cleanse the nearest marked columns to where the
+        // hand stands — a Power-sized cluster, at least
+        // PURIFY_COLUMNS_MIN_PER_ACT (Keeper measures).
+        const cap = Math.max(PURIFY_COLUMNS_MIN_PER_ACT, Math.floor(w.power));
+        const pos = lifePosAt(l, now);
+        const targets = nearestMarks(w, purifyMarks()).slice(0, cap);
+        const touchedTiles = new Map<number, any>();
+        for (const m of targets) {
+          m.c.purified = true;
+          m.c.mark = null; m.c.markOrder = null;
+          persist(m.tile.id, m.c);
+          touchedTiles.set(m.tile.id, m.tile);
+        }
+        if (targets.length) {
+          events.push(`${w.aw.name} purifies ${targets.length} column${targets.length > 1 ? "s" : ""} — clean ground stands inside the curse.`);
+          changed = true;
+        }
+        for (const tile of touchedTiles.values()) {
+          if (await claimIfAllColumnsPurified(ownerKey, tile,
+            { awakenedId: w.aw.id, placementId: w.p.id })) {
+            events.push(`The last column cleanses — the territory is claimed whole.`);
+            changed = true;
+          }
+        }
+        void pos;
+        await chooseNext(w);
+        return;
+      }
       case "toWhim": {
         if (tgtTile && tgt) {
           if (l.intent === "plant") {
@@ -8203,13 +8365,13 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     if (!(await convertLegacyCarrier(w)) && now >= w.life.ends_at)
       await completeLeg(w);
     else if (now < w.life.ends_at && ordersWorkable() &&
-        !["raise", "mine"].includes(w.life.intent) &&
+        !["raise", "mine", "purify"].includes(w.life.intent) &&
         w.life.phase !== "telekinetic" &&
         // A wandering hand breaks off only when it can
         // actually take a mark — a hand already waiting
         // out the orders hold must not re-choose (and
         // re-leg its wander) every tick.
-        (w.life.intent !== "wander" || marks("mine").some((m) =>
+        (w.life.intent !== "wander" || purifyMarks().length > 0 || marks("mine").some((m) =>
           !claimed("source", m.tile.id, m.c.i, m.c.j, w) &&
           mayTouch(w, m.c) && canDigColumn(m.tile, m.c)))) {
       // ORDERS INTERRUPT (2026-12-16): a hand mid-whim or
@@ -15119,6 +15281,10 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
               (target as any).wormScar = scar;
             }
             target.cursed = 1; target.curseHp = maxHp; target.curseMaxHp = maxHp; target.curseDrain = 0; target.spark = 0;
+            // Ground won column by column and lost again
+            // stands cursed whole: no cleansed column
+            // survives the turning.
+            sqlite.prepare("UPDATE territory_column_state SET purified = 0 WHERE owner_key = ? AND tile_id = ?").run(ownerKey, target.id);
             (target as any).sprigs = 0; (target as any).hp = dormantHp;
             sqlite.prepare("UPDATE field_placements SET grass_paid_at = ? WHERE tile_id = ?")
               .run(Date.now(), target.id);
@@ -18504,6 +18670,30 @@ export const handlers = {
     if (elapsed < 1000) { save(); return standTileId; }
     const beats = elapsed / 2800;
     if (tile.cursed) {
+      // THE TENDER PURIFIES UNDER HIM (Nigel, 2026-12-17,
+      // a trial): standing on cursed ground cleanses the
+      // columns under him, centre-out, and the cleansing
+      // itself damages his health — on top of the curse's
+      // withering, and even where warding/veil shelters
+      // him from the withering (protection is not a free
+      // claim). If the last column cleanses, the territory
+      // claims whole. Passive-tree curse resistance /
+      // purify speed buff noted for later, not built.
+      const cleansed = purifyColumnsUnderTender(ownerKey,
+        tile, Math.max(1, Math.round(TENDER_PURIFY_COLUMNS_PER_BEAT * beats)));
+      if (cleansed > 0) {
+        hp -= maxHp * TENDER_PURIFY_HARM_PER_BEAT * beats;
+        if (hp <= 0) {
+          hp = 0; wm = null; downUntil = now + TENDER_BLACKOUT_MS;
+          sqlite.prepare("UPDATE tender_progress SET hp = 0, curse_watermark = NULL, down_until = ?, fell_count = fell_count + 1 WHERE owner_key = ?")
+            .run(downUntil, ownerKey);
+          return standTileId;
+        }
+        if (await claimIfAllColumnsPurified(ownerKey, tile)) {
+          wm = now; save();
+          return standTileId;
+        }
+      }
       // THE WARDING'S SHELTER (Dark Builds, Build 2,
       // reading 4): the raised warding, a KEPT tile, or a
       // Strong/Grand Curse Veil ends his body's withering
@@ -19656,7 +19846,12 @@ export const handlers = {
       // clean ground. The stamp is the only exemption; an
       // un-stamped cursed tile's rows are struck as before.
       if (t.cursed) {
-        if ((t as any).frontierRelief > 0) {
+        // PURIFY COLUMN BY COLUMN (2026-12-17): rows carrying
+        // a Purify mark or a cleansed column are the claim's
+        // own record — never struck, stamped or not.
+        const purifyRows = (columnMap.get((t as any).id) ?? [])
+          .some((c) => c.purified || c.mark === "purify");
+        if ((t as any).frontierRelief > 0 || purifyRows) {
           (t as any).columns = columnMap.get((t as any).id)?.map(columnSnapshotView) ?? null;
         } else {
           if (columnMap.has((t as any).id)) {
@@ -20597,7 +20792,7 @@ export const handlers = {
    *  accepted as the old name of Mine and stored as mine. */
   async terraformMark(args: unknown, ctx?: ActionContext) {
     const parsed = z.object({
-      mark: z.enum(["raise", "mine", "lower"]).nullable(),
+      mark: z.enum(["raise", "mine", "lower", "purify"]).nullable(),
       columns: z.array(z.object({
         tileId: z.number().int().positive(), i: z.number().int(), j: z.number().int(),
       })).min(1).max(2400),
@@ -20614,9 +20809,11 @@ export const handlers = {
         .where(and(eq(schema.territoryTiles.id, tileId), eq(schema.territoryTiles.ownerKey, ownerKey))).limit(1);
       const tile = rows[0] as any;
       if (!tile) badRequest("Some of that ground is not yours to terraform — nothing was marked.");
-      if (tile.cursed) badRequest("Some of that ground is still cursed — nothing was marked. Win it first.");
-      if (buildUnderway(tile) || foundingIncomplete(tile)) badRequest("That territory is not complete — nothing was marked. It must stand full first.");
-      if ((tile as any).baked) badRequest("Some of that ground is baked sealed — nothing was marked.");
+      // PURIFY marks are the one order cursed ground takes
+      // (Nigel, 2026-12-17); Raise/Mine still refuse it.
+      if (tile.cursed && mark !== "purify" && mark !== null) badRequest("Some of that ground is still cursed — mark it Purify to win it column by column.");
+      if (!tile.cursed && (buildUnderway(tile) || foundingIncomplete(tile))) badRequest("That territory is not complete — nothing was marked. It must stand full first.");
+      if (!tile.cursed && (tile as any).baked) badRequest("Some of that ground is baked sealed — nothing was marked.");
       tiles.set(tileId, tile);
     }
     for (const c of columns)
@@ -20637,11 +20834,18 @@ export const handlers = {
     // dig floor has no top brick to take — laying a mark
     // there would strand a dead ring on the surface, so it
     // is skipped and counted, spoken by the seat.
-    let marked = 0, skippedAtFloor = 0;
+    let marked = 0, skippedAtFloor = 0, skippedClean = 0;
     ordered.forEach((c, rank) => {
       const state = columnStateOf(ownerKey, c.tileId, c.i, c.j);
       if (mark === "mine" && !canDigColumn(tiles.get(c.tileId), state)) {
         skippedAtFloor++;
+        return;
+      }
+      // A Purify mark lands only on a still-cursed,
+      // not-yet-purified column; clean or cleansed columns
+      // in the shape are skipped and counted, spoken.
+      if (mark === "purify" && (!tiles.get(c.tileId).cursed || state.purified)) {
+        skippedClean++;
         return;
       }
       state.mark = mark;
@@ -20650,7 +20854,7 @@ export const handlers = {
       marked++;
     });
     return {
-      ok: true as const, mark, marked, skippedAtFloor,
+      ok: true as const, mark, marked, skippedAtFloor, skippedClean,
       centre: mark === null || marked === 0 ? null : ordered[0],
       territories: tileIds.length,
     };

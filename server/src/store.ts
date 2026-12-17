@@ -794,6 +794,14 @@ sqlite.exec(`CREATE TABLE IF NOT EXISTS territory_column_state (
   if (!columnCols.some((col) => col.name === "placer_awakened_id")) {
     sqlite.exec(`ALTER TABLE territory_column_state ADD COLUMN placer_awakened_id INTEGER`);
   }
+  // PURIFY COLUMN BY COLUMN (Nigel, 2026-12-17): a cursed
+  // territory is claimed when every one of its 289 owned
+  // columns stands purified. The flag lives on the column
+  // row itself, beside its relief offset, so a half-won
+  // territory keeps exactly the columns already cleansed.
+  if (!columnCols.some((col) => col.name === "purified")) {
+    sqlite.exec(`ALTER TABLE territory_column_state ADD COLUMN purified INTEGER NOT NULL DEFAULT 0`);
+  }
 }
 sqlite.exec(`CREATE TABLE IF NOT EXISTS passive_lives (
   id INTEGER PRIMARY KEY AUTOINCREMENT,

@@ -541,7 +541,13 @@ function skinOfElement(el: string, draw: number): Skin {
  *  attunement claim patches in proportion to their points —
  *  a half-attuned hex SHOWS half-converted ground (design §3,
  *  layer 3). */
-function columnSkin(t: TerritoryTile, salt: number): Skin {
+function columnSkin(t: TerritoryTile, salt: number, purified = false): Skin {
+  if (t.cursed && purified) {
+    // PURIFY COLUMN BY COLUMN (Nigel, 2026-12-17): a
+    // cleansed column stands clean inside the curse,
+    // wearing its ground's element skin.
+    return skinOfElement(t.element, tileDraw(t, 3, salt + 500));
+  }
   if (t.cursed) {
     const d = tileDraw(t, 9, salt + 1300);
     return d < 0.34 ? "crustDark" : d < 0.72 ? "crust" : "crustBright";
@@ -684,9 +690,11 @@ function generateTile(
     // reading of Nigel's word, flagged for his eye.
     const shaped = new Map<string, number>();
     const shapedBottom = new Map<string, number>();
+    const purifiedCols = new Set<string>();
     if (t.columns) for (const c of t.columns) {
       shaped.set(`${c.i},${c.j}`, c.offset);
       if (typeof c.bottom === "number") shapedBottom.set(`${c.i},${c.j}`, c.bottom);
+      if (c.purified) purifiedCols.add(`${c.i},${c.j}`);
     }
     const cols: GenColumn[] = [];
     for (const off of OWNED_OFFSETS) {
@@ -702,7 +710,7 @@ function generateTile(
       const bottom = Math.min(crown - taperDepth + 1 - raise, top - 1);
       cols.push({
         i, j, x: w.x, y: w.y, top, bottom, offset,
-        skin: columnSkin(t, i * 131 + j * 17),
+        skin: columnSkin(t, i * 131 + j * 17, purifiedCols.has(`${i},${j}`)),
         tileId: t.id, dist: off.dist, rubble, raise, taperDepth,
       });
     }
@@ -917,7 +925,7 @@ export function generateLand(tiles: TerritoryTile[]): GenLand {
 export function tileStructKey(t: TerritoryTile, dark = false): string {
   const cols = t.columns?.length
     ? [...t.columns].sort((a, b) => a.i - b.i || a.j - b.j)
-      .map((c) => `${c.i},${c.j}+${c.offset}/${c.bottom ?? ""}`).join(",")
+      .map((c) => `${c.i},${c.j}+${c.offset}/${c.bottom ?? ""}${c.purified ? "p" : ""}`).join(",")
     : "";
   return `${t.q},${t.r}:${t.cursed}:${t.height ?? ""}:${t.traysSealed ?? ""}:${t.rubbleHeight ?? 0}:${t.element}:${t.building ?? ""}:${t.attuneElement ?? ""}:${t.attunePoints == null ? "" : Math.round(t.attunePoints)}:${t.mix ? `${Math.round(t.mix.sky)}/${Math.round(t.mix.stone)}/${Math.round(t.mix.tide)}/${Math.round(t.mix.root)}` : ""}:${dark ? "dark" : ""}:${t.founding ?? 0}:${t.waterLevel ?? 0}:${t.z ?? 0}:${cols}`;
 }

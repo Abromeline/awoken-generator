@@ -1454,7 +1454,7 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
     });
   };
   const tfParse = (key: string) => { const [tileId, i, j] = key.split(":").map(Number); return { tileId, i, j }; };
-  const tfMark = async (mark: "raise" | "mine" | null) => {
+  const tfMark = async (mark: "raise" | "mine" | "purify" | null) => {
     if (!tfSelection.length) { showHexNotice("Choose columns first — draw a lasso round them, Shift adds, Ctrl toggles."); return; }
     const ghosts = tfSelection.filter((k) => k.startsWith("ghost:"));
     const cols = tfSelection.filter((k) => !k.startsWith("ghost:"));
@@ -1467,12 +1467,13 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
           return;
         }
       } else if (ghosts.length && mark !== null) {
-        showHexNotice("Empty hexes can only be Raised — that founds new territory there.");
+        showHexNotice(mark === "purify" ? "Empty hexes hold no curse to purify." : "Empty hexes can only be Raised — that founds new territory there.");
         if (!cols.length) return;
       }
       const r = await api.terraformMark({ mark, columns: cols.map(tfParse) });
       await refreshTerritory();
       showHexNotice(mark === null ? `The mark is lifted from ${r.marked} columns.`
+        : mark === "purify" ? `${r.marked} columns marked Purify — the Awokin will cleanse them column by column, at an energy cost; the territory claims when every column stands clean.${r.skippedClean ? ` ${r.skippedClean} already stand clean.` : ""}`
         : mark === "raise" ? `${r.marked} columns marked Raise — the Awokin will bring blocks here, from the middle out, and a peak will grow in your shape.`
         : `${r.marked} columns marked Mine — the Awokin will remove the top brick here, from the middle out, and carry the blocks to your Raise ground.${r.skippedAtFloor ? ` ${r.skippedAtFloor} already stand at the dig floor, so no mark was laid there.` : ""}`);
     } catch (e) { showHexNotice(refusalText(e, "The mark would not take.")); }
@@ -1480,7 +1481,8 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
   const tfTap = async (t: { id: number }, tap: { colI?: number; colJ?: number }, mods: { shift: boolean; ctrl: boolean }) => {
     if (t.id === 0) { tfApplySelection([`ghost:${tap.colI}:${tap.colJ}`], mods); return; }
     const tile = tiles.find((x) => x.id === t.id);
-    if (tile?.cursed) { showHexNotice("That ground is still cursed — it takes no Terraform orders. Win it first."); return; }
+    // Cursed columns select for Purify marks (Nigel,
+    // 2026-12-17); Raise/Mine refuse them at the mark.
     if (tile && (tile.buildStage ?? 0) >= 1 && (tile.buildStage ?? 0) <= 4) {
       showHexNotice("That territory is still building — it takes no orders until it stands complete."); return;
     }
@@ -11977,6 +11979,7 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
               <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                 <button className="abtn small" style={{color:"#0d2b12",background:"#7de08f"}} onClick={() => void tfMark("raise")}>▲ Raise</button>
                 <button className="abtn small" style={{color:"#2b1206",background:"#ff9a55"}} onClick={() => void tfMark("mine")}>⛏ Mine</button>
+                <button className="abtn small" style={{color:"#0d2b12",background:"#eaffea"}} onClick={() => void tfMark("purify")}>✦ Purify</button>
                 <button className="abtn small" style={{color:"#221a08",background:"#e8dcc0"}} onClick={() => void tfMark(null)}>Clear mark</button>
                 <button className="abtn small" style={{color:"#221a08",background:"#ffd700"}} disabled={tfSelection.length !== 1 && !tfHeld}
                   onClick={() => {

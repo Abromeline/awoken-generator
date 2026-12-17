@@ -2311,7 +2311,9 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
             const inPts = topSamples(c).filter((s) =>
               inShape(projectWorld(rt, host, new THREE.Vector3(s.x, s.y, s.z))));
             if (!inPts.length) continue;
-            if (t.cursed) { refused.add("cursed ground takes no orders — win it first"); continue; }
+            // Cursed columns are selectable: Purify marks
+            // are their order (Nigel, 2026-12-17). Raise/
+            // Mine on them is refused at the mark door.
             if ((t.buildStage ?? 0) >= 1 && (t.buildStage ?? 0) <= 4) { refused.add("territory still building takes no orders until it stands complete"); continue; }
             if ((t as any).founding) { refused.add("founding territory takes no orders until its columns stand complete"); continue; }
             if ((t as any).baked) { refused.add("baked-sealed ground takes no orders"); continue; }
@@ -2335,8 +2337,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
           for (const gt of rt.land.tiles) {
             if (gt.columns.length) continue;
             if (inShape(projectWorld(rt, host, new THREE.Vector3(gt.cx, gt.cy, hexZ(gt.crown)))))
-              refused.add(gt.tile.cursed ? "cursed ground takes no orders — win it first"
-                : "founding territory takes no orders until its columns stand complete");
+              refused.add("founding territory takes no orders until its columns stand complete");
           }
           for (const g of ghostHexes(p)) {
             const wpt = axialWorld(g.q, g.r);
@@ -2788,7 +2789,7 @@ function syncTerraformMarkers(rt: Runtime) {
   };
   for (const m of marks.slice(0, 2400)) {
     const centre = m.order === 0;
-    add(m.key, m.kind === "raise" ? 0x51ff7a : 0xff7a33,
+    add(m.key, m.kind === "raise" ? 0x51ff7a : m.kind === "purify" ? 0xeaffea : 0xff7a33,
       centre ? 0.14 : 0.09, centre ? 0.34 : 0.22, 0.3);
   }
   for (const key of [...sel].slice(0, 2400)) {
