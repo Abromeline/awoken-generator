@@ -502,7 +502,7 @@ interface Props {
 // stone one needs ~9.8s, and the young outrun them both. Mixed
 // parts average by their sum; a part with no filed element votes
 // the middle road (elementForPiece: the filing is the only judge).
-const MARCH_SECONDS_PER_HEX: Record<string, number> = { sky: 1.6, fire: 2.2, tide: 2.6, root: 3.2, stone: 4.5, neutral: 3.0 };
+const MARCH_SECONDS_PER_HEX: Record<string, number> = { sky: 0.8, fire: 1.1, tide: 1.3, root: 1.6, stone: 2.25, neutral: 1.5 }; // doubled pace 2026-12-17, mirrors server
 function hexDistanceAxial(aq: number, ar: number, bq: number, br: number): number {
   return (Math.abs(aq - bq) + Math.abs(ar - br) + Math.abs((aq + ar) - (bq + br))) / 2;
 }

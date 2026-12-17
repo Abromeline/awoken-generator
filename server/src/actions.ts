@@ -258,7 +258,9 @@ function awokenLevelOf(experience: number): number {
  *  level-20 cap as nineteen steps) — the same literal stands in all
  *  four readers (Territory's draw and march, this march, the
  *  Table's march) so no ground disagrees about how big she stands. */
-const MARCH_SECONDS_PER_HEX: Record<string, number> = { sky: 1.6, fire: 2.2, tide: 2.6, root: 3.2, stone: 4.5, neutral: 3.0 };
+// AWOKIN SPEED (Nigel, 2026-12-17: mining and loot took too long):
+// march pace doubled — seconds per hex halved, element ratios kept.
+const MARCH_SECONDS_PER_HEX: Record<string, number> = { sky: 0.8, fire: 1.1, tide: 1.3, root: 1.6, stone: 2.25, neutral: 1.5 };
 function marchSecondsPerHexFor(layers: { element?: string | null }[], experience: number): number {
   let pace = MARCH_SECONDS_PER_HEX.neutral;
   if (layers.length) {
@@ -4846,9 +4848,9 @@ const PASSIVE = {
   // Every pace below doubles together, so the element ratios
   // (Sky fastest, Rock slowest, by the march ladder paceSpeed
   // reads) and the wander/work ratio stand exactly as ruled.
-  workSpeed: (0.34 / 3) * 2, // was 0.34/3 (2026-12-10: three times slower, smooth)
-  wanderSpeed: (0.11 / 3) * 2,
-  airSpeed: (0.62 / 3) * 2,  // Air floats fastest (the float law)
+  workSpeed: (0.34 / 3) * 4, // doubled again 2026-12-17 (Nigel: mining/loot too long), Keeper factor 2x // was 0.34/3 (2026-12-10: three times slower, smooth)
+  wanderSpeed: (0.11 / 3) * 4,
+  airSpeed: (0.62 / 3) * 4,  // Air floats fastest (the float law)
   erosionOver: 3,      // Nigel: stacks over three unsupported fall
   // ── remainder prices/paces, Keeper-set, ONE place ──
   foundingJobEnergy: 2,   // per base brick streamed out to found a column

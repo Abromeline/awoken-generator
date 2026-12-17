@@ -3639,7 +3639,7 @@ function updateFigures(rt: Runtime, p: VoxelLand3DProps) {
     // Nigel 2026-12-14 23:40: Awokin movement twice as fast
     // (the server's passive paces doubled with it; element
     // ratio kept — Air still floats fastest)
-    let speed = el === "sky" ? 6.4 : 3.4;
+    let speed = el === "sky" ? 12.8 : 6.8; // doubled 2026-12-17 with server pace
     // PASSIVE LIVES: the server's stored road, interpolated
     // on the same clock the server reckons it by. The figure
     // remains selectable and orderable exactly as before —
@@ -4677,14 +4677,15 @@ function advanceGlides(rt: Runtime, dt: number) {
       w.x += g.collideOff.x; w.y += g.collideOff.y;
     }
     const surf = seatTopAt(land, g.curQ, g.curR);
-    // BOB PACE (Nigel, 2026-12-15: "the bob is too
-    // fast"): amplitude stands, frequency slowed from
-    // 1.55 Hz to a calm 0.6 Hz travelling / 0.4 Hz hover.
+    // BOB PACE (Nigel, 2026-12-15 "the bob is too fast",
+    // slowed again 2026-12-17 "slow their bob too"):
+    // amplitude stands, frequency halved from 0.6/0.4 Hz
+    // to 0.3 Hz travelling / 0.2 Hz hover (Keeper factor).
     const bobTravelling = (g.lifeRoad && Date.now() < g.lifeRoad.endsAt &&
       Math.hypot(g.lifeRoad.toQ - g.lifeRoad.fromQ, g.lifeRoad.toR - g.lifeRoad.fromR) > 0.05)
       || dist > 0.02;
     const bob = gkey.startsWith("aw:")
-      ? Math.sin(Date.now() / 1000 * Math.PI * 2 * (bobTravelling ? 0.6 : 0.4) +
+      ? Math.sin(Date.now() / 1000 * Math.PI * 2 * (bobTravelling ? 0.3 : 0.2) +
           (parseInt(gkey.slice(3), 10) || 0) * 1.93) *
         (bobTravelling ? AWOKIN_BOB_TRAVEL : AWOKIN_BOB_HOVER)
       : 0;
