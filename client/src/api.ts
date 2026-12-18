@@ -228,7 +228,7 @@ export interface TerritoryTile {
    *  four-element bank and placer standing stay
    *  server-side — no seat read them from the snapshot.
    *  Absent/null = born level. */
-  columns?: { i: number; j: number; offset: number; ready: boolean; bottom?: number; mark?: "raise" | "mine" | "purify" | null; markOrder?: number | null; purified?: 1 }[] | null;
+  columns?: { i: number; j: number; offset: number; ready: boolean; bottom?: number; mark?: "raise" | "mine" | "purify" | "sprig" | null; markOrder?: number | null; markElement?: string; purified?: 1 }[] | null;
   /** CURSED FRONTIER RINGS (Nigel, 2026-12-15): >0 when this
    *  tile's columns are the frontier's generated relief —
    *  mountains, plains and river valleys dealt server-side
@@ -1497,8 +1497,8 @@ export const api = {
   /** Mark the lassoed columns Raise or Mine: standing work
    *  for the Awokin, stored server-side with its centre-out
    *  order (rank 0 = the middle of the shape). */
-  terraformMark: (args: { mark: "raise" | "mine" | "purify" | null; columns: { tileId: number; i: number; j: number }[] }) =>
-    post<{ ok: true; mark: "raise" | "mine" | "purify" | null; marked: number; skippedAtFloor?: number; skippedClean?: number; centre: { tileId: number; i: number; j: number } | null; territories: number }>("terraformMark", args),
+  terraformMark: (args: { mark: "raise" | "mine" | "purify" | "sprig" | null; element?: "root" | "sky" | "tide" | "stone" | "fire"; columns: { tileId: number; i: number; j: number }[] }) =>
+    post<{ ok: true; mark: "raise" | "mine" | "purify" | "sprig" | null; element?: string | null; marked: number; skippedAtFloor?: number; skippedClean?: number; skippedFull?: number; centre: { tileId: number; i: number; j: number } | null; territories: number }>("terraformMark", args),
   terraformFound: (args: { coords: { q: number; r: number }[] }) =>
     post<{ ok: true; founded: { id: number; q: number; r: number }[] }>("terraformFound", args),
   /** TENDER TERRAFORM (Nigel, 2026-12-15): hold a point and

@@ -4728,40 +4728,43 @@ async function persistRiseBank(tile: any, bank: RiseBank): Promise<void> {
 // requires +1 bottom). placer*: standing of the last
 // hand that placed a hex here — weaker Awokin tend to
 // leave stronger work alone (Nigel, 2026-12-10).
-type ColumnState = { i: number; j: number; offset: number; bank: RiseBank; ready: boolean; mark: "raise" | "mine" | "purify" | null; markOrder: number | null; bottom: number; placerPower: number | null; placerAwakenedId: number | null; purified: boolean };
+type ColumnState = { i: number; j: number; offset: number; bank: RiseBank; ready: boolean; mark: "raise" | "mine" | "purify" | "sprig" | null; markOrder: number | null; markElement: string | null; bottom: number; placerPower: number | null; placerAwakenedId: number | null; purified: boolean };
 // Lower was renamed Mine (Nigel, 2026-12-10 14:45); rows
 // written before the rename read as mine, writes say mine.
-const readMark = (v: unknown): "raise" | "mine" | "purify" | null => v === "raise" ? "raise" : v === "mine" || v === "lower" ? "mine" : v === "purify" ? "purify" : null;
+const readMark = (v: unknown): "raise" | "mine" | "purify" | "sprig" | null => v === "raise" ? "raise" : v === "mine" || v === "lower" ? "mine" : v === "purify" ? "purify" : v === "sprig" ? "sprig" : null;
+const PALETTE_ELEMENTS = ["root", "sky", "tide", "stone", "fire"] as const;
+const readMarkElement = (v: unknown): string | null =>
+  typeof v === "string" && (PALETTE_ELEMENTS as readonly string[]).includes(v) ? v : null;
 function columnStateOf(ownerKey: string, tileId: number, colI: number, colJ: number): ColumnState {
   const row = sqlite.prepare(`SELECT offset_cubes AS offset, bank_root AS root, bank_tide AS tide,
       bank_sky AS sky, bank_stone AS stone, terraform_mark AS mark, terraform_order AS markOrder,
-      bottom_offset AS bottom, placer_power AS placerPower, placer_awakened_id AS placerAwakenedId, purified FROM territory_column_state
+      bottom_offset AS bottom, placer_power AS placerPower, placer_awakened_id AS placerAwakenedId, purified, palette_element AS markElement FROM territory_column_state
     WHERE owner_key = ? AND tile_id = ? AND col_i = ? AND col_j = ?`)
     .get(ownerKey, tileId, colI, colJ) as any;
   const bank = emptyRiseBank();
   if (row) for (const el of RISE_BANK_ELEMENTS)
     bank[el] = Math.min(RISE_PER_ELEMENT_POINTS, Math.max(0, Number(row[el]) || 0));
-  return { i: colI, j: colJ, offset: row?.offset ?? 0, bank, ready: riseBankReady(bank), mark: readMark(row?.mark), markOrder: row?.markOrder ?? null, bottom: row?.bottom ?? 0, placerPower: row?.placerPower ?? null, placerAwakenedId: row?.placerAwakenedId ?? null, purified: !!row?.purified };
+  return { i: colI, j: colJ, offset: row?.offset ?? 0, bank, ready: riseBankReady(bank), mark: readMark(row?.mark), markOrder: row?.markOrder ?? null, markElement: readMarkElement(row?.markElement), bottom: row?.bottom ?? 0, placerPower: row?.placerPower ?? null, placerAwakenedId: row?.placerAwakenedId ?? null, purified: !!row?.purified };
 }
 function persistColumnState(ownerKey: string, tileId: number, state: ColumnState): void {
   sqlite.prepare(`INSERT INTO territory_column_state
-      (owner_key, tile_id, col_i, col_j, offset_cubes, bank_root, bank_tide, bank_sky, bank_stone, terraform_mark, terraform_order, bottom_offset, placer_power, placer_awakened_id, purified)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      (owner_key, tile_id, col_i, col_j, offset_cubes, bank_root, bank_tide, bank_sky, bank_stone, terraform_mark, terraform_order, bottom_offset, placer_power, placer_awakened_id, purified, palette_element)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT (owner_key, tile_id, col_i, col_j) DO UPDATE SET
       offset_cubes = excluded.offset_cubes, bank_root = excluded.bank_root,
       bank_tide = excluded.bank_tide, bank_sky = excluded.bank_sky, bank_stone = excluded.bank_stone,
       terraform_mark = excluded.terraform_mark, terraform_order = excluded.terraform_order,
       bottom_offset = excluded.bottom_offset, placer_power = excluded.placer_power,
-      placer_awakened_id = excluded.placer_awakened_id, purified = excluded.purified`)
+      placer_awakened_id = excluded.placer_awakened_id, purified = excluded.purified, palette_element = excluded.palette_element`)
     .run(ownerKey, tileId, state.i, state.j, state.offset,
       roundMix(state.bank.root), roundMix(state.bank.tide), roundMix(state.bank.sky), roundMix(state.bank.stone), state.mark, state.markOrder,
-      state.bottom ?? 0, state.placerPower ?? null, state.placerAwakenedId ?? null, state.purified ? 1 : 0);
+      state.bottom ?? 0, state.placerPower ?? null, state.placerAwakenedId ?? null, state.purified ? 1 : 0, state.mark === "raise" ? (state.markElement ?? null) : null);
   state.ready = riseBankReady(state.bank);
 }
 function columnStatesByTile(ownerKey: string): Map<number, ColumnState[]> {
   const rows = sqlite.prepare(`SELECT tile_id AS tileId, col_i AS i, col_j AS j, offset_cubes AS offset,
       bank_root AS root, bank_tide AS tide, bank_sky AS sky, bank_stone AS stone, terraform_mark AS mark, terraform_order AS markOrder,
-      bottom_offset AS bottom, placer_power AS placerPower, placer_awakened_id AS placerAwakenedId, purified
+      bottom_offset AS bottom, placer_power AS placerPower, placer_awakened_id AS placerAwakenedId, purified, palette_element AS markElement
     FROM territory_column_state WHERE owner_key = ? ORDER BY col_i, col_j`).all(ownerKey) as any[];
   const byTile = new Map<number, ColumnState[]>();
   for (const row of rows) {
@@ -4769,7 +4772,7 @@ function columnStatesByTile(ownerKey: string): Map<number, ColumnState[]> {
     for (const el of RISE_BANK_ELEMENTS)
       bank[el] = Math.min(RISE_PER_ELEMENT_POINTS, Math.max(0, Number(row[el]) || 0));
     const list = byTile.get(row.tileId) ?? [];
-    list.push({ i: row.i, j: row.j, offset: row.offset, bank, ready: riseBankReady(bank), mark: readMark(row.mark), markOrder: row.markOrder ?? null, bottom: row.bottom ?? 0, placerPower: row.placerPower ?? null, placerAwakenedId: row.placerAwakenedId ?? null, purified: !!row.purified });
+    list.push({ i: row.i, j: row.j, offset: row.offset, bank, ready: riseBankReady(bank), mark: readMark(row.mark), markOrder: row.markOrder ?? null, markElement: readMarkElement(row.markElement), bottom: row.bottom ?? 0, placerPower: row.placerPower ?? null, placerAwakenedId: row.placerAwakenedId ?? null, purified: !!row.purified });
     byTile.set(row.tileId, list);
   }
   return byTile;
@@ -4796,12 +4799,12 @@ function columnStatesByTile(ownerKey: string): Map<number, ColumnState[]> {
  *  ~80 marked. */
 type ColumnSnapshotView = {
   i: number; j: number; offset: number; ready: boolean; bottom: number;
-  mark?: "raise" | "mine" | "purify"; markOrder?: number | null;
+  mark?: "raise" | "mine" | "purify" | "sprig"; markOrder?: number | null; markElement?: string;
   purified?: 1;
 };
 function columnSnapshotView(c: ColumnState): ColumnSnapshotView {
   const view: ColumnSnapshotView = { i: c.i, j: c.j, offset: c.offset, ready: c.ready, bottom: c.bottom ?? 0 };
-  if (c.mark) { view.mark = c.mark; view.markOrder = c.markOrder ?? null; }
+  if (c.mark) { view.mark = c.mark; view.markOrder = c.markOrder ?? null; if (c.mark === "raise" && c.markElement) view.markElement = c.markElement; }
   if (c.purified) view.purified = 1;
   return view;
 }
@@ -6298,6 +6301,36 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
           if (c.mark === "purify" && !c.purified) out.push({ tile, c });
     return out.sort((a, b) => (a.c.markOrder ?? 0) - (b.c.markOrder ?? 0));
   };
+  /* SPRIG ORDERS (BUILD PALETTE, Nigel, 2026-12-18): a
+   * painted sprig column is standing work like Purify —
+   * a hand flies to it and plants, thickening its tile's
+   * sprig stand. Priced as the plant whim is priced. */
+  const sprigMarks = () => {
+    const out: { tile: any; c: ColumnState }[] = [];
+    for (const tile of clean)
+      for (const c of colsByTile.get(tile.id) ?? [])
+        if (c.mark === "sprig") out.push({ tile, c });
+    return out.sort((a, b) => (a.c.markOrder ?? 0) - (b.c.markOrder ?? 0));
+  };
+  /* The element of a column's surface brick — the brick
+   * itself, read from its entity row; a column never seeded
+   * with bricks wears its tile's element, exactly as
+   * ensureTileBricks would seed it. Read per tile, cached
+   * for the tick, only when a palette Raise asks. */
+  const topElementsByTile = new Map<number, Map<string, string>>();
+  const topElementOf = (tile: any, c: ColumnState): string => {
+    let byCol = topElementsByTile.get(tile.id);
+    if (!byCol) {
+      byCol = new Map();
+      for (const r of sqlite.prepare(
+        `SELECT col_i AS i, col_j AS j, element FROM brick_entities
+         WHERE owner_key=? AND tile_id=? AND state='placed' AND side IN ('top','founding')
+         ORDER BY level ASC`).all(ownerKey, tile.id) as any[])
+        byCol.set(`${r.i},${r.j}`, String(r.element ?? "neutral"));
+      topElementsByTile.set(tile.id, byCol);
+    }
+    return byCol.get(`${c.i},${c.j}`) ?? String(tile.element ?? "neutral");
+  };
   /* NEAREST WORK FIRST (Nigel, 2026-12-17: mining "taking
    * way too long, move a lot without doing anything"):
    * marks were taken in global centre-out order, so a hand
@@ -6949,7 +6982,7 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
       if (destKind === "top") {
         if (pair.src.mark === "mine") { pair.src.mark = null; pair.src.markOrder = null; }
         if (intent === "raise" && pair.tgt.mark === "raise") {
-          pair.tgt.mark = null; pair.tgt.markOrder = null;
+          pair.tgt.mark = null; pair.tgt.markOrder = null; pair.tgt.markElement = null;
           persist(pair.tgtTile.id, pair.tgt);
         }
       }
@@ -7533,13 +7566,60 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     const raiseMarks = nearestMarks(w, marks("raise").filter((m) => !claimed("target", m.tile.id, m.c.i, m.c.j, w)));
     const mineMarks = nearestMarks(w, marks("mine").filter((m) =>
       !claimed("source", m.tile.id, m.c.i, m.c.j, w) && mayTouch(w, m.c) && canDigColumn(m.tile, m.c)));
+    /* BUILD PALETTE (Nigel, 2026-12-18): a Raise painted
+     * with an element brick wants a real brick OF THAT
+     * ELEMENT. Mine-marked columns of that element feed it
+     * first; failing those, the hand takes top bricks from
+     * the nearest unmarked ground of that element (Keeper
+     * reading, flagged — the palette is held in the hand
+     * to build with, and no brick is ever conjured; the
+     * source column is dug exactly as a Mine digs it, and
+     * a column wearing any mark is never taken). A plain
+     * Raise keeps the standing law: Mine marks feed it,
+     * nothing else. */
+    const usedSrc = new Set<string>();
+    const srcKey = (m: { tile: any; c: ColumnState }) => `${m.tile.id}:${m.c.i}:${m.c.j}`;
+    const unmarkedElementSrc = (element: string): { tile: any; c: ColumnState } | null => {
+      const pos = lifePosAt(w.life, now);
+      const tilesOfElement = clean.filter((t) => t.element === element)
+        .sort((a, b) => Math.hypot(pos.q - a.q, pos.r - a.r) - Math.hypot(pos.q - b.q, pos.r - b.r));
+      for (const tile of tilesOfElement) {
+        // highest columns first: the digging spreads over
+        // the surface and levels it, never hammering one
+        // column down through its shell
+        const cols = COLUMN_OWNED_OFFSETS.map((o) => {
+          const ci = COLUMN_LATTICE_STEP * tile.q + o.di, cj = COLUMN_LATTICE_STEP * tile.r + o.dj;
+          return colIndex.get(tileColKeyOf(tile.id, ci, cj)) ?? null;
+        });
+        const candidates = COLUMN_OWNED_OFFSETS.map((o, k) => ({
+          i: COLUMN_LATTICE_STEP * tile.q + o.di, j: COLUMN_LATTICE_STEP * tile.r + o.dj,
+          c: cols[k],
+        })).sort((a, b) => (b.c?.offset ?? 0) - (a.c?.offset ?? 0));
+        for (const cand of candidates) {
+          if (cand.c?.mark) continue;
+          if (usedSrc.has(`${tile.id}:${cand.i}:${cand.j}`)) continue;
+          if (claimed("source", tile.id, cand.i, cand.j, w)) continue;
+          if (claimed("target", tile.id, cand.i, cand.j, w)) continue;
+          const c = cand.c ?? colOf(tile.id, cand.i, cand.j);
+          if (!mayTouch(w, c) || !canDigColumn(tile, c)) continue;
+          if (topElementOf(tile, c) !== element) continue;
+          return { tile, c };
+        }
+      }
+      return null;
+    };
     const pairs: BrickPair[] = [];
     for (const m of raiseMarks) {
-      if (pairs.length >= Math.min(telekineticBricksAtOnce(w.power), mineMarks.length)) break;
+      if (pairs.length >= telekineticBricksAtOnce(w.power)) break;
       if (!supportedRaise(m)) continue;
+      const want = m.c.markElement;
+      let src = mineMarks.find((s2) => !usedSrc.has(srcKey(s2)) &&
+        srcKey(s2) !== srcKey(m) && (!want || topElementOf(s2.tile, s2.c) === want)) ?? null;
+      if (!src && want) src = unmarkedElementSrc(want);
+      if (!src) continue;
+      usedSrc.add(srcKey(src));
       pending.set(`${m.c.i},${m.c.j}`, (pending.get(`${m.c.i},${m.c.j}`) ?? 0) + 1);
-      pairs.push({ srcTile: mineMarks[pairs.length].tile, src: mineMarks[pairs.length].c,
-        tgtTile: m.tile, tgt: m.c });
+      pairs.push({ srcTile: src.tile, src: src.c, tgtTile: m.tile, tgt: m.c });
     }
     return pairs;
   };
@@ -7856,7 +7936,12 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
   // stronger hand than any standing) does not freeze the
   // land: the mark reserve below still guards the pool.
   const ordersWorkable = () => (!beaconHeld(ownerKey, now) && purifyMarks().length > 0) || marks("mine").some((m) =>
-    canDigColumn(m.tile, m.c) && workers.some((o) => mayTouch(o, m.c)));
+    canDigColumn(m.tile, m.c) && workers.some((o) => mayTouch(o, m.c)))
+    // BUILD PALETTE orders stand with the rest: a painted
+    // element Raise a hand could feed, and painted sprigs.
+    || sprigMarks().length > 0
+    || marks("raise").some((m) => m.c.markElement &&
+      clean.some((t) => t.element === m.c.markElement));
 
   const chooseNext = async (w: Worker, prepaid = 0): Promise<void> => {
     // prepaid: one pair/piece a legacy carrier life already
@@ -7900,11 +7985,11 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     // Mine feeds Raise, centre-out, strongest hands first —
     // telekinetically now: the cluster pulls out at once,
     // bottoms stream underneath first, tops follow.
-    if (raiseMarks.length && mineMarks.length) {
+    if (raiseMarks.length) {
       const pairs = raisePairs(w);
       if (pairs.length) {
         await tryLaunchBrickWork(w, "raise", pairs, PASSIVE.carryJobEnergy,
-          `${w.aw.name} pulls ${pairs.length} mined brick${pairs.length > 1 ? "s" : ""} out by mind — bottoms stream underneath the Raise, tops to follow.`,
+          `${w.aw.name} pulls ${pairs.length} brick${pairs.length > 1 ? "s" : ""} out by mind for the Raise — bottoms stream underneath, tops to follow.`,
           false, prepaid);
         return;
       }
@@ -7915,6 +8000,33 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
         await tryLaunchBrickWork(w, "mine", pairs, PASSIVE.mineJobEnergy,
           `${w.aw.name} mines ${pairs.length} marked brick${pairs.length > 1 ? "s" : ""} by mind and streams them underneath, deepening the basin.`,
           false, prepaid);
+        return;
+      }
+    }
+    // SPRIG ORDERS (BUILD PALETTE, Nigel, 2026-12-18):
+    // painted sprig columns are worked nearest-first at
+    // the plant whim's price, one act a cluster of columns
+    // (Keeper measures, flagged: the cluster floor mirrors
+    // Purify's; each planted column thickens its tile's
+    // stand by 2, as the Root plant whim does, capped 60).
+    {
+      const sMarks = nearestMarks(w, sprigMarks().filter((m) =>
+        !claimed("target", m.tile.id, m.c.i, m.c.j, w)));
+      if (sMarks.length) {
+        if (!(await spendEnergy(purse, PASSIVE.whimEnergy))) {
+          chooseWait(w, "The pool is spent — the sprig planting waits for energy.");
+          return;
+        }
+        const m = sMarks[0];
+        w.life.intent = "sprig"; w.life.carried = 0; w.life.job_ref = null;
+        w.life.source_tile_id = null; w.life.source_i = w.life.source_j = null;
+        w.life.target_tile_id = m.tile.id; w.life.target_i = m.c.i; w.life.target_j = m.c.j;
+        w.life.note = `${w.aw.name} flies to the painted ground to plant sprigs.`;
+        events.push(w.life.note);
+        leg(w, "toSprig", { ...colPoint(m.tile, m.c.i, m.c.j),
+          z: crownHexesOf(m.tile) + m.c.offset + 2.5 });
+        w.life.ends_at += 2500;
+        changed = true;
         return;
       }
     }
@@ -8358,6 +8470,25 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
         await chooseNext(w);
         return;
       }
+      case "toSprig": {
+        const cap = Math.max(PURIFY_COLUMNS_MIN_PER_ACT, Math.floor(w.power));
+        const targets = nearestMarks(w, sprigMarks()).slice(0, cap);
+        const touched = new Map<number, any>();
+        for (const m of targets) {
+          m.c.mark = null; m.c.markOrder = null; m.c.markElement = null;
+          persist(m.tile.id, m.c);
+          const sprigs = Math.min(60, (Number(m.tile.sprigs) || 0) + 2);
+          sqlite.prepare(`UPDATE territory_tiles SET sprigs=? WHERE id=?`).run(sprigs, m.tile.id);
+          m.tile.sprigs = sprigs;
+          touched.set(m.tile.id, m.tile);
+        }
+        if (targets.length) {
+          events.push(`${w.aw.name} plants sprigs on ${targets.length} painted column${targets.length > 1 ? "s" : ""} — the stand thickens.`);
+          changed = true;
+        }
+        await chooseNext(w);
+        return;
+      }
       case "toWhim": {
         if (tgtTile && tgt) {
           if (l.intent === "plant") {
@@ -8456,7 +8587,7 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     if (!(await convertLegacyCarrier(w)) && now >= w.life.ends_at)
       await completeLeg(w);
     else if (now < w.life.ends_at && ordersWorkable() &&
-        !["raise", "mine", "purify"].includes(w.life.intent) &&
+        !["raise", "mine", "purify", "sprig"].includes(w.life.intent) &&
         w.life.phase !== "telekinetic" &&
         // A wandering hand breaks off only when it can
         // actually take a mark — a hand already waiting
@@ -20889,7 +21020,11 @@ export const handlers = {
    *  accepted as the old name of Mine and stored as mine. */
   async terraformMark(args: unknown, ctx?: ActionContext) {
     const parsed = z.object({
-      mark: z.enum(["raise", "mine", "lower", "purify"]).nullable(),
+      mark: z.enum(["raise", "mine", "lower", "purify", "sprig"]).nullable(),
+      // BUILD PALETTE (Nigel, 2026-12-18): the element brick
+      // in hand. Only a Raise mark carries it — the column
+      // wants a real brick of that element brought to it.
+      element: z.enum(PALETTE_ELEMENTS).optional(),
       columns: z.array(z.object({
         tileId: z.number().int().positive(), i: z.number().int(), j: z.number().int(),
       })).min(1).max(2400),
@@ -20931,7 +21066,7 @@ export const handlers = {
     // dig floor has no top brick to take — laying a mark
     // there would strand a dead ring on the surface, so it
     // is skipped and counted, spoken by the seat.
-    let marked = 0, skippedAtFloor = 0, skippedClean = 0;
+    let marked = 0, skippedAtFloor = 0, skippedClean = 0, skippedFull = 0;
     ordered.forEach((c, rank) => {
       const state = columnStateOf(ownerKey, c.tileId, c.i, c.j);
       if (mark === "mine" && !canDigColumn(tiles.get(c.tileId), state)) {
@@ -20945,13 +21080,20 @@ export const handlers = {
         skippedClean++;
         return;
       }
+      // A Sprig mark on a tile already wearing its full
+      // stand (60) would strand dead — skipped and counted.
+      if (mark === "sprig" && Math.floor(Number(tiles.get(c.tileId).sprigs) || 0) >= 60) {
+        skippedFull++;
+        return;
+      }
       state.mark = mark;
+      state.markElement = mark === "raise" ? (parsed.data.element ?? null) : null;
       state.markOrder = mark === null ? null : rank;
       persistColumnState(ownerKey, c.tileId, state);
       marked++;
     });
     return {
-      ok: true as const, mark, marked, skippedAtFloor, skippedClean,
+      ok: true as const, mark, element: mark === "raise" ? (parsed.data.element ?? null) : null, marked, skippedAtFloor, skippedClean, skippedFull,
       centre: mark === null || marked === 0 ? null : ordered[0],
       territories: tileIds.length,
     };

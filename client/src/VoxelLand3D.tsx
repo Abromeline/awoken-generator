@@ -716,6 +716,16 @@ export interface VoxelLand3DProps {
    *  where the line runs through air/outside territory. */
   onTenderTerraformLine?: (brickIds: number[], points: { i: number; j: number }[]) => Promise<FallingBrickFlight[]>;
   onTerraformTap?: (tile: TerritoryTile, tap: { q: number; r: number; colI?: number; colJ?: number }, mods: { shift: boolean; ctrl: boolean }) => void;
+  /** BUILD PALETTE (Nigel, 2026-12-18): the palette held in
+   *  the hand. While a tool is in hand the left hand /
+   *  finger PAINTS columns with the brush (radius in
+   *  columns, Keeper measure) instead of choosing; the
+   *  painted columns are spoken up whole on release and
+   *  Territory lays the orders. Two fingers still pinch
+   *  and pan; the middle hand still orbits. */
+  paletteArmed?: boolean;
+  paletteBrush?: number;
+  onPalettePaint?: (cols: { tileId: number; i: number; j: number }[]) => void;
   onTerraformLasso?: (cols: { tileId: number; i: number; j: number }[], mods: { shift: boolean; ctrl: boolean }, refused?: string[]) => void;
   /** The compass's road to this camera (Territory's buttons). */
   cameraCtlRef?: { current: ((act: string) => void) | null };
@@ -1983,7 +1993,9 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
   // the left holds the bricks (Nigel, 2026-12-15).
   const terraformLine = useRef<{ a: { q: number; r: number }; b: { q: number; r: number }; sx: number; sy: number } | null>(null);
   const gesture = useRef<{
-    kind: "band" | "orbit" | "right" | "line" | "pinch" | "terraform" | "marchline";
+    kind: "band" | "orbit" | "right" | "line" | "pinch" | "terraform" | "marchline" | "palette";
+    /** columns the brush has painted this stroke, by key */
+    painted?: Map<string, { tileId: number; i: number; j: number }>;
     downX: number; downY: number; moved: boolean; active: boolean;
     shift: boolean; ctrl: boolean;
     pinchD: number; lineA: { q: number; r: number } | null;
@@ -1996,6 +2008,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     | { kind: "lasso"; pts: { x: number; y: number }[] }
     | { kind: "line"; x0: number; y0: number; x1: number; y1: number; n: number }
     | { kind: "marchpath"; pts: { x: number; y: number }[]; n: number }
+    | { kind: "brush"; x: number; y: number; r: number; n: number }
     | null>(null);
 
   const hostPoint = (clientX: number, clientY: number) => {
@@ -2003,6 +2016,33 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     return { x: clientX - (rect?.left ?? 0), y: clientY - (rect?.top ?? 0) };
   };
 
+  const paintBrush = (clientX: number, clientY: number) => {
+    const rt = rtRef.current; const gst = gesture.current;
+    if (!rt?.land || !hostRef.current || !gst?.painted) return;
+    const hp = hostPoint(clientX, clientY);
+    const axial = groundAxial(rt, hostRef.current, hp.x, hp.y);
+    if (!axial) return;
+    const step = 2 * PATCH_RADIUS + 1;
+    const ci = Math.round(axial.q * step), cj = Math.round(axial.r * step);
+    const brush = Math.max(0, Math.min(4, propsRef.current.paletteBrush ?? 1));
+    for (let di = -brush; di <= brush; di++) for (let dj = -brush; dj <= brush; dj++) {
+      if ((Math.abs(di) + Math.abs(dj) + Math.abs(di + dj)) / 2 > brush) continue;
+      const c = rt.land.columns.get(`${ci + di},${cj + dj}`);
+      if (c) gst.painted.set(`${c.tileId}:${c.i}:${c.j}`, { tileId: c.tileId, i: c.i, j: c.j });
+    }
+    // the brush ring where the hand stands, sized by the
+    // ground itself: project the centre column and a point
+    // one brush-width east of it
+    const centre = rt.land.columns.get(`${ci},${cj}`);
+    let rPx = 18 + brush * 14;
+    if (centre) {
+      const a = projectWorld(rt, hostRef.current, new THREE.Vector3(centre.x, centre.y, hexZ(centre.top)));
+      const b = projectWorld(rt, hostRef.current, new THREE.Vector3(
+        centre.x + LATTICE_S * (brush + 0.5), centre.y, hexZ(centre.top)));
+      if (a && b) rPx = Math.max(10, Math.hypot(b.x - a.x, b.y - a.y));
+    }
+    setOverlay({ kind: "brush", x: hp.x, y: hp.y, r: rPx, n: gst.painted.size });
+  };
   const onPointerDown = (e: React.PointerEvent) => {
     e.stopPropagation();
     (e.target as HTMLElement).setPointerCapture?.(e.pointerId);
@@ -2025,6 +2065,14 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     }
     if (pointers.current.size !== 1) return;
     const base = { downX: e.clientX, downY: e.clientY, moved: false, active: false, pinchD: 0, lineA: null as { q: number; r: number } | null, shift: e.shiftKey, ctrl: e.ctrlKey || e.metaKey, path: [] as { x: number; y: number }[], axialPath: [] as { q: number; r: number }[] };
+    // BUILD PALETTE: a tool in hand, the left hand / finger
+    // paints columns with the brush.
+    if (propsRef.current.paletteArmed && rt && hostRef.current
+        && (e.pointerType !== "mouse" || e.button === 0)) {
+      gesture.current = { ...base, kind: "palette", active: true, painted: new Map() };
+      paintBrush(e.clientX, e.clientY);
+      return;
+    }
     // TENDER TERRAFORM: armed, the left hand / finger holds
     // the point — bricks pull out and orbit it until release.
     if (propsRef.current.tenderTerraformArmed && rt && hostRef.current
@@ -2109,6 +2157,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     const prev = pointers.current.get(e.pointerId);
     pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     const gst = gesture.current; if (!gst || !prev) return;
+    if (gst.kind === "palette") { gst.moved = true; paintBrush(e.clientX, e.clientY); return; }
     if (gst.kind === "terraform") {
       gst.moved = true;
       if (terraformLine.current && hostRef.current) {
@@ -2209,7 +2258,11 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
       const host = hostRef.current;
       const hp = hostPoint(e.clientX, e.clientY);
       const p = propsRef.current;
-      if (gst.kind === "terraform") {
+      if (gst.kind === "palette") {
+        const cols = [...(gst.painted?.values() ?? [])];
+        (window as unknown as Record<string, unknown>).__v08LastPalettePaint = { cols, at: Date.now() };
+        if (cols.length) p.onPalettePaint?.(cols);
+      } else if (gst.kind === "terraform") {
         const axial = groundAxial(rt, host, hp.x, hp.y);
         const ci = axial ? axial.q * 17 : (rt.tenderHold?.i ?? 0);
         const cj = axial ? axial.r * 17 : (rt.tenderHold?.j ?? 0);
@@ -2586,6 +2639,12 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
                 ));
               })()}
             </>
+          ) : overlay.kind === "brush" ? (
+            <>
+              <circle cx={overlay.x} cy={overlay.y} r={overlay.r}
+                fill="rgba(255,215,0,0.12)" stroke="#ffd700" strokeWidth={2} strokeDasharray="6 4" />
+              <circle cx={overlay.x} cy={overlay.y} r={3} fill="#ffd700" />
+            </>
           ) : overlay.kind === "lasso" ? (
             <polygon points={overlay.pts.map((pt) => `${pt.x},${pt.y}`).join(" ")}
               fill="rgba(255,215,0,0.14)" stroke="#ffd700" strokeWidth={2.5} strokeDasharray="7 4" strokeLinejoin="round" />
@@ -2776,16 +2835,16 @@ function syncTerraformMarkers(rt: Runtime) {
     mode: p.terraformMode, land: rt.land,
   };
   const sel = new Set(p.terraformSelection ?? []);
-  const marks: { key: string; kind: string; order: number | null }[] = [];
+  const marks: { key: string; kind: string; order: number | null; element?: string }[] = [];
   for (const t of p.tiles) for (const c of t.columns ?? [])
-    if (c.mark) marks.push({ key: `${t.id}:${c.i}:${c.j}`, kind: c.mark, order: c.markOrder ?? null });
+    if (c.mark) marks.push({ key: `${t.id}:${c.i}:${c.j}`, kind: c.mark, order: c.markOrder ?? null, element: c.markElement });
   const topOfKey = (key: string) => {
     const [tid, i, j] = key.split(":").map(Number);
     return rt.land!.byTileId.get(tid)?.columns.find((c) => c.i === i && c.j === j)?.top ?? "?";
   };
   const sig = (p.terraformMode ? "tf" : "") + p.tiles.length
     + [...sel].sort().map((k) => k + "@" + topOfKey(k)).join(",") + "|"
-    + marks.map((m) => m.key + m.kind + (m.order ?? "") + "@" + topOfKey(m.key)).sort().join(",");
+    + marks.map((m) => m.key + m.kind + (m.element ?? "") + (m.order ?? "") + "@" + topOfKey(m.key)).sort().join(",");
   if (sig === _tfMarkerSig && _tfMarkerRt === rt) return;
   _tfMarkerRt = rt;
   _tfMarkerSig = sig;
@@ -2813,7 +2872,9 @@ function syncTerraformMarkers(rt: Runtime) {
   };
   for (const m of marks.slice(0, 2400)) {
     const centre = m.order === 0;
-    add(m.key, m.kind === "raise" ? 0x51ff7a : m.kind === "purify" ? 0xeaffea : 0xff7a33,
+    add(m.key, m.kind === "raise"
+        ? ({ root: 0x7de08f, sky: 0xafc4ff, tide: 0x4ec9d8, stone: 0xd8a84e, fire: 0xffa500 } as Record<string, number>)[m.element ?? ""] ?? 0x51ff7a
+        : m.kind === "purify" ? 0xeaffea : m.kind === "sprig" ? 0xb8ff6a : 0xff7a33,
       centre ? 0.14 : 0.09, centre ? 0.34 : 0.22, 0.3);
   }
   for (const key of [...sel].slice(0, 2400)) {

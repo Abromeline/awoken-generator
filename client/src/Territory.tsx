@@ -1435,6 +1435,19 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
   // columns by "tileId:i:j"; a lifted hex waits for its
   // placing tap. Shift adds, Ctrl toggles, plain is fresh.
   const [terraformMode, setTerraformMode] = useState(false);
+  // BUILD PALETTE (Nigel, 2026-12-18): the palette held in
+  // the hand in the 3D homeland — pick an element brick, a
+  // sprig, a tree, a light, then paint columns with the
+  // brush instead of menus. Painting lays the same orders
+  // the lasso lays (Raise/Mine/Purify marks, sprig marks,
+  // the building road for tree and light); Awokin hands do
+  // the work, nearest first, orders top priority. Brush
+  // radius in columns is a Keeper measure.
+  type PaletteTool = "root" | "sky" | "tide" | "stone" | "fire"
+    | "mine" | "purify" | "sprig" | "tree" | "light" | "clear";
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [paletteTool, setPaletteTool] = useState<PaletteTool>("root");
+  const [paletteBrush, setPaletteBrush] = useState(1);
   // TENDER TERRAFORM (Nigel, 2026-12-15): the Tender's own
   // telekinesis, armed from the zodiac wheel's Ability
   // branch — hold a point, nearest top bricks orbit it,
@@ -1477,6 +1490,71 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
         : mark === "raise" ? `${r.marked} columns marked Raise — the Awokin will bring blocks here, from the middle out, and a peak will grow in your shape.`
         : `${r.marked} columns marked Mine — the Awokin will remove the top brick here, from the middle out, and carry the blocks to your Raise ground.${r.skippedAtFloor ? ` ${r.skippedAtFloor} already stand at the dig floor, so no mark was laid there.` : ""}`);
     } catch (e) { showHexNotice(refusalText(e, "The mark would not take.")); }
+  };
+  const palettePaint = async (cols: { tileId: number; i: number; j: number }[]) => {
+    const tool = paletteTool;
+    const tileOf = (id: number) => tiles.find((x) => x.id === id);
+    const cleanCols = cols.filter((c) => {
+      const t = tileOf(c.tileId);
+      return t && !t.cursed && !((t.buildStage ?? 0) >= 1 && (t.buildStage ?? 0) <= 4)
+        && !(t as any).founding && !t.baked;
+    });
+    const cursedCols = cols.filter((c) => tileOf(c.tileId)?.cursed);
+    try {
+      if (tool === "tree" || tool === "light") {
+        // Tree and light stand on a hex, not a column: the
+        // brush names hexes, one planting a hex a stroke,
+        // through the standing building road (its price and
+        // building time stand). Light is the glowing Dream
+        // Shroom — the land's faint light, as ruled.
+        const tileIds = [...new Set(cleanCols.map((c) => c.tileId))];
+        if (!tileIds.length) { showHexNotice(tool === "tree" ? "Paint clean finished ground to plant a Dream Tree." : "Paint clean finished ground to plant a glowing Dream Shroom."); return; }
+        let planted = 0; let firstRefusal = "";
+        for (const tileId of tileIds) {
+          try {
+            await api.placeBuilding({ tileId, buildingType: tool === "tree" ? "tree" : "dream-wheat" });
+            planted++;
+          } catch (e) { if (!firstRefusal) firstRefusal = refusalText(e, ""); }
+        }
+        await refreshTerritory();
+        showHexNotice(planted
+          ? `${tool === "tree" ? "Dream Tree" : "Glowing Dream Shroom"} ordered on ${planted} hex${planted === 1 ? "" : "es"} — it will stand when its building time is done.${firstRefusal ? ` Some ground refused: ${firstRefusal}` : ""}`
+          : firstRefusal || "That ground would not take the planting.");
+        return;
+      }
+      if (tool === "purify") {
+        if (!cursedCols.length) { showHexNotice("Purify paints cursed columns — paint the dark ground."); return; }
+        const r = await api.terraformMark({ mark: "purify", columns: cursedCols });
+        await refreshTerritory();
+        showHexNotice(`${r.marked} columns marked Purify — the Awokin will cleanse them column by column, at an energy cost.${r.skippedClean ? ` ${r.skippedClean} already stand clean.` : ""}`);
+        return;
+      }
+      if (tool === "clear") {
+        const r = await api.terraformMark({ mark: null, columns: cols });
+        await refreshTerritory();
+        showHexNotice(`The mark is lifted from ${r.marked} columns.`);
+        return;
+      }
+      if (!cleanCols.length) {
+        showHexNotice(cursedCols.length
+          ? "That ground is still cursed — Purify is the order it takes."
+          : "Paint clean finished ground — building, founding or baked-sealed ground takes no orders.");
+        return;
+      }
+      if (tool === "mine" || tool === "sprig") {
+        const r = await api.terraformMark({ mark: tool, columns: cleanCols });
+        await refreshTerritory();
+        showHexNotice(tool === "mine"
+          ? `${r.marked} columns marked Mine — the Awokin will remove the top brick here and carry the blocks to your Raise ground.${r.skippedAtFloor ? ` ${r.skippedAtFloor} already stand at the dig floor.` : ""}`
+          : `${r.marked} columns marked for sprigs — Awokin hands will plant them, at an energy cost.${r.skippedFull ? ` That ground already wears its full stand of sprigs.` : ""}`);
+        return;
+      }
+      // an element brick in hand: Raise, wanting that element
+      const names: Record<string, string> = { root: "Root", sky: "Air", tide: "Tide", stone: "Rock", fire: "Fire" };
+      const r = await api.terraformMark({ mark: "raise", element: tool, columns: cleanCols });
+      await refreshTerritory();
+      showHexNotice(`${r.marked} columns painted for ${names[tool]} bricks — Awokin hands will bring real ${names[tool]} bricks here, mined from Mine-marked ground first, then the nearest unmarked ${names[tool]} ground. No brick is conjured; where no ${names[tool]} ground stands, the order waits.`);
+    } catch (e) { showHexNotice(refusalText(e, "The paint would not take.")); }
   };
   const tfTap = async (t: { id: number }, tap: { colI?: number; colJ?: number }, mods: { shift: boolean; ctrl: boolean }) => {
     if (t.id === 0) { tfApplySelection([`ghost:${tap.colI}:${tap.colJ}`], mods); return; }
@@ -10960,6 +11038,9 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
                   return r.fallingBricks ?? [];
                 } catch (e) { showHexNotice(refusalText(e, "The line would not take the bricks.")); return []; }
               }}
+              paletteArmed={paletteOpen}
+              paletteBrush={paletteBrush}
+              onPalettePaint={(cols) => { void palettePaint(cols); }}
               onTerraformTap={(t, tap, mods) => { void tfTap(t, tap, mods); }}
               onTerraformLasso={(cols, mods, refused) => { tfApplySelection(cols.map((c) => c.tileId === 0 ? `ghost:${c.i}:${c.j}` : `${c.tileId}:${c.i}:${c.j}`), mods);
                 if (refused?.length) showHexNotice(`Some ground was left out: ${refused.join("; ")}.`); }}
@@ -11999,8 +12080,20 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
         <div style={{ position: "absolute", left: 12, top: 64, zIndex: 95, display: "flex", flexDirection: "column", gap: 6, alignItems: "flex-start" }}>
           <button className="abtn small" aria-pressed={terraformMode}
             style={terraformMode ? { background: "#6b5410", color: "#ffeebb" } : undefined}
-            onClick={() => { setTerraformMode((v) => !v); setTenderTerraformArmed(false); setTfHeld(null); if (terraformMode) setTfSelection([]); }}>
+            onClick={() => { setTerraformMode((v) => !v); setPaletteOpen(false); setTenderTerraformArmed(false); setTfHeld(null); if (terraformMode) setTfSelection([]); }}>
             ⛏ Terraform
+          </button>
+          <button className="abtn small" aria-pressed={paletteOpen} data-palette-open={paletteOpen ? "1" : "0"}
+            style={paletteOpen ? { background: "#6b5410", color: "#ffeebb" } : undefined}
+            onClick={() => {
+              const next = !paletteOpen;
+              setPaletteOpen(next);
+              if (next) {
+                setTerraformMode(false); setTfSelection([]); setTfHeld(null); setTenderTerraformArmed(false);
+                showHexNotice("Build palette in hand — pick a brick, a sprig, a tree or a light, then paint the columns. Awokin hands do the work.");
+              }
+            }}>
+            🎨 Build palette
           </button>
           {terraformMode && (
             <div style={{ background: "rgba(12,10,24,0.88)", border: "1px solid #b89b5e", borderRadius: 10, padding: 8, color: "#ffeebb", maxWidth: 240 }}>
@@ -12024,6 +12117,61 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
               </div>
             </div>
           )}
+        </div>
+      )}
+      {face3d && paletteOpen && (
+        <div data-build-palette="1" style={{
+          position: "absolute", left: "50%", transform: "translateX(-50%)", bottom: 150, zIndex: 96,
+          display: "flex", alignItems: "flex-end", gap: 4, padding: "8px 10px",
+          background: "rgba(12,10,24,0.88)", border: "1px solid #b89b5e", borderRadius: 14,
+          maxWidth: "96vw", overflowX: "auto",
+        }}>
+          {([
+            { tool: "root", label: "Root", img: rootImg },
+            { tool: "sky", label: "Air", img: skyImg },
+            { tool: "tide", label: "Tide", img: tideImg },
+            { tool: "stone", label: "Rock", img: stoneImg },
+            { tool: "fire", label: "Fire", glyph: "🔥" },
+            { tool: "mine", label: "Mine", glyph: "⛏" },
+            { tool: "purify", label: "Purify", glyph: "✦" },
+            { tool: "sprig", label: "Sprig", glyph: "🌿" },
+            { tool: "tree", label: "Tree", img: buildingImage("tree") },
+            { tool: "light", label: "Light", img: buildingImage("dream-wheat") },
+            { tool: "clear", label: "Clear", glyph: "⌫" },
+          ] as { tool: PaletteTool; label: string; img?: string; glyph?: string }[]).map((t) => (
+            <button key={t.tool} data-palette-tool={t.tool} aria-pressed={paletteTool === t.tool}
+              title={t.label}
+              onClick={() => setPaletteTool(t.tool)}
+              style={{
+                display: "flex", flexDirection: "column", alignItems: "center", gap: 2,
+                minWidth: 52, padding: "5px 4px 4px", borderRadius: 10, cursor: "pointer",
+                border: paletteTool === t.tool ? "2px solid #ffd700" : "1px solid rgba(184,155,94,0.45)",
+                background: paletteTool === t.tool ? "rgba(107,84,16,0.85)" : "rgba(255,238,187,0.06)",
+                color: "#ffeebb", fontSize: 11, lineHeight: 1.1,
+              }}>
+              {t.img
+                ? <img src={t.img} alt="" style={{ width: 34, height: 30, objectFit: "contain", pointerEvents: "none" }} />
+                : <span style={{ fontSize: 24, height: 30, lineHeight: "30px", pointerEvents: "none" }}>{t.glyph}</span>}
+              {t.label}
+            </button>
+          ))}
+          <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 2, padding: "0 2px" }}>
+            <div style={{ display: "flex", gap: 4 }}>
+              <button aria-label="Smaller brush" data-palette-brush="-"
+                style={{ background: "rgba(255,238,187,0.12)", color: "#ffeebb", border: "1px solid rgba(184,155,94,0.6)", borderRadius: 8, minWidth: 34, height: 30, cursor: "pointer", fontSize: 16 }}
+                onClick={() => setPaletteBrush((b) => Math.max(0, b - 1))}>−</button>
+              <button aria-label="Bigger brush" data-palette-brush="+"
+                style={{ background: "rgba(255,238,187,0.12)", color: "#ffeebb", border: "1px solid rgba(184,155,94,0.6)", borderRadius: 8, minWidth: 34, height: 30, cursor: "pointer", fontSize: 16 }}
+                onClick={() => setPaletteBrush((b) => Math.min(4, b + 1))}>＋</button>
+            </div>
+            <div aria-label="Brush size" style={{ color: "#ffeebb", fontSize: 11, letterSpacing: 2 }}>
+              {"●".repeat(paletteBrush + 1)}{"○".repeat(4 - paletteBrush)}
+            </div>
+            <div style={{ color: "#ffeebb", fontSize: 11 }}>Brush</div>
+          </div>
+          <button aria-label="Put the palette down" title="Put the palette down"
+            style={{ background: "rgba(255,238,187,0.12)", color: "#ffeebb", border: "1px solid rgba(184,155,94,0.6)", borderRadius: 8, minWidth: 34, height: 34, cursor: "pointer", fontSize: 15, alignSelf: "center" }}
+            onClick={() => setPaletteOpen(false)}>✕</button>
         </div>
       )}
       <div className="nav-compass">

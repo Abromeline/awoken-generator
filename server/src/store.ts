@@ -802,6 +802,13 @@ sqlite.exec(`CREATE TABLE IF NOT EXISTS territory_column_state (
   if (!columnCols.some((col) => col.name === "purified")) {
     sqlite.exec(`ALTER TABLE territory_column_state ADD COLUMN purified INTEGER NOT NULL DEFAULT 0`);
   }
+  // BUILD PALETTE (Nigel, 2026-12-18): a Raise mark painted
+  // with an element brick names the element it wants; the
+  // hands feed it a real mined brick of that element, never
+  // a conjured one. NULL = a plain Raise (any mined brick).
+  if (!columnCols.some((col) => col.name === "palette_element")) {
+    sqlite.exec(`ALTER TABLE territory_column_state ADD COLUMN palette_element TEXT`);
+  }
 }
 sqlite.exec(`CREATE TABLE IF NOT EXISTS passive_lives (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
