@@ -1010,11 +1010,11 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
   _propsRef = propsRef;
   const terrainSig = useMemo(() => { (window as any).__v08SigComputes = ((window as any).__v08SigComputes ?? 0) + 1; return props.tiles.map((t) => tileSigFragment(t)).join("|") + `#${props.darkGrowth.root?.tileId ?? ""}:${props.darkGrowth.tendrils.map((x) => x.tileId).join(",")}` + `#${props.buildings.map((b) => `${b.tileId}:${b.buildingType}`).join(",")}`; }, [props.tiles, props.darkGrowth, props.buildings]);
   const figureSig = useMemo(() => [
-    props.placements.map((p) => `${p.awakenedId}@${p.posQ ?? ""},${p.posR ?? ""}:${p.tileId}`).join("|"),
-    props.wanderers.map((w) => `${w.id}@${w.posQ},${w.posR}:${w.buriedUntil ?? 0}`).join("|"),
+    props.placements.map((p) => `${p.awakenedId}`).join("|"), // places ride the stream, never this sig (2026-12-18)
+    props.wanderers.map((w) => `${w.id}:${w.species ?? ""}:${w.buriedUntil ?? 0}`).join("|"),
     props.tenderStand ? `${props.tenderStand.tileId}:${props.tenderStand.classKey}` : "",
     props.seeds.map((s) => `${s.tileId}:${s.stage}`).join("|"),
-    (props.passiveLives ?? []).map((l) => `${l.placementId}:${l.intent}:${l.phase}:${l.carried}:${l.carriedBrickId ?? ""}:${l.startedAt}:${l.endsAt}:${l.fromQ.toFixed(2)},${l.fromR.toFixed(2)},${l.fromZ.toFixed(2)}>${l.toQ.toFixed(2)},${l.toR.toFixed(2)},${l.toZ.toFixed(2)}`).join("|"),
+    (props.passiveLives ?? []).map((l) => `${l.placementId}:${l.intent}:${l.phase}:${l.carried}:${l.carriedBrickId ?? ""}:${l.startedAt}:${l.endsAt}`).join("|"),
     (props.darkMatter ?? []).map((d) => `${d.id}:${d.state}:${d.bits}:${d.q.toFixed(1)},${d.r.toFixed(1)}`).join("|"),
     (props.lootWaiting ?? []).map((l) => `${l.id}:${l.state}:${l.q.toFixed(2)},${l.r.toFixed(2)}`).join("|"), // position rides the sig: drifting loot must redraw (2026-12-17)
     (props.telekineticFlights ?? []).map((f) => `${f.id}:${f.brickId}:${f.startedAt}:${f.endsAt}`).join("|"),
@@ -3728,6 +3728,8 @@ function updateFigures(rt: Runtime, p: VoxelLand3DProps) {
   const byId = new Map(p.tenderItems.map((a) => [a.id, a]));
   const loader = new THREE.TextureLoader();
   const seen = new Set<string>();
+  const movement = _propsRef?.current?.movementRef?.current;
+  const streamedKey = (key: string) => !!movement?.has(key);
   const upsert = (key: string, q: number, r: number, height: number, speed: number, climb: number, floater: boolean, dress: (spr: THREE.Sprite) => void) => {
     seen.add(key);
     let g = rt.glides.get(key);
@@ -3742,15 +3744,24 @@ function updateFigures(rt: Runtime, p: VoxelLand3DProps) {
       rt.glides.set(key, g);
       dress(spr);
     } else {
-      g.tgtQ = q; g.tgtR = r; g.speed = speed; g.climb = climb;
-      // a served jump (a spawn, a recall) is not a journey —
-      // the figure simply stands there, as the flat face's do
-      if (Math.hypot(q - g.curQ, r - g.curR) > 7) { g.curQ = q; g.curR = r; g.dispZ = null; }
+      g.speed = speed; g.climb = climb;
+      // STREAM IS THE ONLY MOVEMENT AUTHORITY (Nigel,
+      // 2026-12-18): a figure the stream carries is never
+      // re-aimed or re-seated by a snapshot — existence,
+      // dress and carried things only. Snapshot places
+      // seat a figure only before the stream first names
+      // it (or with the stream stilled whole).
+      if (!streamedKey(key)) {
+        g.tgtQ = q; g.tgtR = r;
+        if (Math.hypot(q - g.curQ, r - g.curR) > 7) { g.curQ = q; g.curR = r; g.dispZ = null; }
+      }
     }
-    const w = axialWorld(g.curQ, g.curR);
-    const surf = seatTopAt(land, g.curQ, g.curR);
-    if (g.dispZ === null) g.dispZ = surf;
-    g.spr.position.set(w.x, w.y, g.lifeZ !== null ? g.lifeZ : (floater ? surf + FIGURE_HOVER : g.dispZ));
+    if (!streamedKey(key)) {
+      const w = axialWorld(g.curQ, g.curR);
+      const surf = seatTopAt(land, g.curQ, g.curR);
+      if (g.dispZ === null) g.dispZ = surf;
+      g.spr.position.set(w.x, w.y, g.lifeZ !== null ? g.lifeZ : (floater ? surf + FIGURE_HOVER : g.dispZ));
+    }
     return g;
   };
   // the fielded Awokin, front-facing, floating on their ground
@@ -3780,12 +3791,12 @@ function updateFigures(rt: Runtime, p: VoxelLand3DProps) {
     const g = upsert(`aw:${pl.awakenedId}`, q, r, AWOKIN_FIGURE_H, speed, 0, true, (spr) => {
       if (aw) void composeFigureTexture(aw, p.assets).then((tex) => dressSprite(spr, tex, AWOKIN_FIGURE_H));
     });
-    g.lifeZ = lifeZ;
-    g.lifeRoad = life ? { fromQ: life.fromQ, fromR: life.fromR, fromZ: life.fromZ,
+    if (!streamedKey(`aw:${pl.awakenedId}`)) g.lifeZ = lifeZ;
+    g.lifePhase = life?.phase ?? null;
+    g.lifeRoad = streamedKey(`aw:${pl.awakenedId}`) ? null : life ? { fromQ: life.fromQ, fromR: life.fromR, fromZ: life.fromZ,
       viaQ: life.viaQ ?? null, viaR: life.viaR ?? null, viaZ: life.viaZ ?? null,
       waypoints: life.waypoints ?? null,
       toQ: life.toQ, toR: life.toR, toZ: life.toZ, startedAt: life.startedAt, endsAt: life.endsAt } : null;
-    g.lifePhase = life?.phase ?? null;
     // Existing figures keep their drawn place and ease to
     // the road in advanceGlides (no snap, 2026-12-17); a
     // brand-new figure was seated by upsert at q,r already.
@@ -4869,18 +4880,12 @@ function advanceGlides(rt: Runtime, dt: number) {
     const tenderBodyEarly = gkey === "tender" ? _propsRef?.current?.tenderBodyRef?.current : null;
     const streamed = movement && !tenderBodyEarly ? movement.at(gkey, Date.now()) : null;
     if (streamed) {
-      const dq = streamed.q - g.curQ, dr = streamed.r - g.curR;
-      const d = Math.hypot(dq, dr);
-      if (d > 3) { g.curQ = streamed.q; g.curR = streamed.r; }
-      else if (d > 0.0001) {
-        const step = Math.min(d, Math.max(g.speed * dt, d * Math.min(1, dt * 8)));
-        g.curQ += (dq / d) * step; g.curR += (dr / d) * step;
-      }
-      if (streamed.z != null) {
-        const wantZ = hexZ(streamed.z);
-        if (g.lifeZ === null || Math.abs(wantZ - g.lifeZ) > hexZ(6)) g.lifeZ = wantZ;
-        else g.lifeZ += (wantZ - g.lifeZ) * Math.min(1, dt * 8);
-      } else if (gkey.startsWith("aw:")) g.lifeZ = null; // marching/standing: ride the surface
+      // The interpolated place IS the place — no chase
+      // ease on top of interpolation (that second
+      // smoothing was the rubber-band overlay, Nigel
+      // 2026-12-18). One timing system, drawn as reckoned.
+      g.curQ = streamed.q; g.curR = streamed.r;
+      g.lifeZ = streamed.z != null ? hexZ(streamed.z) : null;
       g.tgtQ = g.curQ; g.tgtR = g.curR;
     } else if (g.lifeRoad) {
       // NO SNAP TO A NEW ROAD (Nigel, 2026-12-17: "awokin

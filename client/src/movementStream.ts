@@ -83,11 +83,24 @@ export class MovementBuffers {
    *  lerped between bracketing samples. Null when the
    *  stream has nothing fresh for this figure — the caller
    *  falls back to the snapshot road. */
+  /** Does the stream carry this figure at all? Once it
+   *  does, it is the ONLY movement authority for it
+   *  (Nigel, 2026-12-18: new timing overlaying the first
+   *  made movement worse) — the snapshot never drives a
+   *  streamed figure again, not even when a frame is
+   *  late: the figure holds its newest streamed place
+   *  until the stream speaks again. Alternating
+   *  authorities was the overlay. */
+  has(key: string): boolean {
+    const track = this.tracks.get(key);
+    return !!track && track.length > 0;
+  }
+
   at(key: string, nowMs: number): { q: number; r: number; z: number | null } | null {
     const track = this.tracks.get(key);
     if (!track || !track.length) return null;
     const newest = track[track.length - 1];
-    if (nowMs - newest.t > STREAM_STALE_MS) return null;
+    void STREAM_STALE_MS;
     const renderT = nowMs - INTERP_DELAY_MS;
     if (renderT <= track[0].t) {
       const s = track[0];

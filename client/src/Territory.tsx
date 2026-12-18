@@ -3536,6 +3536,81 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
   // unless a text field already holds it, whose typing is
   // never stolen. The 3D seat's host does the same.
   const territoryMapRef = useRef<HTMLDivElement | null>(null);
+  // THE WHEEL ZOOMS THE FLAT MAP (Nigel, 2026-12-18: "the
+  // mouse wheel is no longer zooming in and out on 2d and
+  // the ui has shrunk"). The flat face never wired the
+  // wheel at all — only the compass buttons moved zoom —
+  // so the wheel fell through to the browser: plain wheel
+  // scrolled the page and Ctrl-wheel zoomed the whole
+  // browser, shrinking every UI piece with it. Now the
+  // wheel is the map's, non-passive so preventDefault
+  // truly holds (React's onWheel is passive at the root
+  // and cannot), zooming to the pointer as the 3D camera
+  // does: the ground under the cursor stays under it.
+  // Compass bounds stand (0.3..3). The UI shrank in 3D
+  // too (Nigel, same day): the voxel host held its own
+  // wheel, but Ctrl-wheel over the seat's furniture —
+  // header, palette strip, buttons — still reached the
+  // browser and zoomed the whole page, both faces at
+  // once, since browser zoom is the origin's, not the
+  // face's. So a document guard stands on both faces:
+  // Ctrl/Meta-wheel NEVER zooms the browser here; it
+  // zooms the land instead (flat map directly, 3D by
+  // handing the wheel to the voxel host), wherever the
+  // cursor stands. Safari's pinch gesture likewise.
+  useEffect(() => {
+    const el = territoryMapRef.current;
+    const zoomFlat = (e: WheelEvent) => {
+      if ((e.target as HTMLElement)?.closest?.("input,textarea,select,[contenteditable]")) return;
+      e.preventDefault();
+      const p = svgPoint(e.clientX, e.clientY);
+      if (!p) return;
+      const delta = e.deltaMode === 1 ? e.deltaY * 33 : e.deltaMode === 2 ? e.deltaY * 400 : e.deltaY;
+      if (!delta) return;
+      const factor = Math.max(0.8, Math.min(1.25, Math.exp(-delta * 0.0012)));
+      const z0 = tenderZoomRef.current, pan0 = tenderPanRef.current;
+      const z1 = Math.max(0.3, Math.min(3, z0 * factor));
+      if (z1 === z0) return;
+      const k = z1 / z0;
+      const pan1 = {
+        x: p.x - 250 - k * (p.x - 250 - pan0.x),
+        y: p.y - 170 - k * (p.y - 170 - pan0.y),
+      };
+      tenderZoomRef.current = z1;
+      tenderPanRef.current = pan1;
+      setZoom(z1);
+      setPan(pan1);
+      (window as unknown as Record<string, unknown>).__awoken2dZoom = { zoom: z1, pan: pan1, at: Date.now() };
+    };
+    const onMapWheel = (e: WheelEvent) => { if (!face3d) zoomFlat(e); };
+    const onDocWheel = (e: WheelEvent) => {
+      if (e.defaultPrevented || !(e.ctrlKey || e.metaKey)) return;
+      if ((e.target as HTMLElement)?.closest?.("input,textarea,select,[contenteditable]")) return;
+      e.preventDefault();
+      if (!face3d) { zoomFlat(e); return; }
+      // 3D: hand the wheel to the voxel host, pointer
+      // clamped inside its ground, so its own zoom-to-
+      // pointer law answers instead of the browser's.
+      const host = document.querySelector(".voxel-land-3d") as HTMLElement | null;
+      if (!host || (e.target as HTMLElement)?.closest?.(".voxel-land-3d")) return;
+      const r = host.getBoundingClientRect();
+      host.dispatchEvent(new WheelEvent("wheel", {
+        deltaY: e.deltaY, deltaMode: e.deltaMode, bubbles: true, cancelable: true,
+        clientX: Math.max(r.left + 1, Math.min(r.right - 1, e.clientX)),
+        clientY: Math.max(r.top + 1, Math.min(r.bottom - 1, e.clientY)),
+      }));
+    };
+    const onGesture = (e: Event) => e.preventDefault();
+    el?.addEventListener("wheel", onMapWheel, { passive: false });
+    document.addEventListener("wheel", onDocWheel, { passive: false });
+    document.addEventListener("gesturestart", onGesture);
+    return () => {
+      el?.removeEventListener("wheel", onMapWheel);
+      document.removeEventListener("wheel", onDocWheel);
+      document.removeEventListener("gesturestart", onGesture);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [face3d]);
   // Re-asked when the land and the Tender stand (2026-12-15,
   // Nigel: WASD did nothing on his home map): the mount ask
   // alone lost to the login/gate/gift-code field that held
