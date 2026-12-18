@@ -1635,7 +1635,7 @@ export const api = {
   claimFreeWake: (args: { layers: LayerRef[]; imageBase64: string }) =>
     postPath<{ awakened: Awakened | null; respinsUsed: number; respinsRemaining: number }>("/api/welcome/free-wake", args),
   getGrove: () => postPath<GroveStatus>("/api/grove"),
-  workshopStatus: () => postPath<{ locked: boolean }>("/api/workshop/status"),
+  workshopStatus: () => postPath<{ locked: boolean; remembered?: boolean }>("/api/workshop/status"),
   unlockWorkshop: (args: { password: string }) =>
     postPath<{ token: string; expiresAt: string }>("/api/workshop/unlock", args),
   lockWorkshop: () => postPath<{ ok: true }>("/api/workshop/lock", {}),

@@ -15,7 +15,7 @@ import { tenderFromToken, tenderOwnerKey, tenderTokenFromHeader } from "./tender
 import { getFrontLessonsSeen, markFrontLessonSeen } from "./frontLessons.js";
 import { isEntranceAccount } from "./entrance.js";
 import { groveStatus, recordPlanting } from "./grove.js";
-import { lockWorkshop, requireWorkshop, unlockWorkshop, workshopLockEnabled, workshopTokenValid } from "./workshopAuth.js";
+import { lockWorkshop, requireWorkshop, unlockWorkshop, workshopLockEnabled, workshopTokenValid, workshopTokenFromRequest, WORKSHOP_COOKIE } from "./workshopAuth.js";
 import { registerTableRoutes, registerTableSocket, tableDoorMode } from "./table.js";
 import { registerRoomRoutes, resolveRoomSeat } from "./rooms.js";
 import { startMasterClock } from "./masterClock.js";
@@ -133,11 +133,28 @@ const ROOM_REFUSED_ACTIONS = new Set<string>([
   // too; a room seat's surfaces are the Table's, not the road's.
   "entranceNavOpened",
 ]);
+function cookieValue(header: unknown, name: string): string | null {
+  if (typeof header !== "string") return null;
+  for (const part of header.split(";")) {
+    const eq = part.indexOf("=");
+    if (eq > 0 && part.slice(0, eq).trim() === name) return part.slice(eq + 1).trim() || null;
+  }
+  return null;
+}
+function rememberCookie(name: string, token: string, req: { headers: Record<string, string | string[] | undefined> }): string {
+  const secure = String(req.headers["x-forwarded-proto"] ?? "").includes("https");
+  return `${name}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${365 * 24 * 3600}${secure ? "; Secure" : ""}`;
+}
+function forgetCookie(name: string, req: { headers: Record<string, string | string[] | undefined> }): string {
+  const secure = String(req.headers["x-forwarded-proto"] ?? "").includes("https");
+  return `${name}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secure ? "; Secure" : ""}`;
+}
 for (const name of actionNames) {
   app.post(`/api/${name}`, async (req, res) => {
     try {
       if (WORKSHOP_ACTIONS.has(name)) requireWorkshop(req);
-      const tenderToken = tenderTokenFromHeader(req.headers["x-tender-token"]);
+      const tenderToken = tenderTokenFromHeader(req.headers["x-tender-token"])
+        ?? tenderTokenFromHeader(cookieValue(req.headers.cookie, "awoken_tender"));
       const tender = await tenderFromToken(tenderToken);
       // THE ROOM LAYER's seam: a seat token stands this call
       // inside a room — the handler then reads THE ROOM'S LAND
@@ -170,9 +187,13 @@ for (const name of actionNames) {
         tenderToken,
         // Resolved here (not in WORKSHOP_ACTIONS) so mixed public/workshop
         // handlers like saveAwoken can gate their own workshop branch.
-        workshopAuthorized: workshopTokenValid(req.headers["x-workshop-token"]),
+        workshopAuthorized: workshopTokenValid(workshopTokenFromRequest(req)),
         room,
       }));
+      if ((name === "loginTender" || name === "claimTender") && result && typeof result === "object" && "token" in result) {
+        res.setHeader("Set-Cookie", rememberCookie("awoken_tender", String((result as { token: unknown }).token), req));
+      }
+      if (name === "logoutTender") res.setHeader("Set-Cookie", forgetCookie("awoken_tender", req));
       res.json(result);
     } catch (error) {
       sendError(res, error);
@@ -297,18 +318,21 @@ app.post("/api/grove/record-planting", async (req, res) => {
 });
 
 // Workshop lock: public status, password-for-token unlock.
-app.get("/api/workshop/status", (_req, res) => res.json({ locked: workshopLockEnabled() }));
+app.get("/api/workshop/status", (req, res) => res.json({ locked: workshopLockEnabled(), remembered: workshopTokenValid(workshopTokenFromRequest(req)) }));
 app.post("/api/workshop/unlock", async (req, res) => {
   try {
     const password = (req.body as { password?: unknown } | null)?.password;
-    res.json(unlockWorkshop(password));
+    const unlocked = unlockWorkshop(password);
+    res.setHeader("Set-Cookie", rememberCookie(WORKSHOP_COOKIE, unlocked.token, req));
+    res.json(unlocked);
   } catch (error) { sendError(res, error); }
 });
 // Locking the workshop: the device presents its own token and the
 // server forgets it — possession of the token is authority enough
 // to give it up. Answers ok whether or not the token was live.
 app.post("/api/workshop/lock", (req, res) => {
-  lockWorkshop(req.headers["x-workshop-token"]);
+  lockWorkshop(workshopTokenFromRequest(req));
+  res.setHeader("Set-Cookie", forgetCookie(WORKSHOP_COOKIE, req));
   res.json({ ok: true });
 });
 

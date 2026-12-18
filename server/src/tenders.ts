@@ -360,7 +360,8 @@ export async function loginTender(args: unknown): Promise<{ token: string; tende
   if (!rows[0]) {
     rows = await db.select().from(schema.tenders).where(eq(schema.tenders.code, identity)).limit(1);
   }
-  const tender = rows.find((r) => verifyPassword(parsed.data.password, r.passwordHash));
+  const tender = rows.find((r) => verifyPassword(parsed.data.password, r.passwordHash)
+    || verifyPassword(parsed.data.password.trim(), r.passwordHash));
   if (!tender) {
     throw Object.assign(new Error("That name (or key) and password do not match any Tender."), { status: 401 });
   }

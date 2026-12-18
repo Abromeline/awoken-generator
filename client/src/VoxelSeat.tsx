@@ -47,6 +47,10 @@ function ReturnToTenderPageButton() {
 export default function VoxelSeat({ tenderItems, assets, tenderName, hasTender, onUpdate }: VoxelSeatProps) {
   const [showZodiac, setShowZodiac] = useState(false);
   const [unlocked, setUnlocked] = useState<boolean>(() => !!workshopToken());
+  useEffect(() => {
+    if (unlocked) return;
+    api.workshopStatus().then((r: any) => { if (!r.locked || r.remembered) setUnlocked(true); }).catch(() => {});
+  }, [unlocked]);
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
@@ -117,7 +121,7 @@ export default function VoxelSeat({ tenderItems, assets, tenderName, hasTender, 
     if (!password.trim() || busy) return;
     setBusy(true); setNote("");
     try {
-      const r = await api.unlockWorkshop({ password });
+      const r = await api.unlockWorkshop({ password: password.trim() });
       storeWorkshopToken(r.token);
       setUnlocked(true);
     } catch {

@@ -1413,7 +1413,7 @@ function LegalLinks() {
 function WorkshopUnlock({ onBack, onUnlock, note }: { onBack: () => void; onUnlock: (token: string) => void; note?: string }) {  const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const unlock = useMutation({
-    mutationFn: () => api.unlockWorkshop({ password }),
+    mutationFn: () => api.unlockWorkshop({ password: password.trim() }),
     onSuccess: (data) => { storeWorkshopToken(data.token); onUnlock(data.token); },
     onError: (e) => setError(e instanceof Error ? e.message : "The workshop did not open."),
   });

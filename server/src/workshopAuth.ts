@@ -36,7 +36,27 @@ export function workshopLockEnabled(): boolean {
 function passwordsMatch(candidate: unknown): boolean {
   if (typeof candidate !== "string" || !candidate) return false;
   const digest = (value: string) => createHash("sha256").update(value, "utf8").digest();
-  return timingSafeEqual(digest(candidate), digest(WORKSHOP_PASSWORD));
+  // Autofill/keyboards append a trailing space (Nigel locked out of
+  // the 3D seat, 2026-12-18): exact first, then trimmed.
+  return timingSafeEqual(digest(candidate), digest(WORKSHOP_PASSWORD))
+    || timingSafeEqual(digest(candidate.trim()), digest(WORKSHOP_PASSWORD));
+}
+
+export const WORKSHOP_COOKIE = "awoken_workshop";
+export function workshopCookieToken(cookieHeader: unknown): string | null {
+  if (typeof cookieHeader !== "string") return null;
+  for (const part of cookieHeader.split(";")) {
+    const eq = part.indexOf("=");
+    if (eq > 0 && part.slice(0, eq).trim() === WORKSHOP_COOKIE) return part.slice(eq + 1).trim() || null;
+  }
+  return null;
+}
+/** Header token, else the remembering cookie (localStorage alone
+ *  forgets when a browser clears site data). */
+export function workshopTokenFromRequest(req: { headers: Record<string, string | string[] | undefined> }): string | null {
+  const h = req.headers["x-workshop-token"];
+  if (typeof h === "string" && h) return h;
+  return workshopCookieToken(req.headers.cookie);
 }
 
 /** Trade the workshop password for a token. Wrong word → 401. */
@@ -83,7 +103,7 @@ export function lockWorkshop(value: unknown): void {
 /** Throw 401 unless the request carries a live workshop token. */
 export function requireWorkshop(req: { headers: Record<string, string | string[] | undefined> }): void {
   if (!workshopLockEnabled()) return;
-  if (!workshopTokenValid(req.headers["x-workshop-token"])) {
+  if (!workshopTokenValid(workshopTokenFromRequest(req))) {
     throw Object.assign(new Error("The workshop is locked — speak the word to enter."), { status: 401 });
   }
 }
