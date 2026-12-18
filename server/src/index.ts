@@ -21,6 +21,8 @@ import { registerRoomRoutes, resolveRoomSeat } from "./rooms.js";
 import { startMasterClock } from "./masterClock.js";
 import { registerExportDoor } from "./exportDoor.js";
 import { gzipJson } from "./compress.js";
+import { registerMovementStream } from "./movementStream.js";
+import { SINGLE_OWNER } from "./credits.js";
 
 const app = express();
 app.disable("x-powered-by");
@@ -545,6 +547,21 @@ registerExportDoor(app);
 // listen (registerTableSocket, at the foot of this file).
 registerTableRoutes(app);
 registerRoomRoutes(app);
+
+// CONTINUOUS MOVEMENT (Nigel, 2026-12-18): the 10 Hz
+// delta-only position stream. Auth is the snapshot reads'
+// own resolution, word for word: tender token header or
+// remembered cookie, visitor mark, room seat naming the
+// land (watchers may read, as they may read getTerritory).
+registerMovementStream(app, async (req) => {
+  const tenderToken = tenderTokenFromHeader(req.headers["x-tender-token"])
+    ?? tenderTokenFromHeader(cookieValue(req.headers.cookie, "awoken_tender"));
+  const tender = await tenderFromToken(tenderToken);
+  const seat = resolveRoomSeat(typeof req.headers["x-room-seat"] === "string" ? req.headers["x-room-seat"] : null);
+  if (seat && (seat.watcher || (tender && seat.tenderId === tender.id))) return seat.landOwnerKey;
+  if (tender) return tenderOwnerKey(tender.id);
+  return visitorIdFromHeader(req.headers["x-visitor-id"]) ?? SINGLE_OWNER;
+});
 
 // Legal pages — Discord requires a public Privacy Policy and Terms of
 // Service for the Activity's application. Plain pages, served before

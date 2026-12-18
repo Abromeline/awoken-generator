@@ -96,6 +96,7 @@ import { faceForDrop, orbDiameter } from "./dropFaces";
 import { buildCursedRig, makeShadowPool, makeWebPatch, CURSED_MODEL_SCALE, type CursedRig, type CursedSpeciesName } from "./cursedEnemyRigs";
 import { detailDistance, getDetailLevel, onDetailChange, setDetailLevel } from "./voxelDetail";
 import { weaponImg, shieldImg, type WeaponKey } from "./weaponArt";
+import type { MovementBuffers } from "./movementStream";
 import shrubArt from "./assets/shrubs/shrub.png";
 import seedBeaconArt from "./assets/starseed/beacon.png";
 import rockColor from "./assets/voxel/rock-color.jpg";
@@ -745,6 +746,14 @@ export interface VoxelLand3DProps {
    *  by height 4-6 and cursed neighbours, so W/A refused
    *  half a tile out and the figure read as WASD-dead). */
   tenderBodyRef?: { current: { q: number; r: number; walking: boolean; dir: TenderDir; jh: number } | null };
+  /** CONTINUOUS MOVEMENT (Nigel, 2026-12-18): the 10 Hz
+   *  delta stream's interpolation buffers. Remote figures
+   *  are drawn from the buffer (~120 ms behind, lerped);
+   *  a snapshot arrival updates records (carried brick,
+   *  phase, membership) but never re-seats a figure the
+   *  stream is carrying. Stale/absent stream = the old
+   *  snapshot roads, whole. */
+  movementRef?: { current: MovementBuffers };
   /** Mobile joystick screen vector (x right, y down), read
    *  camera-relative alongside WASD (Nigel, 2026-12-15). */
   tenderJoystickRef?: { current: { x: number; y: number } | null };
@@ -873,12 +882,16 @@ interface Runtime {
    *  second simulated fight. */
   weapon: { spr: THREE.Sprite; shieldSpr: THREE.Sprite | null; key: string;
     flight: { tx: number; ty: number; tz: number; t: number; dur: number } | null;
-    /** THE HOMING ARROW's circuit (the Ground's law, ported
-     *  to 3D 2026-12-17 — Nigel: "didn't implement its flight
-     *  path correctly"): steered out through the foe, loops
-     *  wide home; never the bladed lunge. */
-    arrowFlight: { tx: number; ty: number; tz: number; x: number; y: number; z: number;
-      heading: number; phase: "out" | "loop"; bornAt: number } | null;
+    /** THE ARROW'S ARC (Nigel, 2026-12-18: "arrow two
+     *  projectiles large not following arch, 50% smaller,
+     *  small follows correct replace with 50% smaller
+     *  arrow"): ONE arrow, half its former size, flying the
+     *  small shard projectile's own arc — straight lerp
+     *  with a sin height bump (advanceFlights' law) out to
+     *  the foe and back home, tip on the arc's velocity.
+     *  The steered homing circuit (Push 174) is gone. */
+    arrowFlight: { fx: number; fy: number; fz: number; tx: number; ty: number; tz: number;
+      t: number; dur: number; phase: "out" | "home" } | null;
     trail: { x: number; y: number; z: number; t: number }[];
     trailLine: THREE.Line | null;
     queue: { tx: number; ty: number; tz: number }[]; lunges: number } | null;
@@ -1724,6 +1737,15 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     const w = window as unknown as Record<string, unknown>;
     w.__v08 = {
       stats: () => readStats(rt),
+      // light per-frame reads for the movement drive (stats()
+      // traverses the whole scene — sampling it per frame
+      // would measure the sampler, not the seat)
+      glides: () => [...rt.glides.entries()].map(([k, g]) => ({ k, cur: [g.curQ, g.curR] })),
+      weapon: () => rt.weapon ? { key: rt.weapon.key, scaleY: rt.weapon.spr.scale.y,
+        arrowFlying: !!rt.weapon.arrowFlight, lunges: rt.weapon.lunges,
+        rotation: (rt.weapon.spr.material as THREE.SpriteMaterial).rotation,
+        x: rt.weapon.spr.position.x, y: rt.weapon.spr.position.y, z: rt.weapon.spr.position.z } : null,
+      movement: () => _propsRef?.current?.movementRef?.current?.stats ?? null,
       project: (q: number, r: number) => projectAxial(rt, host, q, r),
       orbit: (azDeg: number, elDeg: number, radius: number) => {
         rt.goal.az = (azDeg * Math.PI) / 180; rt.goal.el = (elDeg * Math.PI) / 180; rt.goal.radius = radius;
@@ -4715,7 +4737,10 @@ function syncWeapon(rt: Runtime, key: string | null) {
   }
   if (rt.weapon?.key === key) return;
   syncWeapon(rt, null);
-  const wH = key === "arrow" ? 2.6 * (2 / 3) : 2.6; // his golden arrow at two-thirds
+  // His golden arrow (Artwork 2 crop, unchanged): two-thirds
+  // (2026-10-22), then 50% smaller again (Nigel, 2026-12-18)
+  // — 2.6 × 2/3 × 1/2 ≈ 0.87 world units tall.
+  const wH = key === "arrow" ? 2.6 * (2 / 3) * 0.5 : 2.6;
   const spr = makeSprite(wH, 0.62);
   spr.center.set(0.5, 0.5);
   faceTexture(weaponImg(key as WeaponKey), (tex) => { if (spr.parent) dressSprite(spr, tex, wH); });
@@ -4745,8 +4770,9 @@ function advanceWeapon(rt: Runtime, dt: number) {
   if (!w.flight && !w.arrowFlight && w.queue.length) {
     const t = w.queue.shift()!;
     if (w.key === "arrow") {
-      w.arrowFlight = { ...t, x: home.x, y: home.y, z: home.z,
-        heading: Math.atan2(t.ty - home.y, t.tx - home.x), phase: "out", bornAt: now };
+      const dist = Math.hypot(t.tx - home.x, t.ty - home.y);
+      w.arrowFlight = { fx: home.x, fy: home.y, fz: home.z, ...t,
+        t: 0, dur: Math.max(0.18, Math.min(0.95, dist * 0.028)), phase: "out" };
       w.trail = [];
     } else {
       const dist = Math.hypot(t.tx - home.x, t.ty - home.y);
@@ -4755,39 +4781,42 @@ function advanceWeapon(rt: Runtime, dt: number) {
     w.lunges++;
   }
   if (w.arrowFlight) {
-    // Steered homing circuit: out through the foe at
-    // 26 u/s turning 3.6 rad/s, loop home at 22 turning
-    // 2.5 — the Ground's rates carried to world units.
-    // Catch read off the swept segment; 4 s bound.
+    // THE SMALL PROJECTILE'S ARC, WORN BY THE ARROW (Nigel,
+    // 2026-12-18): the shard's own law — linear lerp, sin
+    // height bump — out to the foe, then the same arc home
+    // to the moving orbit point. The tip rides the arc's
+    // velocity (projected to screen; the art's nose sits
+    // 28° above its image axis, the Ground's measure).
     const f = w.arrowFlight;
+    f.t += dt / f.dur;
     const tgt = f.phase === "out" ? { x: f.tx, y: f.ty, z: f.tz } : home;
-    const speed = f.phase === "out" ? 26 : 22;
-    const turn = (f.phase === "out" ? 3.6 : 2.5) * dt;
-    const want = Math.atan2(tgt.y - f.y, tgt.x - f.x);
-    let diff = want - f.heading;
-    while (diff > Math.PI) diff -= 2 * Math.PI;
-    while (diff < -Math.PI) diff += 2 * Math.PI;
-    f.heading += Math.max(-turn, Math.min(turn, diff));
-    const nx = f.x + Math.cos(f.heading) * speed * dt;
-    const ny = f.y + Math.sin(f.heading) * speed * dt;
-    const nz = f.z + Math.max(-speed * dt, Math.min(speed * dt, tgt.z - f.z));
-    const segD = (() => {
-      const dx = nx - f.x, dy = ny - f.y, len2 = dx * dx + dy * dy;
-      const u = len2 > 0 ? Math.max(0, Math.min(1, ((tgt.x - f.x) * dx + (tgt.y - f.y) * dy) / len2)) : 0;
-      return Math.hypot(tgt.x - (f.x + u * dx), tgt.y - (f.y + u * dy));
-    })();
-    f.x = nx; f.y = ny; f.z = nz;
-    w.spr.position.set(f.x, f.y, f.z);
-    // Tip on the heading: project the velocity to screen,
-    // nose sits 28° above the image axis (Ground measure).
-    const a3 = new THREE.Vector3(f.x, f.y, f.z).project(rt.camera);
-    const b3 = new THREE.Vector3(f.x + Math.cos(f.heading), f.y + Math.sin(f.heading), f.z).project(rt.camera);
-    (w.spr.material as THREE.SpriteMaterial).rotation =
-      Math.atan2(b3.y - a3.y, b3.x - a3.x) + 28 * Math.PI / 180;
-    w.trail.push({ x: f.x, y: f.y, z: f.z, t: now });
-    if (segD < 1.7 || now - f.bornAt > 4) {
-      if (f.phase === "out" && now - f.bornAt <= 4) f.phase = "loop";
-      else { w.arrowFlight = null; (w.spr.material as THREE.SpriteMaterial).rotation = 0; }
+    const posAt = (t: number) => ({
+      x: f.fx + (tgt.x - f.fx) * t,
+      y: f.fy + (tgt.y - f.fy) * t,
+      z: f.fz + (tgt.z - f.fz) * t + Math.sin(Math.PI * t) * 2.4,
+    });
+    if (f.t >= 1) {
+      if (f.phase === "out") {
+        const dist = Math.hypot(home.x - f.tx, home.y - f.ty);
+        w.arrowFlight = { fx: f.tx, fy: f.ty, fz: f.tz, tx: home.x, ty: home.y, tz: home.z,
+          t: 0, dur: Math.max(0.18, Math.min(0.95, dist * 0.028)), phase: "home" };
+        w.spr.position.set(f.tx, f.ty, f.tz);
+      } else {
+        w.arrowFlight = null;
+        (w.spr.material as THREE.SpriteMaterial).rotation = 0;
+        w.spr.position.set(home.x, home.y, home.z);
+      }
+    } else {
+      const pos = posAt(f.t);
+      const ahead = posAt(Math.min(1, f.t + 0.02));
+      w.spr.position.set(pos.x, pos.y, pos.z);
+      const a3 = new THREE.Vector3(pos.x, pos.y, pos.z).project(rt.camera);
+      const b3 = new THREE.Vector3(ahead.x, ahead.y, ahead.z).project(rt.camera);
+      if (Math.hypot(b3.x - a3.x, b3.y - a3.y) > 0.0001) {
+        (w.spr.material as THREE.SpriteMaterial).rotation =
+          Math.atan2(b3.y - a3.y, b3.x - a3.x) + 28 * Math.PI / 180;
+      }
+      w.trail.push({ x: pos.x, y: pos.y, z: pos.z, t: now });
     }
   } else if (w.flight) {
     w.flight.t += dt / w.flight.dur;
@@ -4823,8 +4852,37 @@ function advanceWeapon(rt: Runtime, dt: number) {
 }
 function advanceGlides(rt: Runtime, dt: number) {
   const land = rt.land; if (!land || dt <= 0) return;
+  const movement = _propsRef?.current?.movementRef?.current;
   for (const [gkey, g] of rt.glides) {
-    if (g.lifeRoad) {
+    // CONTINUOUS MOVEMENT (Nigel, 2026-12-18): a figure the
+    // stream carries is drawn from its interpolation buffer
+    // — ~120 ms behind the newest sample, lerped between
+    // samples — in place, transform only. The snapshot's
+    // roads/targets do not re-seat it. First contact eases
+    // in over a few frames (no snap); a true teleport
+    // (>3 tiles) seats at once. Stale stream: fall through
+    // to the snapshot roads below, exactly as before.
+    // The Tender is exempt while his body is published:
+    // WASD prediction is local and immediate, and the
+    // stream's tender sample is only the reconcile witness
+    // (small error never snaps him back).
+    const tenderBodyEarly = gkey === "tender" ? _propsRef?.current?.tenderBodyRef?.current : null;
+    const streamed = movement && !tenderBodyEarly ? movement.at(gkey, Date.now()) : null;
+    if (streamed) {
+      const dq = streamed.q - g.curQ, dr = streamed.r - g.curR;
+      const d = Math.hypot(dq, dr);
+      if (d > 3) { g.curQ = streamed.q; g.curR = streamed.r; }
+      else if (d > 0.0001) {
+        const step = Math.min(d, Math.max(g.speed * dt, d * Math.min(1, dt * 8)));
+        g.curQ += (dq / d) * step; g.curR += (dr / d) * step;
+      }
+      if (streamed.z != null) {
+        const wantZ = hexZ(streamed.z);
+        if (g.lifeZ === null || Math.abs(wantZ - g.lifeZ) > hexZ(6)) g.lifeZ = wantZ;
+        else g.lifeZ += (wantZ - g.lifeZ) * Math.min(1, dt * 8);
+      } else if (gkey.startsWith("aw:")) g.lifeZ = null; // marching/standing: ride the surface
+      g.tgtQ = g.curQ; g.tgtR = g.curR;
+    } else if (g.lifeRoad) {
       // NO SNAP TO A NEW ROAD (Nigel, 2026-12-17: "awokin
       // jump to different positions frequently as if
       // reloading"): a fresh road's from-point is where
@@ -5337,7 +5395,11 @@ function readStats(rt: Runtime) {
     triangles: info.triangles,
     drawCalls: info.calls,
     projectiles: rt.flights.length,
+    movement: (_propsRef as any)?.current?.movementRef?.current?.stats ?? null,
     weapon: rt.weapon ? { key: rt.weapon.key, lunges: rt.weapon.lunges,
+      scaleY: Math.round(rt.weapon.spr.scale.y * 1000) / 1000,
+      arrowFlying: !!rt.weapon.arrowFlight,
+      rotation: Math.round((rt.weapon.spr.material as THREE.SpriteMaterial).rotation * 1000) / 1000,
       x: Math.round(rt.weapon.spr.position.x * 100) / 100,
       y: Math.round(rt.weapon.spr.position.y * 100) / 100,
       z: Math.round(rt.weapon.spr.position.z * 100) / 100,

@@ -45,6 +45,7 @@ import GroundWheel, { type WheelEntry, type WheelTabId } from "./GroundWheel";
 import { deckWindow, nextDeckPage } from "./deckWindow";
 import { mergeTilesDelta } from "./territoryDelta";
 import { createEnemyGlideStore, foldEnemyGlide, enemyGlidePoint, enemyGlideLive } from "./enemyGlide";
+import { MovementBuffers, movementStreamEnabled, openMovementStream } from "./movementStream";
 import { createJumpEngine, jumpPress, jumpPoseInfo, jumpAirborne, jumpApex, jumpFlipped, jumpRuned, jumpHoverTick, jumpHovering, jumpCurseExempt, jumpEndHover, ladderSpeedAt, ladderTable, JPHYS, type JumpEngine } from "./jump";
 import { Corner, TradingCard, elementForPiece, type Element } from "./App";
 import { randomWhisper, pickReturnReport } from "./whispers";
@@ -1174,7 +1175,7 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
     strikeLocalAt: number; key: WeaponKey; tileId: number;
     fx: number; fy: number; tx: number; ty: number;
     x: number; y: number; heading: number; phase: "out" | "loop";
-    lastT: number; shx: number; shy: number;
+    lastT: number; shx: number; shy: number; arcStart?: number;
   }>(null);
   const weaponTrailRef = useRef<{ x: number; y: number; t: number }[]>([]);
   const weaponLandedRef = useRef<{ x: number; y: number; at: number; felled: boolean } | null>(null);
@@ -1307,6 +1308,14 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
   // engine publishes the body's true fractional place here
   // every tick; the 3D figure stands where the body stands.
   const tenderBodyRef = useRef<{ q: number; r: number; walking: boolean; dir: TenderDir; jh: number } | null>(null);
+  // CONTINUOUS MOVEMENT (Nigel, 2026-12-18): the 10 Hz
+  // delta stream's interpolation buffers, handed to the 3D
+  // seat by ref — figure places move every frame without a
+  // React render, and a snapshot arrival no longer re-seats
+  // a moving figure. The snapshot road stands underneath:
+  // if the stream drops, buffers go stale and the seat
+  // rides the old roads whole.
+  const movementRef = useRef<MovementBuffers>(new MovementBuffers());
   // THE MOBILE JOYSTICK (Nigel, 2026-12-15): a digital thumb
   // stick standing on the left of the screen on touch hands.
   // Screen vector (x right, y down); VoxelLand3D reads it
@@ -2956,6 +2965,19 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
     const iv = window.setInterval(() => { void tick(); }, 1200);
     return () => { alive = false; window.clearInterval(iv); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [face3d]);
+
+  // CONTINUOUS MOVEMENT (Nigel, 2026-12-18): in the 3D seat
+  // the position stream stands beside the snapshot reads —
+  // 10 Hz, delta-only, read-only on the server. It carries
+  // places only; land, inventory, battle and every other
+  // record still ride the snapshot, and if the stream drops
+  // the snapshot roads carry the figures as before.
+  useEffect(() => {
+    if (!face3d || !movementStreamEnabled()) return;
+    const buffers = movementRef.current;
+    (window as any).__awokenMovement = buffers;
+    return openMovementStream(buffers);
   }, [face3d]);
 
   // ── THE READ LOOP (the Token Strip, Nigel 2026-10-23) ───
@@ -8773,7 +8795,9 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
       // weapon lunges at that foe's hex and comes back — the
       // arc below only ever plays a blow the server struck.
       const weaponKey = (tenderStand.weaponKey ?? null) as WeaponKey | null;
-      const wh = (weaponKey === "arrow" ? 20 : 30) * zoom; // his golden arrow at two-thirds (2026-10-22)
+      // His golden arrow: two-thirds (2026-10-22), then 50%
+      // smaller again (Nigel, 2026-12-18) — 20 -> 10.
+      const wh = (weaponKey === "arrow" ? 10 : 30) * zoom;
       // THE GROUND'S MEASURE, PORTED (Nigel, 2026-10-20 — the
       // weapon-motion build): the Proving Ground's weapon rides
       // an elliptical orbit with a sin bob, its shield counter-
@@ -8860,49 +8884,43 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
           } else { weaponAnimConsumedRef.current = flight.strikeLocalAt; weaponFlightRef.current = null; flight = null; }
         }
       } else if (flight && flight.key === "arrow") {
-        // THE HOMING ARROW (the Ground's circuit, steered on
-        // the map's renders): out at 580, looping home at 500,
-        // turning 3.6 out and 2.5 on the loop — the Ground's
-        // rates, its speeds carried by the body's scale. The
-        // catch is read off the swept segment, so a coarse
-        // render step can never tunnel past its mark. One
-        // circuit per witnessed strike: the referee's record
-        // is the only launch there is.
-        const dt = Math.min(0.06, Math.max(0, (wnow - flight.lastT) / 1000));
-        flight.lastT = wnow;
+        // THE SMALL PROJECTILE'S ARC, WORN BY THE ARROW
+        // (Nigel, 2026-12-18: "arrow two projectiles large
+        // not following arch, 50% smaller, small follows
+        // correct replace with 50% smaller arrow"): one
+        // arrow, half size, on the shard's own arc — linear
+        // lerp with a sin height bump — out to the foe and
+        // back home, tip on the arc's velocity. The steered
+        // homing circuit is gone, here as in 3D.
+        if (flight.arcStart == null) flight.arcStart = wnow;
         const tgt = flight.phase === "out" ? { x: flight.tx, y: flight.ty } : { x: orbitX, y: orbitY };
-        const speed = (flight.phase === "out" ? 580 : 500) * WS;
-        const turn = (flight.phase === "out" ? 3.6 : 2.5) * dt;
-        const want = Math.atan2(tgt.y - flight.y, tgt.x - flight.x);
-        let diff = want - flight.heading;
-        while (diff > Math.PI) diff -= 2 * Math.PI;
-        while (diff < -Math.PI) diff += 2 * Math.PI;
-        flight.heading += Math.max(-turn, Math.min(turn, diff));
-        const nx = flight.x + Math.cos(flight.heading) * speed * dt;
-        const ny = flight.y + Math.sin(flight.heading) * speed * dt;
-        const segD = (() => {
-          const dx = nx - flight!.x, dy = ny - flight!.y;
-          const len2 = dx * dx + dy * dy;
-          const u = len2 > 0 ? Math.max(0, Math.min(1, ((tgt.x - flight!.x) * dx + (tgt.y - flight!.y) * dy) / len2)) : 0;
-          const px = flight!.x + u * dx, py = flight!.y + u * dy;
-          return Math.hypot(tgt.x - px, tgt.y - py);
-        })();
-        flight.x = nx; flight.y = ny;
-        const catchR = (flight.phase === "out" ? 20 : 18) * WS;
-        if (segD < catchR || Math.hypot(tgt.x - nx, tgt.y - ny) < catchR) {
+        const dist = Math.hypot(tgt.x - flight.fx, tgt.y - flight.fy);
+        const dur = Math.max(180, Math.min(700, dist * 2.2));
+        const t = Math.min(1, (wnow - flight.arcStart) / dur);
+        const posAt = (u: number) => ({
+          x: flight!.fx + (tgt.x - flight!.fx) * u,
+          y: flight!.fy + (tgt.y - flight!.fy) * u - Math.sin(Math.PI * u) * 36 * WS,
+        });
+        if (t >= 1) {
           if (flight.phase === "out") {
-            flight.phase = "loop";
             weaponLandedRef.current = { x: flight.tx, y: flight.ty, at: wnow, felled: !!weaponStrikeAnim?.felled };
-          } else { weaponAnimConsumedRef.current = flight.strikeLocalAt; weaponFlightRef.current = null; flight = null; }
-        }
-        if (flight) {
-          weaponTrailRef.current.push({ x: flight.x, y: flight.y, t: wnow });
-          wx = flight.x; wy = flight.y;
-          // On the loop home the tip follows the arc; flying
-          // out, it rides the heading onto the foe. The drawn
-          // arrow's nose sits ~28° above its image axis (the
-          // Ground's own measure for this art).
-          wrot = flight.heading * 180 / Math.PI + 28;
+            flight.phase = "loop";
+            flight.fx = flight.tx; flight.fy = flight.ty;
+            flight.arcStart = wnow;
+            wx = flight.x = flight.tx; wy = flight.y = flight.ty;
+          } else {
+            weaponAnimConsumedRef.current = flight.strikeLocalAt;
+            weaponFlightRef.current = null; flight = null;
+          }
+        } else {
+          const pos = posAt(t);
+          const ahead = posAt(Math.min(1, t + 0.02));
+          flight.x = pos.x; flight.y = pos.y;
+          weaponTrailRef.current.push({ x: pos.x, y: pos.y, t: wnow });
+          wx = pos.x; wy = pos.y;
+          // Tip on the arc's velocity; the drawn arrow's
+          // nose sits ~28° above its image axis.
+          wrot = Math.atan2(ahead.y - pos.y, ahead.x - pos.x) * 180 / Math.PI + 28;
         }
       }
       if (!flight && (weaponKey === "arrow" || weaponKey === "spear")) {
@@ -11047,6 +11065,7 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
               cameraCtlRef={camera3dCtlRef}
               tenderStrideRef={tenderStrideVecRef}
               tenderBodyRef={tenderBodyRef}
+              movementRef={movementRef}
               tenderJoystickRef={tenderJoystickRef}
               onFigureTap={(t, cx, cy, tap, awakenedId) => {
                 // A tap on a fielded Awokin's ground is a tap
