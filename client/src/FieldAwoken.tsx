@@ -58,10 +58,13 @@ export default function FieldAwoken({ awoken, assets, x, y, width, height, showF
 
   return (
     <g>
-      {layers.map((l, i) => {
+      {layers.map((l) => {
         const url = assetMap.get(l.source_id);
         if (!url) return null;
-        return <image key={i} href={url} x={x} y={y} width={width} height={height} preserveAspectRatio="xMidYMid meet" />;
+        // Keyed by the piece itself, never its index: a layer
+        // list that re-sorts or gains a piece must not remount
+        // (and reload) every image under it (Nigel, 2026-12-18).
+        return <image key={`${l.category}:${l.source_id}`} href={url} x={x} y={y} width={width} height={height} preserveAspectRatio="xMidYMid meet" />;
       })}
       {showFieldBornMarker && awoken.field_born === 1 && (
         <g transform={`translate(${x + width - 10}, ${y + 4})`}>

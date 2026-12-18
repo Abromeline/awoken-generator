@@ -503,7 +503,7 @@ interface Props {
 // stone one needs ~9.8s, and the young outrun them both. Mixed
 // parts average by their sum; a part with no filed element votes
 // the middle road (elementForPiece: the filing is the only judge).
-const MARCH_SECONDS_PER_HEX: Record<string, number> = { sky: 0.8, fire: 1.1, tide: 1.3, root: 1.6, stone: 2.25, neutral: 1.5 }; // doubled pace 2026-12-17, mirrors server
+const MARCH_SECONDS_PER_HEX: Record<string, number> = { sky: 1.6, fire: 2.2, tide: 2.6, root: 3.2, stone: 4.5, neutral: 3.0 }; // halved 2026-12-18 (Nigel: movement too fast), mirrors server
 function hexDistanceAxial(aq: number, ar: number, bq: number, br: number): number {
   return (Math.abs(aq - bq) + Math.abs(ar - br) + Math.abs((aq + ar) - (bq + br))) / 2;
 }
@@ -6043,9 +6043,20 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
     terrainCacheRef.current = { key, faces };
     return faces;
   };
+  // THE CACHE KEY NAMES THE LAND, NOT THE FRAME (Nigel,
+  // 2026-12-18: "the 2d images are the biggest culprit for
+  // disappearing and reappearing"): frameId stood in this
+  // key, and frameId bumps on ANY snapshot slice change —
+  // so the whole tile-image subtree rebuilt on every read
+  // (2.8 s, 500 ms in battle), defeating the cache it was
+  // meant to serve. The faces read tiles, terrain art,
+  // warding, the fire-aspect face, zoom (screen-constant
+  // marks divide by it) and marching islands' drift — those
+  // stand in the key, nothing else. Pan rides the camera
+  // transform outside the faces and needs no rebuild.
   const terrainCacheKey = [
-    tiles, islandMarches, terrainArt, pan.x, pan.y, zoom, frameId,
-    buildPieces, workings, mapSeeds, defenceWorks, buildings,
+    tiles, terrainArt, warding, fireAspectImg ?? "", zoom,
+    islandMarches.length ? marchNow : 0, islandMarches,
   ].map(v => (typeof v === "object" && v !== null ? `#${(v as any).__glideId ?? ((v as any).__glideId = ++terrainKeySeqRef.current)}` : String(v))).join("|");
   const renderGrid = () => {
     // THE CAMERA (the flicker fix, Nigel 2026-10-23: "get the map
@@ -9674,6 +9685,23 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
       : Number.POSITIVE_INFINITY;
     const standingsBack = standingItems.filter(it => it.baseY <= tenderBaseY);
     const standingsFront = standingItems.filter(it => it.baseY > tenderBaseY);
+    // ONE PARENT FOR EVERY STANDING THING (Nigel, 2026-12-18:
+    // 2D images disappearing/reappearing, biggest culprit):
+    // back and front once painted in two different camera
+    // groups, so a figure crossing the Tender's base line —
+    // or the Tender walking past a company — moved between
+    // DOM parents, and React unmounted/remounted its whole
+    // image stack: the vanish-and-reload he sees. All
+    // standings now paint in ONE group, in depth order, with
+    // the Tender seated between back and front inside it:
+    // his layer is screen-space, so it rides the camera's
+    // exact inverse transform and lands pixel-identical.
+    const camInverse = `translate(${originX} ${originY}) scale(${1 / zoom}) translate(${-originX - pan.x} ${-originY - pan.y})`;
+    const standingsAll = [
+      ...standingsBack.map(it => it.node),
+      ...(tenderLayer ? [<g key="tender-standing" transform={camInverse}>{tenderLayer}</g>] : []),
+      ...standingsFront.map(it => it.node),
+    ];
 
     // THE SPARK CLAIM MARKER RIDES ON TOP (Nigel, 2026-11-12:
     // "ive found my first fire aspect but the button to claim
@@ -9745,11 +9773,9 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
           {workingsLayer}
           {wgGuideLayer}
           {wgAttuneLayer}
-          {standingsBack.map(it => it.node)}
+          {standingsAll}
         </g>
-        {tenderLayer}
         <g key="land-front-top" className="land-cam" transform={camTransform}>
-          {standingsFront.map(it => it.node)}
           {columnsLayer}
           {dropFxLayer}
           {rainFallLayer}

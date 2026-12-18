@@ -3777,7 +3777,7 @@ function updateFigures(rt: Runtime, p: VoxelLand3DProps) {
     // Nigel 2026-12-14 23:40: Awokin movement twice as fast
     // (the server's passive paces doubled with it; element
     // ratio kept — Air still floats fastest)
-    let speed = el === "sky" ? 12.8 : 6.8; // doubled 2026-12-17 with server pace
+    let speed = el === "sky" ? 6.4 : 3.4; // halved 2026-12-18 with server pace (Nigel: too fast)
     // PASSIVE LIVES: the server's stored road, interpolated
     // on the same clock the server reckons it by. The figure
     // remains selectable and orderable exactly as before —

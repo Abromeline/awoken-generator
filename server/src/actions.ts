@@ -260,7 +260,7 @@ function awokenLevelOf(experience: number): number {
  *  Table's march) so no ground disagrees about how big she stands. */
 // AWOKIN SPEED (Nigel, 2026-12-17: mining and loot took too long):
 // march pace doubled — seconds per hex halved, element ratios kept.
-const MARCH_SECONDS_PER_HEX: Record<string, number> = { sky: 0.8, fire: 1.1, tide: 1.3, root: 1.6, stone: 2.25, neutral: 1.5 };
+const MARCH_SECONDS_PER_HEX: Record<string, number> = { sky: 1.6, fire: 2.2, tide: 2.6, root: 3.2, stone: 4.5, neutral: 3.0 };
 function marchSecondsPerHexFor(layers: { element?: string | null }[], experience: number): number {
   let pace = MARCH_SECONDS_PER_HEX.neutral;
   if (layers.length) {
@@ -4969,9 +4969,13 @@ const PASSIVE = {
   // Every pace below doubles together, so the element ratios
   // (Sky fastest, Rock slowest, by the march ladder paceSpeed
   // reads) and the wander/work ratio stand exactly as ruled.
-  workSpeed: (0.34 / 3) * 4, // doubled again 2026-12-17 (Nigel: mining/loot too long), Keeper factor 2x // was 0.34/3 (2026-12-10: three times slower, smooth)
-  wanderSpeed: (0.11 / 3) * 4,
-  airSpeed: (0.62 / 3) * 4,  // Air floats fastest (the float law)
+  // HALVED 2026-12-18 (Nigel: "awokin movement is to fast
+  // now... jittering not meaningful movements"): the
+  // 2026-12-17 doubling is undone, back to the 2026-12-14
+  // pace. Element ratios stand exactly as ruled.
+  workSpeed: (0.34 / 3) * 2,
+  wanderSpeed: (0.11 / 3) * 2,
+  airSpeed: (0.62 / 3) * 2,  // Air floats fastest (the float law)
   erosionOver: 3,      // Nigel: stacks over three unsupported fall
   // ── remainder prices/paces, Keeper-set, ONE place ──
   foundingJobEnergy: 0,   // free (Nigel, 2026-12-17)
@@ -5031,7 +5035,7 @@ const PASSIVE = {
   // decoupled from movement pace: mult halved and the floor
   // doubled, restoring the pre-doubling ~1-1.7 s visible arc.
   // Movement stays doubled; only the bricks' air time returns.
-  telekineticSpeedMult: 5,       // brick pace = worker pace x this
+  telekineticSpeedMult: 10,      // brick pace = worker pace x this (doubled 2026-12-18 as movement halved, so the visible arc keeps its air time)
   telekineticMinFlightMs: 700,   // a short hop still reads as flight
   // LOOT DRIFT (Nigel, 2026-12-17: "loot close to an awokin
   // can drift slowly to it so that they can pick it up...
@@ -7534,9 +7538,19 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     w.life.intent = "wander"; w.life.carried = 0; w.life.job_ref = null;
     w.life.source_tile_id = w.life.target_tile_id = null;
     w.life.note = note;
+    // HOLD STILL (Nigel, 2026-12-18: "awokin jittering not
+    // meaningful movements"): a waiting hand once hopped
+    // 0.35 tiles in a fresh random direction every ~1.6 s —
+    // jitter by design, around the very work it waited for.
+    // It now stands where it stands for a few seconds and
+    // re-asks; waiting reads as waiting. Keeper measure 4 s.
     const pos = lifePosAt(w.life, now);
-    const a = Math.random() * Math.PI * 2;
-    leg(w, "wander", { q: pos.q + Math.cos(a) * 0.35, r: pos.r + Math.sin(a) * 0.35, z: pos.z }, w.wanderSpeed);
+    w.life.phase = "wander";
+    w.life.from_q = pos.q; w.life.from_r = pos.r; w.life.from_z = pos.z;
+    w.life.via_q = w.life.via_r = w.life.via_z = null;
+    w.life.road_waypoints = null;
+    w.life.to_q = pos.q; w.life.to_r = pos.r; w.life.to_z = pos.z;
+    w.life.started_at = now; w.life.ends_at = now + 4000;
   };
 
   /* Cluster pair builders: centre-out mark order stands,

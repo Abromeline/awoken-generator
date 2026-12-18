@@ -948,7 +948,7 @@ function marchRateFor(power: number): number { return 1 + Math.floor((Math.max(1
  *  over the road to the level-20 cap). */
 // AWOKIN SPEED (Nigel, 2026-12-17: mining and loot took too long):
 // march pace doubled — seconds per hex halved, element ratios kept.
-const MARCH_SECONDS_PER_HEX: Record<string, number> = { sky: 0.8, fire: 1.1, tide: 1.3, root: 1.6, stone: 2.25, neutral: 1.5 };
+const MARCH_SECONDS_PER_HEX: Record<string, number> = { sky: 1.6, fire: 2.2, tide: 2.6, root: 3.2, stone: 4.5, neutral: 3.0 };
 function marchSecondsPerHexFor(card: TableCard): number {
   const parts = partsOf(card) as { element?: string | null }[];
   let pace = MARCH_SECONDS_PER_HEX.neutral;

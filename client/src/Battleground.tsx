@@ -241,7 +241,7 @@ function dominantElementOf(aw?: Awakened): Element {
  *  same reckoning the homeland's march reads (Territory's
  *  marchSecondsPerHex), so a shot here flies exactly as
  *  long, for its firer, as a shard on the map. */
-const BG_MARCH_SECONDS_PER_HEX: Record<string, number> = { sky: 0.8, fire: 1.1, tide: 1.3, root: 1.6, stone: 2.25, neutral: 1.5 }; // doubled pace 2026-12-17, mirrors server
+const BG_MARCH_SECONDS_PER_HEX: Record<string, number> = { sky: 1.6, fire: 2.2, tide: 2.6, root: 3.2, stone: 4.5, neutral: 3.0 }; // halved 2026-12-18 (Nigel: movement too fast), mirrors server
 function bgMarchSecondsPerHex(aw?: Awakened): number {
   const layers = aw?.layers ?? [];
   let pace = BG_MARCH_SECONDS_PER_HEX.neutral;

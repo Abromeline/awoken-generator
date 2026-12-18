@@ -236,7 +236,7 @@ export function registerMovementStream(
       // seat's ease masked it; a raw stream would show the
       // jump Nigel named. So the stream itself never
       // teleports a figure: the sent place glides toward
-      // the reckoned place at a capped pace (2 tiles/s,
+      // the reckoned place at a capped pace (0.9 tiles/s,
       // Keeper measure — far above any true pace, far
       // below a jump), in memory, per connection.
       if (!first) {
@@ -245,7 +245,7 @@ export function registerMovementStream(
           if (!prev || key === "tender") continue;
           const dq = pos.q - prev.q, dr = pos.r - prev.r;
           const d = Math.hypot(dq, dr);
-          const maxStep = 2 * (MOVEMENT_STREAM_MS / 1000);
+          const maxStep = 0.9 * (MOVEMENT_STREAM_MS / 1000); // halved pace 2026-12-18: still above any true pace (~0.64 tiles/s sky), far below a jump
           if (d > maxStep) {
             nowPos.set(key, { q: prev.q + (dq / d) * maxStep, r: prev.r + (dr / d) * maxStep, z: pos.z });
           }
