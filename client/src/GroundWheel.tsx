@@ -17,7 +17,7 @@
 // as the Ground teaches; the pin badge keys it by tap, as
 // the game's belt has always allowed.
 
-import { useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 
 export type WheelTabId = "spell" | "ward" | "rune" | "binding" | "awoken" | "ability" | "weapon" | "attune";
 
@@ -212,6 +212,20 @@ export default function GroundWheel({ cx, cy, tab, onTab, entries, caption, pinn
   evenFan?: boolean;
 }) {
   const [drag, setDrag] = useState<DiscDrag | null>(null);
+  // THE OPENING CLICK'S OWN CONTEXTMENU (Nigel, 2026-12-19:
+  // "right-click to bring up action wheel has stopped
+  // working in 3D homeland"): the homeland opens this wheel
+  // on the right button's RELEASE, and where the browser
+  // fires contextmenu after that release (Windows order —
+  // press, release, contextmenu) the event hit-tests the
+  // catch that has just mounted under the hand and closed
+  // the wheel in the same click that opened it. A
+  // contextmenu arriving in the first breath after the
+  // wheel stands is that opening click's own tail, never a
+  // second click: swallow it. A later right-click on the
+  // catch still closes, as it always has. (The Table opens
+  // its wheel ON contextmenu and never had the tail.)
+  const stoodAt = useRef(performance.now());
   return (
     <>
       {/* Closing the wheel is not a click on empty ground:
@@ -221,7 +235,11 @@ export default function GroundWheel({ cx, cy, tab, onTab, entries, caption, pinn
           bubbled click cleared the company, and the
           right-click march that followed had no one to order). */}
       <div className="gw-catch" onClick={(e) => { e.stopPropagation(); onClose(); }}
-        onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); onClose(); }} />
+        onContextMenu={(e) => {
+          e.preventDefault(); e.stopPropagation();
+          if (performance.now() - stoodAt.current < 300) return;
+          onClose();
+        }} />
       <div className="gw-wheel" style={{ left: cx, top: cy }} onClick={(e) => e.stopPropagation()}>
         {/* The zodiac rings: three guide circles, six spokes,
             six dots on the outer ring — the Ground's own svg. */}
