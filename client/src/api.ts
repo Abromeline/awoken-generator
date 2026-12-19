@@ -997,12 +997,44 @@ async function readApiJson(response: Response): Promise<{ error?: string }> {
   }
 }
 
+// ORDERS NEVER HANG SILENT (Nigel, 2026-12-19: "often
+// when selecting land tiles i get messages saying the
+// land did not respond"): a post once carried no timeout
+// at all, so a request queued behind a busy server — or
+// dropped mid-flight — hung until the connection itself
+// gave up and answered empty ("The land did not
+// answer"). Every post now carries a clock: reads get
+// longer (the loop asks again next beat), orders get a
+// plain spoken refusal at ten seconds, never a silent
+// retry (the server may have done the work). Reads also
+// ride low fetch priority so an order given in the same
+// breath jumps the browser's queue ahead of the polls.
+const READ_ACTIONS = new Set(["getTerritory", "getSeeds", "getIncursions", "passiveLivesTick", "getEnergy", "getTenderExp"]);
 async function post<T>(name: string, args: unknown): Promise<T> {
-  const response = await fetch(`/api/${name}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "X-Visitor-Id": visitorId(), "X-Workshop-Token": workshopToken() ?? "", "X-Tender-Token": tenderToken() ?? "", "X-Room-Seat": roomSeatToken() ?? "" },
-    body: JSON.stringify(args ?? {}),
-  });
+  const isRead = READ_ACTIONS.has(name);
+  const ctl = new AbortController();
+  const clock = window.setTimeout(() => ctl.abort(), isRead ? 20000 : 10000);
+  let response: Response;
+  try {
+    response = await fetch(`/api/${name}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Visitor-Id": visitorId(), "X-Workshop-Token": workshopToken() ?? "", "X-Tender-Token": tenderToken() ?? "", "X-Room-Seat": roomSeatToken() ?? "" },
+      body: JSON.stringify(args ?? {}),
+      signal: ctl.signal,
+      ...({ priority: isRead ? "low" : "high" } as RequestInit),
+    });
+  } catch (e) {
+    if ((e as Error)?.name === "AbortError") {
+      throw Object.assign(
+        new Error(isRead
+          ? "The land did not answer — try again in a moment."
+          : "The order did not reach the land in time — it may or may not have landed; look before giving it again."),
+        { retryable: true });
+    }
+    throw e;
+  } finally {
+    window.clearTimeout(clock);
+  }
   const data = await readApiJson(response);
   if (!response.ok) noteWorkshopFaded(response, data);
   if (!response.ok) throwApiError(response, data);

@@ -533,7 +533,23 @@ if (existsSync(join(BETA_PLAY_DIR, "index.html"))) {
   }, express.static(BETA_PLAY_DIR, { maxAge: "1d" }));
 }
 
-app.get("/api/health", (_req, res) => res.json({ ok: true, dataDir: DATA_DIR, journalMode, synchronousMode, writeRate: writeRateSnapshot() }));
+// EVENT-LOOP LAG, SERVED (Nigel, 2026-12-19): how long
+// the one thread was too busy to answer at all — the
+// number behind "the land did not respond", measured
+// rather than argued. A 250 ms heartbeat records its own
+// lateness; health serves the worst of the last minute.
+let lagWorstMs = 0;
+let lagWindowStart = Date.now();
+let lagExpected = Date.now() + 250;
+const lagTimer = setInterval(() => {
+  const now = Date.now();
+  lagWorstMs = Math.max(lagWorstMs, now - lagExpected);
+  lagExpected = now + 250;
+  if (now - lagWindowStart > 60000) { lagWindowStart = now; lagWorstMs = 0; }
+}, 250);
+lagTimer.unref?.();
+
+app.get("/api/health", (_req, res) => res.json({ ok: true, dataDir: DATA_DIR, journalMode, synchronousMode, eventLoopLagWorstMs: Math.round(lagWorstMs), writeRate: writeRateSnapshot() }));
 
 // THE EXPORT DOOR (2026-10-26): the Keeper's read-only road out for
 // the living world — manifest, a consistent app.db snapshot, and the

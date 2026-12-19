@@ -90,6 +90,17 @@ interface SpellPointStateRow { points_earned: number; vial_fed: number }
  *  written to the ledger exactly once (INSERT OR IGNORE is
  *  the guard; a second materialisation changes nothing). */
 function ensureSpellPointState(ownerKey: string): SpellPointStateRow {
+  // READS DO NOT WRITE (Nigel, 2026-12-19, order
+  // responsiveness): this ensure once ran an INSERT OR
+  // IGNORE inside a transaction on EVERY call — cast
+  // checks and book reads alike — ~900 counted writes
+  // and hundreds of commits a minute on the live land
+  // for a row that already stood. Look first; only a
+  // truly missing row is laid, with its free grant.
+  const standing = sqlite.prepare(
+    "SELECT points_earned, vial_fed FROM spell_point_state WHERE owner_key = ?",
+  ).get(ownerKey) as SpellPointStateRow | undefined;
+  if (standing) return { points_earned: standing.points_earned, vial_fed: standing.vial_fed };
   const now = Date.now();
   const lay = sqlite.transaction(() => {
     const info = sqlite.prepare(

@@ -5365,8 +5365,17 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
   const fireGroupMarch = async (ids: number[], destTile: TerritoryTile) => {
     const orders = musterAssignments(ids, destTile);
     if (!orders.length) { showHexNotice("None of the company can march there — no road runs to it."); return; }
-    let marched = 0;
-    for (const o of orders) { if (await fireMarchOne(o.awakenedId, o.tileId)) marched++; }
+    // ORDERS FIRE TOGETHER (Nigel, 2026-12-19: "they are
+    // not obeying immediately"): the company once marched
+    // one POST at a time, each order waiting the last
+    // one's whole round trip — under load a company of
+    // twelve took twelve server waits to obey one tap.
+    // The line spread already fired in parallel; the
+    // muster now does the same, and the tap is answered
+    // in the same breath it is given.
+    showHexNotice("The company takes the order…");
+    const results = await Promise.all(orders.map((o) => fireMarchOne(o.awakenedId, o.tileId)));
+    const marched = results.filter(Boolean).length;
     await refreshMarching();
     if (marched) showHexNotice(`The company marches — ${marched} on the road, each at their own pace.`);
   };

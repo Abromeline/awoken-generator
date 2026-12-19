@@ -19526,7 +19526,11 @@ export const handlers = {
       && (args as any).tilesVersion.length <= 64
       ? (args as any).tilesVersion as string : null;
     // Marches land before the territory is read (War-Ground, 2026-10-16).
+    // A waiting order lands between this read's settles,
+    // never behind the whole chain (2026-12-19).
+    await yieldToOrders();
     await this.settleMarches(ownerKey);
+    await yieldToOrders();
     // Islands land (and engine-less islands settle where
     // their drift had won) before the territory is read
     // (Marching Islands, 2026-11-09).
@@ -29820,10 +29824,23 @@ function alchemyView(actorKey: string): { families: { key: string; name: string;
   };
 }
 
+/** ORDERS INTERLEAVE WITH SETTLES (Nigel, 2026-12-19:
+ *  "they are not obeying immediately... the land did not
+ *  respond"). The server is one thread over a synchronous
+ *  database on a one-core box: a settle chain that only
+ *  ever awaits microtasks never lets an incoming order's
+ *  I/O run until the whole chain finishes, so orders
+ *  queue behind seconds of clock work. Yielding to the
+ *  event loop (a macrotask) between steps lets a waiting
+ *  order land between two settles instead of after all
+ *  of them. The settles themselves are unchanged. */
+export const yieldToOrders = (): Promise<void> => new Promise((r) => setImmediate(r));
+
 async function clockStep(land: string, name: string, fn: () => Promise<unknown>): Promise<void> {
   // Push 148: every clock step writes under its own name,
   // so the write-rate log names the writing subsystem
   // (clock:battle, clock:press, clock:away-change, …).
+  await yieldToOrders();
   try { await withWriteContext(`clock:${name}`, fn); } catch (e) { console.error(`[master-clock] ${name} failed for ${land}:`, e); }
 }
 
@@ -30135,6 +30152,7 @@ export async function runMasterClockTick(now: number = Date.now()): Promise<void
   await getWorldMood().catch(e => console.error("[master-clock] the sky failed to turn:", e));
   const lands = sqlite.prepare("SELECT DISTINCT owner_key AS k FROM territory_tiles").all() as { k: string }[];
   for (const { k } of lands) {
+    await yieldToOrders();
     try { await settleLandByClock(k, now); }
     catch (e) { console.error(`[master-clock] land ${k} failed:`, e); }
     // CURSED FRONTIER RINGS (Nigel, 2026-12-15): the bounded
