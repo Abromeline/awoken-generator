@@ -6,7 +6,10 @@
 // conjured). Sprig marks are planted by hands at the plant
 // whim's price. Tree and Light plant through the standing
 // building road. Browser: palette open in the real 3D seat,
-// a painted stroke lays marks.
+// a painted stroke lays marks. The brush wears Terraform's
+// selection indicator (Nigel, 2026-12-19): mid-stroke every
+// painted column wears the gold hex ring, and the rings
+// clear on release.
 // Run (after npm run build): node scripts/drive-build-palette.mjs
 import { createRequire } from "node:module";
 import { join } from "node:path";
@@ -22,7 +25,7 @@ process.env.WORKSHOP_PASSWORD = "palette-drive";
 delete process.env.DISCORD_CLIENT_ID; delete process.env.DISCORD_CLIENT_SECRET; delete process.env.RESEND_API_KEY;
 process.chdir(new URL("..", import.meta.url).pathname);
 const BASE = "http://127.0.0.1:39991";
-const PROOF = join(process.env.HOME, "workspace/build-palette-proof-2026-12-18");
+const PROOF = join(process.env.HOME, "workspace/palette-brush-indicator-proof-2026-12-19");
 mkdirSync(PROOF, { recursive: true });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let pass = 0, fail = 0;
@@ -203,7 +206,14 @@ await page.mouse.move(430, 300);
 await page.mouse.down();
 await page.mouse.move(510, 320, { steps: 6 });
 await page.mouse.move(590, 340, { steps: 6 });
+await sleep(600);
+const ringsMidStroke = await page.evaluate(() => window.__v08PaletteBrushRings ?? null);
+check("brush wears Terraform's gold hex rings mid-stroke", ringsMidStroke > 0, `rings=${ringsMidStroke}`);
+await page.screenshot({ path: join(PROOF, "palette-brush-terraform-rings-mid-stroke.png") }).catch(() => {});
 await page.mouse.up();
+await sleep(300);
+const ringsAfter = await page.evaluate(() => window.__v08PaletteBrushRings ?? null);
+check("brush rings clear on release", ringsAfter === 0, `rings=${ringsAfter}`);
 await sleep(900);
 const paint = await page.evaluate(() => window.__v08LastPalettePaint ?? null);
 check("brush stroke painted columns", !!paint && paint.cols.length > 0, JSON.stringify(paint?.cols?.length));

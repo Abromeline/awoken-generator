@@ -2030,8 +2030,24 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     | { kind: "lasso"; pts: { x: number; y: number }[] }
     | { kind: "line"; x0: number; y0: number; x1: number; y1: number; n: number }
     | { kind: "marchpath"; pts: { x: number; y: number }[]; n: number }
-    | { kind: "brush"; x: number; y: number; r: number; n: number }
     | null>(null);
+  // THE BRUSH WEARS TERRAFORM'S CHOOSING (Nigel, 2026-12-19:
+  // "give it the same selection indicator as the terraform
+  // tool"): every column the palette brush paints wears the
+  // Terraform selection's own gold hex ring on its top —
+  // same ring, same gold, same lift as syncTerraformMarkers
+  // draws for a chosen column — in place of the dashed
+  // screen circle the brush first shipped with. The rings
+  // stand for the whole stroke and clear on release, when
+  // the orders' own mark rings take their place.
+  const brushRings = useRef(new Map<string, THREE.Mesh>());
+  const brushRingShape = useRef<{ geo: THREE.RingGeometry; mat: THREE.MeshBasicMaterial } | null>(null);
+  const clearBrushRings = () => {
+    const rt = rtRef.current;
+    for (const mesh of brushRings.current.values()) rt?.ringGroup.remove(mesh);
+    brushRings.current.clear();
+    (window as unknown as Record<string, unknown>).__v08PaletteBrushRings = 0;
+  };
 
   const hostPoint = (clientX: number, clientY: number) => {
     const rect = hostRef.current?.getBoundingClientRect();
@@ -2050,20 +2066,27 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     for (let di = -brush; di <= brush; di++) for (let dj = -brush; dj <= brush; dj++) {
       if ((Math.abs(di) + Math.abs(dj) + Math.abs(di + dj)) / 2 > brush) continue;
       const c = rt.land.columns.get(`${ci + di},${cj + dj}`);
-      if (c) gst.painted.set(`${c.tileId}:${c.i}:${c.j}`, { tileId: c.tileId, i: c.i, j: c.j });
+      if (!c) continue;
+      const key = `${c.tileId}:${c.i}:${c.j}`;
+      if (gst.painted.has(key)) continue;
+      gst.painted.set(key, { tileId: c.tileId, i: c.i, j: c.j });
+      // Terraform's selection ring itself (see
+      // syncTerraformMarkers' chosen columns): gold hex
+      // ring, inner 0.23 outer 0.31, turned a sixth, riding
+      // 0.46 over the column top.
+      if (!brushRingShape.current) brushRingShape.current = {
+        geo: new THREE.RingGeometry(0.23, 0.31, 6),
+        mat: new THREE.MeshBasicMaterial({ color: 0xffd700, transparent: true, opacity: 1, side: THREE.DoubleSide, depthTest: true }),
+      };
+      const mesh = new THREE.Mesh(brushRingShape.current.geo, brushRingShape.current.mat);
+      mesh.rotation.z = Math.PI / 6;
+      mesh.renderOrder = 7;
+      mesh.userData.paletteBrush = true;
+      mesh.position.set(c.x, c.y, hexZ(c.top) + 0.46);
+      brushRings.current.set(key, mesh);
+      rt.ringGroup.add(mesh);
     }
-    // the brush ring where the hand stands, sized by the
-    // ground itself: project the centre column and a point
-    // one brush-width east of it
-    const centre = rt.land.columns.get(`${ci},${cj}`);
-    let rPx = 18 + brush * 14;
-    if (centre) {
-      const a = projectWorld(rt, hostRef.current, new THREE.Vector3(centre.x, centre.y, hexZ(centre.top)));
-      const b = projectWorld(rt, hostRef.current, new THREE.Vector3(
-        centre.x + LATTICE_S * (brush + 0.5), centre.y, hexZ(centre.top)));
-      if (a && b) rPx = Math.max(10, Math.hypot(b.x - a.x, b.y - a.y));
-    }
-    setOverlay({ kind: "brush", x: hp.x, y: hp.y, r: rPx, n: gst.painted.size });
+    (window as unknown as Record<string, unknown>).__v08PaletteBrushRings = brushRings.current.size;
   };
   const onPointerDown = (e: React.PointerEvent) => {
     e.stopPropagation();
@@ -2082,6 +2105,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     if (pointers.current.size === 2) {
       const [a, b] = [...pointers.current.values()];
       gesture.current = { kind: "pinch", downX: e.clientX, downY: e.clientY, moved: true, active: false, pinchD: Math.hypot(a.x - b.x, a.y - b.y), lineA: null, shift: false, ctrl: false, path: [], axialPath: [] };
+      clearBrushRings();
       setOverlay(null);
       return;
     }
@@ -2275,6 +2299,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     pointers.current.delete(e.pointerId);
     if (pointers.current.size > 0) return;
     gesture.current = null;
+    clearBrushRings();
     setOverlay(null);
     if (!cancelled && wasSingle && gst && rt && hostRef.current) {
       const host = hostRef.current;
@@ -2660,12 +2685,6 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
                     fill="#ffd700" stroke="rgba(20,16,4,0.85)" strokeWidth={1.2} />
                 ));
               })()}
-            </>
-          ) : overlay.kind === "brush" ? (
-            <>
-              <circle cx={overlay.x} cy={overlay.y} r={overlay.r}
-                fill="rgba(255,215,0,0.12)" stroke="#ffd700" strokeWidth={2} strokeDasharray="6 4" />
-              <circle cx={overlay.x} cy={overlay.y} r={3} fill="#ffd700" />
             </>
           ) : overlay.kind === "lasso" ? (
             <polygon points={overlay.pts.map((pt) => `${pt.x},${pt.y}`).join(" ")}
