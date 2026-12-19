@@ -145,6 +145,28 @@ export function landKeyFor(ctx?: ActionContext): string {
   return ownerKeyFor(ctx);
 }
 
+/* ── ONE SETTLE FOR MANY READERS (Nigel, 2026-12-19) ─────
+ * The snapshot read is not a read: getTerritory settles
+ * the whole living land — marches, battle, workings,
+ * press — and writes as it goes (live that hour: the
+ * biggest writer on the box, 735 writes/min, event-loop
+ * lag worst 1501 ms, orders queueing past the client's
+ * ten-second patience). Every poller of the same land —
+ * the map's read loop, a refresh after an order, a second
+ * seat in the room — used to settle the land anew, each
+ * chain queueing behind the last on the one thread.
+ * Now concurrent snapshot reads of one land, asking for
+ * the same tile stamp, share the one settle already
+ * running and are answered from it together. A landed
+ * order bumps the land's generation (noteLandChanged,
+ * called at the order door), so a read given after an
+ * order never joins a snapshot that began before it. */
+const territorySettlesInFlight = new Map<string, Promise<unknown>>();
+const landGenerations = new Map<string, number>();
+export function noteLandChanged(ownerKey: string): void {
+  landGenerations.set(ownerKey, (landGenerations.get(ownerKey) ?? 0) + 1);
+}
+
 /** Display name for newly woken creatures. */
 function ownerNameFor(ctx?: ActionContext): string {
   return ctx?.tender?.tenderName ?? "Tender";
@@ -19517,6 +19539,25 @@ export const handlers = {
   },
 
   async getTerritory(args: unknown, ctx?: ActionContext) {
+    // ONE SETTLE FOR MANY READERS (see noteLandChanged):
+    // a snapshot read that finds its land already settling
+    // for the same tile stamp joins that settle instead of
+    // queueing a second whole-land chain behind it.
+    const ownerKey = landKeyFor(ctx);
+    const stamp = typeof (args as any)?.tilesVersion === "string" ? (args as any).tilesVersion : "";
+    const key = `${ownerKey}|${landGenerations.get(ownerKey) ?? 0}|${stamp}`;
+    const standing = territorySettlesInFlight.get(key);
+    if (standing) return standing;
+    const settle = this.getTerritoryOnce(args, ctx);
+    territorySettlesInFlight.set(key, settle);
+    try {
+      return await settle;
+    } finally {
+      if (territorySettlesInFlight.get(key) === settle) territorySettlesInFlight.delete(key);
+    }
+  },
+
+  async getTerritoryOnce(args: unknown, ctx?: ActionContext) {
     const ownerKey = landKeyFor(ctx);
     // DELTA SYNC (Build 3): the reader may name the tile
     // set it already holds by the stamp the last answer
@@ -19535,26 +19576,32 @@ export const handlers = {
     // their drift had won) before the territory is read
     // (Marching Islands, 2026-11-09).
     await this.settleIslandMarches(ownerKey);
+    await yieldToOrders();
     // Columns land and launch before the territory is read
     // (the Columns, 2026-10-17): the Eye is settled here.
     await this.settleIncursions(ownerKey);
+    await yieldToOrders();
     // The first seed's waves land before the territory is read
     // (Nigel via Wake, 2026-10-17): the hold's lazy settle.
     await settleFirstSeedEvent(ownerKey);
+    await yieldToOrders();
     // CUT AND LEVITATE (2026-12-06): the hold's upkeep is
     // charged on the game's real clock at every read — and a
     // rock whose upkeep cannot be paid falls here, before the
     // snapshot is drawn, so the served world already holds
     // its hill.
     await settleLevitations(ownerKey);
+    await yieldToOrders();
     // THE DRAW (the growth cycle, 2026-10-25): every living
     // seed drinks while the Tender herself stands on its
     // hex — feeding settles here, on the field's own read,
     // so a seed's growth is witnessed by the read that fed
     // it.
     await settleSeedFeeding(ownerKey);
+    await yieldToOrders();
     // Hourly binding heal: check if anything is wounded, heal if so
     await this.bindingHealTick({}, ctx);
+    await yieldToOrders();
     // CURSED FRONTIER RINGS (Nigel, 2026-12-15): a map read
     // mints NOTHING. The old self-heal here minted the whole
     // owed cursed buffer on sight (the Mistress Mae fault);
@@ -19573,6 +19620,7 @@ export const handlers = {
     // here, before the safe-square guarantee reckons what
     // purified ground stands.
     await enforceBeaconRings(ownerKey, tiles as any[]);
+    await yieldToOrders();
     // ONE SAFE SQUARE, ALWAYS (Nigel, 2026-10-23 22:40):
     // the guarantee stands here, on the ordinary read, after
     // every settle above has had its say (the seed's bank
@@ -19587,6 +19635,7 @@ export const handlers = {
     // other half (ensureFirstSeed): a fresh map is born with
     // its square already standing.
     await ensureOneSafeSquare(ownerKey, tiles as any[]);
+    await yieldToOrders();
     // The Seed-Calm's reach, served (Nigel, 2026-10-17): any
     // tile within two rings of a living seed carries the
     // level the curse WOULD be reckoned at there — its
@@ -19634,6 +19683,7 @@ export const handlers = {
     // written and the pass waits for the third.
     if (tenderStand) await fieldFirstThreeParty(ownerKey, tiles as any[], tenderStand.tileId);
     if (tenderStand) await this.settleTenderMuster(ownerKey, tiles as any[], tenderStand.tileId);
+    await yieldToOrders();
     // PHASE D — THE LIVING HOMELAND settles on the same read
     // (Nigel, 2026-10-19): the Tender's own body answers the
     // curse (and wakes at the bastion), and the Blind Fray walks.
@@ -19682,37 +19732,46 @@ export const handlers = {
       // itself — walk, bites, answers — before the written
       // ground and the weapon reckon what survived.
       await settleProtection(ownerKey);
+      await yieldToOrders();
       const wres = await this.settleWanderers(ownerKey, tiles as any[], tenderStand.tileId);
+      await yieldToOrders();
       wandererViews = wres.views;
       await settleHomelandBattle(ownerKey, tiles as any[], tenderStand.tileId, this.woundTender.bind(this), guestBodies);
+      await yieldToOrders();
       // HOMELAND CASTING (Nigel, 2026-10-20): the written
       // ground answers the dark now standing on it — blades
       // spring, lattices pin, coils throw back — before the
       // weapon looks for its quarry among the survivors.
       await settleHomelandWorkings(ownerKey, tiles as any[]);
+      await yieldToOrders();
       // THE NEW WORKINGS (Nigel, 2026-10-22; seated
       // 2026-10-23): the swarm's bites, the Hold Rune's crash
       // and grip, and Rune Shatter's held stream settle on
       // this same read, from their own timestamps.
       await settleTransientWorkings(ownerKey, tiles as any[]);
+      await yieldToOrders();
       // THE CURSE EATS THE WRITTEN LIGHT (Nigel, 2026-10-20):
       // the workings standing on cursed ground wither beside
       // their guests, on this same read — wards and runes are
       // cast anywhere now, and the cursed ground is the price.
       await settleHomelandWorkingAttrition(ownerKey, tiles as any[]);
+      await yieldToOrders();
       // THE STAR ENGINE SINGS AT HOME (2026-10-21): what
       // still stands after the wither sings its rounds into
       // the purse on this same read (settleHomelandEngines).
       await settleHomelandEngines(ownerKey);
+      await yieldToOrders();
       // THE HOMELAND WEAPON REFEREE settles after the walk
       // (Nigel, 2026-10-20): his weapon answers the dark that
       // stands within its reach of him. The wanderer views are
       // then read FRESH, so what the map serves is the strike's
       // true aftermath — wounds carried, the felled gone.
       weaponStrikeView = await this.settleHomelandWeapon(ownerKey, tiles as any[], tenderStand.tileId);
+      await yieldToOrders();
       // The Springleaf's groves mend on this same read, after
       // the fighting has had its say (Homeland Casting).
       await settleHomelandGroves(ownerKey, tiles as any[]);
+      await yieldToOrders();
       // THE RISING LANDS (the risings ride the engine,
       // 2026-10-24): the first seed's next rising, if its
       // hour has come, takes the land at the read's end —
@@ -19742,6 +19801,7 @@ export const handlers = {
     // is. The settle reads presence itself and rests the
     // programme whole while the company is away.
     await settleGrassProgramme(ownerKey, Date.now());
+    await yieldToOrders();
     // THE AWAY-CHANGE (Dark Builds, Nigel, 2026-11-20): a
     // returning Tender's absence is resolved in one pass
     // on the read, as every lazy settle's work is — the
@@ -19751,6 +19811,7 @@ export const handlers = {
     // settle reads presence itself, holds the away land
     // whole, and never touches purified ground.
     await settleAwayChange(ownerKey, Date.now());
+    await yieldToOrders();
     // THE WARDING (Dark Builds, Build 2, 2026-11-20): the
     // warding's settle rides the same read, after the
     // away-change has had its say (a tendril grown in the
@@ -19760,9 +19821,11 @@ export const handlers = {
     // The settle reads presence itself and holds the away
     // land's purse whole.
     await settleWarding(ownerKey, Date.now());
+    await yieldToOrders();
     const placements = await db.select().from(schema.fieldPlacements).where(eq(schema.fieldPlacements.ownerKey, ownerKey));
 
     await settleBindingUpkeep(ownerKey, tiles as any[], placements as any[]);
+    await yieldToOrders();
 
     // Terrain attunement — TERRAIN MIXING (Nigel, 2026-10-25).
     // The Awoken on a hex pour the full combined weight of their
@@ -29833,8 +29896,24 @@ function alchemyView(actorKey: string): { families: { key: string; name: string;
  *  queue behind seconds of clock work. Yielding to the
  *  event loop (a macrotask) between steps lets a waiting
  *  order land between two settles instead of after all
- *  of them. The settles themselves are unchanged. */
-export const yieldToOrders = (): Promise<void> => new Promise((r) => setImmediate(r));
+ *  of them. The settles themselves are unchanged.
+ *  (2026-12-19, order confidence: the snapshot read's own
+ *  chain yields between every settle now, not only at its
+ *  head — and the yield is time-gated, so a chain of quick
+ *  settles still runs briskly while no order waits, yet
+ *  the thread never goes more than a few milliseconds of
+ *  settle work without offering a waiting order its turn.
+ *  A single settle that itself runs long is not broken by
+ *  this; the order receipt is what carries an order past
+ *  that, definitively.) */
+let lastOrderYieldAt = 0;
+export const yieldToOrders = async (): Promise<void> => {
+  const now = Date.now();
+  if (now - lastOrderYieldAt < 8) return;
+  lastOrderYieldAt = now;
+  await new Promise((r) => setImmediate(r));
+  lastOrderYieldAt = Date.now();
+};
 
 async function clockStep(land: string, name: string, fn: () => Promise<unknown>): Promise<void> {
   // Push 148: every clock step writes under its own name,

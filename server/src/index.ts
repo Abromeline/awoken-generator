@@ -2,7 +2,8 @@ import express from "express";
 import { join, resolve } from "node:path";
 import { existsSync } from "node:fs";
 import { blobs, DATA_DIR, journalMode, synchronousMode, withWriteContext, writeRateSnapshot } from "./store.js";
-import { handlers, reconcileXpRecurve, reconcileStatEvery3, type ActionContext, type ActionName } from "./actions.js";
+import { handlers, landKeyFor, noteLandChanged, reconcileXpRecurve, reconcileStatEvery3, type ActionContext, type ActionName } from "./actions.js";
+import { ORDER_ID_RE, orderBodyHash, orderReceiptStats, orderStatus, runOrderOnce } from "./orderReceipts.js";
 import { convertInventedStacks } from "./drops.js";
 import { stripeConfig, createCheckoutSession, createBetaCheckoutSession, createPortalSession, stripeWebhookHandler } from "./stripe.js";
 import { betaFreeState, betaOwned, claimBetaFreeSeat, redeemBetaCode, setBetaFreeAccess, tenderFromPlayCookie, PLAY_COOKIE } from "./beta.js";
@@ -44,7 +45,10 @@ app.use(gzipJson);
 // Base64 PNG payloads (composites, uploads) can be large.
 app.use(express.json({ limit: "25mb" }));
 
-const actionNames = Object.keys(handlers) as ActionName[];
+// getTerritoryOnce is the snapshot settle's own body, walked
+// only through getTerritory's shared-settle door — no road of
+// its own.
+const actionNames = (Object.keys(handlers) as ActionName[]).filter((n) => n !== "getTerritoryOnce");
 // Everything the workshop touches but the Tender ritual doesn't: gated by
 // the workshop token when WORKSHOP_PASSWORD is set.
 const WORKSHOP_ACTIONS = new Set([
@@ -180,10 +184,7 @@ for (const name of actionNames) {
         }
       }
       const handler = (handlers[name] as (args: unknown, ctx?: ActionContext) => Promise<unknown>).bind(handlers);
-      // Push 148: writes land under the action's own name
-      // in the write-rate log (action:getTerritory, …);
-      // clock steps and passive stretches refine it inside.
-      const result = await withWriteContext(`action:${name}`, () => handler(req.body ?? {}, {
+      const ctx: ActionContext = {
         visitorId: visitorIdFromHeader(req.headers["x-visitor-id"]),
         tender,
         tenderToken,
@@ -191,7 +192,38 @@ for (const name of actionNames) {
         // handlers like saveAwoken can gate their own workshop branch.
         workshopAuthorized: workshopTokenValid(workshopTokenFromRequest(req)),
         room,
-      }));
+      };
+      // Push 148: writes land under the action's own name
+      // in the write-rate log (action:getTerritory, …);
+      // clock steps and passive stretches refine it inside.
+      const run = () => withWriteContext(`action:${name}`, () => handler(req.body ?? {}, ctx));
+      // ORDER RECEIPTS (Nigel, 2026-12-19): an order given
+      // with a client-minted mark runs once under that
+      // mark; a retry is answered from the receipt, never
+      // re-run, so a slow land can no longer leave the
+      // giver guessing whether it landed (orderReceipts.ts).
+      // Reads carry no mark and walk the plain road.
+      const orderId = typeof req.headers["x-order-id"] === "string" && ORDER_ID_RE.test(req.headers["x-order-id"])
+        ? req.headers["x-order-id"] : null;
+      let result: unknown;
+      if (orderId) {
+        const actor = tender ? `tender:${tender.id}` : (ctx.visitorId ?? "anon");
+        const outcome = await runOrderOnce(
+          `${actor}:${room ? `room:${room.code}:` : ""}${orderId}`,
+          name, orderBodyHash(name, req.body ?? {}), run);
+        if (outcome.replay) res.setHeader("X-Order-Replay", "1");
+        if (outcome.status >= 400) {
+          res.status(outcome.status).json(outcome.body);
+          return;
+        }
+        result = outcome.body;
+        // A landed order ends any snapshot settle that
+        // began before it: the next read settles afresh
+        // rather than joining the pre-order snapshot.
+        if (!outcome.replay) noteLandChanged(landKeyFor(ctx));
+      } else {
+        result = await run();
+      }
       if ((name === "loginTender" || name === "claimTender") && result && typeof result === "object" && "token" in result) {
         res.setHeader("Set-Cookie", rememberCookie("awoken_tender", String((result as { token: unknown }).token), req));
       }
@@ -549,7 +581,30 @@ const lagTimer = setInterval(() => {
 }, 250);
 lagTimer.unref?.();
 
-app.get("/api/health", (_req, res) => res.json({ ok: true, dataDir: DATA_DIR, journalMode, synchronousMode, eventLoopLagWorstMs: Math.round(lagWorstMs), writeRate: writeRateSnapshot() }));
+app.get("/api/health", (_req, res) => res.json({ ok: true, dataDir: DATA_DIR, journalMode, synchronousMode, eventLoopLagWorstMs: Math.round(lagWorstMs), writeRate: writeRateSnapshot(), orders: orderReceiptStats() }));
+
+// THE ORDER STATUS ASK (Nigel, 2026-12-19): "did my order
+// land?" answered from the receipt alone — one indexed
+// row, no settle, no land work — so the answer comes even
+// while the land is too busy to carry the order itself.
+// Identity resolves exactly as the order door resolves it,
+// room seat included, so a mark names its giver's order
+// and no one else's.
+app.get("/api/order-status", async (req, res) => {
+  try {
+    const id = typeof req.query.id === "string" && ORDER_ID_RE.test(req.query.id) ? req.query.id : null;
+    if (!id) { res.status(400).json({ error: "Name the order mark." }); return; }
+    const tenderToken = tenderTokenFromHeader(req.headers["x-tender-token"])
+      ?? tenderTokenFromHeader(cookieValue(req.headers.cookie, "awoken_tender"));
+    const tender = await tenderFromToken(tenderToken);
+    const seat = resolveRoomSeat(typeof req.headers["x-room-seat"] === "string" ? req.headers["x-room-seat"] : null);
+    const roomCode = seat && (seat.watcher || (tender && seat.tenderId === tender.id)) ? seat.code : null;
+    const actor = tender ? `tender:${tender.id}` : (visitorIdFromHeader(req.headers["x-visitor-id"]) ?? "anon");
+    res.json(orderStatus(`${actor}:${roomCode ? `room:${roomCode}:` : ""}${id}`));
+  } catch (error) {
+    sendError(res, error);
+  }
+});
 
 // THE EXPORT DOOR (2026-10-26): the Keeper's read-only road out for
 // the living world — manifest, a consistent app.db snapshot, and the

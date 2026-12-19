@@ -1003,42 +1003,161 @@ async function readApiJson(response: Response): Promise<{ error?: string }> {
 // at all, so a request queued behind a busy server — or
 // dropped mid-flight — hung until the connection itself
 // gave up and answered empty ("The land did not
-// answer"). Every post now carries a clock: reads get
-// longer (the loop asks again next beat), orders get a
-// plain spoken refusal at ten seconds, never a silent
-// retry (the server may have done the work). Reads also
-// ride low fetch priority so an order given in the same
-// breath jumps the browser's queue ahead of the polls.
+// answer"). Every post carries a clock: reads get longer
+// (the loop asks again next beat) and ride low fetch
+// priority so an order given in the same breath jumps the
+// browser's queue ahead of the polls.
+//
+// ORDER RECEIPTS (Nigel, later that day, his screenshot:
+// "The order did not reach the land in time — it may or
+// may not have landed; look before giving it again." —
+// "doesn't give confidence game running smoothly"):
+// the guessing is over. Every order is minted a mark
+// once, for that one giving, and the server keeps a
+// receipt under it: the order runs once, and its outcome
+// — landed, or the refusal — is stored. If the answer is
+// slow, cut short, or lost, this client no longer
+// abandons the order to uncertainty: it asks the receipt
+// (a light ask the busy land can still answer), and if
+// the land never received the order it gives the SAME
+// marked order again, which the receipt makes safe — it
+// can land once only. The giver hears a plain refusal
+// only when the land truly refused, or a plain truth
+// about where the order stands; "may or may not" is gone
+// except where a server died mid-order, which the
+// receipt itself names honestly.
 const READ_ACTIONS = new Set(["getTerritory", "getSeeds", "getIncursions", "passiveLivesTick", "getEnergy", "getTenderExp"]);
-async function post<T>(name: string, args: unknown): Promise<T> {
-  const isRead = READ_ACTIONS.has(name);
-  const ctl = new AbortController();
-  const clock = window.setTimeout(() => ctl.abort(), isRead ? 20000 : 10000);
-  let response: Response;
+const isReadAction = (name: string): boolean => READ_ACTIONS.has(name) || /^get[A-Z]/.test(name);
+
+function mintOrderId(): string {
   try {
-    response = await fetch(`/api/${name}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-Visitor-Id": visitorId(), "X-Workshop-Token": workshopToken() ?? "", "X-Tender-Token": tenderToken() ?? "", "X-Room-Seat": roomSeatToken() ?? "" },
-      body: JSON.stringify(args ?? {}),
-      signal: ctl.signal,
-      ...({ priority: isRead ? "low" : "high" } as RequestInit),
-    });
-  } catch (e) {
-    if ((e as Error)?.name === "AbortError") {
-      throw Object.assign(
-        new Error(isRead
-          ? "The land did not answer — try again in a moment."
-          : "The order did not reach the land in time — it may or may not have landed; look before giving it again."),
-        { retryable: true });
+    if (typeof crypto !== "undefined" && "randomUUID" in crypto) return crypto.randomUUID();
+  } catch { /* fall through to the hand-minted mark */ }
+  return `o-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}-${Math.random().toString(36).slice(2, 12)}`;
+}
+
+const apiHeaders = (orderId?: string): Record<string, string> => ({
+  "Content-Type": "application/json",
+  "X-Visitor-Id": visitorId(),
+  "X-Workshop-Token": workshopToken() ?? "",
+  "X-Tender-Token": tenderToken() ?? "",
+  "X-Room-Seat": roomSeatToken() ?? "",
+  ...(orderId ? { "X-Order-Id": orderId } : {}),
+});
+
+async function post<T>(name: string, args: unknown): Promise<T> {
+  const body = JSON.stringify(args ?? {});
+  if (isReadAction(name)) {
+    const ctl = new AbortController();
+    const clock = window.setTimeout(() => ctl.abort(), 20000);
+    let response: Response;
+    try {
+      response = await fetch(`/api/${name}`, {
+        method: "POST", headers: apiHeaders(), body, signal: ctl.signal,
+        ...({ priority: "low" } as RequestInit),
+      });
+    } catch (e) {
+      if ((e as Error)?.name === "AbortError") {
+        throw Object.assign(
+          new Error("The land did not answer — try again in a moment."),
+          { retryable: true });
+      }
+      throw e;
+    } finally {
+      window.clearTimeout(clock);
     }
-    throw e;
+    const data = await readApiJson(response);
+    if (!response.ok) noteWorkshopFaded(response, data);
+    if (!response.ok) throwApiError(response, data);
+    return data as T;
+  }
+
+  // An order: one mark, given until the land answers for
+  // it. A heavy giving (an upload) gets a longer first
+  // patience — aborting it mid-flight helps no one — and
+  // every giving gets the full asking span before the
+  // client speaks, so a merely busy land is never
+  // mistaken for a lost order.
+  const orderId = mintOrderId();
+  const heavy = body.length > 262144;
+  const deadline = Date.now() + (heavy ? 90000 : 45000);
+  let lastKnown: "unknown" | "running" | null = null;
+  for (;;) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    const ctl = new AbortController();
+    const clock = window.setTimeout(() => ctl.abort(), Math.min(heavy ? 60000 : 10000, remaining));
+    try {
+      const response = await fetch(`/api/${name}`, {
+        method: "POST", headers: apiHeaders(orderId), body, signal: ctl.signal,
+        ...({ priority: "high" } as RequestInit),
+      });
+      const data = await readApiJson(response);
+      if (!response.ok) noteWorkshopFaded(response, data);
+      if (!response.ok) throwApiError(response, data);
+      return data as T;
+    } catch (e) {
+      // A plain refusal from the land is the answer —
+      // spoken at once, never re-given.
+      const status = (e as { status?: unknown })?.status;
+      if (typeof status === "number" && !(e as { retryable?: unknown })?.retryable) throw e;
+      // Slow, cut short, or lost: ask the receipt where
+      // the order stands before giving it again.
+      const receipt = await askOrderReceipt(orderId, deadline);
+      if (receipt.state === "done") return receipt.body as T;
+      if (receipt.state === "failed") {
+        throw Object.assign(
+          new Error((receipt.body as { error?: string })?.error ?? "The land refused that order."),
+          { status: receipt.status ?? 400 });
+      }
+      if (receipt.state === "interrupted") {
+        throw Object.assign(
+          new Error("The land was interrupted while carrying that order — look before giving it again."),
+          { retryable: true });
+      }
+      lastKnown = receipt.state === "running" ? "running" : receipt.state === "unknown" ? "unknown" : lastKnown;
+      // "unknown": the land never received it — giving the
+      // same marked order again is safe. "running": it is
+      // being carried — wait, then ask/give again; the
+      // receipt answers the retry, never re-runs it.
+      await new Promise((r) => window.setTimeout(r, 750));
+    } finally {
+      window.clearTimeout(clock);
+    }
+  }
+  // The full asking span passed. Speak only what the
+  // receipt proved: never received, or still being
+  // carried and landing once only.
+  throw Object.assign(
+    new Error(lastKnown === "unknown"
+      ? "That order never reached the land — nothing was done; give it again."
+      : "That order is still on its way to the land and will land once only — don't give it again; watch the land."),
+    { retryable: true });
+}
+
+/** Ask the receipt where a marked order stands. The ask
+ *  itself is light — one stored row, no land work — and a
+ *  failed ask proves nothing, so it answers "unreached"
+ *  and the caller simply gives the marked order again. */
+async function askOrderReceipt(
+  orderId: string, deadline: number,
+): Promise<{ state: string; status?: number; body?: unknown }> {
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) return { state: "unreached" };
+  const ctl = new AbortController();
+  const clock = window.setTimeout(() => ctl.abort(), Math.min(5000, remaining));
+  try {
+    const response = await fetch(`/api/order-status?id=${encodeURIComponent(orderId)}`, {
+      headers: apiHeaders(), signal: ctl.signal,
+      ...({ priority: "high" } as RequestInit),
+    });
+    if (!response.ok) return { state: "unreached" };
+    return await response.json() as { state: string; status?: number; body?: unknown };
+  } catch {
+    return { state: "unreached" };
   } finally {
     window.clearTimeout(clock);
   }
-  const data = await readApiJson(response);
-  if (!response.ok) noteWorkshopFaded(response, data);
-  if (!response.ok) throwApiError(response, data);
-  return data as T;
 }
 
 export interface IncursionColumn {
