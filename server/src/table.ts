@@ -34,6 +34,7 @@ import { enemyACFor, enemyArmorBonus, strikeTargetAcFor, ENEMY_AC_BASE, ENEMY_AR
 import { rollFellDrops, drainDropNotices, rollFellTake, describeDrops, dropDisplayName, addToInventory, inventoryCanHold, type FellDrop } from "./drops.js";
 import { getTenderProgress, healTierForLevel, healAmountForLevel, tenderMaxHpForLevel, awardTenderExp } from "./tenderExp.js";
 import { refreshGrimoire, spellByKey, healSpell, hpForCast, spendAttunement, attunementPools, attunementLevel, pageSlotsCastFor, pageHueFor, castHuesFor, pourLaidFor } from "./grimoire.js";
+import { spellGraphChangesFor } from "./blueprints.js"; // BLUEPRINTS (Nigel, 2026-12-20): spell graph cost/heal ride the Table too
 import { reagentEmpowermentFor, consumeReagentSet, empoweredCastPrice, REAGENT_EMPOWERMENT_BONUS, type ReagentEmpowerment } from "./reagentSets.js";
 import { workingEffects, skillAttunementGrants, companyCapFor, heartEffects, summonersPowerFor, attuneReachFor, fxSum, companyAcBonusFor, companyAttackBonusFor, curseReliefFor, bindingHealBonusFor, bindingHealRangeFor, witchCastCostFor, witchMiscastRefundFor, witchCompanyScopeFor, quicknessSpeedFor } from "./skills.js";
 // CURSED FRONTIER RINGS (Nigel, 2026-12-15): one-map law —
@@ -8173,7 +8174,8 @@ function handleConnection(ws: WebSocket): void {
       // reckoning as every door's, inert, until a line is
       // ruled for its page. As at the homeland door.
       const healEmpowerment = castEmpowermentFor(player, healDef?.key ?? "heal");
-      const healCost = empoweredCastPrice(healEmpowerment, witchCompanyPrice(room, player, healDef?.cost ?? 2));
+      const bpHeal = spellGraphChangesFor(healDef?.key ?? "heal");
+      const healCost = empoweredCastPrice(healEmpowerment, witchCompanyPrice(room, player, Math.max(0, (healDef?.cost ?? 2) + (bpHeal?.costDelta ?? 0))));
       if (!chargePurse(room, player, healCost)) { ws.send(JSON.stringify({ type: "error", message: `Heal costs ✦${healCost} — ${room.campaign && !room.campaign.over && room.campaign.seeded ? `the bank holds ✦${Math.floor(room.campaign.bank)}` : `you hold ✦${player.energy}`}.` })); return; }
       spendCastEmpowerment(player, healEmpowerment);
       // THE CASTING LAW (Phase C): Heal is a binding-school
@@ -8195,7 +8197,7 @@ function handleConnection(ws: WebSocket): void {
       // Recovery R7): Heal is a Binding working, and a
       // Binder's Binding healing mends +4 more.
       const binderHeal = bindingHealBonusFor(player.classKey, player.expKey);
-      const amount = dieAmount + heartHeal + binderHeal;
+      const amount = dieAmount + heartHeal + binderHeal + (bpHeal?.healBonus ?? 0);
       const toHp = Math.min(unit.maxHp - unit.hp, amount);
       unit.hp += toHp;
       const toShield = Math.min(unit.maxShield - unit.shield, amount - toHp);
@@ -8335,7 +8337,7 @@ function handleConnection(ws: WebSocket): void {
       // holder's skills ride the cast. Second Wall: once per
       // battle, a ward at half cost.
       const eff = workingEffects(caster.expKey);
-      let castCost = def.cost;
+      let castCost = Math.max(0, def.cost + (spellGraphChangesFor(def.key)?.costDelta ?? 0));
       let secondWallSpent = false;
       // The Springleaf is a binding cast, not a ward: the
       // ward-side economies (Second Wall, Steady Attention)
@@ -8678,7 +8680,7 @@ function handleConnection(ws: WebSocket): void {
       // Steady Attention (the Heart, 2026-10-18): the first
       // ward or rune of the battle costs 1✦ less — one flag,
       // shared with the ward's raising.
-      let runeCost = def.cost;
+      let runeCost = Math.max(0, def.cost + (spellGraphChangesFor(def.key)?.costDelta ?? 0));
       let runeSteadySpent = false;
       const runeSteadyAmt = caster.expKey ? heartEffects(caster.expKey).steadyAmount : 0;
       if (runeSteadyAmt > 0 && !caster.steadyUsed) { runeCost = Math.max(0, runeCost - runeSteadyAmt); runeSteadySpent = true; }

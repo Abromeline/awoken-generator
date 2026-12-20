@@ -42,6 +42,7 @@ import { castModFor, partyBattleSeatFor } from "./table.js";
 // bindings are only ever called at request time, long after
 // both modules stand).
 import { roomSeatsOnLand, moveRoomSeatStand, roomPackForLand, nextRoomPackSeat, roomPackSetMode, noteRoomTale, roomLandLastSeatSeenAt, type RoomPackMode } from "./rooms.js";
+import { behaviourIntentFor, spellGraphChangesFor, blueprintShelf, saveBlueprint, restoreBlueprintVersion, deleteBlueprint, attachBlueprint } from "./blueprints.js";
 import { enemyACFor, enemyArmorBonus, strikeTargetAcFor, ENEMY_AC_BASE, ENEMY_ARMOR_DEFAULTS } from "./enemyAC.js";
 import {
   CURSED_SPECIES, CURSED_STATS, GHOST_STATS, CURSED_CAPS, CURSED_TOTAL_CAP,
@@ -14882,6 +14883,37 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
       let goal: { q: number; r: number } | null = null; let holdAt = 0;
       let nearF: Fighter | null = null; let nearFD = Infinity;
       for (const f of fighters) { if (f.dead) continue; const dd = axialDist(d, f); if (dd < nearFD) { nearFD = dd; nearF = f; } }
+      // BLUEPRINTS (Nigel, 2026-12-20): a behaviour graph
+      // given to this species decides its road this step —
+      // movement, pace, bite and mending from the wired
+      // nodes. No graph: the species law below, untouched.
+      // Pooling/queued/emerging bodies are not yet on the
+      // land, graph or no graph.
+      const bpIntent = (d.species && d.mode !== "pooling" && d.mode !== "queued" && d.mode !== "emerging")
+        ? behaviourIntentFor(d.species, { nearDist: nearFD, hpFrac: d.maxHp > 0 ? d.hp / d.maxHp : 1, bold: !!d.bold })
+        : null;
+      if (bpIntent) {
+        pace *= bpIntent.paceMult;
+        if (!(d as any).bpPowerApplied) { d.power = Math.max(0, d.power * bpIntent.powerMult); (d as any).bpPowerApplied = true; }
+        if (bpIntent.mendPerSec > 0) d.hp = Math.min(d.maxHp, d.hp + bpIntent.mendPerSec * dt);
+        if (bpIntent.action === "chase" && nearF) { goal = { q: nearF.q, r: nearF.r }; holdAt = ENEMY_BITE_REACH; }
+        else if (bpIntent.action === "flee" && nearF) {
+          const len = Math.hypot(d.q - nearF.q, d.r - nearF.r) || 1;
+          goal = { q: d.q + ((d.q - nearF.q) / len) * 6, r: d.r + ((d.r - nearF.r) / len) * 6 }; holdAt = 0;
+        }
+        else if (bpIntent.action === "go_home") { goal = { q: d.homeQ, r: d.homeR }; holdAt = 0; }
+        else if (bpIntent.action === "wander") {
+          const here = byId.get(d.tileId);
+          if (!here?.cursed) { goal = { q: d.homeQ, r: d.homeR }; holdAt = 0; }
+          else {
+            const nbrs = [[1,0],[1,-1],[0,-1],[-1,0],[-1,1],[0,1]]
+              .map(([dq, dr]) => byKey.get(`${here.q + dq},${here.r + dr}`)).filter((n: any) => n?.cursed);
+            if (nbrs.length) { const dest: any = nbrs[Math.floor(Math.random() * nbrs.length)]; d.homeQ = dest.q; d.homeR = dest.r; goal = { q: dest.q, r: dest.r }; holdAt = 0; }
+          }
+        }
+        // hold, or a road with no movement node: it stands.
+        if (!goal) continue;
+      } else
       // ── CURSED SPECIES GOALS (Nigel, 2026-12-16) ──
       // Below boldness: wander/roam cursed land, no attacks
       // (the strike pass stands them down too). At boldness:
@@ -22328,8 +22360,14 @@ export const handlers = {
     if (!parsed.success) badRequest("The book needs a spell — and a hex, an edge, or an Awokin to receive it.");
     const { spellKey, dir, awakenedId, heldMs, facing } = parsed.data;
     await refreshGrimoire();
-    const spell = spellByKey(spellKey);
-    if (!spell) badRequest("That spell is not in the book.");
+    const spellFound = spellByKey(spellKey);
+    if (!spellFound) badRequest("That spell is not in the book.");
+    // BLUEPRINTS (Nigel, 2026-12-20): a spell graph given to
+    // this spell rides the cast — its cost change on the
+    // price every branch reckons, its reach/roll/heal
+    // changes at their seams below. No graph: standing law.
+    const bpSpell = spellGraphChangesFor(spellFound.key);
+    const spell = bpSpell ? { ...spellFound, cost: Math.max(0, spellFound.cost + bpSpell.costDelta) } : spellFound;
     // THE CAST'S COLOUR IS DERIVED, NEVER SENT (Nigel,
     // 2026-10-20 19:35): the hue the action may still carry
     // is inert — the colour is judged from the page's own
@@ -22371,7 +22409,7 @@ export const handlers = {
     // an unempowered cast's prices, charges and rolls are
     // exactly what they have always been.
     const empowerment = reagentEmpowermentFor(actorKeyFor(ctx), spell.key);
-    const castBonus = empowerment.active ? REAGENT_EMPOWERMENT_BONUS : 0;
+    const castBonus = (empowerment.active ? REAGENT_EMPOWERMENT_BONUS : 0) + (bpSpell?.rollBonus ?? 0);
     let empowermentSpent = false;
     const spendCastEnergy = async (amount: number): Promise<boolean> => {
       const charged = await spendEnergy(actorKeyFor(ctx), amount);
@@ -22413,7 +22451,7 @@ export const handlers = {
       ? (ctx.room.seatTileId != null ? { tileId: ctx.room.seatTileId, classKey: progress.classKey, weaponKey: null as string | null } : null)
       : await this.tenderStand(ownerKey, castTiles as any[]);
     const standTile = stand ? castTileById.get(stand.tileId) : null;
-    const assertCastReach = (tile: any, range: number = HOMELAND_CAST_RING) => {
+    const assertCastReach = (tile: any, range: number = HOMELAND_CAST_RING + (bpSpell?.reachBonus ?? 0)) => {
       if (!standTile || !tile) badRequest("You have no stand on this land to cast from.");
       if (hexDistTiles(standTile as any, tile as any) > range) {
         badRequest(`“${spell.name}” lies beyond your casting reach — ring ${range} of where you stand.`);
@@ -22432,7 +22470,7 @@ export const handlers = {
       ? (castTiles as any[]).find((t: any) => t.q === aimCell.q && t.r === aimCell.r) ?? null
       : null;
     const tileId = parsed.data.tileId ?? (aimTile ? (aimTile as any).id : undefined);
-    const assertPointReach = (range: number = HOMELAND_CAST_RING) => {
+    const assertPointReach = (range: number = HOMELAND_CAST_RING + (bpSpell?.reachBonus ?? 0)) => {
       if (!aimPoint) return;
       if (!standTile) badRequest("You have no stand on this land to cast from.");
       if (axialDist({ q: (standTile as any).q, r: (standTile as any).r }, aimPoint) > range + 1e-9) {
@@ -22472,7 +22510,7 @@ export const handlers = {
       // other hand. Judged before any charge, as every
       // reach refusal on this ground is.
       if (standTile && myTile) {
-        const healRange = bindingHealRangeFor(progress.classKey, HOMELAND_CAST_RING);
+        const healRange = bindingHealRangeFor(progress.classKey, HOMELAND_CAST_RING) + (bpSpell?.reachBonus ?? 0);
         if (hexDistTiles(standTile as any, myTile as any) > healRange) {
           badRequest(`“${spell.name}” lies beyond your casting reach — ring ${healRange} of where you stand.`);
         }
@@ -22491,7 +22529,7 @@ export const handlers = {
       if (!cast.ok) { const mercyBack = await mercyRefundHomeland(ownerKey, healPrice); return { ok: true as const, fizzled: true as const, roll: cast.roll, mod: cast.mod, dc: cast.dc, cost: healPrice, refunded: await refundHomelandFizzle(ownerKey, progress.classKey, healPrice), ...(mercyBack ? { mercyRefund: mercyBack } : {}), spellKey: spell.key }; }
       // THE BINDER'S COMPANY (Recovery R7): Heal is a Binding
       // working — a Binder's casting of it mends +4 more.
-      const healed = Math.min(progress.healAmount + bindingHealBonusFor(progress.classKey, ownerKey), maxHp - curHp);
+      const healed = Math.min(progress.healAmount + bindingHealBonusFor(progress.classKey, ownerKey) + (bpSpell?.healBonus ?? 0), maxHp - curHp);
       await db.update(schema.fieldPlacements).set({ hp: curHp + healed })
         .where(eq(schema.fieldPlacements.id, placement.id));
       return { ok: true as const, healed, hp: curHp + healed, maxHp, cost: healPrice, roll: cast.roll, mod: cast.mod, dc: cast.dc, spellKey: spell.key };
@@ -22554,7 +22592,7 @@ export const handlers = {
       // glow rolls its OWN element die, as at the Table — a
       // Binder's burst +4 more a head (her company, R7).
       let burst = 0;
-      const castBinderBonus = bindingHealBonusFor(progress.classKey, ownerKey);
+      const castBinderBonus = bindingHealBonusFor(progress.classKey, ownerKey) + (bpSpell?.healBonus ?? 0); // blueprint heal node rides the burst, a head
       const placements = await db.select().from(schema.fieldPlacements).where(eq(schema.fieldPlacements.ownerKey, ownerKey));
       // THE FRACTIONAL MEND (Nigel, 2026-10-27): the burst
       // is judged by where each one STANDS — her standing
@@ -26231,6 +26269,42 @@ export const handlers = {
     for (const g of state.glyphs) if (g.spellKey === parsed.data.key) g.spellKey = null;
     await saveGrimoire(state);
     return state;
+  },
+
+  // BLUEPRINTS (Nigel, 2026-12-20): the workshop's node
+  // editor doors — behaviour graphs and spell graphs first,
+  // world-event graphs next. All workshop-gated in index.ts;
+  // the graphs themselves run in blueprints.ts, as data.
+  async getBlueprintShelf() {
+    const state = await refreshGrimoire();
+    return blueprintShelf(state.spells.map((sp) => ({ key: sp.key, name: sp.name })));
+  },
+  async saveBlueprintGraph(args: unknown) {
+    const parsed = z.object({ id: z.number().int().positive().optional(), name: z.string().min(1).max(80),
+      kind: z.enum(["behaviour", "spell"]), doc: z.unknown() }).safeParse(args);
+    if (!parsed.success) badRequest("The graph needs a name, a kind, and its nodes and wires.");
+    const out = saveBlueprint(parsed.data as any);
+    if ("error" in out) badRequest(out.error);
+    return out;
+  },
+  async restoreBlueprintGraph(args: unknown) {
+    const parsed = z.object({ id: z.number().int().positive(), version: z.number().int().positive() }).safeParse(args);
+    if (!parsed.success) badRequest("Name the graph and the saved version to bring back.");
+    const out = restoreBlueprintVersion(parsed.data.id, parsed.data.version);
+    if ("error" in out) badRequest(out.error);
+    return out;
+  },
+  async deleteBlueprintGraph(args: unknown) {
+    const parsed = z.object({ id: z.number().int().positive() }).safeParse(args);
+    if (!parsed.success) badRequest("Name the graph to take off the shelf.");
+    return deleteBlueprint(parsed.data.id);
+  },
+  async attachBlueprintGraph(args: unknown) {
+    const parsed = z.object({ target: z.string().min(1).max(100), graphId: z.number().int().positive().nullable() }).safeParse(args);
+    if (!parsed.success) badRequest("Name the thing and the graph to give it — or no graph, to take it away.");
+    const out = attachBlueprint(parsed.data.target, parsed.data.graphId);
+    if ("error" in out) badRequest(out.error);
+    return out;
   },
 
   // The Monsters Compendium — the game's living copy of the Atelier's

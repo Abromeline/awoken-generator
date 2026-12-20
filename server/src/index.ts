@@ -115,6 +115,10 @@ const WORKSHOP_ACTIONS = new Set([
   "pinFeedback",
   "replyFeedback",
   "deleteFeedback",
+  // BLUEPRINTS (Nigel, 2026-12-20): the node editor is the
+  // workshop's alone.
+  "getBlueprintShelf", "saveBlueprintGraph", "restoreBlueprintGraph",
+  "deleteBlueprintGraph", "attachBlueprintGraph",
 ]);
 // THE ROOM LAYER's guard (THE HOMELAND SERVES DISCORD,
 // 2026-10-28): acts that belong to a Tender alone on their own
