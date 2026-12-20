@@ -1,8 +1,8 @@
-// DRIVE — RIGHT-CLICK ACTION WHEEL (Nigel, 2026-12-19:
-// "right-click to bring up action wheel has stopped working
-// in 3D homeland"). In the real 3D seat: an unmoved
+// DRIVE — RIGHT-CLICK ZODIAC WHEEL (Nigel, 2026-12-19:
+// right-click not bringing up the zodiac wheel to cast
+// spells in 3D). In the real 3D seat: an unmoved
 // right-click on open ground with nothing chosen opens the
-// Tender's action wheel and it STAYS open; a second
+// Tender's zodiac wheel on its Spell branch and it STAYS open; a second
 // right-click on the wheel's catch closes it; a left band
 // still chooses and raises the orders wheel; with one
 // chosen, a right-click marches it (no wheel); with March
@@ -116,13 +116,15 @@ const wheelOpen = () => page.evaluate(() => !!document.querySelector(".gw-wheel"
 const wheelCaption = () => page.evaluate(() => document.querySelector(".gw-caption")?.textContent ?? null);
 
 // 1. Right-click open ground, nothing chosen: the Tender's
-// action wheel opens and stays open.
+// zodiac wheel (Spell branch — cast spells) opens, stays open.
 await page.mouse.move(512, 340);
 await page.mouse.down({ button: "right" });
 await sleep(120);
 await page.mouse.up({ button: "right" });
 await sleep(700);
-check("right-click opens the action wheel in 3D", await wheelOpen(), await wheelCaption() ?? "no wheel");
+const cap1 = await wheelCaption() ?? "no wheel";
+check("right-click opens the zodiac wheel in 3D", await wheelOpen(), cap1);
+check("zodiac wheel stands on its Spell branch", cap1.startsWith("Spell —"), cap1);
 await page.screenshot({ path: join(PROOF, "right-click-wheel-open-3d.png") }).catch(() => {});
 console.log("  events:", JSON.stringify(await page.evaluate(() => window.__wheelEvents.slice(-8))));
 // 1b. THE WINDOWS ORDER: where contextmenu fires AFTER the

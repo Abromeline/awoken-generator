@@ -213,8 +213,8 @@ export default function GroundWheel({ cx, cy, tab, onTab, entries, caption, pinn
 }) {
   const [drag, setDrag] = useState<DiscDrag | null>(null);
   // THE OPENING CLICK'S OWN CONTEXTMENU (Nigel, 2026-12-19:
-  // "right-click to bring up action wheel has stopped
-  // working in 3D homeland"): the homeland opens this wheel
+  // "right-click not bringing up the zodiac wheel
+  // to cast spells in 3D"): the homeland opens this wheel
   // on the right button's RELEASE, and where the browser
   // fires contextmenu after that release (Windows order —
   // press, release, contextmenu) the event hit-tests the
