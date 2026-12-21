@@ -42,7 +42,7 @@ import { castModFor, partyBattleSeatFor } from "./table.js";
 // bindings are only ever called at request time, long after
 // both modules stand).
 import { roomSeatsOnLand, moveRoomSeatStand, roomPackForLand, nextRoomPackSeat, roomPackSetMode, noteRoomTale, roomLandLastSeatSeenAt, type RoomPackMode } from "./rooms.js";
-import { behaviourIntentFor, blueprintActionReady, spellGraphChangesFor, blueprintShelf, saveBlueprint, restoreBlueprintVersion, deleteBlueprint, attachBlueprint } from "./blueprints.js";
+import { behaviourIntentFor, blueprintActionReady, blueprintEventEnter, blueprintEventLeave, type BehaviourIntent, spellGraphChangesFor, blueprintShelf, saveBlueprint, restoreBlueprintVersion, deleteBlueprint, attachBlueprint } from "./blueprints.js";
 import { enemyACFor, enemyArmorBonus, strikeTargetAcFor, ENEMY_AC_BASE, ENEMY_ARMOR_DEFAULTS } from "./enemyAC.js";
 import {
   CURSED_SPECIES, CURSED_STATS, GHOST_STATS, CURSED_CAPS, CURSED_TOTAL_CAP,
@@ -14293,9 +14293,103 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
     if (!works.some(w => w.placementId === f.id && !w.gone)) raiseWork(f);
   }
 
+
+  // ── BLUEPRINT EVENT ROADS (Nigel, 2026-12-21) ────────
+  // When it is hurt fires the moment a blow lands (in
+  // hurtDark, the one harm door); When it dies fires once
+  // in fellDark beside the standing death law. Both run
+  // the same Summon/Launch machinery as the acts road.
+  const bpPendingMove = new Map<number, { action: string; paceMult: number; until: number }>();
+  const bpSummon = (d: Dark, sm: BehaviourIntent["summons"][number], tNow: number): void => {
+    const standing = darks.filter(x => !x.dead && x.parentId === d.id).length;
+    const want = Math.min(sm.count, sm.cap - standing);
+    if (want <= 0) return;
+    if (!blueprintActionReady(`home:${ownerKey}:${d.id}:${sm.nodeId}`, tNow, sm.cooldownSec)) return;
+    const size = sm.size === "large" ? 2 : sm.size === "medium" ? 1 : 0;
+    const parsedKind = (CURSED_SPECIES as string[]).includes(sm.kind)
+      ? cursedKind(sm.kind as CursedSpecies, size as 0 | 1 | 2) : sm.kind;
+    const baseHp = HOMELAND_DARK_HP[parsedKind] ?? 3;
+    const hp = sm.ghost ? Math.max(1, Math.ceil(baseHp / 2)) : baseHp;
+    const power = HOMELAND_DARK_POWER[parsedKind] ?? 1;
+    for (let i = 0; i < want; i++) {
+      const sq = d.q + (Math.random() - 0.5) * 0.8, sr = d.r + (Math.random() - 0.5) * 0.8;
+      const mode = sm.ghost ? "ghost" : "";
+      const modeUntil = sm.ghost ? tNow + GHOST_TTL_MS : 0;
+      const info = sqlite.prepare(`INSERT INTO homeland_wanderers
+        (owner_key, tile_id, kind, spawned_at, hp, pos_q, pos_r, power, lvl, size_class, max_hp, mode, mode_until, parent_id, home_q, home_r)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(ownerKey, d.tileId, parsedKind, tNow, hp, sq, sr, power, size, hp, mode, modeUntil, d.id, sq, sr);
+      const parsed = parseCursedKind(parsedKind);
+      darks.push({
+        id: Number(info.lastInsertRowid), kind: parsedKind, tileId: d.tileId, q: sq, r: sr,
+        hp, maxHp: hp, power, lvl: 1, wetUntil: 0, cracked: 0, lastStrikeAt: 0, pinnedBeats: 0,
+        chewTileId: null, chewProgress: 0, brambleCarry: 0, dead: false, killer: null, lightCarry: 0,
+        heldUntil: 0, seedRising: 0, defendTileId: null,
+        species: parsed?.species ?? null, sizeClass: size, mode, modeUntil,
+        dirQ: 0, dirR: 0, parentId: d.id, homeQ: sq, homeR: sr, bold: sm.ghost, vanished: false,
+      });
+    }
+  };
+  const bpLaunch = (d: Dark, ln: BehaviourIntent["launches"][number], tNow: number): void => {
+    const targets = fighters.filter(f => !f.dead && axialDist(d, f) <= ln.range)
+      .sort((a, b) => axialDist(d, a) - axialDist(d, b));
+    if (!targets.length) return;
+    if (!blueprintActionReady(`home:${ownerKey}:${d.id}:${ln.nodeId}`, tNow, ln.cooldownSec)) return;
+    const shots = blueprintShots.get(ownerKey) ?? [];
+    for (let i = 0; i < ln.count; i++) {
+      const victim = targets[i % targets.length];
+      const travel = Math.round(axialDist(d, victim) * 220) + i * 120;
+      shots.push({ at: tNow + travel, placementId: victim.id, harm: ln.harm,
+        projectile: ln.projectile, fromQ: d.q, fromR: d.r });
+      recordHomelandStrike(ownerKey, { kind: "dark", tileId: victim.tileId, wandererId: d.id,
+        awakenedId: victim.awakenedId, fromTileId: d.tileId, fromQ: d.q, fromR: d.r,
+        toQ: victim.q, toR: victim.r, at: tNow, hit: true, dmg: ln.harm, felled: false,
+        element: ln.projectile === "shard" ? "dark" : ln.projectile });
+    }
+    blueprintShots.set(ownerKey, shots);
+  };
+  const bpEventRoad = async (d: Dark, event: "hurt" | "dies", tNow: number): Promise<void> => {
+    if (!d.species || d.species === "ghost" || d.species === "dougie") return;
+    if (d.mode === "pooling" || d.mode === "queued" || d.mode === "emerging") return;
+    const key = `home:${ownerKey}:${d.id}:${event}`;
+    if (!blueprintEventEnter(key)) return; // no self-retrigger, bounded chains
+    try {
+      let nearFD = Infinity;
+      for (const f of fighters) if (!f.dead) nearFD = Math.min(nearFD, axialDist(d, f));
+      const intent = behaviourIntentFor(d.species,
+        { nearDist: nearFD, hpFrac: d.maxHp > 0 ? Math.max(0, d.hp) / d.maxHp : 1, bold: !!d.bold }, event);
+      if (!intent) return;
+      for (const sm of intent.summons) bpSummon(d, sm, tNow);
+      for (const ln of intent.launches) bpLaunch(d, ln, tNow);
+      if (intent.attack) {
+        const atk = intent.attack;
+        let victim: Fighter | null = null; let vd = Infinity;
+        for (const f of fighters) { if (f.dead) continue; const dd = axialDist(d, f); if (dd < vd) { vd = dd; victim = f; } }
+        if (victim && vd <= atk.reach
+          && blueprintActionReady(`home:${ownerKey}:${d.id}:${atk.nodeId}`, tNow, Math.max(atk.cooldownSec, 1))) {
+          const harm = Math.max(1, Math.ceil(d.power * atk.mult));
+          victim.row.hp = victim.hp; victim.row.shield = victim.shield; victim.row.shieldMax = victim.shieldMax;
+          const res = await damagePlacementShielded(victim.row as any, harm);
+          victim.hp = res.hp; victim.shield = res.shield;
+          if (res.dissipated) { victim.dead = true; const wk = works.find(w => w.placementId === victim!.id); if (wk) wk.gone = true; }
+          recordHomelandStrike(ownerKey, { kind: "dark", tileId: victim.tileId, wandererId: d.id,
+            awakenedId: victim.awakenedId, fromTileId: d.tileId, fromQ: d.q, fromR: d.r,
+            toQ: victim.q, toR: victim.r, at: tNow, hit: true, dmg: harm, felled: victim.dead, element: "dark" });
+        }
+      }
+      if (event === "hurt") {
+        if (intent.mendPerSec > 0) d.hp = Math.min(d.maxHp, d.hp + intent.mendPerSec);
+        if (intent.action) bpPendingMove.set(d.id, { action: intent.action, paceMult: intent.paceMult, until: tNow + 3000 });
+      }
+    } finally { blueprintEventLeave(key); }
+  };
+
   const fellDark = async (d: Dark): Promise<void> => {
     if (d.dead) return;
     d.dead = true;
+    // When it dies: once, at the death spot, beside the
+    // standing death law below (matter/XP/split stand).
+    await bpEventRoad(d, "dies", Date.now());
     // THE RISING'S FELL PAY (the risings ride the engine,
     // 2026-10-24): a Fray of the first seed's rising pays
     // the HOLD'S numbers, not the open land's bounty —
@@ -14465,6 +14559,7 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
       ledger.set(byAwakenedId, (ledger.get(byAwakenedId) ?? 0) + dmg);
     }
     if (d.hp <= 0) await fellDark(d);
+    else await bpEventRoad(d, "hurt", Date.now());
   };
   /** THE TIDE RIDER (the Proving Ground's ruling): her
    *  strikes leave what they land on WET — on a dark
@@ -14928,66 +15023,22 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
       // nodes. No graph: the species law below, untouched.
       // Pooling/queued/emerging bodies are not yet on the
       // land, graph or no graph.
-      const bpIntent = (d.species && d.mode !== "pooling" && d.mode !== "queued" && d.mode !== "emerging")
+      let bpIntent = (d.species && d.mode !== "pooling" && d.mode !== "queued" && d.mode !== "emerging")
         ? behaviourIntentFor(d.species, { nearDist: nearFD, hpFrac: d.maxHp > 0 ? d.hp / d.maxHp : 1, bold: !!d.bold })
         : null;
+      // A When-it-is-hurt movement reaction steers the
+      // next steps (3 s), over the acts road's movement.
+      const bpPend = bpPendingMove.get(d.id);
+      if (bpPend && tNow <= bpPend.until) {
+        if (!bpIntent) bpIntent = { action: bpPend.action as any, paceMult: bpPend.paceMult, powerMult: 1,
+          mendPerSec: 0, attack: null, summons: [], launches: [] };
+        else { bpIntent.action = bpPend.action as any; bpIntent.paceMult *= bpPend.paceMult; }
+      } else if (bpPend) bpPendingMove.delete(d.id);
       if (bpIntent) {
         pace *= bpIntent.paceMult;
         if (bpIntent.mendPerSec > 0) d.hp = Math.min(d.maxHp, d.hp + bpIntent.mendPerSec * dt);
-        // SUMMON action nodes: real bodies beside it, kind /
-        // ghost / size / number / cap / cooldown as wired.
-        for (const sm of bpIntent.summons) {
-          const standing = darks.filter(x => !x.dead && x.parentId === d.id).length;
-          const want = Math.min(sm.count, sm.cap - standing);
-          if (want <= 0) continue;
-          if (!blueprintActionReady(`home:${ownerKey}:${d.id}:${sm.nodeId}`, tNow, sm.cooldownSec)) continue;
-          const size = sm.size === "large" ? 2 : sm.size === "medium" ? 1 : 0;
-          const parsedKind = (CURSED_SPECIES as string[]).includes(sm.kind)
-            ? cursedKind(sm.kind as CursedSpecies, size as 0 | 1 | 2) : sm.kind;
-          const baseHp = HOMELAND_DARK_HP[parsedKind] ?? 3;
-          const hp = sm.ghost ? Math.max(1, Math.ceil(baseHp / 2)) : baseHp;
-          const power = HOMELAND_DARK_POWER[parsedKind] ?? 1;
-          for (let i = 0; i < want; i++) {
-            const sq = d.q + (Math.random() - 0.5) * 0.8, sr = d.r + (Math.random() - 0.5) * 0.8;
-            const mode = sm.ghost ? "ghost" : "";
-            const modeUntil = sm.ghost ? tNow + GHOST_TTL_MS : 0;
-            const info = sqlite.prepare(`INSERT INTO homeland_wanderers
-              (owner_key, tile_id, kind, spawned_at, hp, pos_q, pos_r, power, lvl, size_class, max_hp, mode, mode_until, parent_id, home_q, home_r)
-              VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)`)
-              .run(ownerKey, d.tileId, parsedKind, tNow, hp, sq, sr, power, size, hp, mode, modeUntil, d.id, sq, sr);
-            const parsed = parseCursedKind(parsedKind);
-            darks.push({
-              id: Number(info.lastInsertRowid), kind: parsedKind, tileId: d.tileId, q: sq, r: sr,
-              hp, maxHp: hp, power, lvl: 1, wetUntil: 0, cracked: 0, lastStrikeAt: 0, pinnedBeats: 0,
-              chewTileId: null, chewProgress: 0, brambleCarry: 0, dead: false, killer: null, lightCarry: 0,
-              heldUntil: 0, seedRising: 0, defendTileId: null,
-              species: parsed?.species ?? null, sizeClass: size, mode, modeUntil,
-              dirQ: 0, dirR: 0, parentId: d.id, homeQ: sq, homeR: sr, bold: sm.ghost, vanished: false,
-            });
-          }
-        }
-        // LAUNCH action nodes: a volley at the nearest
-        // Awokin (spread across the nearest few), travelling
-        // shots, harm on arrival (processed at step head).
-        for (const ln of bpIntent.launches) {
-          if (!nearF || nearFD > ln.range) continue;
-          if (!blueprintActionReady(`home:${ownerKey}:${d.id}:${ln.nodeId}`, tNow, ln.cooldownSec)) continue;
-          const targets = fighters.filter(f => !f.dead && axialDist(d, f) <= ln.range)
-            .sort((a, b) => axialDist(d, a) - axialDist(d, b));
-          if (!targets.length) continue;
-          const shots = blueprintShots.get(ownerKey) ?? [];
-          for (let i = 0; i < ln.count; i++) {
-            const victim = targets[i % targets.length];
-            const travel = Math.round(axialDist(d, victim) * 220) + i * 120;
-            shots.push({ at: tNow + travel, placementId: victim.id, harm: ln.harm,
-              projectile: ln.projectile, fromQ: d.q, fromR: d.r });
-            recordHomelandStrike(ownerKey, { kind: "dark", tileId: victim.tileId, wandererId: d.id,
-              awakenedId: victim.awakenedId, fromTileId: d.tileId, fromQ: d.q, fromR: d.r,
-              toQ: victim.q, toR: victim.r, at: tNow, hit: true, dmg: ln.harm, felled: false,
-              element: ln.projectile === "shard" ? "dark" : ln.projectile });
-          }
-          blueprintShots.set(ownerKey, shots);
-        }
+        for (const sm of bpIntent.summons) bpSummon(d, sm, tNow);
+        for (const ln of bpIntent.launches) bpLaunch(d, ln, tNow);
         if (bpIntent.action === "chase" && nearF) { goal = { q: nearF.q, r: nearF.r }; holdAt = ENEMY_BITE_REACH; }
         else if (bpIntent.action === "flee" && nearF) {
           const len = Math.hypot(d.q - nearF.q, d.r - nearF.r) || 1;

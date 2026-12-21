@@ -56,7 +56,9 @@ const num = (key: string, label: string, def: number, min: number, max: number, 
 
 export const BLUEPRINT_NODES: BlueprintNodeDef[] = [
   // Behaviour road
-  { type: "start", kind: "behaviour", label: "When it acts", plain: "Every graph begins here, on both grounds — homeland and Discord Table. The road runs each time the creature takes its turn to move and bite.", outs: ["then"], hasIn: false },
+  { type: "start", kind: "behaviour", label: "When it acts", plain: "The road runs each time the creature takes its turn to move and bite, on both grounds — homeland and Discord Table. A graph may also begin from When it is hurt or When it dies.", outs: ["then"], hasIn: false },
+  { type: "when_hurt", kind: "behaviour", label: "When it is hurt", plain: "The road runs the moment a blow lands on it, on both grounds — wire it to Summon, Launch, Attack, a movement, or Mend itself for a reaction. Action cooldowns still bind, and a hurt road cannot retrigger itself.", outs: ["then"], hasIn: false },
+  { type: "when_dies", kind: "behaviour", label: "When it dies", plain: "The road runs once as it dies, on both grounds, beside the standing death law (matter falls, XP pays, worms split). Wire it to Summon for a death-spawn or Launch for a dying volley. Movement, pace and mending cannot ride a death road.", outs: ["then"], hasIn: false },
   { type: "if_near", kind: "behaviour", label: "If an Awokin is near", plain: "Asks whether the nearest standing Awokin is within this many hexes. Then road if yes, Otherwise road if no.", outs: ["then", "otherwise"], hasIn: true, fields: [num("range", "within hexes", 4, 1, 12, 0.5)] },
   { type: "if_hurt", kind: "behaviour", label: "If it is hurt below", plain: "Asks whether its health has fallen below this share of whole. Then road if yes, Otherwise road if no.", outs: ["then", "otherwise"], hasIn: true, fields: [num("pct", "percent of whole health", 40, 5, 95, 5)] },
   { type: "if_bold", kind: "behaviour", label: "If its kind stands bold", plain: "Boldness is Nigel's law: enough of its kind gathered near to dare an attack. Then road if bold, Otherwise if not.", outs: ["then", "otherwise"], hasIn: true },
@@ -130,14 +132,17 @@ export function validateBlueprint(kind: string, rawDoc: any): string | null {
   if (doc.nodes.length > BLUEPRINT_LIMITS.nodes) return `Too many nodes — a graph holds at most ${BLUEPRINT_LIMITS.nodes}.`;
   if (doc.wires.length > BLUEPRINT_LIMITS.wires) return `Too many wires — a graph holds at most ${BLUEPRINT_LIMITS.wires}.`;
   const ids = new Set<string>();
-  let starts = 0;
+  const startTypes = new Set<string>();
   for (const n of doc.nodes) {
     if (!n || typeof n.id !== "string" || !n.id || ids.has(n.id)) return "Two nodes share one name inside the graph, or a node has none.";
     ids.add(n.id);
     const def = NODE_BY_TYPE.get(String(n.type));
     if (!def) return `“${String(n.type)}” is not a node the workshop knows.`;
     if (def.kind !== kind) return `“${def.label}” belongs in a ${def.kind} graph, not a ${kind} graph.`;
-    if (!def.hasIn) starts++;
+    if (!def.hasIn) {
+      if (startTypes.has(n.type)) return `A graph begins from one “${def.label}” — it cannot hold two.`;
+      startTypes.add(n.type);
+    }
     for (const f of def.fields ?? []) {
       const v = n.values?.[f.key] ?? f.def;
       if (f.type === "number") {
@@ -152,9 +157,10 @@ export function validateBlueprint(kind: string, rawDoc: any): string | null {
       }
     }
   }
-  if (starts !== 1) return kind === "behaviour"
-    ? "A behaviour graph needs exactly one “When it acts” node to begin from."
-    : "A spell graph needs exactly one “When it is cast” node to begin from.";
+  if (kind === "behaviour" && startTypes.size === 0)
+    return "A behaviour graph needs a beginning — “When it acts”, “When it is hurt”, or “When it dies”.";
+  if (kind === "spell" && !startTypes.has("cast_start"))
+    return "A spell graph needs exactly one “When it is cast” node to begin from.";
   const outTaken = new Set<string>();
   for (const w of doc.wires) {
     const from = doc.nodes.find((n: any) => n.id === w?.fromNode);
@@ -185,6 +191,21 @@ export function validateBlueprint(kind: string, rawDoc: any): string | null {
     return true;
   };
   for (const n of doc.nodes) if (!walk(n.id)) return "A wire loops back on itself — the road would circle forever and never decide. Break the loop.";
+  // A death road carries actions, not a living body:
+  // movement, pace and mending wired from When it dies
+  // are refused in plain words rather than silently dead.
+  const dies = doc.nodes.find((n: any) => n.type === "when_dies");
+  if (dies) {
+    const seen = new Set<string>(); const queue = [dies.id];
+    while (queue.length) {
+      const id = queue.pop()!;
+      if (seen.has(id)) continue; seen.add(id);
+      const node = doc.nodes.find((n: any) => n.id === id);
+      if (node && ["chase", "flee", "wander", "hold", "go_home", "pace", "mend"].includes(node.type))
+        return `“${NODE_BY_TYPE.get(node.type)!.label}” cannot ride a death road — the body is gone. Wire When it dies to Summon, Launch or Attack.`;
+      for (const nx of nextOf.get(id) ?? []) queue.push(nx);
+    }
+  }
   return null;
 }
 
@@ -250,14 +271,31 @@ export function blueprintActionReady(key: string, now: number, cooldownSec: numb
  *  Null when the species has no graph — its standing law
  *  runs untouched. Bounded steps; a broken graph is no
  *  graph, never a crash in the settle. */
-export function behaviourIntentFor(species: string | null, ctx: { nearDist: number; hpFrac: number; bold: boolean }): BehaviourIntent | null {
+/** Event-road re-entry guard: a hurt road's own harm
+ *  (or a chain of reactions) cannot retrigger the same
+ *  body's event unbounded; total event depth is capped. */
+const eventDepth = new Map<string, number>();
+let eventTotal = 0;
+export function blueprintEventEnter(key: string): boolean {
+  if ((eventDepth.get(key) ?? 0) > 0 || eventTotal >= 8) return false;
+  eventDepth.set(key, 1); eventTotal++;
+  return true;
+}
+export function blueprintEventLeave(key: string): void {
+  if (eventDepth.delete(key)) eventTotal = Math.max(0, eventTotal - 1);
+}
+
+export type BlueprintEvent = "acts" | "hurt" | "dies";
+export function behaviourIntentFor(species: string | null, ctx: { nearDist: number; hpFrac: number; bold: boolean }, event: BlueprintEvent = "acts"): BehaviourIntent | null {
   if (!species) return null;
   const found = attachedDoc(`enemy:${species}`);
   if (!found || found.kind !== "behaviour") return null;
   const { doc } = found;
   const byId = new Map(doc.nodes.map(n => [n.id, n]));
   const wireFrom = new Map(doc.wires.map(w => [`${w.fromNode}:${w.fromPort}`, w.toNode]));
-  let cur = doc.nodes.find(n => n.type === "start");
+  const startType = event === "hurt" ? "when_hurt" : event === "dies" ? "when_dies" : "start";
+  let cur = doc.nodes.find(n => n.type === startType);
+  if (!cur) return null; // no such beginning: standing law, untouched
   const intent: BehaviourIntent = { action: null, paceMult: 1, powerMult: 1, mendPerSec: 0, attack: null, summons: [], launches: [] };
   for (let step = 0; cur && step < BLUEPRINT_LIMITS.steps; step++) {
     let port = "then";

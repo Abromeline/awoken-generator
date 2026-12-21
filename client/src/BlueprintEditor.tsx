@@ -178,8 +178,7 @@ export default function BlueprintEditor() {
     <div style={{ padding: 12 }}>
       <p className="quiet" style={{ maxWidth: 900 }}>
         Drag nodes from the left onto the canvas. Drag a wire from a node's right-hand road point to the next
-        node's left-hand point. The road runs from the beginning node; a question node takes its Then or
-        Otherwise road. Give the saved graph to a kind of dark or a spell and the game runs it — the same graph on both grounds, homeland and Discord Table alike.
+        node's left-hand point. A behaviour graph can begin from When it acts, When it is hurt, and When it dies — each road runs at its moment; a question node takes its Then or Otherwise road. Give the saved graph to a kind of dark or a spell and the game runs it — the same graph on both grounds, homeland and Discord Table alike.
         World-event graphs come next, by your order.
       </p>
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", marginBottom: 8 }}>

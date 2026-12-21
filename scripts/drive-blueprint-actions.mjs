@@ -139,6 +139,38 @@ for (let i=0;i<8 && fighterHp().hp>=500;i++){ await call("getTerritory",{},token
 check("attack node makes the moth strike hard", fighterHp().hp < 500, JSON.stringify({f:fighterHp(), moth:db.prepare("SELECT kind,pos_q,pos_r,mode,last_strike_at,power,lvl FROM homeland_wanderers WHERE kind='moth'").get(), place:db.prepare("SELECT pos_q,pos_r,tile_id FROM field_placements WHERE awakened_id=?").get(awakenedId)}));
 await attach("enemy:moth", null);
 
+
+// EVENT NODES: When it is hurt / When it dies (event-only graph).
+const badDeath = await call("saveBlueprintGraph", { name:"Bad death", kind:"behaviour",
+  doc:{ nodes:[node("d","when_dies"),node("c","chase")], wires:[wire("d","c")] } }, null, wtoken);
+check("movement on a death road is refused in plain words", badDeath.status>=400 && /death road/.test(JSON.stringify(badDeath.raw)), JSON.stringify(badDeath.raw).slice(0,160));
+const dupHurt = await call("saveBlueprintGraph", { name:"Dup hurt", kind:"behaviour",
+  doc:{ nodes:[node("a","when_hurt"),node("b","when_hurt")], wires:[] } }, null, wtoken);
+check("two When-it-is-hurt beginnings refused", dupHurt.status>=400, JSON.stringify(dupHurt.raw).slice(0,120));
+const eventG = await saveGraph("Hurt and death", [
+  node("hu","when_hurt"), node("hs","summon",{kind:"creeper",ghost:true,size:"small",count:1,cap:2,cooldown:1}),
+  node("di","when_dies"), node("ds","summon",{kind:"fray",ghost:false,size:"small",count:1,cap:2,cooldown:1}),
+  node("dl","launch",{projectile:"shard",count:2,range:6,harm:3,cooldown:1})],
+  [wire("hu","hs"), wire("di","ds"), wire("ds","dl")]);
+await attach("enemy:walker", eventG);
+db.prepare("DELETE FROM homeland_wanderers WHERE parent_id=? OR kind='moth'").run(walkerId);
+db.prepare("UPDATE homeland_wanderers SET pos_q=2,pos_r=0,hp=200,max_hp=200,mode='',last_strike_at=0 WHERE id=?").run(walkerId);
+db.prepare("UPDATE field_placements SET hp=500,shield=0,shield_max=0 WHERE awakened_id=?").run(awakenedId);
+for (let i=0;i<10;i++){ await call("getTerritory",{},token); await sleep(700);
+  if (db.prepare("SELECT COUNT(*) c FROM homeland_wanderers WHERE parent_id=? AND kind='creeper'").get(walkerId).c>0) break; }
+kids = db.prepare("SELECT kind, mode FROM homeland_wanderers WHERE parent_id=?").all(walkerId);
+check("when hurt: blow lands, ghost creeper summoned in reaction", kids.some(k=>k.kind==="creeper"&&k.mode==="ghost"), JSON.stringify(kids));
+// Death: one hp left, fighter fells it; death-spawn + dying volley.
+db.prepare("UPDATE homeland_wanderers SET hp=1 WHERE id=?").run(walkerId);
+db.prepare("UPDATE field_placements SET hp=500,shield=0,shield_max=0 WHERE awakened_id=?").run(awakenedId);
+for (let i=0;i<30;i++){ await call("getTerritory",{},token); await sleep(700);
+  if (!db.prepare("SELECT id FROM homeland_wanderers WHERE id=?").get(walkerId)) break; }
+kids = db.prepare("SELECT kind, mode FROM homeland_wanderers WHERE parent_id=?").all(walkerId);
+check("when dies: death-spawn fray stands at the death spot", kids.some(k=>k.kind==="fray"), JSON.stringify(kids));
+await sleep(1500); await settle(3);
+check("when dies: dying volley lands harm", fighterHp().hp <= 500-6, JSON.stringify(fighterHp()));
+await attach("enemy:walker", null);
+
 // Editor screenshot with the three action nodes + pickers.
 const browser = await puppeteer.launch({ headless: true, executablePath: join(process.env.HOME, "workspace/tools-chrome/cft-156/chrome-linux64/chrome"), protocolTimeout: 300000, args: ["--no-sandbox"] });
 const page = await browser.newPage();
@@ -159,15 +191,18 @@ async function dragPalette(type, dx, dy) {
   await page.mouse.move(from.x, from.y); await page.mouse.down();
   await page.mouse.move(canvas.x+dx, canvas.y+dy, { steps: 12 }); await page.mouse.up(); await sleep(350);
 }
-await dragPalette("summon", 330, 180);
-await dragPalette("launch", 620, 180);
-await dragPalette("attack", 620, 430);
+await dragPalette("when_hurt", 330, 60);
+await dragPalette("when_dies", 620, 60);
+await dragPalette("summon", 330, 300);
+await dragPalette("launch", 620, 300);
+await dragPalette("attack", 620, 540);
 const labels = await page.evaluate(() => [...document.querySelectorAll("[data-bp-node]")].map(e=>e.textContent));
-check("editor shows Summon/Launch/Attack with pickers",
+check("editor shows event starts + Summon/Launch/Attack with pickers",
+  labels.some(t=>t.includes("When it is hurt")) && labels.some(t=>t.includes("When it dies")) &&
   labels.some(t=>t.includes("Summon")&&t.includes("which enemy")&&t.includes("ghost")) &&
   labels.some(t=>t.includes("Launch")&&t.includes("projectile type")&&t.includes("per volley")) &&
   labels.some(t=>t.includes("Attack")&&t.includes("reach")), labels.join(" | ").slice(0,300));
-await page.screenshot({ path: join(PROOF, "blueprint-action-nodes.png") });
+await page.screenshot({ path: join(PROOF, "blueprint-event-nodes.png") });
 await browser.close();
 console.log(`\nBLUEPRINT ACTIONS DRIVE: ${pass} pass, ${fail} fail`);
 process.exit(fail ? 1 : 0);

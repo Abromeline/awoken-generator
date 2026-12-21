@@ -34,7 +34,7 @@ import { enemyACFor, enemyArmorBonus, strikeTargetAcFor, ENEMY_AC_BASE, ENEMY_AR
 import { rollFellDrops, drainDropNotices, rollFellTake, describeDrops, dropDisplayName, addToInventory, inventoryCanHold, type FellDrop } from "./drops.js";
 import { getTenderProgress, healTierForLevel, healAmountForLevel, tenderMaxHpForLevel, awardTenderExp } from "./tenderExp.js";
 import { refreshGrimoire, spellByKey, healSpell, hpForCast, spendAttunement, attunementPools, attunementLevel, pageSlotsCastFor, pageHueFor, castHuesFor, pourLaidFor } from "./grimoire.js";
-import { spellGraphChangesFor, behaviourIntentFor, blueprintActionReady, type BehaviourIntent } from "./blueprints.js"; // BLUEPRINTS (Nigel, 2026-12-20): the same graphs drive both grounds — Discord is the same game
+import { spellGraphChangesFor, behaviourIntentFor, blueprintActionReady, blueprintEventEnter, blueprintEventLeave, type BehaviourIntent } from "./blueprints.js"; // BLUEPRINTS (Nigel, 2026-12-20): the same graphs drive both grounds — Discord is the same game
 import { parseCursedKind, CURSED_BOLDNESS, CURSED_GROUP_LINK } from "./cursedEnemies.js";
 import { reagentEmpowermentFor, consumeReagentSet, empoweredCastPrice, REAGENT_EMPOWERMENT_BONUS, type ReagentEmpowerment } from "./reagentSets.js";
 import { workingEffects, skillAttunementGrants, companyCapFor, heartEffects, summonersPowerFor, attuneReachFor, fxSum, companyAcBonusFor, companyAttackBonusFor, curseReliefFor, bindingHealBonusFor, bindingHealRangeFor, witchCastCostFor, witchMiscastRefundFor, witchCompanyScopeFor, quicknessSpeedFor } from "./skills.js";
@@ -474,6 +474,10 @@ interface EnemyUnit {
   bpWander?: Pt | null;
   /** BLUEPRINT SUMMON: ghost body, its summoner, its thinning. */
   bpGhost?: boolean; bpParent?: string; bpExpiresAt?: number;
+  /** BLUEPRINT EVENTS: last hp the hurt road reckoned,
+   *  death road fired once, hurt movement reaction. */
+  bpHpSeen?: number; bpDeathFired?: boolean;
+  bpMoveAction?: string; bpMovePace?: number; bpMoveUntil?: number;
 }
 
 /** One of the dark as a DEAL struck it, before it stands:
@@ -3034,6 +3038,94 @@ function tableBehaviourIntent(room: Room, e: EnemyUnit, standing: FieldUnit[]): 
   });
 }
 
+
+/** BLUEPRINT EVENT ROADS at the Table (Nigel, 2026-12-21):
+ *  When it is hurt / When it dies, same graph and values
+ *  as the homeland. Summon/Launch machinery shared with
+ *  the acts road below. */
+function bpTableSummon(room: Room, e: EnemyUnit, sm: BehaviourIntent["summons"][number], now: number): void {
+  const standingMine = [...room.dark.values()].filter(x => x.bpParent === e.id).length;
+  const want = Math.min(sm.count, sm.cap - standingMine);
+  if (want <= 0) return;
+  if (!blueprintActionReady(`table:${room.id}:${e.id}:${sm.nodeId}`, now, sm.cooldownSec)) return;
+  const suffix = sm.size === "large" ? "_l" : sm.size === "medium" ? "_m" : "";
+  const kind = ENEMY_STATS[sm.kind + suffix] ? sm.kind + suffix : sm.kind;
+  const base = ENEMY_STATS[kind] ?? { power: 1, hp: 3 };
+  const hp = sm.ghost ? Math.max(1, Math.ceil(base.hp / 2)) : base.hp;
+  for (let i = 0; i < want; i++) {
+    const pos = { x: e.pos.x + (Math.random() - 0.5) * 40, y: e.pos.y + (Math.random() - 0.5) * 40 };
+    const foe: EnemyUnit = {
+      id: nextDarkId(), hex: nearestTileId(pos, boardOf(room)), kind,
+      label: `${sm.ghost ? "Ghost " : ""}${kind.replace(/_m$/, " (medium)").replace(/_l$/, " (large)").replace(/^./, c => c.toUpperCase())}`,
+      art: null, power: base.power, hp, maxHp: hp, pinnedUntil: 0,
+      pos, target: null, lastTile: e.hex, homePos: { ...pos },
+      armor: enemyACFor(kind), lvl: e.lvl, speedGauge: 0,
+      bpGhost: sm.ghost, bpParent: e.id, bpExpiresAt: sm.ghost ? now + 40_000 : undefined,
+    };
+    room.dark.set(foe.id, foe);
+  }
+  tell(room, `The ${e.label} summons ${want} ${sm.ghost ? "ghost " : ""}${sm.kind}${want > 1 ? "s" : ""}!`);
+}
+function bpTableLaunch(room: Room, e: EnemyUnit, ln: BehaviourIntent["launches"][number], now: number): void {
+  const targets = standingUnits(room).filter(u => distPx(e.pos, u.pos) <= ln.range * HEX_PX)
+    .sort((a, b) => distPx(e.pos, a.pos) - distPx(e.pos, b.pos));
+  if (!targets.length) return;
+  if (!blueprintActionReady(`table:${room.id}:${e.id}:${ln.nodeId}`, now, ln.cooldownSec)) return;
+  room.bpShots ??= [];
+  for (let i = 0; i < ln.count; i++) {
+    const victim = targets[i % targets.length];
+    const travel = Math.round((distPx(e.pos, victim.pos) / HEX_PX) * 220) + i * 120;
+    room.bpShots.push({ at: now + travel, unitKey: unitKeyOf(victim), harm: ln.harm,
+      projectile: ln.projectile, from: { ...e.pos } });
+    witnessStrike(room, { at: now, from: roundPos(e.pos), to: roundPos(victim.pos),
+      element: ln.projectile === "shard" ? "dark" : ln.projectile, side: "dark", hit: true, killed: false });
+  }
+}
+function bpTableEventRoad(room: Room, e: EnemyUnit, event: "hurt" | "dies", now: number): void {
+  const target = blueprintTargetOf(e.kind);
+  if (!target) return;
+  const key = `table:${room.id}:${e.id}:${event}`;
+  if (!blueprintEventEnter(key)) return;
+  try {
+    const standing = standingUnits(room);
+    let nearD = Infinity;
+    for (const u of standing) nearD = Math.min(nearD, distPx(e.pos, u.pos));
+    const intent = behaviourIntentFor(target, {
+      nearDist: nearD === Infinity ? Infinity : nearD / HEX_PX,
+      hpFrac: e.maxHp > 0 ? Math.max(0, e.hp) / e.maxHp : 1,
+      bold: tableBold(room, e),
+    }, event);
+    if (!intent) return;
+    for (const sm of intent.summons) bpTableSummon(room, e, sm, now);
+    for (const ln of intent.launches) bpTableLaunch(room, e, ln, now);
+    if (intent.attack) {
+      const atk = intent.attack;
+      const victim = standing.filter(u => distPx(e.pos, u.pos) <= atk.reach * HEX_PX)
+        .sort((a, b) => distPx(e.pos, a.pos) - distPx(e.pos, b.pos))[0];
+      if (victim && blueprintActionReady(`table:${room.id}:${e.id}:${atk.nodeId}`, now, Math.max(atk.cooldownSec, 1))) {
+        let wound = Math.max(1, Math.ceil(e.power * atk.mult));
+        if (victim.shield > 0) { const absorbed = Math.min(victim.shield, wound); victim.shield -= absorbed; wound -= absorbed; }
+        victim.hp -= wound;
+        witnessStrike(room, { at: now, from: roundPos(e.pos), to: roundPos(victim.pos),
+          element: "dark", side: "dark", hit: true, killed: victim.hp <= 0 });
+        if (victim.hp <= 0) { noteDissipation(room, victim); removeUnit(room, victim);
+          tell(room, `${victim.card.name} dissipates to its Tender's roster.`); }
+      }
+    }
+    if (event === "hurt") {
+      if (intent.mendPerSec > 0) e.hp = Math.min(e.maxHp, e.hp + intent.mendPerSec);
+      if (intent.action) { e.bpMoveAction = intent.action; e.bpMovePace = intent.paceMult; e.bpMoveUntil = now + 3000; }
+    }
+    e.bpHpSeen = e.hp;
+  } finally { blueprintEventLeave(key); }
+}
+/** A blow landed on this dark: fire its hurt road now,
+ *  unless the blow felled it (the death road speaks). */
+function bpTableHurt(room: Room, e: EnemyUnit, now: number = Date.now()): void {
+  if (e.hp > 0 && room.dark.has(e.id)) bpTableEventRoad(room, e, "hurt", now);
+  e.bpHpSeen = e.hp;
+}
+
 /** THE INTEGRATOR: advance every position by the time since the
  *  last integration, steer the dark (in battle), then derive
  *  every entity's hex from its position. Enemies crossing into
@@ -3103,49 +3195,23 @@ function integrate(room: Room, now: number): void {
       // movement is decided below, past those halts.
       if (!e.homePos) e.homePos = { ...e.pos };
       if (e.bpGhost && e.bpExpiresAt && now >= e.bpExpiresAt) { room.dark.delete(e.id); continue; }
-      const bpIntent = tableBehaviourIntent(room, e, standing);
+      // Hurt roads for blows through doors without their
+      // own hook (thorn, light burn, spells): hp fell
+      // since last reckoning — the road runs this beat.
+      if (e.bpHpSeen != null && e.hp < e.bpHpSeen && e.hp > 0) bpTableHurt(room, e, now);
+      e.bpHpSeen = e.hp;
+      let bpIntent = tableBehaviourIntent(room, e, standing);
+      if (e.bpMoveAction && now <= (e.bpMoveUntil ?? 0)) {
+        if (!bpIntent) bpIntent = { action: e.bpMoveAction as any, paceMult: e.bpMovePace ?? 1, powerMult: 1,
+          mendPerSec: 0, attack: null, summons: [], launches: [] };
+        else { bpIntent.action = e.bpMoveAction as any; bpIntent.paceMult *= e.bpMovePace ?? 1; }
+      }
       if (bpIntent && bpIntent.mendPerSec > 0) e.hp = Math.min(e.maxHp, e.hp + bpIntent.mendPerSec * dt);
       // SUMMON / LAUNCH action nodes — same graph, same
       // values as the homeland (one-map law).
       if (bpIntent) {
-        for (const sm of bpIntent.summons) {
-          const standingMine = [...room.dark.values()].filter(x => x.bpParent === e.id).length;
-          const want = Math.min(sm.count, sm.cap - standingMine);
-          if (want <= 0) continue;
-          if (!blueprintActionReady(`table:${room.id}:${e.id}:${sm.nodeId}`, now, sm.cooldownSec)) continue;
-          const suffix = sm.size === "large" ? "_l" : sm.size === "medium" ? "_m" : "";
-          const kind = ENEMY_STATS[sm.kind + suffix] ? sm.kind + suffix : sm.kind;
-          const base = ENEMY_STATS[kind] ?? { power: 1, hp: 3 };
-          const hp = sm.ghost ? Math.max(1, Math.ceil(base.hp / 2)) : base.hp;
-          for (let i = 0; i < want; i++) {
-            const pos = { x: e.pos.x + (Math.random() - 0.5) * 40, y: e.pos.y + (Math.random() - 0.5) * 40 };
-            const foe: EnemyUnit = {
-              id: nextDarkId(), hex: nearestTileId(pos, boardOf(room)), kind,
-              label: `${sm.ghost ? "Ghost " : ""}${kind.replace(/_m$/, " (medium)").replace(/_l$/, " (large)").replace(/^./, c => c.toUpperCase())}`,
-              art: null, power: base.power, hp, maxHp: hp, pinnedUntil: 0,
-              pos, target: null, lastTile: e.hex, homePos: { ...pos },
-              armor: enemyACFor(kind), lvl: e.lvl, speedGauge: 0,
-              bpGhost: sm.ghost, bpParent: e.id, bpExpiresAt: sm.ghost ? now + 40_000 : undefined,
-            };
-            room.dark.set(foe.id, foe);
-          }
-          tell(room, `The ${e.label} summons ${want} ${sm.ghost ? "ghost " : ""}${sm.kind}${want > 1 ? "s" : ""}!`);
-        }
-        for (const ln of bpIntent.launches) {
-          const targets = standing.filter(u => distPx(e.pos, u.pos) <= ln.range * HEX_PX)
-            .sort((a, b) => distPx(e.pos, a.pos) - distPx(e.pos, b.pos));
-          if (!targets.length) continue;
-          if (!blueprintActionReady(`table:${room.id}:${e.id}:${ln.nodeId}`, now, ln.cooldownSec)) continue;
-          room.bpShots ??= [];
-          for (let i = 0; i < ln.count; i++) {
-            const victim = targets[i % targets.length];
-            const travel = Math.round((distPx(e.pos, victim.pos) / HEX_PX) * 220) + i * 120;
-            room.bpShots.push({ at: now + travel, unitKey: unitKeyOf(victim), harm: ln.harm,
-              projectile: ln.projectile, from: { ...e.pos } });
-            witnessStrike(room, { at: now, from: roundPos(e.pos), to: roundPos(victim.pos),
-              element: ln.projectile === "shard" ? "dark" : ln.projectile, side: "dark", hit: true, killed: false });
-          }
-        }
+        for (const sm of bpIntent.summons) bpTableSummon(room, e, sm, now);
+        for (const ln of bpIntent.launches) bpTableLaunch(room, e, ln, now);
       }
       // DEFENCE WORKS (the battle port — Twelve #1):
       // bramble ground hinders the walk. While any living
@@ -4922,6 +4988,9 @@ function swallowTheHeart(room: Room, seat: Player): void {
  *  lighthouse bank — its lighthouse is Twelve #2's hosted
  *  land, not this port. */
 function fellDark(room: Room, enemy: EnemyUnit, killer: Player | null, killerUnit: FieldUnit | null = null, opts: { heartHarvest?: boolean; slayerName?: string; unravelLine?: string } = {}): void {
+  // When it dies: once, at the death spot, beside the
+  // standing death law below.
+  if (!enemy.bpDeathFired) { enemy.bpDeathFired = true; bpTableEventRoad(room, enemy, "dies", Date.now()); }
   room.dark.delete(enemy.id);
   const ledger = room.dmgBy.get(enemy.id);
   room.dmgBy.delete(enemy.id);
@@ -6558,6 +6627,7 @@ async function runRound(room: Room): Promise<void> {
       if (crit) tell(room, roll === 20
         ? `${unit.card.name} rolls a natural twenty — the blow lands true and terrible (${dmg})!`
         : `${unit.card.name}'s strike lands critical on a ${roll} — the blow lands true and terrible (${dmg})!`);
+      bpTableHurt(room, target, now);
       if (target.hp <= 0) {
         // ONE DOOR (the battle port): the strike's kill
         // rides fellDark whole — this strike copy carried
@@ -6669,6 +6739,7 @@ async function runRound(room: Room): Promise<void> {
         const critScale = crit ? 2 + 0.5 * (p.expKey ? fxSum(p.expKey, "critDamage") : 0) : 1;
         const dmg = fateMitigate(weaponDamageOf(p, wk) * critScale, foe.armor, p.tenderLevel);
         foe.hp -= dmg;
+        bpTableHurt(room, foe, now);
         if (foe.hp <= 0) {
           p.weaponKills = (p.weaponKills ?? 0) + 1;
           witness(p.pos!, foe.pos, null, "light", true, true, wk, { copy, pierce });
@@ -9365,6 +9436,7 @@ function handleConnection(ws: WebSocket, req?: { headers?: Record<string, string
         ? `${answering[0].name} is LOOSED at ${caster.name}'s word — its blades rise from the written ground and spear down into the ${enemy.label} from above: ${totalHarm} harm.`
         : `At ${caster.name}'s word EVERY armed Blade answers — ${answering.length} blades rise from their written ground and spear down into the ${enemy.label} from above: ${totalHarm} harm in all.`);
       enemy.hp -= totalHarm;
+      bpTableHurt(room, enemy);
       let felledByBlade = 0;
       if (enemy.hp <= 0) { felledByBlade = 1; fellDark(room, enemy, caster); }
       if (eff.hungryInk && felledByBlade > 0) caster.energy = Math.min(caster.maxEnergy + 10, caster.energy + felledByBlade);

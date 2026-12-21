@@ -254,6 +254,37 @@ check("taking graph away restores Table steering", dist(d0, wk.pos) > 8,
   `${JSON.stringify(d0)} -> ${JSON.stringify(wk.pos)}`);
 await attach("enemy:tangle", null);
 
+// EVENT NODES at the Table: hurt reaction, death-spawn + volley.
+const eventG = await saveGraph("Hurt and death", "behaviour", [
+  node("hu","when_hurt"), node("hs","summon",{kind:"creeper",ghost:true,size:"small",count:1,cap:2,cooldown:1}),
+  node("di","when_dies"), node("ds","summon",{kind:"fray",ghost:false,size:"small",count:1,cap:2,cooldown:1}),
+  node("dl","launch",{projectile:"shard",count:2,range:6,harm:3,cooldown:1})],
+  [wire("hu","hs"), wire("di","ds"), wire("ds","dl")]);
+for (const k of [...room.dark.values()]) if (k!==wk) room.dark.delete(k.id);
+wk.hp = wk.maxHp = 300; wk.bpHpSeen = 300;
+wk.pos = { x: hero().pos.x + 2*69, y: hero().pos.y }; wk.target = null;
+await attach("enemy:walker", eventG);
+await sleep(600);
+wk.hp -= 5; // a blow lands; referee beat runs the hurt road
+await sleep(1500);
+kids = [...room.dark.values()].filter(e=>e.bpParent===wk.id);
+check("when hurt at the Table: ghost creeper summoned in reaction",
+  kids.some(k=>k.kind==="creeper"&&k.bpGhost), JSON.stringify(kids.map(k=>k.kind)));
+hero().hp = hero().maxHp = 500; hero().shield = 0; hero().target = null;
+wk.hp = 1; wk.bpHpSeen = 1;
+wk.pos = { x: hero().pos.x + 40, y: hero().pos.y }; wk.target = null; wk.nextStrike = 0;
+Math.random = () => 0.99;
+for (let i=0;i<16 && room.dark.has(wk.id);i++) await sleep(700);
+Math.random = realRandom;
+await sleep(1800);
+kids = [...room.dark.values()].filter(e=>e.bpParent===wk.id);
+check("when dies at the Table: death-spawn fray stands", kids.some(k=>k.kind==="fray"),
+  JSON.stringify(kids.map(k=>k.kind)));
+check("when dies at the Table: dying volley lands harm", hero().hp <= 500-6, `hp=${hero().hp}`);
+await attach("enemy:walker", null);
+
+
+
 // ── Same Table seat: Heal graph reach/roll/cost/mend ──
 const me2 = me;
 const room2 = room;
