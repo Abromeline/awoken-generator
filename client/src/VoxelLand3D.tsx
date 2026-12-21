@@ -96,6 +96,8 @@ import { faceForDrop, orbDiameter } from "./dropFaces";
 import { buildCursedRig, makeShadowPool, makeWebPatch, CURSED_MODEL_SCALE, type CursedRig, type CursedSpeciesName } from "./cursedEnemyRigs";
 import { detailDistance, getDetailLevel, onDetailChange, setDetailLevel } from "./voxelDetail";
 import { weaponImg, shieldImg, type WeaponKey } from "./weaponArt";
+import { MATTER_SHARD_FRAMES } from "./matterShard";
+import { FX_POOL_3D, FX_BURST, FX_DISSOLVE, FX_METEOR, FX_ORBIT_SHARDS, ELEMENT_FX, burstSpecs, dissolveSpecs, purifySpecs, fxAt, orbitShardAt, ringAt, type FxSpec } from "./matterFx";
 import type { MovementBuffers } from "./movementStream";
 import shrubArt from "./assets/shrubs/shrub.png";
 import seedBeaconArt from "./assets/starseed/beacon.png";
@@ -812,7 +814,14 @@ interface Flight {
   spr: THREE.Sprite;
   fx: number; fy: number; fz: number; tx: number; ty: number; tz: number;
   t: number; dur: number;
+  /** MATTER EFFECTS (2026-12-21): the cluster around the
+   *  core — orbiting shards, shed trail, impact burst,
+   *  death dissolve when the blow felled its mark. */
+  tint: string; seed: number; felled: boolean; hit: boolean; meteor: boolean;
+  orbit: THREE.Sprite[]; shedAcc: number;
 }
+interface FxParticle { spec: FxSpec; x: number; y: number; z: number; floor: number; color: THREE.Color; t0: number; unit: number }
+interface FxRing { mesh: THREE.Mesh; t0: number; maxR: number; life: number }
 /** A peak in the air (Cut and Levitate, 2026-12-06): a held
  *  rock hovering over its holder, or a landed peak's flight —
  *  the rock body flown along its arc, then its shatter: hex-
@@ -904,6 +913,14 @@ interface Runtime {
   ringGroup: THREE.Group;
   rings: Map<number, THREE.Mesh>;
   flights: Flight[];
+  /** MATTER EFFECTS: one instanced hex-shard pool + ring
+   *  pool for every effect on this face (matterFx.ts). */
+  fxMesh: THREE.InstancedMesh;
+  fxParts: FxParticle[];
+  fxRings: FxRing[];
+  shardFrameTex: THREE.Texture[];
+  purifyPoints: { x: number; y: number; z: number }[];
+  lastPurifyFx: number;
   glowLights: THREE.PointLight[];
   /** The beacon's own light: one dedicated PointLight in
    *  the light box, standing over the first seed's seat —
@@ -1593,6 +1610,19 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     const ringGroup = new THREE.Group(); scene.add(ringGroup);
     const stillGroup = new THREE.Group(); scene.add(stillGroup);
     const flightGroup = new THREE.Group(); scene.add(flightGroup);
+    // MATTER EFFECTS pool: hex prisms (corners 30°+60k by
+    // construction of the 6-gon), one instanced draw for
+    // every shard particle on the face, capped for iPad.
+    const fxGeo = new THREE.CylinderGeometry(0.16, 0.16, 0.3, 6);
+    fxGeo.rotateX(Math.PI / 2); fxGeo.rotateZ(Math.PI / 6);
+    const fxMesh = new THREE.InstancedMesh(fxGeo,
+      new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.95 }), FX_POOL_3D);
+    fxMesh.count = 0; fxMesh.frustumCulled = false; fxMesh.renderOrder = 8;
+    scene.add(fxMesh);
+    const shardFrameTex = MATTER_SHARD_FRAMES.map((src) => {
+      const t = new THREE.TextureLoader().load(src);
+      t.colorSpace = THREE.SRGBColorSpace; return t;
+    });
     const rockGroup = new THREE.Group(); scene.add(rockGroup);
     // the bastion family's glow: body lit from inside, the
     // beacon art's own values (core white, body #E0F0E0, the
@@ -1627,6 +1657,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
       shardTex: shardTexture(), hemi, keyLight: key, rain: null,
       tileKeys: null, strikesInit: false, lastStrikeId: 0, lastWeaponAt: 0,
       hitMesh: null, hitTileIndex: new Map(), lastLandUpdate: null,
+      fxMesh, fxParts: [], fxRings: [], shardFrameTex, purifyPoints: [], lastPurifyFx: 0,
       mats, barkMat, leafMat, tuftMat, tuftGeo: tuftGeometry(), waterMat,
       skyGroup, skySpin, skyMats, detailDist: detailDistance(),
       cam: { az: Math.PI / 4, el: 0.62, radius: 190, tx: 0, ty: 0, tz: 0 },
@@ -1670,6 +1701,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
       syncSelectionRings(rt);
       advanceFlights(rt, dt);
       advancePeaks(rt, dt);
+      advanceFx(rt, now);
       advanceRain(rt, dt);
       // the sky lives: each layer turns at its own rate, so
       // the field swirls slowly against itself, and the
@@ -2911,6 +2943,12 @@ function syncTerraformMarkers(rt: Runtime) {
     mesh.position.set(c.x, c.y, hexZ(c.top) + lift);
     rt.ringGroup.add(mesh);
   };
+  rt.purifyPoints = marks.filter((m) => m.kind === "purify").slice(0, 24).map((m) => {
+    const [tid, i, j] = m.key.split(":").map(Number);
+    const c = rt.land!.byTileId.get(tid)?.columns.find((x) => x.i === i && x.j === j)
+      ?? rt.land!.columns.get(`${i},${j}`);
+    return c ? { x: c.x, y: c.y, z: hexZ(c.top) + 0.4 } : null;
+  }).filter(Boolean) as { x: number; y: number; z: number }[];
   for (const m of marks.slice(0, 2400)) {
     const centre = m.order === 0;
     add(m.key, m.kind === "raise"
@@ -5120,33 +5158,123 @@ function shardTexture(): THREE.Texture {
   const t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace;
   return t;
 }
-function spawnFlight(rt: Runtime, fx: number, fy: number, fz: number, tx: number, ty: number, tz: number, tint: string, durScale = 1) {
-  const mat = new THREE.SpriteMaterial({ map: rt.shardTex, color: new THREE.Color(tint), transparent: true, depthWrite: false, fog: false });
+function spawnFx(rt: Runtime, specs: FxSpec[], x: number, y: number, z: number, floor: number, tint: string, unit = 3.2) {
+  const color = new THREE.Color(tint);
+  const now = performance.now();
+  for (const spec of specs) rt.fxParts.push({ spec, x, y, z, floor, color, t0: now, unit });
+  if (rt.fxParts.length > FX_POOL_3D) rt.fxParts.splice(0, rt.fxParts.length - FX_POOL_3D);
+}
+function spawnRing(rt: Runtime, x: number, y: number, z: number, tint: string, maxR: number, life = 0.55) {
+  if (rt.fxRings.length > 28) { const old = rt.fxRings.shift()!; rt.flightGroup.remove(old.mesh); }
+  const mesh = new THREE.Mesh(new THREE.RingGeometry(0.8, 1, 40),
+    new THREE.MeshBasicMaterial({ color: new THREE.Color(tint), transparent: true, opacity: 0.8, side: THREE.DoubleSide, depthWrite: false }));
+  mesh.position.set(x, y, z + 0.25); mesh.renderOrder = 8;
+  rt.flightGroup.add(mesh);
+  rt.fxRings.push({ mesh, t0: performance.now(), maxR, life });
+}
+const _fxM = new THREE.Matrix4(); const _fxQ = new THREE.Quaternion();
+const _fxE = new THREE.Euler(); const _fxV = new THREE.Vector3(); const _fxS = new THREE.Vector3();
+function advanceFx(rt: Runtime, now: number) {
+  // purify light rises from columns under purification
+  if (rt.purifyPoints.length && now - rt.lastPurifyFx > 900) {
+    rt.lastPurifyFx = now;
+    for (const pt of rt.purifyPoints.slice(0, 8))
+      spawnFx(rt, purifySpecs(Math.floor(pt.x * 13 + pt.y * 7 + now / 900), 5), pt.x, pt.y, pt.z, pt.z, "#eaffea", 2.2);
+  }
+  let n = 0;
+  for (let i = rt.fxParts.length - 1; i >= 0; i--) {
+    const p = rt.fxParts[i];
+    const t = (now - p.t0) / 1000;
+    if (t > p.spec.life) { rt.fxParts.splice(i, 1); continue; }
+    if (n >= FX_POOL_3D) continue;
+    const at = fxAt(p.spec, t, p.unit, p.floor - p.z);
+    _fxE.set(at.rot, at.rot * 0.7, at.rot * 1.3); _fxQ.setFromEuler(_fxE);
+    _fxV.set(p.x + at.x, p.y + at.y, p.z + at.z);
+    const sc = p.spec.size * Math.max(0.05, at.alpha);
+    _fxS.set(sc, sc, sc);
+    _fxM.compose(_fxV, _fxQ, _fxS);
+    rt.fxMesh.setMatrixAt(n, _fxM);
+    rt.fxMesh.setColorAt(n, p.color);
+    n++;
+  }
+  rt.fxMesh.count = n;
+  rt.fxMesh.instanceMatrix.needsUpdate = true;
+  if (rt.fxMesh.instanceColor) rt.fxMesh.instanceColor.needsUpdate = true;
+  for (let i = rt.fxRings.length - 1; i >= 0; i--) {
+    const r = rt.fxRings[i];
+    const t = (now - r.t0) / 1000;
+    if (t > r.life) {
+      rt.flightGroup.remove(r.mesh);
+      r.mesh.geometry.dispose(); (r.mesh.material as THREE.Material).dispose();
+      rt.fxRings.splice(i, 1); continue;
+    }
+    const at = ringAt(t, r.maxR, r.life);
+    r.mesh.scale.set(at.r, at.r, 1);
+    (r.mesh.material as THREE.MeshBasicMaterial).opacity = at.alpha;
+  }
+}
+function spawnFlight(rt: Runtime, fx: number, fy: number, fz: number, tx: number, ty: number, tz: number, tint: string, durScale = 1, opts: { seed?: number; felled?: boolean; hit?: boolean; meteor?: boolean } = {}) {
+  // the core is Nigel's matter shard art, frames cycling,
+  // tinted by element — the same face the flat faces fly
+  const mat = new THREE.SpriteMaterial({ map: rt.shardFrameTex[0], color: new THREE.Color(tint), transparent: true, depthWrite: false, fog: false });
   const spr = new THREE.Sprite(mat);
   const dist = Math.hypot(tx - fx, ty - fy);
   const dur = Math.max(0.18, Math.min(0.95, dist * 0.028)) * durScale;
-  spr.scale.set(1.7, 1.7, 1);
+  const core = opts.meteor ? 4.6 : 2.9;
+  spr.scale.set(core, core * 0.53, 1);
   spr.position.set(fx, fy, fz);
   rt.flightGroup.add(spr);
-  rt.flights.push({ spr, fx, fy, fz, tx, ty, tz, t: 0, dur });
+  const orbit: THREE.Sprite[] = [];
+  for (let i = 0; i < FX_ORBIT_SHARDS; i++) {
+    const om = new THREE.SpriteMaterial({ map: rt.shardTex, color: new THREE.Color(tint), transparent: true, depthWrite: false, fog: false });
+    const os = new THREE.Sprite(om);
+    os.scale.set(0.85, 0.85, 1); os.position.set(fx, fy, fz);
+    rt.flightGroup.add(os); orbit.push(os);
+  }
+  rt.flights.push({ spr, fx, fy, fz, tx, ty, tz, t: 0, dur, tint,
+    seed: opts.seed ?? Math.floor(fx * 31 + fy * 17 + tx), felled: !!opts.felled,
+    hit: opts.hit !== false, meteor: !!opts.meteor, orbit, shedAcc: 0 });
 }
 function advanceFlights(rt: Runtime, dt: number) {
+  const now = performance.now();
   for (let i = rt.flights.length - 1; i >= 0; i--) {
     const f = rt.flights[i];
     f.t += dt / f.dur;
     if (f.t >= 1) {
+      // IMPACT: burst, bounce and settle; a felling blow
+      // also dissolves the body where it died
+      const floor = f.tz - 1.2;
+      spawnFx(rt, burstSpecs(f.seed, f.meteor ? FX_METEOR : FX_BURST, f.meteor ? 1.7 : 1), f.tx, f.ty, f.tz, floor, f.tint, f.meteor ? 4.2 : 3.2);
+      spawnRing(rt, f.tx, f.ty, floor, f.tint, f.meteor ? 7.5 : 3.4, f.meteor ? 0.8 : 0.55);
+      if (f.felled) spawnFx(rt, dissolveSpecs(f.seed), f.tx, f.ty, floor + 0.4, floor, f.tint, 2.6);
       rt.flightGroup.remove(f.spr);
       (f.spr.material as THREE.Material).dispose();
+      for (const os of f.orbit) { rt.flightGroup.remove(os); (os.material as THREE.Material).dispose(); }
       rt.flights.splice(i, 1);
       continue;
     }
     const t = f.t;
-    f.spr.position.set(
-      f.fx + (f.tx - f.fx) * t,
-      f.fy + (f.ty - f.fy) * t,
-      f.fz + (f.tz - f.fz) * t + Math.sin(Math.PI * t) * 2.4,
-    );
-    (f.spr.material as THREE.SpriteMaterial).opacity = t > 0.85 ? 1 - (t - 0.85) / 0.15 : 1;
+    const px = f.fx + (f.tx - f.fx) * t;
+    const py = f.fy + (f.ty - f.fy) * t;
+    const pz = f.fz + (f.tz - f.fz) * t + Math.sin(Math.PI * t) * 2.4;
+    f.spr.position.set(px, py, pz);
+    const frame = Math.min(rt.shardFrameTex.length - 1, Math.floor(t * rt.shardFrameTex.length));
+    (f.spr.material as THREE.SpriteMaterial).map = rt.shardFrameTex[frame];
+    (f.spr.material as THREE.SpriteMaterial).opacity = (f.hit ? 1 : 0.65) * (t > 0.92 ? 1 - (t - 0.92) / 0.08 : 1);
+    const age = t * f.dur;
+    f.orbit.forEach((os, oi) => {
+      const o = orbitShardAt(oi, age + f.seed % 7, f.meteor ? 1.9 : 1.25);
+      os.position.set(px + o.x, py + o.y, pz + o.z);
+      (os.material as THREE.SpriteMaterial).opacity = 0.9;
+    });
+    // shed trail: matter falling off the cluster in flight
+    f.shedAcc += dt;
+    if (f.shedAcc > 0.035) {
+      f.shedAcc = 0;
+      spawnFx(rt, [{ vx: (Math.random() - 0.5) * 0.3, vy: (Math.random() - 0.5) * 0.3, vz: -0.2,
+        ox: 0, oy: 0, oz: 0, size: f.meteor ? 1.1 : 0.65, spin: 6, phase: now / 300,
+        life: f.meteor ? 0.8 : 0.5, grav: 0.55 }], px, py, pz, pz - 6, f.meteor ? "#e07a45" : f.tint, 2.4);
+    }
   }
 }
 function noteStrikes(rt: Runtime, p: VoxelLand3DProps) {
@@ -5168,7 +5296,8 @@ function noteStrikes(rt: Runtime, p: VoxelLand3DProps) {
     const tint = s.kind === "dark" ? "#e0483e" : (SHARD_TINTS[s.element ?? "neutral"] ?? SHARD_TINTS.neutral);
     // the dark's blow keeps its ruled slower pace (the flat
     // face's third speed, carried as a longer flight)
-    spawnFlight(rt, from.x, from.y, seatTopAt(land, s.fromQ, s.fromR) + 1.8, to.x, to.y, seatTopAt(land, s.toQ, s.toR) + 1.2, tint, s.kind === "dark" ? 2.6 : 1);
+    spawnFlight(rt, from.x, from.y, seatTopAt(land, s.fromQ, s.fromR) + 1.8, to.x, to.y, seatTopAt(land, s.toQ, s.toR) + 1.2, tint, s.kind === "dark" ? 2.6 : 1,
+      { seed: s.id, felled: s.felled, hit: s.hit, meteor: !!s.brick });
   }
   for (const s of p.weaponStrikes) {
     if (s.at <= rt.lastWeaponAt) continue;
@@ -5183,7 +5312,7 @@ function noteStrikes(rt: Runtime, p: VoxelLand3DProps) {
       const tenderG = rt.glides.get("tender");
       if (!tenderG) continue;
       const from = axialWorld(tenderG.curQ, tenderG.curR);
-      spawnFlight(rt, from.x, from.y, seatTopAt(land, tenderG.curQ, tenderG.curR) + 4.2, gt.cx, gt.cy, hexZ(gt.crown) + 2.4, "#ffd98a", 1);
+      spawnFlight(rt, from.x, from.y, seatTopAt(land, tenderG.curQ, tenderG.curR) + 4.2, gt.cx, gt.cy, hexZ(gt.crown) + 2.4, "#ffd98a", 1, { felled: s.felled });
     }
   }
 }
@@ -5290,6 +5419,9 @@ function shatterPeak(rt: Runtime, peak: PeakAnim) {
   }
   peak.phase = "shatter";
   peak.restUntil = performance.now() + 2600;
+  // the meteor bursts: shards, shockwave ring, flash of matter
+  spawnFx(rt, burstSpecs(Math.floor(px * 7 + py * 13), FX_METEOR, 1.8), px, py, pz, peak.tz, "#e07a45", 4.4);
+  spawnRing(rt, px, py, peak.tz, "#ffb37a", 9, 0.85);
 }
 function advancePeaks(rt: Runtime, dt: number) {
   const land = rt.land; if (!land || dt <= 0) return;
@@ -5317,6 +5449,10 @@ function advancePeaks(rt: Runtime, dt: number) {
         peak.fz + (peak.tz - peak.fz) * t + Math.sin(Math.PI * t) * 6,
       );
       peak.group.rotation.z += dt * 1.2;
+      // the matter meteor trails fire and specks
+      spawnFx(rt, [{ vx: (Math.random() - 0.5) * 0.4, vy: (Math.random() - 0.5) * 0.4, vz: 0.4,
+        ox: 0, oy: 0, oz: 0, size: 1.3, spin: 7, phase: performance.now() / 250, life: 0.85, grav: 0.4 }],
+        peak.group.position.x, peak.group.position.y, peak.group.position.z, peak.group.position.z - 8, "#e07a45", 3);
     } else if (peak.phase === "shatter") {
       let allSettled = true;
       for (const s of peak.shards) {
@@ -5423,6 +5559,7 @@ function readStats(rt: Runtime) {
     triangles: info.triangles,
     drawCalls: info.calls,
     projectiles: rt.flights.length,
+    fxParticles: rt.fxParts.length, fxRings: rt.fxRings.length,
     movement: (_propsRef as any)?.current?.movementRef?.current?.stats ?? null,
     weapon: rt.weapon ? { key: rt.weapon.key, lunges: rt.weapon.lunges,
       scaleY: Math.round(rt.weapon.spr.scale.y * 1000) / 1000,

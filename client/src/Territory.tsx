@@ -90,6 +90,8 @@ import AspectCelebration from "./AspectCelebration";
 import { ElementGlyph, type GlyphElement } from "./glyphs";
 import { AspectAttunement } from "./AspectAttunement";
 import { elementPalette } from "./palette";
+import { OrbitShards, ImpactFx } from "./MatterFxSvg";
+import { ELEMENT_FX } from "./matterFx";
 import { MATTER_SHARD_FRAMES, SHARD_DRAW_W, SHARD_DRAW_H, shardFlightMsFor, strikeStartsAt, shardTintFilterId, shardTintRamp, SHARD_TINT_ELEMENTS, shardFrameViewBox } from "./matterShard";
 import { flightMsForPace, sizeScaleForLevel, arcPoint, shotGrowthScale } from "./flightLaw";
 import { brickFrame } from "./brickArt";
@@ -1001,7 +1003,7 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
   // raw — the voxel view flies them in its own space.
   const [servedStrikes, setServedStrikes] = useState<import("./api").HomelandStrike[]>([]);
   const [servedWeaponStrikes, setServedWeaponStrikes] = useState<{ tileId: number; at: number; felled: boolean }[]>([]);
-  const [strikeFlights, setStrikeFlights] = useState<{ id: string; fx: number; fy: number; tx: number; ty: number; hit: boolean; element: string; startsAt: number; flightMs: number; dark: boolean; level: number; brick?: boolean; variant?: number }[]>([]);
+  const [strikeFlights, setStrikeFlights] = useState<{ id: string; fx: number; fy: number; tx: number; ty: number; hit: boolean; element: string; startsAt: number; flightMs: number; dark: boolean; level: number; brick?: boolean; variant?: number; felled?: boolean; seed?: number }[]>([]);
   const strikeIdSeenRef = useRef(0);
   const strikeWitnessInitRef = useRef(false);
   const notePlacementStrikes = (strikes: import("./api").HomelandStrike[] | null | undefined, tilesList: TerritoryTile[]) => {
@@ -1051,7 +1053,7 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
       const startsAt = strikeStartsAt(s.at, firstAt, lastAt, now);
       const wait = Math.max(0, startsAt - now);
       const id = `strike-${s.id}`;
-      setStrikeFlights(prev => [...prev.slice(-(STRIKE_FLIGHT_KEEP - 1)), { id, fx: from.x, fy: from.y, tx: to.x, ty: to.y, hit: s.hit, element: s.element ?? "neutral", startsAt, flightMs, dark, level, brick: !!s.brick, variant: Math.abs(s.id) % 3 }]);
+      setStrikeFlights(prev => [...prev.slice(-(STRIKE_FLIGHT_KEEP - 1)), { id, fx: from.x, fy: from.y, tx: to.x, ty: to.y, hit: s.hit, element: s.element ?? "neutral", startsAt, flightMs, dark, level, brick: !!s.brick, variant: Math.abs(s.id) % 3, felled: s.felled, seed: s.id }]);
       // THE MARK, READ AT THE LAUNCH (the launched-shot
       // fix, 2026-11-10): the endpoint above is the mark's
       // stand as the delivering read reckoned it — but a
@@ -1096,7 +1098,7 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
           if (mark) setStrikeFlights(prev => prev.map(f => f.id === id ? { ...f, tx: mark.x, ty: mark.y } : f));
         }, wait);
       }
-      setTimeout(() => setStrikeFlights(prev => prev.filter(f => f.id !== id)), wait + flightMs + 60);
+      setTimeout(() => setStrikeFlights(prev => prev.filter(f => f.id !== id)), wait + flightMs + 1960); // impact effects finish
       // THE STRIKE'S VOICE (Nigel, 2026-10-26: "add these
       // sounds for he elemental attacks"): the loosed
       // strike sounds its element's cast as its flight
@@ -11540,11 +11542,25 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
             // while it grows. A dark blow keeps its standing
             // size and straight road, untouched, as ever.
             const fade = road < 0.06 ? road / 0.06 : road > 0.94 ? (1 - road) / 0.06 : 1;
+            // MATTER EFFECTS: after the road ends the impact
+            // burst, ring and death dissolve play at the mark
+            if (elapsed > f.flightMs) {
+              if (elapsed > f.flightMs + 1900) return null;
+              return (
+                <g key={f.id} pointerEvents="none" transform={`translate(${f.tx} ${f.ty})`}>
+                  <ImpactFx seed={f.seed ?? 1} elapsedMs={elapsed - f.flightMs}
+                    color={f.dark ? ELEMENT_FX.dark : (ELEMENT_FX[f.element] ?? ELEMENT_FX.neutral)}
+                    unit={46} felled={f.felled} meteor={!!f.brick} />
+                </g>
+              );
+            }
             if (fade <= 0) return null;
             const sizeScale = f.dark ? 1 : sizeScaleForLevel(f.level) * shotGrowthScale(road);
             const drawW = SHARD_DRAW_W * sizeScale, drawH = SHARD_DRAW_H * sizeScale;
             return (
               <g key={f.id} pointerEvents="none" opacity={f.hit ? 1 : 0.65} transform={`translate(${x} ${y}) rotate(${heading})`}>
+                <OrbitShards tSec={elapsed / 1000} radius={f.brick ? 44 : 30}
+                  color={f.dark ? ELEMENT_FX.dark : (ELEMENT_FX[f.element] ?? ELEMENT_FX.neutral)} size={7} />
                 {/* THE TAIL'S TINT (Nigel, 2026-11-10 — "i
                     also meant for those tails to be tinted
                     with the elemental color of each Awokin"):

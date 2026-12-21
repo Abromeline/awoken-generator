@@ -54,6 +54,8 @@ import bulwarkShieldImg from "./assets/effects/bulwark-shield.png";
 import blackGateImg from "./assets/effects/black-gate.png";
 import { playSummonFx, playRecallPoof, playFigureRise, figureArtEls } from "./summonFx";
 import { elementPalette } from "./palette";
+import { OrbitShards, ImpactFx } from "./MatterFxSvg";
+import { ELEMENT_FX } from "./matterFx";
 import StorytellerConsole, { type StTool, type StRadialState } from "./StorytellerConsole";
 import type { CampaignBoardApi, BoardTileView } from "./CampaignBoard3D";
 const CampaignBoard3D = lazy(() => import("./CampaignBoard3D"));
@@ -993,12 +995,12 @@ export default function Table({ campaignDoor = false }: { campaignDoor?: boolean
       if (prior) for (const t of prior) clearTimeout(t);
       const wait = Math.max(0, f.startsAt - now);
       const castT = setTimeout(() => playElementSound(st.element, "cast"), wait);
+      const hitT = setTimeout(() => { if (st?.hit) playElementSound(st.element, "hit"); }, wait + f.flightMs);
       const endT = setTimeout(() => {
         shotTimersRef.current.delete(f.id);
         setShots(prev => prev.filter(x => x.id !== f.id));
-        if (st?.hit) playElementSound(st.element, "hit");
-      }, wait + f.flightMs);
-      shotTimersRef.current.set(f.id, [castT, endT]);
+      }, wait + f.flightMs + 1960); // impact effects finish
+      shotTimersRef.current.set(f.id, [castT, hitT, endT]);
     }
   }, [shared]);
   // THE BLADE'S VOICE AT THE TABLE (Nigel, 2026-10-26):
@@ -5006,7 +5008,16 @@ export default function Table({ campaignDoor = false }: { campaignDoor?: boolean
               <g className="shots-layer">
                 {shots.map((shot) => {
                   const elapsed = nowMs - shot.startsAt;
-                  if (elapsed < 0 || elapsed > shot.flightMs) return null;
+                  if (elapsed < 0 || elapsed > shot.flightMs + 1900) return null;
+                  if (elapsed > shot.flightMs) {
+                    return (
+                      <g key={shot.id} pointerEvents="none" transform={`translate(${shot.to.x} ${shot.to.y})`}>
+                        <ImpactFx seed={shot.id} elapsedMs={elapsed - shot.flightMs}
+                          color={shot.dark ? ELEMENT_FX.dark : (ELEMENT_FX[shot.element ?? "neutral"] ?? ELEMENT_FX.neutral)}
+                          unit={34} felled={shot.killed} />
+                      </g>
+                    );
+                  }
                   const road = shot.flightMs > 0 ? elapsed / shot.flightMs : 1;
                   // THE FLIGHT LAW (Nigel, 2026-11-07): the
                   // shot's road arcs — the battle view's
@@ -5043,6 +5054,8 @@ export default function Table({ campaignDoor = false }: { campaignDoor?: boolean
                   const shotW = SHOT_W * sizeScale, shotH = SHOT_H * sizeScale;
                   return (
                     <g key={shot.id} pointerEvents="none" opacity={shot.hit ? 1 : 0.65} transform={`translate(${x} ${y}) rotate(${heading})`}>
+                      <OrbitShards tSec={elapsed / 1000} radius={24}
+                        color={shot.dark ? ELEMENT_FX.dark : (ELEMENT_FX[shot.element ?? "neutral"] ?? ELEMENT_FX.neutral)} size={5.5} />
                       {/* THE TAIL'S TINT (Nigel, 2026-11-10),
                           the homeland wake's twin: behind the
                           shard, a soft ellipse of the shot's
