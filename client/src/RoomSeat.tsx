@@ -55,6 +55,10 @@ export default function RoomSeat() {
   const [doorWord, setDoorWord] = useState("");
   const [busy, setBusy] = useState(false);
   const enteredRef = useRef(false);
+  // A code carried through the intro door: a newcomer who
+  // typed the host's code before beginning lands in that
+  // world once their Tender stands, without re-typing it.
+  const pendingCodeRef = useRef("");
 
   const enter = useCallback(async (
     door: "homeland" | "starseed" | "room" | "join" | "code",
@@ -107,6 +111,7 @@ export default function RoomSeat() {
             // walk the carried door again, now proven.
             enteredRef.current = false;
             setStage({ kind: "door" });
+            if (pendingCodeRef.current) { void enter("code", { joinCode: pendingCodeRef.current }); return; }
             const land = urlParam("land");
             const room = urlParam("room");
             if (land === "homeland") void enter("homeland");
@@ -195,7 +200,7 @@ export default function RoomSeat() {
           onKeyDown={(e) => {
             if (e.key !== "Enter" || !joinCode.trim()) return;
             const v = joinCode.trim();
-            if (!signedIn) { setStage({ kind: "intro", mode: "begin" }); return; }
+            if (!signedIn) { pendingCodeRef.current = /^[A-Za-z0-9]{4,12}$/.test(joinCode.trim()) ? joinCode.trim().toUpperCase() : ""; setStage({ kind: "intro", mode: "begin" }); return; }
             if (/^[A-Za-z0-9]{4,12}$/.test(v)) void enter("code", { joinCode: v.toUpperCase() });
             else void enter("join", { room: v });
           }}
@@ -203,7 +208,7 @@ export default function RoomSeat() {
         <div className="door-actions">
           <button className="table-btn primary" disabled={busy || !joinCode.trim()} onClick={() => {
             const v = joinCode.trim();
-            if (!signedIn) { setStage({ kind: "intro", mode: "begin" }); return; }
+            if (!signedIn) { pendingCodeRef.current = /^[A-Za-z0-9]{4,12}$/.test(joinCode.trim()) ? joinCode.trim().toUpperCase() : ""; setStage({ kind: "intro", mode: "begin" }); return; }
             // A host's join code is short letters; a room's own
             // name (an invite's road) carries its hyphens.
             if (/^[A-Za-z0-9]{4,12}$/.test(v)) void enter("code", { joinCode: v.toUpperCase() });
