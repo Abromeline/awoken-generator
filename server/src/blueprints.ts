@@ -14,6 +14,12 @@
 // workshop auth only at the doors (index.ts). A thing with
 // no graph attached behaves exactly as it always has.
 //
+// ONE GAME, BOTH GROUNDS (Nigel, 2026-12-20 19:46:
+// "disord is supposed to be the same game it should also
+// be effected by the blueprint system"): the same graph,
+// same nodes, same values drive the homeland settle and
+// the Discord Table referee. No homeland-only node.
+//
 // Execution model, plain: one white wire road. Start at
 // "When it acts" / "When it is cast", follow the wire;
 // a question node takes its Then or Otherwise road. The
@@ -37,29 +43,34 @@ export interface BlueprintNodeDef {
 
 export const BLUEPRINT_NODES: BlueprintNodeDef[] = [
   // Behaviour road
-  { type: "start", kind: "behaviour", label: "When it acts", plain: "Every graph begins here. The road runs each time the creature takes its turn to move and bite.", outs: ["then"], hasIn: false },
+  { type: "start", kind: "behaviour", label: "When it acts", plain: "Every graph begins here, on both grounds — homeland and Discord Table. The road runs each time the creature takes its turn to move and bite.", outs: ["then"], hasIn: false },
   { type: "if_near", kind: "behaviour", label: "If an Awokin is near", plain: "Asks whether the nearest standing Awokin is within this many hexes. Then road if yes, Otherwise road if no.", outs: ["then", "otherwise"], hasIn: true, value: { key: "range", label: "within hexes", def: 4, min: 1, max: 12, step: 0.5 } },
   { type: "if_hurt", kind: "behaviour", label: "If it is hurt below", plain: "Asks whether its health has fallen below this share of whole. Then road if yes, Otherwise road if no.", outs: ["then", "otherwise"], hasIn: true, value: { key: "pct", label: "percent of whole health", def: 40, min: 5, max: 95, step: 5 } },
   { type: "if_bold", kind: "behaviour", label: "If its kind stands bold", plain: "Boldness is Nigel's law: enough of its kind gathered near to dare an attack. Then road if bold, Otherwise if not.", outs: ["then", "otherwise"], hasIn: true },
   { type: "chase", kind: "behaviour", label: "Chase the nearest Awokin", plain: "It walks straight at the nearest standing Awokin and bites when it arrives, whatever its kind usually does.", outs: ["then"], hasIn: true },
   { type: "flee", kind: "behaviour", label: "Run from the nearest Awokin", plain: "It walks straight away from the nearest standing Awokin.", outs: ["then"], hasIn: true },
-  { type: "wander", kind: "behaviour", label: "Wander the cursed land", plain: "It drifts over cursed ground near its home, as unbold dark does.", outs: ["then"], hasIn: true },
+  { type: "wander", kind: "behaviour", label: "Wander the cursed land", plain: "It drifts over cursed ground near its home, as unbold dark does, on both grounds.", outs: ["then"], hasIn: true },
   { type: "hold", kind: "behaviour", label: "Hold still and guard", plain: "It does not walk. It still bites anything that comes within reach.", outs: ["then"], hasIn: true },
-  { type: "go_home", kind: "behaviour", label: "Return to its home ground", plain: "It walks back to the ground it rose from.", outs: ["then"], hasIn: true },
+  { type: "go_home", kind: "behaviour", label: "Return to its home ground", plain: "It walks back to the ground it rose from, on both grounds.", outs: ["then"], hasIn: true },
   { type: "pace", kind: "behaviour", label: "Move at this pace", plain: "Multiplies its walking pace from here on. 1 is its usual pace, 2 is twice as fast, 0.5 is half.", outs: ["then"], hasIn: true, value: { key: "mult", label: "times its usual pace", def: 1.5, min: 0.25, max: 3, step: 0.25 } },
   { type: "bite", kind: "behaviour", label: "Bite this hard", plain: "Multiplies the harm of its bite. 1 is usual, 2 is twice as hard, 0.5 is half.", outs: ["then"], hasIn: true, value: { key: "mult", label: "times its usual bite", def: 1.5, min: 0.25, max: 3, step: 0.25 } },
   { type: "mend", kind: "behaviour", label: "Mend itself", plain: "It regains this much health each second, up to whole. It never mends past whole.", outs: ["then"], hasIn: true, value: { key: "perSec", label: "health each second", def: 0.5, min: 0, max: 5, step: 0.25 } },
   // Spell road
   { type: "cast_start", kind: "spell", label: "When it is cast", plain: "Every spell graph begins here. The road runs once, as the spell is cast, and its changes ride that cast.", outs: ["then"], hasIn: false },
   { type: "cost", kind: "spell", label: "Change its energy cost", plain: "Adds to the spell's energy price on both grounds, homeland and Table. Negative makes it cheaper; it never falls below free.", outs: ["then"], hasIn: true, value: { key: "delta", label: "energy added (negative = cheaper)", def: 1, min: -10, max: 20, step: 1 } },
-  { type: "reach", kind: "spell", label: "Cast it farther", plain: "Adds hexes to how far from the Tender the spell may land on the homeland. The Table keeps no casting ring, so there this node changes nothing.", outs: ["then"], hasIn: true, value: { key: "bonus", label: "extra hexes of reach", def: 2, min: 0, max: 6, step: 1 } },
-  { type: "roll", kind: "spell", label: "Steady the casting roll", plain: "Adds to the casting roll on the homeland, so the spell fizzles less. Negative makes it wilder.", outs: ["then"], hasIn: true, value: { key: "bonus", label: "added to the roll", def: 2, min: -5, max: 10, step: 1 } },
-  { type: "heal_more", kind: "spell", label: "Mend more health", plain: "Heal and the Springleaf mend this much extra health. On both grounds for Heal; the Springleaf's burst at home. Other spells mend nothing, so there it changes nothing.", outs: ["then"], hasIn: true, value: { key: "bonus", label: "extra health mended", def: 3, min: 0, max: 20, step: 1 } },
+  { type: "reach", kind: "spell", label: "Cast it farther", plain: "Adds hexes to how far from the Tender the spell may land, on both grounds — homeland and Discord Table alike.", outs: ["then"], hasIn: true, value: { key: "bonus", label: "extra hexes of reach", def: 2, min: 0, max: 6, step: 1 } },
+  { type: "roll", kind: "spell", label: "Steady the casting roll", plain: "Adds to the casting roll on both grounds, homeland and Discord Table, so the spell fizzles less. Negative makes it wilder.", outs: ["then"], hasIn: true, value: { key: "bonus", label: "added to the roll", def: 2, min: -5, max: 10, step: 1 } },
+  { type: "heal_more", kind: "spell", label: "Mend more health", plain: "Heal and the Springleaf's burst mend this much extra health, on both grounds. Other spells mend nothing, so there it changes nothing.", outs: ["then"], hasIn: true, value: { key: "bonus", label: "extra health mended", def: 3, min: 0, max: 20, step: 1 } },
 ];
 
 const NODE_BY_TYPE = new Map(BLUEPRINT_NODES.map(n => [n.type, n]));
 export const BLUEPRINT_LIMITS = { nodes: 64, wires: 128, steps: 64, name: 80 };
-export const BEHAVIOUR_TARGETS = ["walker", "mauler", "worm", "moth", "fray", "creeper"] as const;
+// The six cursed species, plus the Table's own dealt kinds
+// (hollow/unraveler/tangle still stand at the Table though
+// the homeland converted its rows to species) — every kind
+// that stands on either ground can wear a graph, so no
+// ground's dark stands outside the system.
+export const BEHAVIOUR_TARGETS = ["walker", "mauler", "worm", "moth", "fray", "creeper", "hollow", "unraveler", "tangle"] as const;
 
 export interface BlueprintDoc {
   nodes: { id: string; type: string; x: number; y: number; values: Record<string, number> }[];

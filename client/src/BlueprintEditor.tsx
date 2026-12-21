@@ -176,7 +176,7 @@ export default function BlueprintEditor() {
       <p className="quiet" style={{ maxWidth: 900 }}>
         Drag nodes from the left onto the canvas. Drag a wire from a node's right-hand road point to the next
         node's left-hand point. The road runs from the beginning node; a question node takes its Then or
-        Otherwise road. Give the saved graph to a kind of dark or a spell and the game runs it.
+        Otherwise road. Give the saved graph to a kind of dark or a spell and the game runs it — the same graph on both grounds, homeland and Discord Table alike.
         World-event graphs come next, by your order.
       </p>
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", marginBottom: 8 }}>
