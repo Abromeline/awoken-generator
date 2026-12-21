@@ -10,9 +10,12 @@ import { useEffect, useRef, useState } from "react";
 import { api } from "./api";
 
 type Kind = "behaviour" | "spell";
+interface FieldDef { key: string; label: string; type: "number" | "choice" | "toggle";
+  def: number | string | boolean; min?: number; max?: number; step?: number;
+  options?: { value: string; label: string }[] }
 interface NodeDef { type: string; kind: Kind; label: string; plain: string; outs: string[]; hasIn: boolean;
-  value?: { key: string; label: string; def: number; min: number; max: number; step: number } }
-interface GNode { id: string; type: string; x: number; y: number; values: Record<string, number> }
+  fields?: FieldDef[] }
+interface GNode { id: string; type: string; x: number; y: number; values: Record<string, number | string | boolean> }
 interface GWire { id: string; fromNode: string; fromPort: string; toNode: string }
 interface Graph { id: number; name: string; kind: Kind; doc: { nodes: GNode[]; wires: GWire[] }; version: number;
   versions: { version: number; savedAt: number }[] }
@@ -97,7 +100,7 @@ export default function BlueprintEditor() {
     if (!def.hasIn && doc.nodes.some(n => n.type === type)) { setNote(`A graph begins from one “${def.label}” — it already stands on the canvas.`); return; }
     const pos = at ?? { x: 320 + (doc.nodes.length % 4) * 40, y: 90 + (doc.nodes.length % 5) * 46 };
     change({ ...doc, nodes: [...doc.nodes, { id: uid(), type, x: pos.x, y: pos.y,
-      values: def.value ? { [def.value.key]: def.value.def } : {} }] });
+      values: Object.fromEntries((def.fields ?? []).map(f => [f.key, f.def])) }] });
   };
 
   const onPointerDown = (e: React.PointerEvent) => {
@@ -242,18 +245,34 @@ export default function BlueprintEditor() {
                       onClick={() => change({ nodes: doc.nodes.filter(x => x.id !== n.id),
                         wires: doc.wires.filter(w => w.fromNode !== n.id && w.toNode !== n.id) })}>✕</button>}
                   </div>
-                  {def.value && (
-                    <label style={{ display: "block", padding: "6px 10px", fontSize: 12 }}>
-                      {def.value.label}{" "}
-                      <input type="number" aria-label={`${def.label} ${def.value.label}`}
-                        min={def.value.min} max={def.value.max} step={def.value.step}
-                        value={n.values[def.value.key] ?? def.value.def}
-                        onPointerDown={e => e.stopPropagation()}
-                        onChange={e => change({ ...doc, nodes: doc.nodes.map(x => x.id === n.id
-                          ? { ...x, values: { ...x.values, [def.value!.key]: Number(e.target.value) } } : x) })}
-                        style={{ width: 70, padding: "3px 5px" }} />
+                  {(def.fields ?? []).map(f => (
+                    <label key={f.key} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6, padding: "3px 10px", fontSize: 12 }}>
+                      <span>{f.label}</span>
+                      {f.type === "number" && (
+                        <input type="number" aria-label={`${def.label} ${f.label}`}
+                          min={f.min} max={f.max} step={f.step}
+                          value={Number(n.values[f.key] ?? f.def)}
+                          onPointerDown={e => e.stopPropagation()}
+                          onChange={e => change({ ...doc, nodes: doc.nodes.map(x => x.id === n.id
+                            ? { ...x, values: { ...x.values, [f.key]: Number(e.target.value) } } : x) })}
+                          style={{ width: 64, padding: "3px 5px" }} />)}
+                      {f.type === "choice" && (
+                        <select aria-label={`${def.label} ${f.label}`}
+                          value={String(n.values[f.key] ?? f.def)}
+                          onPointerDown={e => e.stopPropagation()}
+                          onChange={e => change({ ...doc, nodes: doc.nodes.map(x => x.id === n.id
+                            ? { ...x, values: { ...x.values, [f.key]: e.target.value } } : x) })}
+                          style={{ maxWidth: 104, padding: "3px 4px" }}>
+                          {(f.options ?? []).map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+                        </select>)}
+                      {f.type === "toggle" && (
+                        <input type="checkbox" aria-label={`${def.label} ${f.label}`}
+                          checked={n.values[f.key] !== false && n.values[f.key] !== undefined ? !!n.values[f.key] : !!f.def}
+                          onPointerDown={e => e.stopPropagation()}
+                          onChange={e => change({ ...doc, nodes: doc.nodes.map(x => x.id === n.id
+                            ? { ...x, values: { ...x.values, [f.key]: e.target.checked } } : x) })} />)}
                     </label>
-                  )}
+                  ))}
                   {def.hasIn && <span data-bp-in={n.id} title="Road in — drop a wire here"
                     style={{ position: "absolute", left: -8, top: portY(0) - 8, width: 16, height: 16, borderRadius: "50%",
                       background: "#241b3d", border: "2px solid #cbb8ff" }} />}

@@ -24,13 +24,24 @@
 // "When it acts" / "When it is cast", follow the wire;
 // a question node takes its Then or Otherwise road. The
 // first movement node reached decides how it moves;
-// pace/bite/mend nodes multiply/add as the road passes
-// them. Spell nodes add up their changes to the cast.
+// pace/mend nodes multiply/add as the road passes them;
+// Attack governs its strike (harm, reach, timing — it
+// replaced Bite this hard, Nigel 2026-12-21, and old bite
+// graphs migrate onto it); Summon and Launch are actions
+// on their own cooldowns. Spell nodes add up their
+// changes to the cast.
 
 import { sqlite } from "./store.js";
 
 export type BlueprintKind = "behaviour" | "spell";
 
+export interface BlueprintField {
+  key: string; label: string;
+  type: "number" | "choice" | "toggle";
+  def: number | string | boolean;
+  min?: number; max?: number; step?: number;
+  options?: { value: string; label: string }[];
+}
 export interface BlueprintNodeDef {
   type: string;
   kind: BlueprintKind | "both";
@@ -38,29 +49,39 @@ export interface BlueprintNodeDef {
   plain: string;
   outs: string[]; // exec out ports, in drawn order
   hasIn: boolean;
-  value?: { key: string; label: string; def: number; min: number; max: number; step: number };
+  fields?: BlueprintField[];
 }
+const num = (key: string, label: string, def: number, min: number, max: number, step: number): BlueprintField =>
+  ({ key, label, type: "number", def, min, max, step });
 
 export const BLUEPRINT_NODES: BlueprintNodeDef[] = [
   // Behaviour road
   { type: "start", kind: "behaviour", label: "When it acts", plain: "Every graph begins here, on both grounds — homeland and Discord Table. The road runs each time the creature takes its turn to move and bite.", outs: ["then"], hasIn: false },
-  { type: "if_near", kind: "behaviour", label: "If an Awokin is near", plain: "Asks whether the nearest standing Awokin is within this many hexes. Then road if yes, Otherwise road if no.", outs: ["then", "otherwise"], hasIn: true, value: { key: "range", label: "within hexes", def: 4, min: 1, max: 12, step: 0.5 } },
-  { type: "if_hurt", kind: "behaviour", label: "If it is hurt below", plain: "Asks whether its health has fallen below this share of whole. Then road if yes, Otherwise road if no.", outs: ["then", "otherwise"], hasIn: true, value: { key: "pct", label: "percent of whole health", def: 40, min: 5, max: 95, step: 5 } },
+  { type: "if_near", kind: "behaviour", label: "If an Awokin is near", plain: "Asks whether the nearest standing Awokin is within this many hexes. Then road if yes, Otherwise road if no.", outs: ["then", "otherwise"], hasIn: true, fields: [num("range", "within hexes", 4, 1, 12, 0.5)] },
+  { type: "if_hurt", kind: "behaviour", label: "If it is hurt below", plain: "Asks whether its health has fallen below this share of whole. Then road if yes, Otherwise road if no.", outs: ["then", "otherwise"], hasIn: true, fields: [num("pct", "percent of whole health", 40, 5, 95, 5)] },
   { type: "if_bold", kind: "behaviour", label: "If its kind stands bold", plain: "Boldness is Nigel's law: enough of its kind gathered near to dare an attack. Then road if bold, Otherwise if not.", outs: ["then", "otherwise"], hasIn: true },
   { type: "chase", kind: "behaviour", label: "Chase the nearest Awokin", plain: "It walks straight at the nearest standing Awokin and bites when it arrives, whatever its kind usually does.", outs: ["then"], hasIn: true },
   { type: "flee", kind: "behaviour", label: "Run from the nearest Awokin", plain: "It walks straight away from the nearest standing Awokin.", outs: ["then"], hasIn: true },
   { type: "wander", kind: "behaviour", label: "Wander the cursed land", plain: "It drifts over cursed ground near its home, as unbold dark does, on both grounds.", outs: ["then"], hasIn: true },
   { type: "hold", kind: "behaviour", label: "Hold still and guard", plain: "It does not walk. It still bites anything that comes within reach.", outs: ["then"], hasIn: true },
   { type: "go_home", kind: "behaviour", label: "Return to its home ground", plain: "It walks back to the ground it rose from, on both grounds.", outs: ["then"], hasIn: true },
-  { type: "pace", kind: "behaviour", label: "Move at this pace", plain: "Multiplies its walking pace from here on. 1 is its usual pace, 2 is twice as fast, 0.5 is half.", outs: ["then"], hasIn: true, value: { key: "mult", label: "times its usual pace", def: 1.5, min: 0.25, max: 3, step: 0.25 } },
-  { type: "bite", kind: "behaviour", label: "Bite this hard", plain: "Multiplies the harm of its bite. 1 is usual, 2 is twice as hard, 0.5 is half.", outs: ["then"], hasIn: true, value: { key: "mult", label: "times its usual bite", def: 1.5, min: 0.25, max: 3, step: 0.25 } },
-  { type: "mend", kind: "behaviour", label: "Mend itself", plain: "It regains this much health each second, up to whole. It never mends past whole.", outs: ["then"], hasIn: true, value: { key: "perSec", label: "health each second", def: 0.5, min: 0, max: 5, step: 0.25 } },
+  { type: "pace", kind: "behaviour", label: "Move at this pace", plain: "Multiplies its walking pace from here on. 1 is its usual pace, 2 is twice as fast, 0.5 is half.", outs: ["then"], hasIn: true, fields: [num("mult", "times its usual pace", 1.5, 0.25, 3, 0.25)] },
+  { type: "attack", kind: "behaviour", label: "Attack", plain: "It strikes the nearest Awokin within this reach, this hard, this often — on both grounds. Cooldown 0 keeps its usual strike timing. This replaced Bite this hard.", outs: ["then"], hasIn: true, fields: [num("mult", "times its usual harm", 1.5, 0.25, 3, 0.25), num("reach", "reach in hexes", 1.5, 0.5, 4, 0.5), num("cooldown", "seconds between strikes (0 = usual)", 0, 0, 30, 0.5)] },
+  { type: "summon", kind: "behaviour", label: "Summon", plain: "It calls more of the dark beside it, on both grounds: pick which enemy, ghost or solid, its size, how many at once, how many of its summons may stand at once, and how often. Ghosts are translucent, frailer, and thin out after a while.", outs: ["then"], hasIn: true, fields: [
+    { key: "kind", label: "which enemy", type: "choice", def: "walker", options: ["walker", "mauler", "worm", "moth", "fray", "creeper", "hollow", "unraveler", "tangle"].map(k => ({ value: k, label: k[0].toUpperCase() + k.slice(1) })) },
+    { key: "ghost", label: "ghost (off = solid)", type: "toggle", def: true },
+    { key: "size", label: "size", type: "choice", def: "small", options: [{ value: "small", label: "Small" }, { value: "medium", label: "Medium" }, { value: "large", label: "Large" }] },
+    num("count", "how many at once", 2, 1, 6, 1), num("cap", "most of its summons standing", 4, 1, 12, 1), num("cooldown", "seconds between summons", 6, 1, 60, 1)] },
+    { type: "launch", kind: "behaviour", label: "Launch", plain: "It hurls projectiles at the nearest Awokin within range, on both grounds. Pick the type — dark shard (plain harm), web (half harm, holds them), stone (harm and a shove), fire (harm, then burns) — how many per volley, how often, and the damage each carries. Shots travel; harm lands on arrival, shield first.", outs: ["then"], hasIn: true, fields: [
+    { key: "projectile", label: "projectile type", type: "choice", def: "shard", options: [{ value: "shard", label: "Dark shard" }, { value: "web", label: "Web" }, { value: "stone", label: "Stone" }, { value: "fire", label: "Fire" }] },
+    num("count", "projectiles per volley", 1, 1, 8, 1), num("range", "range in hexes", 5, 1, 10, 0.5), num("harm", "damage each", 3, 1, 20, 1), num("cooldown", "seconds between volleys", 5, 1, 60, 1)] },
+  { type: "mend", kind: "behaviour", label: "Mend itself", plain: "It regains this much health each second, up to whole. It never mends past whole.", outs: ["then"], hasIn: true, fields: [num("perSec", "health each second", 0.5, 0, 5, 0.25)] },
   // Spell road
   { type: "cast_start", kind: "spell", label: "When it is cast", plain: "Every spell graph begins here. The road runs once, as the spell is cast, and its changes ride that cast.", outs: ["then"], hasIn: false },
-  { type: "cost", kind: "spell", label: "Change its energy cost", plain: "Adds to the spell's energy price on both grounds, homeland and Table. Negative makes it cheaper; it never falls below free.", outs: ["then"], hasIn: true, value: { key: "delta", label: "energy added (negative = cheaper)", def: 1, min: -10, max: 20, step: 1 } },
-  { type: "reach", kind: "spell", label: "Cast it farther", plain: "Adds hexes to how far from the Tender the spell may land, on both grounds — homeland and Discord Table alike.", outs: ["then"], hasIn: true, value: { key: "bonus", label: "extra hexes of reach", def: 2, min: 0, max: 6, step: 1 } },
-  { type: "roll", kind: "spell", label: "Steady the casting roll", plain: "Adds to the casting roll on both grounds, homeland and Discord Table, so the spell fizzles less. Negative makes it wilder.", outs: ["then"], hasIn: true, value: { key: "bonus", label: "added to the roll", def: 2, min: -5, max: 10, step: 1 } },
-  { type: "heal_more", kind: "spell", label: "Mend more health", plain: "Heal and the Springleaf's burst mend this much extra health, on both grounds. Other spells mend nothing, so there it changes nothing.", outs: ["then"], hasIn: true, value: { key: "bonus", label: "extra health mended", def: 3, min: 0, max: 20, step: 1 } },
+  { type: "cost", kind: "spell", label: "Change its energy cost", plain: "Adds to the spell's energy price on both grounds, homeland and Table. Negative makes it cheaper; it never falls below free.", outs: ["then"], hasIn: true, fields: [num("delta", "energy added (negative = cheaper)", 1, -10, 20, 1)] },
+  { type: "reach", kind: "spell", label: "Cast it farther", plain: "Adds hexes to how far from the Tender the spell may land, on both grounds — homeland and Discord Table alike.", outs: ["then"], hasIn: true, fields: [num("bonus", "extra hexes of reach", 2, 0, 6, 1)] },
+  { type: "roll", kind: "spell", label: "Steady the casting roll", plain: "Adds to the casting roll on both grounds, homeland and Discord Table, so the spell fizzles less. Negative makes it wilder.", outs: ["then"], hasIn: true, fields: [num("bonus", "added to the roll", 2, -5, 10, 1)] },
+  { type: "heal_more", kind: "spell", label: "Mend more health", plain: "Heal and the Springleaf's burst mend this much extra health, on both grounds. Other spells mend nothing, so there it changes nothing.", outs: ["then"], hasIn: true, fields: [num("bonus", "extra health mended", 3, 0, 20, 1)] },
 ];
 
 const NODE_BY_TYPE = new Map(BLUEPRINT_NODES.map(n => [n.type, n]));
@@ -73,7 +94,7 @@ export const BLUEPRINT_LIMITS = { nodes: 64, wires: 128, steps: 64, name: 80 };
 export const BEHAVIOUR_TARGETS = ["walker", "mauler", "worm", "moth", "fray", "creeper", "hollow", "unraveler", "tangle"] as const;
 
 export interface BlueprintDoc {
-  nodes: { id: string; type: string; x: number; y: number; values: Record<string, number> }[];
+  nodes: { id: string; type: string; x: number; y: number; values: Record<string, number | string | boolean> }[];
   wires: { id: string; fromNode: string; fromPort: string; toNode: string }[];
 }
 
@@ -93,7 +114,17 @@ ensureTables();
  *  null when the graph may run. The same law the editor
  *  shows Nigel before saving — the server never trusts
  *  the editor's word alone. */
-export function validateBlueprint(kind: string, doc: any): string | null {
+/** Old bite graphs migrate onto Attack (Nigel, 2026-12-21:
+ *  Bite this hard is replaced) — harm carries over, reach
+ *  and timing take the standing measures. */
+export function migrateBlueprintDoc(doc: any): any {
+  if (!doc || !Array.isArray(doc.nodes)) return doc;
+  return { ...doc, nodes: doc.nodes.map((n: any) => n?.type === "bite"
+    ? { ...n, type: "attack", values: { mult: Number(n.values?.mult ?? 1.5), reach: 1.5, cooldown: 0 } } : n) };
+}
+
+export function validateBlueprint(kind: string, rawDoc: any): string | null {
+  const doc = migrateBlueprintDoc(rawDoc);
   if (kind !== "behaviour" && kind !== "spell") return "A blueprint is a behaviour graph or a spell graph — nothing else yet.";
   if (!doc || !Array.isArray(doc.nodes) || !Array.isArray(doc.wires)) return "The graph is missing its nodes or its wires.";
   if (doc.nodes.length > BLUEPRINT_LIMITS.nodes) return `Too many nodes — a graph holds at most ${BLUEPRINT_LIMITS.nodes}.`;
@@ -107,10 +138,18 @@ export function validateBlueprint(kind: string, doc: any): string | null {
     if (!def) return `“${String(n.type)}” is not a node the workshop knows.`;
     if (def.kind !== kind) return `“${def.label}” belongs in a ${def.kind} graph, not a ${kind} graph.`;
     if (!def.hasIn) starts++;
-    if (def.value) {
-      const v = Number(n.values?.[def.value.key] ?? def.value.def);
-      if (!Number.isFinite(v) || v < def.value.min || v > def.value.max)
-        return `“${def.label}” needs a number between ${def.value.min} and ${def.value.max}.`;
+    for (const f of def.fields ?? []) {
+      const v = n.values?.[f.key] ?? f.def;
+      if (f.type === "number") {
+        const numV = Number(v);
+        if (!Number.isFinite(numV) || numV < (f.min ?? -Infinity) || numV > (f.max ?? Infinity))
+          return `“${def.label}” — ${f.label} needs a number between ${f.min} and ${f.max}.`;
+      } else if (f.type === "choice") {
+        if (!f.options?.some(o => o.value === v))
+          return `“${def.label}” — ${f.label} must be one of: ${f.options?.map(o => o.label).join(", ")}.`;
+      } else if (typeof v !== "boolean") {
+        return `“${def.label}” — ${f.label} is a switch, on or off.`;
+      }
     }
   }
   if (starts !== 1) return kind === "behaviour"
@@ -149,12 +188,16 @@ export function validateBlueprint(kind: string, doc: any): string | null {
   return null;
 }
 
-function cleanDoc(doc: any): BlueprintDoc {
+function cleanDoc(rawDoc: any): BlueprintDoc {
+  const doc = migrateBlueprintDoc(rawDoc);
   return {
     nodes: doc.nodes.map((n: any) => {
       const def = NODE_BY_TYPE.get(n.type)!;
-      const values: Record<string, number> = {};
-      if (def.value) values[def.value.key] = Number(n.values?.[def.value.key] ?? def.value.def);
+      const values: Record<string, number | string | boolean> = {};
+      for (const f of def.fields ?? []) {
+        const v = n.values?.[f.key] ?? f.def;
+        values[f.key] = f.type === "number" ? Number(v) : f.type === "toggle" ? !!v : String(v);
+      }
       return { id: String(n.id), type: n.type, x: Number(n.x) || 0, y: Number(n.y) || 0, values };
     }),
     wires: doc.wires.map((w: any, i: number) => ({
@@ -187,6 +230,20 @@ function attachedDoc(target: string): { kind: BlueprintKind; doc: BlueprintDoc }
 export interface BehaviourIntent {
   action: "chase" | "flee" | "wander" | "hold" | "go_home" | null;
   paceMult: number; powerMult: number; mendPerSec: number;
+  attack: { nodeId: string; mult: number; reach: number; cooldownSec: number } | null;
+  summons: { nodeId: string; kind: string; ghost: boolean; size: string; count: number; cap: number; cooldownSec: number }[];
+  launches: { nodeId: string; projectile: string; count: number; range: number; harm: number; cooldownSec: number }[];
+}
+
+/** Per-body action cooldowns (summon/launch), in memory:
+ *  a restart frees every cooldown, as other referee clocks
+ *  restart empty. Key names ground, body and node. */
+const actionNextAt = new Map<string, number>();
+export function blueprintActionReady(key: string, now: number, cooldownSec: number): boolean {
+  if (now < (actionNextAt.get(key) ?? 0)) return false;
+  actionNextAt.set(key, now + Math.max(0, cooldownSec) * 1000);
+  if (actionNextAt.size > 4000) for (const [k, v] of actionNextAt) if (v < now) actionNextAt.delete(k);
+  return true;
 }
 
 /** Run a species' behaviour graph for one body, this step.
@@ -201,25 +258,39 @@ export function behaviourIntentFor(species: string | null, ctx: { nearDist: numb
   const byId = new Map(doc.nodes.map(n => [n.id, n]));
   const wireFrom = new Map(doc.wires.map(w => [`${w.fromNode}:${w.fromPort}`, w.toNode]));
   let cur = doc.nodes.find(n => n.type === "start");
-  const intent: BehaviourIntent = { action: null, paceMult: 1, powerMult: 1, mendPerSec: 0 };
+  const intent: BehaviourIntent = { action: null, paceMult: 1, powerMult: 1, mendPerSec: 0, attack: null, summons: [], launches: [] };
   for (let step = 0; cur && step < BLUEPRINT_LIMITS.steps; step++) {
     let port = "then";
     switch (cur.type) {
-      case "if_near": port = ctx.nearDist <= (cur.values.range ?? 4) ? "then" : "otherwise"; break;
-      case "if_hurt": port = ctx.hpFrac * 100 < (cur.values.pct ?? 40) ? "then" : "otherwise"; break;
+      case "if_near": port = ctx.nearDist <= Number(cur.values.range ?? 4) ? "then" : "otherwise"; break;
+      case "if_hurt": port = ctx.hpFrac * 100 < Number(cur.values.pct ?? 40) ? "then" : "otherwise"; break;
       case "if_bold": port = ctx.bold ? "then" : "otherwise"; break;
       case "chase": case "flee": case "wander": case "hold": case "go_home":
         if (!intent.action) intent.action = cur.type as BehaviourIntent["action"];
         break;
-      case "pace": intent.paceMult *= cur.values.mult ?? 1; break;
-      case "bite": intent.powerMult *= cur.values.mult ?? 1; break;
-      case "mend": intent.mendPerSec += cur.values.perSec ?? 0; break;
+      case "pace": intent.paceMult *= Number(cur.values.mult ?? 1); break;
+      case "attack":
+        if (!intent.attack) intent.attack = { nodeId: cur.id, mult: Number(cur.values.mult ?? 1.5),
+          reach: Number(cur.values.reach ?? 1.5), cooldownSec: Number(cur.values.cooldown ?? 0) };
+        break;
+      case "summon":
+        intent.summons.push({ nodeId: cur.id, kind: String(cur.values.kind ?? "walker"),
+          ghost: cur.values.ghost !== false, size: String(cur.values.size ?? "small"),
+          count: Number(cur.values.count ?? 2), cap: Number(cur.values.cap ?? 4),
+          cooldownSec: Number(cur.values.cooldown ?? 6) });
+        break;
+      case "launch":
+        intent.launches.push({ nodeId: cur.id, projectile: String(cur.values.projectile ?? "shard"),
+          count: Number(cur.values.count ?? 1), range: Number(cur.values.range ?? 5),
+          harm: Number(cur.values.harm ?? 3), cooldownSec: Number(cur.values.cooldown ?? 5) });
+        break;
+      case "mend": intent.mendPerSec += Number(cur.values.perSec ?? 0); break;
     }
     const nextId = wireFrom.get(`${cur.id}:${port}`);
     cur = nextId ? byId.get(nextId) : undefined;
   }
   intent.paceMult = Math.min(6, Math.max(0.1, intent.paceMult));
-  intent.powerMult = Math.min(6, Math.max(0.1, intent.powerMult));
+  intent.powerMult = Math.min(6, Math.max(0.1, intent.attack?.mult ?? 1));
   intent.mendPerSec = Math.min(10, Math.max(0, intent.mendPerSec));
   return intent;
 }
@@ -237,10 +308,10 @@ export function spellGraphChangesFor(spellKey: string): SpellGraphChanges | null
   let cur = doc.nodes.find(n => n.type === "cast_start");
   const ch: SpellGraphChanges = { costDelta: 0, reachBonus: 0, rollBonus: 0, healBonus: 0 };
   for (let step = 0; cur && step < BLUEPRINT_LIMITS.steps; step++) {
-    if (cur.type === "cost") ch.costDelta += cur.values.delta ?? 0;
-    else if (cur.type === "reach") ch.reachBonus += cur.values.bonus ?? 0;
-    else if (cur.type === "roll") ch.rollBonus += cur.values.bonus ?? 0;
-    else if (cur.type === "heal_more") ch.healBonus += cur.values.bonus ?? 0;
+    if (cur.type === "cost") ch.costDelta += Number(cur.values.delta ?? 0);
+    else if (cur.type === "reach") ch.reachBonus += Number(cur.values.bonus ?? 0);
+    else if (cur.type === "roll") ch.rollBonus += Number(cur.values.bonus ?? 0);
+    else if (cur.type === "heal_more") ch.healBonus += Number(cur.values.bonus ?? 0);
     const nextId = wireFrom.get(`${cur.id}:then`);
     cur = nextId ? byId.get(nextId) : undefined;
   }
@@ -254,7 +325,7 @@ export function spellGraphChangesFor(spellKey: string): SpellGraphChanges | null
 // ── The workshop doors' work ────────────────────────────
 export function blueprintShelf(spells: { key: string; name: string }[]) {
   const graphs = (sqlite.prepare("SELECT id, name, kind, doc, version, updated_at AS updatedAt FROM blueprint_graphs ORDER BY updated_at DESC").all() as any[])
-    .map(g => ({ id: g.id, name: g.name, kind: g.kind, doc: JSON.parse(g.doc), version: g.version, updatedAt: g.updatedAt,
+    .map(g => ({ id: g.id, name: g.name, kind: g.kind, doc: migrateBlueprintDoc(JSON.parse(g.doc)), version: g.version, updatedAt: g.updatedAt,
       versions: (sqlite.prepare("SELECT version, saved_at AS savedAt FROM blueprint_versions WHERE graph_id = ? ORDER BY version DESC").all(g.id) as any[]) }));
   const attachments = sqlite.prepare("SELECT target, graph_id AS graphId FROM blueprint_attachments").all() as any[];
   return { graphs, attachments, nodes: BLUEPRINT_NODES, limits: BLUEPRINT_LIMITS,

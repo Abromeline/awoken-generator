@@ -3878,6 +3878,10 @@ function updateFigures(rt: Runtime, p: VoxelLand3DProps) {
     (g.spr.material as THREE.SpriteMaterial).opacity = 0;
     if (!rt.cursedRigs.has(wd.id)) {
       const rig = buildCursedRig(wd.species as CursedSpeciesName);
+      // Blueprint ghost summons (any kind): translucent ectoplasm.
+      if (wd.mode === "ghost") rig.group.traverse((o: any) => {
+        if (o.material) { o.material = o.material.clone(); o.material.transparent = true; o.material.opacity = 0.45; }
+      });
       const pool = makeShadowPool();
       rt.figureGroup.add(rig.group); rt.figureGroup.add(pool);
       rt.cursedRigs.set(wd.id, { rig, pool, dist: 0, lastQ: wd.posQ, lastR: wd.posR, heading: 0 });

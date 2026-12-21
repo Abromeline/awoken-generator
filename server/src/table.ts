@@ -34,7 +34,7 @@ import { enemyACFor, enemyArmorBonus, strikeTargetAcFor, ENEMY_AC_BASE, ENEMY_AR
 import { rollFellDrops, drainDropNotices, rollFellTake, describeDrops, dropDisplayName, addToInventory, inventoryCanHold, type FellDrop } from "./drops.js";
 import { getTenderProgress, healTierForLevel, healAmountForLevel, tenderMaxHpForLevel, awardTenderExp } from "./tenderExp.js";
 import { refreshGrimoire, spellByKey, healSpell, hpForCast, spendAttunement, attunementPools, attunementLevel, pageSlotsCastFor, pageHueFor, castHuesFor, pourLaidFor } from "./grimoire.js";
-import { spellGraphChangesFor, behaviourIntentFor, type BehaviourIntent } from "./blueprints.js"; // BLUEPRINTS (Nigel, 2026-12-20): the same graphs drive both grounds — Discord is the same game
+import { spellGraphChangesFor, behaviourIntentFor, blueprintActionReady, type BehaviourIntent } from "./blueprints.js"; // BLUEPRINTS (Nigel, 2026-12-20): the same graphs drive both grounds — Discord is the same game
 import { parseCursedKind, CURSED_BOLDNESS, CURSED_GROUP_LINK } from "./cursedEnemies.js";
 import { reagentEmpowermentFor, consumeReagentSet, empoweredCastPrice, REAGENT_EMPOWERMENT_BONUS, type ReagentEmpowerment } from "./reagentSets.js";
 import { workingEffects, skillAttunementGrants, companyCapFor, heartEffects, summonersPowerFor, attuneReachFor, fxSum, companyAcBonusFor, companyAttackBonusFor, curseReliefFor, bindingHealBonusFor, bindingHealRangeFor, witchCastCostFor, witchMiscastRefundFor, witchCompanyScopeFor, quicknessSpeedFor } from "./skills.js";
@@ -472,6 +472,8 @@ interface EnemyUnit {
   /** BLUEPRINTS: its current wander destination, kept
    *  between referee beats so the drift does not jitter. */
   bpWander?: Pt | null;
+  /** BLUEPRINT SUMMON: ghost body, its summoner, its thinning. */
+  bpGhost?: boolean; bpParent?: string; bpExpiresAt?: number;
 }
 
 /** One of the dark as a DEAL struck it, before it stands:
@@ -1198,6 +1200,7 @@ interface Room {
    *  for the light burns only across the keeper's presence. */
   beacon?: { lit: boolean; standing: boolean; bankMs: number; shadow: number };
   strikes: Strike[];
+  bpShots?: { at: number; unitKey: string; harm: number; projectile: string; from: Pt }[];
   players: Map<WebSocket, Player>;
   /** Seats held for Tenders who stepped away (connection
    *  dropped): keyed by the seat's own key, with the moment
@@ -3046,6 +3049,31 @@ function integrate(room: Room, now: number): void {
     if (u.target) stepToward(u, (u.speedPx ?? 110) * (u.hex && room.map.get(u.hex)?.cursed ? 0.5 : 1), dt);
   }
   if (room.battle.active) {
+    // BLUEPRINT LAUNCH arrivals land here, shield first.
+    if (room.bpShots?.length) {
+      const due = room.bpShots.filter(x => x.at <= now);
+      room.bpShots = room.bpShots.filter(x => x.at > now);
+      for (const shot of due) {
+        const victim = room.field.get(shot.unitKey);
+        if (!victim || victim.hp <= 0) continue;
+        let wound = shot.projectile === "web" ? Math.max(1, Math.ceil(shot.harm / 2)) : shot.harm;
+        if (victim.shield > 0) { const absorbed = Math.min(victim.shield, wound); victim.shield -= absorbed; wound -= absorbed; }
+        victim.hp -= wound;
+        if (victim.hp > 0 && shot.projectile === "web") victim.pinnedUntil = Math.max(victim.pinnedUntil ?? 0, now + 2000);
+        if (victim.hp > 0 && shot.projectile === "stone") {
+          const len = Math.hypot(victim.pos.x - shot.from.x, victim.pos.y - shot.from.y) || 1;
+          victim.pos = { x: victim.pos.x + ((victim.pos.x - shot.from.x) / len) * 34,
+            y: victim.pos.y + ((victim.pos.y - shot.from.y) / len) * 34 };
+          victim.target = null;
+        }
+        if (victim.hp > 0 && shot.projectile === "fire") {
+          room.bpShots.push({ at: now + 2000, unitKey: shot.unitKey,
+            harm: Math.max(1, Math.ceil(shot.harm / 2)), projectile: "burn", from: shot.from });
+        }
+        if (victim.hp <= 0) { noteDissipation(room, victim); removeUnit(room, victim);
+          tell(room, `${victim.card.name} dissipates to its Tender's roster.`); }
+      }
+    }
     const standing = standingUnits(room);
     // PURIFY — THE DEFENCE (the Purify correction,
     // 2026-11-16): the standing purifiers of each tile
@@ -3074,8 +3102,51 @@ function integrate(room: Room, now: number): void {
       // (pin and wall halt feet, not mending, as at home);
       // movement is decided below, past those halts.
       if (!e.homePos) e.homePos = { ...e.pos };
+      if (e.bpGhost && e.bpExpiresAt && now >= e.bpExpiresAt) { room.dark.delete(e.id); continue; }
       const bpIntent = tableBehaviourIntent(room, e, standing);
       if (bpIntent && bpIntent.mendPerSec > 0) e.hp = Math.min(e.maxHp, e.hp + bpIntent.mendPerSec * dt);
+      // SUMMON / LAUNCH action nodes — same graph, same
+      // values as the homeland (one-map law).
+      if (bpIntent) {
+        for (const sm of bpIntent.summons) {
+          const standingMine = [...room.dark.values()].filter(x => x.bpParent === e.id).length;
+          const want = Math.min(sm.count, sm.cap - standingMine);
+          if (want <= 0) continue;
+          if (!blueprintActionReady(`table:${room.id}:${e.id}:${sm.nodeId}`, now, sm.cooldownSec)) continue;
+          const suffix = sm.size === "large" ? "_l" : sm.size === "medium" ? "_m" : "";
+          const kind = ENEMY_STATS[sm.kind + suffix] ? sm.kind + suffix : sm.kind;
+          const base = ENEMY_STATS[kind] ?? { power: 1, hp: 3 };
+          const hp = sm.ghost ? Math.max(1, Math.ceil(base.hp / 2)) : base.hp;
+          for (let i = 0; i < want; i++) {
+            const pos = { x: e.pos.x + (Math.random() - 0.5) * 40, y: e.pos.y + (Math.random() - 0.5) * 40 };
+            const foe: EnemyUnit = {
+              id: nextDarkId(), hex: nearestTileId(pos, boardOf(room)), kind,
+              label: `${sm.ghost ? "Ghost " : ""}${kind.replace(/_m$/, " (medium)").replace(/_l$/, " (large)").replace(/^./, c => c.toUpperCase())}`,
+              art: null, power: base.power, hp, maxHp: hp, pinnedUntil: 0,
+              pos, target: null, lastTile: e.hex, homePos: { ...pos },
+              armor: enemyACFor(kind), lvl: e.lvl, speedGauge: 0,
+              bpGhost: sm.ghost, bpParent: e.id, bpExpiresAt: sm.ghost ? now + 40_000 : undefined,
+            };
+            room.dark.set(foe.id, foe);
+          }
+          tell(room, `The ${e.label} summons ${want} ${sm.ghost ? "ghost " : ""}${sm.kind}${want > 1 ? "s" : ""}!`);
+        }
+        for (const ln of bpIntent.launches) {
+          const targets = standing.filter(u => distPx(e.pos, u.pos) <= ln.range * HEX_PX)
+            .sort((a, b) => distPx(e.pos, a.pos) - distPx(e.pos, b.pos));
+          if (!targets.length) continue;
+          if (!blueprintActionReady(`table:${room.id}:${e.id}:${ln.nodeId}`, now, ln.cooldownSec)) continue;
+          room.bpShots ??= [];
+          for (let i = 0; i < ln.count; i++) {
+            const victim = targets[i % targets.length];
+            const travel = Math.round((distPx(e.pos, victim.pos) / HEX_PX) * 220) + i * 120;
+            room.bpShots.push({ at: now + travel, unitKey: unitKeyOf(victim), harm: ln.harm,
+              projectile: ln.projectile, from: { ...e.pos } });
+            witnessStrike(room, { at: now, from: roundPos(e.pos), to: roundPos(victim.pos),
+              element: ln.projectile === "shard" ? "dark" : ln.projectile, side: "dark", hit: true, killed: false });
+          }
+        }
+      }
       // DEFENCE WORKS (the battle port — Twelve #1):
       // bramble ground hinders the walk. While any living
       // node or mote of a standing bramble stands within
@@ -6646,7 +6717,11 @@ async function runRound(room: Room): Promise<void> {
       // BLUEPRINTS: the bite node multiplies this body's
       // harm here exactly as its power multiplies at home —
       // claw, shield hack, bare-Tender blow, Hollow drain.
-      const bpBite = tableBehaviourIntent(room, enemy, standingUnits(room))?.powerMult ?? 1;
+      const bpIntent2 = tableBehaviourIntent(room, enemy, standingUnits(room));
+      const bpBite = bpIntent2?.powerMult ?? 1;
+      const bpAttack = bpIntent2?.attack ?? null;
+      const bpReachPx = bpAttack ? bpAttack.reach * HEX_PX : 69;
+      const bpInterval = bpAttack && bpAttack.cooldownSec > 0 ? bpAttack.cooldownSec * 1000 : darkIntervalMs(enemy);
       if (enemy.kind === "hollow") {
         // The Hollow drains the air itself, at a rate — the
         // bastion's pool, or every standing Tender's purse.
@@ -6661,7 +6736,7 @@ async function runRound(room: Room): Promise<void> {
       }
       if ((enemy.pinnedUntil ?? 0) > now) continue;
       const standing = standingUnits(room);
-      const inReach = standing.filter(u => distPx(enemy.pos, u.pos) <= 69);
+      const inReach = standing.filter(u => distPx(enemy.pos, u.pos) <= bpReachPx);
       if (enemy.kind === "hollow") {
         // It never claws: steering in integrate moves and
         // halts it; here it only drains (above).
@@ -6687,7 +6762,7 @@ async function runRound(room: Room): Promise<void> {
         const nearestUnitD = inReach.length ? Math.min(...inReach.map(u => distPx(enemy.pos, u.pos))) : Infinity;
         if (hitShield && hitShield.d <= nearestUnitD) {
           if (now < (enemy.nextStrike ?? 0)) continue;
-          enemy.nextStrike = now + darkIntervalMs(enemy);
+          enemy.nextStrike = now + bpInterval;
           enemy.struck = true;
           const { w, s } = hitShield;
           s.hp -= enemy.power * bpBite;
@@ -6745,7 +6820,7 @@ async function runRound(room: Room): Promise<void> {
         const nearestUnitD2 = inReach.length ? Math.min(...inReach.map(u => distPx(enemy.pos, u.pos))) : Infinity;
         if (hackWork && hackNode && hackD <= nearestUnitD2) {
           if (now < (enemy.nextStrike ?? 0)) continue;
-          enemy.nextStrike = now + darkIntervalMs(enemy);
+          enemy.nextStrike = now + bpInterval;
           enemy.struck = true;
           hackNode.hp -= WALL_HACK_DMG;
           hackWork.hp = (hackWork.nodes ?? []).reduce((sum, x) => sum + Math.max(0, x.hp), 0);
@@ -6764,7 +6839,7 @@ async function runRound(room: Room): Promise<void> {
       }
       if (inReach.length > 0) {
         if (now < (enemy.nextStrike ?? 0)) continue;
-        enemy.nextStrike = now + darkIntervalMs(enemy);
+        enemy.nextStrike = now + bpInterval;
         // The dark answers — under FATE: a d20 against the
         // victim's Armor Class (its toughness). The dark's
         // element is the curse's own — no element bonus; its
@@ -6773,7 +6848,7 @@ async function runRound(room: Room): Promise<void> {
         // the SHIELD burns before the body. The written
         // light answers a landed blow as it always has.
         const blowOnce = async (): Promise<void> => {
-          const standingNow = standingUnits(room).filter(u => distPx(enemy.pos, u.pos) <= 69);
+          const standingNow = standingUnits(room).filter(u => distPx(enemy.pos, u.pos) <= bpReachPx);
           if (!standingNow.length) return;
           let victim: FieldUnit;
           if (enemy.kind === "unraveler") victim = standingNow.reduce((a, b) => (b.card.power > a.card.power ? b : a));
@@ -6915,7 +6990,7 @@ async function runRound(room: Room): Promise<void> {
         // it, steering brings the dark on.
         if (ringOf(enemy.hex) > 1) continue;
         if (now < (enemy.nextStrike ?? 0)) continue;
-        enemy.nextStrike = now + darkIntervalMs(enemy);
+        enemy.nextStrike = now + bpInterval;
         const bare = [...room.players.values()].filter(p => !p.watcher && !p.storytender && !p.fallen);
         if (bare.length === 0) continue;
         const tender = bare[Math.floor(Math.random() * bare.length)];

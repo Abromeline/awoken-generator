@@ -207,8 +207,42 @@ await attach("enemy:walker", holdG);
 const controlLoss = await clawLoss();
 await attach("enemy:walker", biteG);
 const graphedLoss = await clawLoss();
-check("bite graph multiplies the Table claw", controlLoss > 0 && graphedLoss > controlLoss * 2,
+check("bite graph migrates to Attack and multiplies the Table claw", controlLoss > 0 && graphedLoss > controlLoss * 2,
   `control=${controlLoss.toFixed(1)} graphed=${graphedLoss.toFixed(1)}`);
+
+
+// ACTION NODES at the Table: summon / launch / attack.
+const summonG = await saveGraph("Summon ghost creepers", "behaviour",
+  [node("s","start"), node("x","summon",{kind:"creeper",ghost:true,size:"medium",count:2,cap:3,cooldown:1}), node("h","hold")],
+  [wire("s","x"), wire("x","h")]);
+await attach("enemy:walker", summonG);
+await sleep(2500);
+let kids = [...room.dark.values()].filter(e=>e.bpParent===wk.id);
+check("summon calls ghost medium creepers at the Table", kids.length>=2 && kids.every(k=>k.kind==="creeper_m"&&k.bpGhost), JSON.stringify(kids.map(k=>k.kind)));
+const launchG = await saveGraph("Launch stone", "behaviour",
+  [node("s","start"), node("x","launch",{projectile:"stone",count:3,range:6,harm:2,cooldown:60}), node("h","hold")],
+  [wire("s","x"), wire("x","h")]);
+hero().hp = hero().maxHp = 500; hero().shield = 0; hero().target = null;
+wk.pos = { x: hero().pos.x + 3*69, y: hero().pos.y }; wk.target = null;
+await attach("enemy:walker", launchG);
+await sleep(3000);
+check("launch volley lands harm at the Table", hero().hp <= 500-6, `hp=${hero().hp}`);
+// Attack reach: 2 hexes out, standing claw cannot reach; Attack reach 2.5 can.
+const attackG = await saveGraph("Attack far", "behaviour",
+  [node("s","start"), node("a","attack",{mult:3,reach:2.5,cooldown:1}), node("h","hold")],
+  [wire("s","a"), wire("a","h")]);
+for (const k of [...room.dark.values()]) if (k!==wk) room.dark.delete(k.id);
+hero().hp = hero().maxHp = 500; hero().shield = 0; hero().target = null;
+wk.pos = { x: hero().pos.x + 2*69, y: hero().pos.y }; wk.target = null; wk.nextStrike = 0;
+await attach("enemy:walker", holdG);
+await sleep(2000);
+const holdLoss = 500 - hero().hp;
+hero().hp = 500; wk.pos = { x: hero().pos.x + 2*69, y: hero().pos.y }; wk.nextStrike = 0;
+Math.random = () => 0.99;
+await attach("enemy:walker", attackG);
+await sleep(2500);
+Math.random = realRandom;
+check("attack node strikes at its reach at the Table", (500-hero().hp) > holdLoss + 5, `holdLoss=${holdLoss} hp=${hero().hp}`);
 
 // Detach: standing steering returns.
 await attach("enemy:walker", null);
