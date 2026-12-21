@@ -291,6 +291,9 @@ interface YouState {
    *  land's keeper — the light and the door answer to their
    *  hand alone. */
   landHost?: boolean;
+  /** JOIN BY CODE (Nigel, 2026-12-20): the host's shareable
+   *  code for this open world — served to the host alone. */
+  joinCode?: { code: string; expiresAt: number } | null;
   /** The keeper's lighthouse purse while their land stands
    *  open here: their Shadow hoard and banked minutes. */
   beaconPurse?: { shadow: number; bankMinutes: number } | null;
@@ -864,6 +867,11 @@ export default function Table({ campaignDoor = false }: { campaignDoor?: boolean
   const [wardAnchorPt, setWardAnchorPt] = useState<{ x: number; y: number } | null>(null);
   const [bladePicks, setBladePicks] = useState<string[]>([]);
   const [callKeyInput, setCallKeyInput] = useState("");
+  // JOIN BY CODE (Nigel, 2026-12-20): the code a guest
+  // carries from a host, at the door and seated alike, and
+  // the land's word beside it for a kept land.
+  const [joinCodeInput, setJoinCodeInput] = useState("");
+  const [joinWordInput, setJoinWordInput] = useState("");
   // VISUALIZED COMBAT (Nigel, 2026-10-17): the referee reports
   // every strike of the round it just resolved; the Table
   // flies them — the attacker's element from its hex to its
@@ -1603,6 +1611,24 @@ export default function Table({ campaignDoor = false }: { campaignDoor?: boolean
     connect({ tenderToken: token, room: ROOM_INTENT ?? "the-table" });
   }
 
+  /** JOIN BY CODE, AT THE DOOR (Nigel, 2026-12-20): the
+   *  code names the host's room over whatever channel or
+   *  server this window opened in. The seat is taken by
+   *  whichever door already names this guest — Discord's
+   *  vouched name, the game's session, the doorway test's
+   *  spoken name — and a guest no door names watches the
+   *  host's world. A kept land asks its word after, as any
+   *  arrival; the code rides the retry whole. */
+  function joinWithCode() {
+    const code = joinCodeInput.trim().toUpperCase();
+    if (code.length < 4) return;
+    if (authJoin) { connect({ authToken: authJoin.authToken, room: authJoin.instanceId, joinCode: code }); return; }
+    const token = window.localStorage.getItem("awoken-tender-token") ?? "";
+    if (token) { connect({ tenderToken: token, room: ROOM_INTENT ?? "the-table", joinCode: code }); return; }
+    if (devMode && devName.trim()) { connect({ devName: devName.trim(), room: ROOM_INTENT ?? "the-table", joinCode: code }); return; }
+    connect({ watch: true, name: devName.trim() || "A Watcher", room: ROOM_INTENT ?? "the-table", joinCode: code });
+  }
+
   /** THE INVITE LINK, MINTED (Nigel, 2026-10-26): the
    *  Table's own address carrying this room's code — a
    *  friend who opens it takes the door into THIS room.
@@ -1647,6 +1673,31 @@ export default function Table({ campaignDoor = false }: { campaignDoor?: boolean
     setInviteNote(copied
       ? "The link is copied — send it to a friend, and it seats them at this Table, in this room."
       : "The link stands below for your hand to copy — send it to a friend, and it seats them at this Table, in this room.");
+  }
+
+  /** JOIN BY CODE, SHARED (Nigel, 2026-12-20): the host's
+   *  code, copied for the sending; in Discord, Discord's own
+   *  share carries the words with the code in them. */
+  async function shareJoinCode(code: string) {
+    const words = `Join my world in Awokin — open the Table in Discord and enter my code: ${code}`;
+    if (inDiscord) {
+      const sdk = sdkRef.current ?? takeTableBoot()?.sdk ?? null;
+      if (sdk) {
+        try {
+          const shared = await sdk.commands.shareLink({ message: words });
+          if (shared && shared.success) {
+            setInviteNote("Discord carries your code now — anyone entering it in the Table joins your world.");
+            try { await navigator.clipboard.writeText(words); } catch { /* the code stands above */ }
+            return;
+          }
+        } catch { /* the copied words below are the fallback */ }
+      }
+    }
+    let copied = false;
+    try { await navigator.clipboard.writeText(words); copied = true; } catch { /* shown above */ }
+    setInviteNote(copied
+      ? "Your code is copied — send it to a friend, and entering it in the Table seats them in your world."
+      : "Your code stands above for your hand to copy — send it to a friend, and entering it in the Table seats them in your world.");
   }
 
   // Spend a code at the Table (room): this seat's proven Discord
@@ -1749,6 +1800,8 @@ export default function Table({ campaignDoor = false }: { campaignDoor?: boolean
           setError(String(msg.message || "The Table would not seat you."));
           setPhase("error");
         }
+      } else if (msg.type === "notice") {
+        setNotice(String(msg.message || ""));
       } else if (msg.type === "error") {
         const m = String(msg.message || "");
         setNotice(m);
@@ -2300,6 +2353,31 @@ export default function Table({ campaignDoor = false }: { campaignDoor?: boolean
               </button>
             </>
           )}
+          <div className="bind-code-panel">
+            <h4>🔑 Join with a code</h4>
+            <p className="quiet">
+              A friend opened their world and shared its code? Enter it here — in
+              Discord or this browser, whatever channel you opened in — and you
+              take your seat in their world. A land kept by a word still asks
+              for its word.
+            </p>
+            <label className="door-label" htmlFor="door-join-code">The host's code</label>
+            <input
+              id="door-join-code"
+              className="door-input"
+              value={joinCodeInput}
+              onChange={(e) => setJoinCodeInput(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 12))}
+              maxLength={12}
+              autoComplete="off"
+              placeholder="e.g. K7M2QX"
+              onKeyDown={(e) => { if (e.key === "Enter") joinWithCode(); }}
+            />
+            <div className="door-actions">
+              <button className="table-btn primary" disabled={joinCodeInput.trim().length < 4} onClick={() => joinWithCode()}>
+                Join that world
+              </button>
+            </div>
+          </div>
           <div className="bind-code-panel">
             <h4>🎲 Your Table binding code</h4>
             <p className="quiet">
@@ -5264,6 +5342,10 @@ export default function Table({ campaignDoor = false }: { campaignDoor?: boolean
                     🔑 Answering a friend's call? Enter their key — a bastion key, an ambush key, a siege key — and take your seat at their defence, Awokin in hand.
                     <input className="call-key-input" value={callKeyInput} onChange={e => setCallKeyInput(e.target.value.toUpperCase())} placeholder="KEY" maxLength={6} />
                     <button className="table-btn battle-btn" disabled={callKeyInput.trim().length < 4} onClick={() => send({ type: "switchRoom", callKey: callKeyInput.trim() })}>Answer the call</button>
+                    <span>🏠 Joining a friend's open world? Enter their join code — and the land's word beside it, if their door is kept by one.</span>
+                    <input className="call-key-input" aria-label="Join code" value={joinCodeInput} onChange={e => setJoinCodeInput(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 12))} placeholder="CODE" maxLength={12} />
+                    <input className="call-key-input" aria-label="The land's word, if kept" type="password" value={joinWordInput} onChange={e => setJoinWordInput(e.target.value)} placeholder="WORD" maxLength={64} autoComplete="off" />
+                    <button className="table-btn battle-btn" disabled={joinCodeInput.trim().length < 4} onClick={() => send({ type: "switchRoom", joinCode: joinCodeInput.trim(), tablePassword: joinWordInput || undefined })}>Join that world</button>
                   </div>
                 )}
                 {/* THE BEGINNING-OF-WAVES BUTTON IS REMOVED
@@ -5458,6 +5540,33 @@ export default function Table({ campaignDoor = false }: { campaignDoor?: boolean
                     )}
                     {" "}The door is {shared.hosted.privacy === "password" ? "kept by a word" : "open to all"}.
                   </p>
+                  {you?.landHost && (
+                    <>
+                      <h4>Your join code</h4>
+                      {you.joinCode ? (
+                        <>
+                          <p className="beacon-line">
+                            Share this code, and anyone entering it in the Table — in
+                            Discord, any channel, any server — joins your world:{" "}
+                            <strong className="join-code-shown">{you.joinCode.code}</strong>
+                          </p>
+                          <p className="beacon-line quiet">
+                            The code lives until {new Date(you.joinCode.expiresAt).toLocaleString()},
+                            and dies when you fold your land away.
+                            {shared.hosted.privacy === "password" ? " Your land is kept by a word, so guests speak that too — the code alone opens no gate." : ""}
+                          </p>
+                          <button type="button" className="table-btn" onClick={() => void shareJoinCode(you.joinCode!.code)}>Copy / share my code</button>
+                          <button type="button" className="table-btn" onClick={() => send({ type: "joinCodeNew" })}>New code</button>
+                          <button type="button" className="table-btn ghost" onClick={() => send({ type: "joinCodeRevoke" })}>Strike the code</button>
+                        </>
+                      ) : (
+                        <>
+                          <p className="beacon-line">No join code stands — no one joins by code until you mint one.</p>
+                          <button type="button" className="table-btn" onClick={() => send({ type: "joinCodeNew" })}>Mint a join code</button>
+                        </>
+                      )}
+                    </>
+                  )}
                   <h4>Protection</h4>
                   <p className="beacon-line">
                     {shared.hosted.beacon.lit

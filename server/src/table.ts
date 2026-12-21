@@ -21,7 +21,7 @@
  * a profile.
  */
 
-import { randomUUID } from "node:crypto";
+import { randomUUID, randomInt } from "node:crypto";
 import type { Server } from "node:http";
 import type { Express, Request, Response } from "express";
 import { WebSocketServer, WebSocket } from "ws";
@@ -1142,6 +1142,16 @@ interface Room {
    *  Null: the room stands on the instanced world. Campaign
    *  rooms never host (their land is the campaign's). */
   hosted: { ownerKey: string; hostName: string; privacy: "public" | "password"; passwordHash: string | null; source: "tableland" | "homeland" } | null;
+  /** JOIN BY CODE (Nigel, 2026-12-20): the short code the
+   *  host shares so anyone entering it in the Discord app
+   *  window — any channel, any server — is seated in THIS
+   *  room on the host's open world. Minted by the server
+   *  when the world opens, shown to the host alone, killed
+   *  when the ground folds. Null: no code stands. */
+  joinCode?: { code: string; expiresAt: number } | null;
+  /** The host struck the code on purpose: no fresh one is
+   *  minted behind their back until they ask or reopen. */
+  joinCodeRevoked?: boolean;
   /** THE HOMELAND PORT (Nigel, 2026-10-25): when the room
    *  stands on a homeland (hosted.source === "homeland"),
    *  this is the port's bookkeeping — the homeland rows the
@@ -1368,6 +1378,99 @@ function workingBeside(w: Working, hex: string, board?: BoardDef): boolean {
 }
 
 const rooms = new Map<string, Room>();
+
+/** JOIN BY CODE (Nigel, 2026-12-20): "people deciding to
+ *  open their world on discord to just allow other with
+ *  their code to join in the discord ap window" — confirmed:
+ *  host shares a code, anyone entering it in Discord joins
+ *  that world, even from another channel or server. The
+ *  registry binds a code to the room standing on the host's
+ *  open world; the code joins the ROOM, it unlocks no land
+ *  (a word-kept land still asks its word at the seat, as
+ *  the invite link's law already holds). Keeper measures,
+ *  Nigel's to strike: six letters from an unambiguous
+ *  alphabet, a code lives twelve hours, ten wrong guesses
+ *  in ten minutes from one address still the guessing. */
+const JOIN_CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+const JOIN_CODE_TTL_MS = 12 * 60 * 60 * 1000;
+const joinCodes = new Map<string, { roomId: string; ownerKey: string; expiresAt: number }>();
+const joinCodeFails = new Map<string, { fails: number; since: number }>();
+
+function cleanJoinCode(raw: unknown): string {
+  return String(raw ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 12);
+}
+
+/** Mint (or keep) the room's join code. Only a room standing
+ *  on a host's open world carries one. A fresh mint strikes
+ *  the room's old code first, so one code stands at a time. */
+function mintJoinCode(room: Room): { code: string; expiresAt: number } | null {
+  if (!room.hosted) return null;
+  if (room.joinCode) joinCodes.delete(room.joinCode.code);
+  let code = "";
+  for (let tries = 0; tries < 64; tries++) {
+    code = Array.from({ length: 6 }, () => JOIN_CODE_ALPHABET[randomInt(JOIN_CODE_ALPHABET.length)]).join("");
+    if (joinCodes.has(code)) continue;
+    // Never wear an open call's key: the two codes are
+    // different doors, and a shared spelling would confuse.
+    try {
+      const clash = sqlite.prepare("SELECT id FROM bastion_calls WHERE join_key = ? AND state = 'open'").get(code) as any;
+      if (clash) continue;
+    } catch { /* the call ledger's absence refuses no code */ }
+    break;
+  }
+  const entry = { code, expiresAt: Date.now() + JOIN_CODE_TTL_MS };
+  room.joinCode = entry;
+  room.joinCodeRevoked = false;
+  joinCodes.set(code, { roomId: room.id, ownerKey: room.hosted.ownerKey, expiresAt: entry.expiresAt });
+  return entry;
+}
+
+/** The room's standing code, minted on first need (a world
+ *  opened before this build, or a code lapsed mid-sitting,
+ *  is handed a living one when its host looks). */
+function ensureJoinCode(room: Room): { code: string; expiresAt: number } | null {
+  if (!room.hosted || room.joinCodeRevoked) return null;
+  if (room.joinCode && room.joinCode.expiresAt > Date.now() && joinCodes.get(room.joinCode.code)?.roomId === room.id) return room.joinCode;
+  return mintJoinCode(room);
+}
+
+function killJoinCode(room: Room): void {
+  if (room.joinCode) joinCodes.delete(room.joinCode.code);
+  room.joinCode = null;
+  room.joinCodeRevoked = false;
+}
+
+/** Resolve a spoken code to its room — only while that room
+ *  still stands on the host's open world and the code
+ *  lives. Anything else is the same plain nothing: a wrong,
+ *  lapsed, revoked or folded code reveals no world. */
+function roomForJoinCode(raw: unknown): Room | null {
+  const code = cleanJoinCode(raw);
+  if (!code) return null;
+  const entry = joinCodes.get(code);
+  if (!entry) return null;
+  if (entry.expiresAt <= Date.now()) { joinCodes.delete(code); return null; }
+  const room = rooms.get(entry.roomId);
+  if (!room || !room.hosted || room.hosted.ownerKey !== entry.ownerKey || room.joinCode?.code !== code) {
+    joinCodes.delete(code);
+    return null;
+  }
+  return room;
+}
+
+function joinCodeGuessingStilled(ip: string): boolean {
+  const rec = joinCodeFails.get(ip);
+  if (!rec) return false;
+  if (Date.now() - rec.since > 10 * 60 * 1000) { joinCodeFails.delete(ip); return false; }
+  return rec.fails >= 10;
+}
+
+function noteJoinCodeFail(ip: string): void {
+  const now = Date.now();
+  const rec = joinCodeFails.get(ip);
+  if (!rec || now - rec.since > 10 * 60 * 1000) joinCodeFails.set(ip, { fails: 1, since: now });
+  else rec.fails++;
+}
 /** Sign-in tokens issued by /api/table/auth: token → Discord user. */
 const authTokens = new Map<string, { id: string; name: string }>();
 
@@ -2516,6 +2619,12 @@ function sendState(room: Room): void {
         // beacon popup's starting shape. Unbound seats hold
         // no land and are served none of it.
         landHost: !!(room.hosted && player.expKey && player.expKey === room.hosted.ownerKey),
+        // JOIN BY CODE: the code is the host's to share, so
+        // it rides the host's payload alone — guests never
+        // receive it from the room (they arrived carrying it).
+        joinCode: room.hosted && player.expKey && player.expKey === room.hosted.ownerKey
+          ? ensureJoinCode(room)
+          : null,
         beaconPurse: room.hosted && player.expKey && player.expKey === room.hosted.ownerKey
           ? { shadow: room.beacon?.shadow ?? 0, bankMinutes: Math.floor((room.beacon?.bankMs ?? 0) / 60000) }
           : null,
@@ -3558,6 +3667,7 @@ function foldHostedGround(room: Room): { hostName: string; wasHomeland: boolean 
   saveHostedLand(room); // the land keeps every change, written through one last time
   const hostName = room.hosted?.hostName ?? "";
   const wasHomeland = room.hosted?.source === "homeland";
+  killJoinCode(room); // the code dies with the open world
   room.hosted = null;
   room.homeland = undefined;
   room.beacon = undefined;
@@ -6872,7 +6982,10 @@ async function runRound(room: Room): Promise<void> {
   }
 }
 
-function handleConnection(ws: WebSocket): void {
+function handleConnection(ws: WebSocket, req?: { headers?: Record<string, string | string[] | undefined>; socket?: { remoteAddress?: string } }): void {
+  // The address guessing is stilled by (behind the proxy,
+  // the forwarded word names the guest; else the socket).
+  const guestIp = String(req?.headers?.["x-forwarded-for"] ?? "").split(",")[0].trim() || req?.socket?.remoteAddress || "unknown";
   let room: Room | null = null;
   let player: Player | null = null;
 
@@ -6896,6 +7009,50 @@ function handleConnection(ws: WebSocket): void {
     // any open call's key seats whoever carries it.
     if (msg.type === "switchRoom") {
       if (!room || !player) return;
+      // JOIN BY CODE (Nigel, 2026-12-20): a seated guest
+      // carrying a host's code rises and takes their seat in
+      // the host's room, on the host's open world — wherever
+      // their Discord window was opened. The code joins the
+      // room; a word-kept land still asks its word.
+      if (typeof msg.joinCode === "string" && msg.joinCode.trim()) {
+        const me = player;
+        if (joinCodeGuessingStilled(guestIp)) { ws.send(JSON.stringify({ type: "error", message: "Too many wrong codes from this door — wait a while, then try the code again." })); return; }
+        const target = roomForJoinCode(msg.joinCode);
+        if (!target) { noteJoinCodeFail(guestIp); ws.send(JSON.stringify({ type: "error", message: "No open world answers to that code — it may have closed, or the code is mistyped." })); return; }
+        if (room.id === target.id) { ws.send(JSON.stringify({ type: "error", message: "You already sit in that world." })); return; }
+        if (room.battle.active) { ws.send(JSON.stringify({ type: "error", message: "Not mid-battle — the dark does not wait for travellers." })); return; }
+        const seatedThere = [...target.players.values()].filter(p => !p.watcher && !p.storytender).length
+          + [...target.away.values()].filter(h => !h.player.watcher && !h.player.storytender).length;
+        const alreadySeated = [...target.players.values()].some(p => p.key === me.key) || target.away.has(me.key);
+        if (!me.watcher && !alreadySeated && seatedThere >= MAX_SEATED) { ws.send(JSON.stringify({ type: "error", message: `That world is full — ${MAX_SEATED} seats stand there already.` })); return; }
+        if (!me.watcher && target.hosted?.privacy === "password" && me.expKey !== target.hosted.ownerKey) {
+          const given = typeof msg.tablePassword === "string" ? msg.tablePassword : "";
+          if (!given || !target.hosted.passwordHash || !verifyPassword(given, target.hosted.passwordHash)) {
+            ws.send(JSON.stringify({ type: "error", needsPassword: true, message: given
+              ? `That is not the word ${target.hosted.hostName}'s land is kept by — the door stays shut.`
+              : `That world stands on ${target.hosted.hostName}'s land, kept by a word. Speak the table's word with the code to take your seat.` }));
+            return;
+          }
+        }
+        const old = room;
+        old.players.delete(ws);
+        tell(old, `${me.name} rises to join a friend's world elsewhere.`);
+        sendState(old);
+        room = target;
+        room.sky = await currentSky();
+        // A held seat of their own in that room returns whole.
+        const held = room.away.get(me.key);
+        if (held && held.player !== me) { room.away.delete(me.key); player = held.player; }
+        player = me; room.players.set(ws, player);
+        me.hex = undefined;
+        me.pos = undefined;
+        me.target = null;
+        assignLanding(room, me);
+        ensureTenderHex(room, me);
+        tell(room, `${me.name} joins by the host's code and takes a seat on ${room.hosted?.hostName ?? "the host"}'s land, Awokin in hand.`);
+        sendState(room);
+        return;
+      }
       const k = String(msg.callKey ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "");
       const call = sqlite.prepare("SELECT * FROM bastion_calls WHERE join_key = ? AND state = 'open'").get(k) as any;
       if (!call) { ws.send(JSON.stringify({ type: "error", message: "No open call answers to that key — it may have ended, or the key is mistyped." })); return; }
@@ -6935,6 +7092,19 @@ function handleConnection(ws: WebSocket): void {
         if (!call) { fail("No open call answers to that key — it may have ended, or the key is mistyped."); return; }
         joinCall = call;
         roomId = `call-${k.toLowerCase()}`;
+      }
+      // JOIN BY CODE (Nigel, 2026-12-20): the code names the
+      // host's room outright, over whatever instance or
+      // channel the guest's Discord window opened in. A
+      // wrong, lapsed or revoked code is one plain refusal
+      // that reveals no world; guessing is stilled by count.
+      let joinByCode = false;
+      if (typeof msg.joinCode === "string" && msg.joinCode.trim()) {
+        if (joinCodeGuessingStilled(guestIp)) { fail("Too many wrong codes from this door — wait a while, then try the code again."); return; }
+        const target = roomForJoinCode(msg.joinCode);
+        if (!target) { noteJoinCodeFail(guestIp); fail("No open world answers to that code — it may have closed, or the code is mistyped."); return; }
+        roomId = target.id;
+        joinByCode = true;
       }
       let key = "";
       let name = "";
@@ -7049,6 +7219,14 @@ function handleConnection(ws: WebSocket): void {
       // roads above, flag and all.
       const seatedCount = [...room.players.values()].filter(p => !p.watcher).length
         + [...room.away.values()].filter(h => !h.player.watcher).length;
+      // A code arrival at a full world is refused plainly —
+      // they came for that world, and silently watching it
+      // would read as the code half-working. Every other
+      // arrival keeps the standing law below.
+      if (joinByCode && !watcher && seatedCount >= MAX_SEATED) {
+        fail(`That world is full — ${MAX_SEATED} seats stand there already.`);
+        return;
+      }
       if (!watcher && seatedCount >= MAX_SEATED) watcher = true; // a full table seats no ninth tender; watchers are welcome
       // THE LAND'S DOOR (Twelve #2; Nigel, 2026-10-24 19:05):
       // a room standing on a kept land checks the word when a
@@ -9054,6 +9232,7 @@ function handleConnection(ws: WebSocket): void {
             // its own guards and re-lands every seat on the
             // new ground, as both open paths already do.
           } else {
+            ensureJoinCode(room);
             sendState(room); return;
           }
         } else {
@@ -9096,6 +9275,7 @@ function handleConnection(ws: WebSocket): void {
           ensureTenderHex(room, p);
         }
         refreshHostedBeacon(room);
+        mintJoinCode(room); // the world opens with its code standing, the host's to share
         tell(room, `🏠 ${player.name} opens their HOMELAND at this Table — the ground around their first seed, as it stands at home. What is won, purified, fed or lost here counts back home, for real.${port.radius > MAP_RADIUS ? ` (The homeland outgrows the Table's usual board, so the board grows to fit the heartland — all ${port.map.size} tiles of it stand here.)` : ""}`);
         sendState(room);
         return;
@@ -9137,9 +9317,28 @@ function handleConnection(ws: WebSocket): void {
         ensureTenderHex(room, p);
       }
       refreshHostedBeacon(room);
+      mintJoinCode(room); // the world opens with its code standing, the host's to share
       tell(room, msg.fresh === true
         ? `🌠 ${player.name} hunts a new starseed — a fresh table land is dealt at this Table, and the table land kept before is let go. What is won, purified, fed or lost here counts on this new land, for real.`
         : `🏠 ${player.name} opens their land at this Table — what is won, purified, fed or lost here now counts on ${player.name}'s land, for real.`);
+      sendState(room);
+      return;
+    }
+
+    // JOIN BY CODE, THE HOST'S HAND (Nigel, 2026-12-20): a
+    // fresh code strikes the old one dead; revoking stills
+    // the door until the host mints again or reopens.
+    if (msg.type === "joinCodeNew" || msg.type === "joinCodeRevoke") {
+      if (!room.hosted) { ws.send(JSON.stringify({ type: "error", message: "No land stands open in this room — open your world, and its code stands with it." })); return; }
+      if (player.expKey !== room.hosted.ownerKey) { ws.send(JSON.stringify({ type: "error", message: `The code of ${room.hosted.hostName}'s world is the host's to tend.` })); return; }
+      if (msg.type === "joinCodeNew") {
+        mintJoinCode(room);
+        ws.send(JSON.stringify({ type: "notice", message: "A fresh join code stands — the old code is dead." }));
+      } else {
+        killJoinCode(room);
+        room.joinCodeRevoked = true;
+        ws.send(JSON.stringify({ type: "notice", message: "The join code is struck — no one joins by code until you mint a new one." }));
+      }
       sendState(room);
       return;
     }

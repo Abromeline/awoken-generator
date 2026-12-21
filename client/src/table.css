@@ -1378,3 +1378,7 @@ button { font-family: inherit; }
    shell at all. */
 .table-shell:has(> [data-tab-panel="room"]) { height: 100dvh; }
 .room-seat-map > .territory-view { min-height: 0; height: 100%; }
+
+/* JOIN BY CODE (Nigel, 2026-12-20): the host's code, read
+   at a glance in the beacon popup. */
+.join-code-shown { color: var(--gold-bright); letter-spacing: 4px; font-size: 20px; }

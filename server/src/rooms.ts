@@ -22,7 +22,7 @@
 // keeps serving the TEST GROUND tab; it is not the seat's road
 // any more.
 
-import { randomUUID } from "node:crypto";
+import { randomUUID, randomInt } from "node:crypto";
 import type { Express, Request, Response } from "express";
 import { eq } from "drizzle-orm";
 import { db, schema, sqlite } from "./store.js";
@@ -90,9 +90,80 @@ export interface RoomRecord {
    *  robin has dealt (the turn is reckoned from it). */
   packMode: RoomPackMode;
   packDealt: number;
+  /** JOIN BY CODE (Nigel, 2026-12-20): the short code the
+   *  host shares so anyone entering it in the Discord app
+   *  window — any channel, any server — sits in this room
+   *  on the host's open world. Minted by the server, shown
+   *  to the host alone, struck by the host's hand, and dead
+   *  when the host leaves or it lapses. */
+  joinCode?: { code: string; expiresAt: number } | null;
+  joinCodeRevoked?: boolean;
 }
 
 const rooms = new Map<string, RoomRecord>();
+
+/** JOIN BY CODE (Nigel, 2026-12-20): "people deciding to
+ *  open their world on discord to just allow other with
+ *  their code to join in the discord ap window" — host
+ *  shares a code, anyone entering it joins that world.
+ *  The code names the ROOM; it unlocks no land (a homeland
+ *  kept by a word still asks its word). Keeper measures,
+ *  Nigel's to strike: six letters, unambiguous alphabet,
+ *  twelve hours, ten wrong guesses in ten minutes stills
+ *  the guessing from one address. */
+const JOIN_CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+const JOIN_CODE_TTL_MS = 12 * 60 * 60 * 1000;
+const joinCodes = new Map<string, { roomCode: string; expiresAt: number }>();
+const joinCodeFails = new Map<string, { fails: number; since: number }>();
+
+function mintRoomJoinCode(room: RoomRecord): { code: string; expiresAt: number } {
+  if (room.joinCode) joinCodes.delete(room.joinCode.code);
+  let code = "";
+  do {
+    code = Array.from({ length: 6 }, () => JOIN_CODE_ALPHABET[randomInt(JOIN_CODE_ALPHABET.length)]).join("");
+  } while (joinCodes.has(code));
+  const entry = { code, expiresAt: Date.now() + JOIN_CODE_TTL_MS };
+  room.joinCode = entry;
+  room.joinCodeRevoked = false;
+  joinCodes.set(code, { roomCode: room.code, expiresAt: entry.expiresAt });
+  return entry;
+}
+
+function ensureRoomJoinCode(room: RoomRecord): { code: string; expiresAt: number } | null {
+  if (room.joinCodeRevoked) return null;
+  if (room.joinCode && room.joinCode.expiresAt > Date.now() && joinCodes.get(room.joinCode.code)?.roomCode === room.code) return room.joinCode;
+  return mintRoomJoinCode(room);
+}
+
+function killRoomJoinCode(room: RoomRecord): void {
+  if (room.joinCode) joinCodes.delete(room.joinCode.code);
+  room.joinCode = null;
+}
+
+function roomForJoinCode(raw: unknown): RoomRecord | null {
+  const code = String(raw ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 12);
+  if (!code) return null;
+  const entry = joinCodes.get(code);
+  if (!entry) return null;
+  if (entry.expiresAt <= Date.now()) { joinCodes.delete(code); return null; }
+  const room = rooms.get(entry.roomCode);
+  if (!room || room.joinCode?.code !== code) { joinCodes.delete(code); return null; }
+  return room;
+}
+
+function joinGuessingStilled(ip: string): boolean {
+  const rec = joinCodeFails.get(ip);
+  if (!rec) return false;
+  if (Date.now() - rec.since > 10 * 60 * 1000) { joinCodeFails.delete(ip); return false; }
+  return rec.fails >= 10;
+}
+
+function noteJoinFail(ip: string): void {
+  const now = Date.now();
+  const rec = joinCodeFails.get(ip);
+  if (!rec || now - rec.since > 10 * 60 * 1000) joinCodeFails.set(ip, { fails: 1, since: now });
+  else rec.fails++;
+}
 /** Seat tokens: token → where the seat stands. */
 const seatTokens = new Map<string, { code: string; seatKey: string }>();
 
@@ -438,7 +509,7 @@ export function registerRoomRoutes(app: Express): void {
    *                 folded refuses in plain words). */
   app.post("/api/room/enter", async (req: Request, res: Response) => {
     try {
-      const body = (req.body ?? {}) as { door?: string; room?: string; password?: string; watch?: boolean; name?: string };
+      const body = (req.body ?? {}) as { door?: string; room?: string; password?: string; watch?: boolean; name?: string; joinCode?: string };
       const tender = await tenderFromToken(tenderTokenFromHeader(req.headers["x-tender-token"])).catch(() => null);
       const watch = body.watch === true;
       if (!tender && !watch) { fail(res, 401, "That seat is not signed in — walk the intro door first (Begin as a new Tender, or I already have a Tender), and the seat is yours."); return; }
@@ -451,6 +522,11 @@ export function registerRoomRoutes(app: Express): void {
       } else if (door === "starseed") {
         if (!tender) { fail(res, 401, "Watchers cannot hunt a starseed."); return; }
         room = await roomOnInstance(freshRoomCode(), tender.tenderName ?? "A Tender", tender.id);
+      } else if (door === "code") {
+        const ip = String(req.headers["x-forwarded-for"] ?? "").split(",")[0].trim() || req.socket?.remoteAddress || "unknown";
+        if (joinGuessingStilled(ip)) { fail(res, 429, "Too many wrong codes from this door — wait a while, then try the code again."); return; }
+        room = roomForJoinCode(body.joinCode);
+        if (!room) { noteJoinFail(ip); fail(res, 404, "No open world answers to that code — it may have closed, or the code is mistyped."); return; }
       } else if (door === "room" || door === "join") {
         const code = String(body.room ?? "").trim();
         if (!code) { fail(res, 400, "Name the room to enter."); return; }
@@ -467,7 +543,7 @@ export function registerRoomRoutes(app: Express): void {
         } else {
           fail(res, 404, "That table has folded — hunt a new starseed, or open a homeland."); return;
         }
-      } else { fail(res, 400, "Name the door: homeland, starseed, room, or join."); return; }
+      } else { fail(res, 400, "Name the door: homeland, starseed, room, join, or code."); return; }
 
       // AN INSTANCE ROOM'S HOST (THE ROOM'S PACK,
       // 2026-10-28): the Tender who dealt the table hosts
@@ -528,6 +604,7 @@ export function registerRoomRoutes(app: Express): void {
       res.json({
         ok: true, code: room.code, door: room.door, seatToken: token,
         hostName: room.hostName, isHost,
+        joinCode: isHost ? ensureRoomJoinCode(room) : null,
         you: { tenderId: seat.tenderId, name: seat.name, tileId: seat.tileId, watcher: seat.watcher },
       });
     } catch (err) {
@@ -602,6 +679,8 @@ export function registerRoomRoutes(app: Express): void {
       // and the round robin's next seat — served to every
       // seat alike, so the Pack face reads one law.
       pack: roomPackView(room),
+      // JOIN BY CODE: served to the host's seat alone.
+      joinCode: mine.seat.isHost ? ensureRoomJoinCode(room) : null,
     });
   });
 
@@ -697,6 +776,26 @@ export function registerRoomRoutes(app: Express): void {
     res.json({ ok: true, privacy: "password" });
   });
 
+  /** POST /api/room/join-code — the host's hand on the code:
+   *  a fresh code strikes the old; revoking stills the door
+   *  until the host mints again. */
+  app.post("/api/room/join-code", (req: Request, res: Response) => {
+    const mine = mySeat(req);
+    if (!mine) { fail(res, 401, "That seat has faded — take the door again."); return; }
+    if (!mine.seat.isHost) { fail(res, 403, "The join code is the host's to tend."); return; }
+    const act = String((req.body ?? {}).act ?? "");
+    if (act === "new") {
+      const entry = mintRoomJoinCode(mine.room);
+      res.json({ ok: true, joinCode: entry }); return;
+    }
+    if (act === "revoke") {
+      killRoomJoinCode(mine.room);
+      mine.room.joinCodeRevoked = true;
+      res.json({ ok: true, joinCode: null }); return;
+    }
+    fail(res, 400, "Name the act: new, or revoke.");
+  });
+
   /** POST /api/room/leave — give the seat back. */
   app.post("/api/room/leave", (req: Request, res: Response) => {
     const token = String(req.headers["x-room-seat"] ?? "");
@@ -707,6 +806,9 @@ export function registerRoomRoutes(app: Express): void {
       const seat = room?.seats.get(ref.seatKey);
       if (room && seat) {
         room.seats.delete(ref.seatKey);
+        // The code dies when the host closes their world;
+        // reopening mints a fresh one.
+        if (seat.isHost) { killRoomJoinCode(room); room.joinCodeRevoked = false; }
         tell(room, "seat", `${seat.name} leaves the Table.`);
       }
     }

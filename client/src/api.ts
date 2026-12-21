@@ -1823,6 +1823,8 @@ async function postPath<T>(path: string, args?: unknown): Promise<T> {
 export interface RoomEnterResult {
   ok: true; code: string; door: "instance" | "homeland"; seatToken: string;
   hostName: string; isHost: boolean;
+  /** JOIN BY CODE (Nigel, 2026-12-20): host's shareable code. */
+  joinCode?: { code: string; expiresAt: number } | null;
   you: { tenderId: number | null; name: string; tileId: number | null; watcher: boolean };
 }
 export interface RoomSeatView {
@@ -1847,9 +1849,10 @@ export interface RoomStateView {
   tale: { at: number; kind: string; name?: string; text: string }[];
   landDoor: { privacy: "public" | "password"; hasPassword: boolean };
   pack: RoomPackView;
+  joinCode?: { code: string; expiresAt: number } | null;
 }
 export const roomApi = {
-  enter: (args: { door: "homeland" | "starseed" | "room" | "join"; room?: string; password?: string; watch?: boolean; name?: string }) =>
+  enter: (args: { door: "homeland" | "starseed" | "room" | "join" | "code"; room?: string; password?: string; watch?: boolean; name?: string; joinCode?: string }) =>
     postPath<RoomEnterResult>("/api/room/enter", args),
   state: () => postPath<RoomStateView>("/api/room/state"),
   stand: (tileId: number) => postPath<{ ok: true; tileId: number }>("/api/room/stand", { tileId }),
@@ -1858,5 +1861,6 @@ export const roomApi = {
   tell: (text: string) => postPath<{ ok: true }>("/api/room/tell", { text }),
   setDoor: (args: { privacy: "public" | "password"; password?: string }) =>
     postPath<{ ok: true; privacy: string }>("/api/room/door", args),
+  joinCode: (act: "new" | "revoke") => postPath<{ ok: true; joinCode: { code: string; expiresAt: number } | null }>("/api/room/join-code", { act }),
   leave: () => postPath<{ ok: true }>("/api/room/leave", {}),
 };

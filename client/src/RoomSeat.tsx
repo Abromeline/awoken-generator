@@ -24,7 +24,7 @@ import {
   type Awakened, type RoomEnterResult, type RoomStateView,
 } from "./api";
 import { toLayerAssets } from "./wakeShared";
-import { takeTableSession } from "./tableSdk";
+import { takeTableSession, takeTableBoot } from "./tableSdk";
 // THE DOORS WEAR HIS ARTWORK (Nigel, 2026-10-28, 12:43: "use
 // my meteor for the starseed image in the table selection
 // button and a beacon for the host my homeland button plz"):
@@ -40,7 +40,7 @@ import seedBeaconArt from "./assets/starseed/beacon.png";
 type Stage =
   | { kind: "door" }
   | { kind: "intro"; mode: "begin" | "login" }
-  | { kind: "password"; door: "homeland" | "starseed" | "room" | "join"; opts?: { room?: string; watch?: boolean } }
+  | { kind: "password"; door: "homeland" | "starseed" | "room" | "join" | "code"; opts?: { room?: string; watch?: boolean; joinCode?: string } }
   | { kind: "seated"; enter: RoomEnterResult };
 
 function urlParam(name: string): string | null {
@@ -57,12 +57,12 @@ export default function RoomSeat() {
   const enteredRef = useRef(false);
 
   const enter = useCallback(async (
-    door: "homeland" | "starseed" | "room" | "join",
-    opts?: { room?: string; password?: string; watch?: boolean },
+    door: "homeland" | "starseed" | "room" | "join" | "code",
+    opts?: { room?: string; password?: string; watch?: boolean; joinCode?: string },
   ) => {
     setBusy(true); setError("");
     try {
-      const res = await roomApi.enter({ door, room: opts?.room, password: opts?.password, watch: opts?.watch });
+      const res = await roomApi.enter({ door, room: opts?.room, password: opts?.password, watch: opts?.watch, joinCode: opts?.joinCode });
       setRoomSeat(res.seatToken);
       enteredRef.current = true;
       setStage({ kind: "seated", enter: res });
@@ -181,17 +181,41 @@ export default function RoomSeat() {
             <button className="table-btn" onClick={() => setStage({ kind: "intro", mode: "login" })}>🔑 I already have a Tender</button>
           </div>
         )}
-        <label className="door-label" htmlFor="room-join-code">Or join a room by its code — an invite link carries it in the address</label>
+        <label className="door-label" htmlFor="room-join-code">🔑 Join with a code — a host opened their world and shared it</label>
+        <p className="quiet small">
+          Enter the host's code here, in Discord or this browser, whatever
+          channel you opened in, and you take your seat in their world.
+          A land kept by a word still asks for its word.
+        </p>
         <input
           id="room-join-code" className="door-input" value={joinCode}
           onChange={(e) => setJoinCode(e.target.value.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 64))}
-          placeholder="Room code"
+          placeholder="Host's code — e.g. K7M2QX"
+          autoComplete="off"
+          onKeyDown={(e) => {
+            if (e.key !== "Enter" || !joinCode.trim()) return;
+            const v = joinCode.trim();
+            if (!signedIn) { setStage({ kind: "intro", mode: "begin" }); return; }
+            if (/^[A-Za-z0-9]{4,12}$/.test(v)) void enter("code", { joinCode: v.toUpperCase() });
+            else void enter("join", { room: v });
+          }}
         />
         <div className="door-actions">
-          <button className="table-btn" disabled={busy || !joinCode.trim()} onClick={() => { if (signedIn) void enter("join", { room: joinCode.trim() }); else setStage({ kind: "intro", mode: "begin" }); }}>
-            Take the seat in that room
+          <button className="table-btn primary" disabled={busy || !joinCode.trim()} onClick={() => {
+            const v = joinCode.trim();
+            if (!signedIn) { setStage({ kind: "intro", mode: "begin" }); return; }
+            // A host's join code is short letters; a room's own
+            // name (an invite's road) carries its hyphens.
+            if (/^[A-Za-z0-9]{4,12}$/.test(v)) void enter("code", { joinCode: v.toUpperCase() });
+            else void enter("join", { room: v });
+          }}>
+            Join that world
           </button>
-          <button className="table-btn" disabled={busy} onClick={() => void enter("room", { room: joinCode.trim() || session?.room || "the-table", watch: true })}>
+          <button className="table-btn" disabled={busy} onClick={() => {
+            const v = joinCode.trim();
+            if (/^[A-Za-z0-9]{4,12}$/.test(v)) void enter("code", { joinCode: v.toUpperCase(), watch: true });
+            else void enter("room", { room: v || session?.room || "the-table", watch: true });
+          }}>
             Watch instead
           </button>
         </div>
@@ -283,6 +307,24 @@ function SeatedRoom({ enter }: { enter: RoomEnterResult }) {
       ? { tileId: me.tileId, classKey: me.classKey, weaponKey: me.weaponKey }
       : null;
 
+  const shareCode = async (code: string) => {
+    const words = `Join my world in Awokin — open the Table in Discord and enter my code: ${code}`;
+    const sdk = takeTableBoot()?.sdk ?? null;
+    if (sdk) {
+      try {
+        const shared = await sdk.commands.shareLink({ message: words });
+        if (shared && shared.success) {
+          setDoorMsg("Discord carries your code now — anyone entering it in the Table joins your world.");
+          try { await navigator.clipboard.writeText(words); } catch { /* code stands above */ }
+          return;
+        }
+      } catch { /* copied words below */ }
+    }
+    try { await navigator.clipboard.writeText(words); setDoorMsg("Your code is copied — send it to a friend, and entering it in the Table seats them in your world."); }
+    catch { setDoorMsg(`Your code: ${code}`); }
+  };
+
+  const hostCode = roomState ? roomState.joinCode : enter.joinCode;
   const copyInvite = async () => {
     const link = `${window.location.origin}/table?room=${encodeURIComponent(enter.code)}`;
     try { await navigator.clipboard.writeText(link); setDoorMsg("Invite link copied — a friend who opens it lands at this room's door."); }
@@ -316,6 +358,35 @@ function SeatedRoom({ enter }: { enter: RoomEnterResult }) {
         <h2>{enter.door === "homeland" ? `🏠 ${enter.hostName}'s homeland` : "🌠 A fresh table, dealt from a starseed"}</h2>
         <p className="quiet small">Room <strong>{enter.code}</strong> — the homeland itself serves this Table; what is won, built or lost here is real on that land.</p>
         <button className="table-btn small" onClick={() => void copyInvite()}>Invite a friend — copy the room link</button>
+        {enter.isHost && (
+          <>
+            <h3>🔑 Your join code</h3>
+            {hostCode ? (
+              <>
+                <p className="quiet small">
+                  Share this code, and anyone entering it in the Table — in
+                  Discord, any channel, any server — joins your world:{" "}
+                  <strong className="join-code-shown">{hostCode!.code}</strong>
+                </p>
+                <p className="quiet small">
+                  It lives until {new Date(hostCode!.expiresAt).toLocaleString()},
+                  and dies when you leave.
+                  {roomState?.landDoor.privacy === "password" ? " Your land is kept by a word, so guests speak that too — the code alone opens no gate." : ""}
+                </p>
+                <div className="room-dice">
+                  <button className="table-btn small" onClick={() => void shareCode(hostCode!.code)}>Copy / share my code</button>
+                  <button className="table-btn small" onClick={() => void roomApi.joinCode("new").then(async () => { setDoorMsg("A fresh join code stands — the old code is dead."); try { setRoomState(await roomApi.state()); } catch { /* heartbeat */ } }).catch(() => {})}>New code</button>
+                  <button className="table-btn small" onClick={() => void roomApi.joinCode("revoke").then(async () => { setDoorMsg("The join code is struck — no one joins by code until you mint a new one."); try { setRoomState(await roomApi.state()); } catch { /* heartbeat */ } }).catch(() => {})}>Strike the code</button>
+                </div>
+              </>
+            ) : (
+              <>
+                <p className="quiet small">No join code stands — no one joins by code until you mint one.</p>
+                <button className="table-btn small" onClick={() => void roomApi.joinCode("new").then(async () => { setDoorMsg("A join code stands — share it, and friends join your world by it."); try { setRoomState(await roomApi.state()); } catch { /* heartbeat */ } }).catch(() => {})}>Mint a join code</button>
+              </>
+            )}
+          </>
+        )}
         {doorMsg && <p className="quiet small">{doorMsg}</p>}
 
         {tutorialHome && (
