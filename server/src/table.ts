@@ -34,6 +34,8 @@ import { enemyACFor, enemyArmorBonus, strikeTargetAcFor, ENEMY_AC_BASE, ENEMY_AR
 import { rollFellDrops, drainDropNotices, rollFellTake, describeDrops, dropDisplayName, addToInventory, inventoryCanHold, type FellDrop } from "./drops.js";
 import { getTenderProgress, healTierForLevel, healAmountForLevel, tenderMaxHpForLevel, awardTenderExp } from "./tenderExp.js";
 import { refreshGrimoire, spellByKey, healSpell, hpForCast, spendAttunement, attunementPools, attunementLevel, pageSlotsCastFor, pageHueFor, castHuesFor, pourLaidFor } from "./grimoire.js";
+import { spellGraphChangesFor, behaviourIntentFor, type BehaviourIntent } from "./blueprints.js"; // BLUEPRINTS (Nigel, 2026-12-20): the same graphs drive both grounds — Discord is the same game
+import { parseCursedKind, CURSED_BOLDNESS, CURSED_GROUP_LINK } from "./cursedEnemies.js";
 import { reagentEmpowermentFor, consumeReagentSet, empoweredCastPrice, REAGENT_EMPOWERMENT_BONUS, type ReagentEmpowerment } from "./reagentSets.js";
 import { workingEffects, skillAttunementGrants, companyCapFor, heartEffects, summonersPowerFor, attuneReachFor, fxSum, companyAcBonusFor, companyAttackBonusFor, curseReliefFor, bindingHealBonusFor, bindingHealRangeFor, witchCastCostFor, witchMiscastRefundFor, witchCompanyScopeFor, quicknessSpeedFor } from "./skills.js";
 // CURSED FRONTIER RINGS (Nigel, 2026-12-15): one-map law —
@@ -463,6 +465,13 @@ interface EnemyUnit {
    *  that tile's purifier; when the purify ends, the mark
    *  clears and it stands as ordinary dark. */
   defendTileId?: string;
+  /** BLUEPRINTS: the ground it rose from (go-home node),
+   *  stamped at every birth door; first sight is the
+   *  fallback for any body dealt before this field. */
+  homePos?: Pt;
+  /** BLUEPRINTS: its current wander destination, kept
+   *  between referee beats so the drift does not jitter. */
+  bpWander?: Pt | null;
 }
 
 /** One of the dark as a DEAL struck it, before it stands:
@@ -2967,6 +2976,61 @@ function nearestStandingWall(room: Room, pos: Pt, reach: number): { w: Working; 
   return best;
 }
 
+/** BLUEPRINTS AT THE TABLE (Nigel, 2026-12-20 19:46:
+ *  "disord is supposed to be the same game it should also
+ *  be effected by the blueprint system"). The kind a
+ *  behaviour graph is given to, read off a Table body:
+ *  a cursed species at any size wears its species graph
+ *  (walker_m/l -> walker, as the homeland settle reads
+ *  species off the kind word); the Table's own dealt kinds
+ *  (hollow/unraveler/tangle) wear their own; the ghost
+ *  walker wears none, exactly as the homeland's ghost
+ *  stands outside species graphs. */
+function blueprintTargetOf(kind: string): string | null {
+  const parsed = parseCursedKind(kind);
+  if (parsed) return parsed.species;
+  if (kind === "hollow" || kind === "unraveler" || kind === "tangle") return kind;
+  return null;
+}
+/** Boldness reckoned from Table state, the homeland's law:
+ *  same kind chain-linked within CURSED_GROUP_LINK hexes,
+ *  group at the species threshold (old kinds: Keeper
+ *  measures — hollow/unraveler dare alone, tangle in a
+ *  pair); a purify defender is bold by its errand, as at
+ *  home. */
+const TABLE_OLD_BOLDNESS: Record<string, number> = { hollow: 1, unraveler: 1, tangle: 2 };
+function tableBold(room: Room, e: EnemyUnit): boolean {
+  if (e.defendTileId) return true;
+  const target = blueprintTargetOf(e.kind);
+  if (!target) return false;
+  const threshold = (CURSED_BOLDNESS as Record<string, number>)[target] ?? TABLE_OLD_BOLDNESS[target] ?? 1;
+  if (threshold <= 1) return true;
+  const kin = [...room.dark.values()].filter(o => blueprintTargetOf(o.kind) === target);
+  const seen = new Set<string>([e.id]);
+  const queue = [e];
+  while (queue.length) {
+    const cur = queue.pop()!;
+    for (const o of kin) {
+      if (seen.has(o.id)) continue;
+      if (distPx(cur.pos, o.pos) <= CURSED_GROUP_LINK * HEX_PX) { seen.add(o.id); queue.push(o); }
+    }
+  }
+  return seen.size >= threshold;
+}
+/** Run this body's behaviour graph against Table state.
+ *  Null with no graph — standing Table law untouched. */
+function tableBehaviourIntent(room: Room, e: EnemyUnit, standing: FieldUnit[]): BehaviourIntent | null {
+  const target = blueprintTargetOf(e.kind);
+  if (!target) return null;
+  let nearD = Infinity;
+  for (const u of standing) nearD = Math.min(nearD, distPx(e.pos, u.pos));
+  return behaviourIntentFor(target, {
+    nearDist: nearD === Infinity ? Infinity : nearD / HEX_PX,
+    hpFrac: e.maxHp > 0 ? e.hp / e.maxHp : 1,
+    bold: tableBold(room, e),
+  });
+}
+
 /** THE INTEGRATOR: advance every position by the time since the
  *  last integration, steer the dark (in battle), then derive
  *  every entity's hex from its position. Enemies crossing into
@@ -3005,6 +3069,13 @@ function integrate(room: Room, now: number): void {
     const lightMap = tableLightMap(room);
     for (const e of room.dark.values()) {
       const hereHex = nearestTileId(e.pos, boardOf(room));
+      // BLUEPRINTS: the same graph that steers this kind on
+      // the homeland steers it here. Mend rides every beat
+      // (pin and wall halt feet, not mending, as at home);
+      // movement is decided below, past those halts.
+      if (!e.homePos) e.homePos = { ...e.pos };
+      const bpIntent = tableBehaviourIntent(room, e, standing);
+      if (bpIntent && bpIntent.mendPerSec > 0) e.hp = Math.min(e.maxHp, e.hp + bpIntent.mendPerSec * dt);
       // DEFENCE WORKS (the battle port — Twelve #1):
       // bramble ground hinders the walk. While any living
       // node or mote of a standing bramble stands within
@@ -3090,7 +3161,34 @@ function integrate(room: Room, now: number): void {
           if (best) { light = best; lightD = bestD; }
         }
       }
-      if (light && lightD <= 69) {
+      if (bpIntent) {
+        // The graph decides the road, node for node as the
+        // homeland settle reads it: first movement node
+        // wins; hold — or no movement node — stands.
+        if (bpIntent.action === "chase" && light) {
+          e.target = lightD <= 69 ? null : { ...light.pos }; // claw halt, as standing law
+        } else if (bpIntent.action === "flee" && light) {
+          const len = Math.hypot(e.pos.x - light.pos.x, e.pos.y - light.pos.y) || 1;
+          e.target = { x: e.pos.x + ((e.pos.x - light.pos.x) / len) * 6 * HEX_PX, y: e.pos.y + ((e.pos.y - light.pos.y) / len) * 6 * HEX_PX };
+        } else if (bpIntent.action === "go_home") {
+          e.target = distPx(e.pos, e.homePos!) <= 2 ? null : { ...e.homePos! };
+        } else if (bpIntent.action === "wander") {
+          const here = room.map.get(hereHex);
+          if (!here?.cursed) {
+            e.bpWander = null;
+            e.target = distPx(e.pos, e.homePos!) <= 2 ? null : { ...e.homePos! };
+          } else {
+            if (!e.bpWander || distPx(e.pos, e.bpWander) <= 2) {
+              const nbrs = neighborsOf(hereHex, boardOf(room)).filter(h => room.map.get(h)?.cursed);
+              e.bpWander = nbrs.length ? { ...tileCenter(nbrs[Math.floor(Math.random() * nbrs.length)])! } : null;
+            }
+            e.target = e.bpWander ? { ...e.bpWander } : null;
+          }
+        } else {
+          e.target = null; // hold, flee/chase with no light standing, or no movement node: it stands
+        }
+        if (bpIntent.action !== "wander") e.bpWander = null;
+      } else if (light && lightD <= 69) {
         e.target = null; // clawHalt: in reach — it fights where it stands
       } else if (light && lightD < distPx(e.pos, seedCenter)) {
         e.target = { ...light.pos };
@@ -3108,7 +3206,7 @@ function integrate(room: Room, now: number): void {
       }
       if (e.target) {
         const fromPos = { ...e.pos };
-        stepToward(e, (69 / (DARK_GAIT[e.kind] ?? 2.8)) * (onBramble ? 0.5 : 1), dt);
+        stepToward(e, (69 / (DARK_GAIT[e.kind] ?? 2.8)) * (onBramble ? 0.5 : 1) * (bpIntent?.paceMult ?? 1), dt);
         // FIGHTING light bars the step (the Lighting
         // System, 2026-10-26): the dark never walks onto
         // ground held bright — it halts at the light's
@@ -4179,7 +4277,7 @@ function placeDark(room: Room, foes: PendingDark[]): number {
     const foe: EnemyUnit = {
       id: nextDarkId(),
       hex, kind: f.kind, label: f.label, art: f.art,
-      power: f.power, hp: f.hp, maxHp: f.hp, pinnedUntil: 0, pos: { ...tileCenter(hex)! }, target: null, lastTile: hex,
+      power: f.power, hp: f.hp, maxHp: f.hp, pinnedUntil: 0, pos: { ...tileCenter(hex)! }, target: null, lastTile: hex, homePos: { ...tileCenter(hex)! },
       armor: f.armor, lvl: f.lvl, speedGauge: 0,
     };
     room.dark.set(foe.id, foe);
@@ -4307,7 +4405,7 @@ function servePurifyDefenders(room: Room): number {
     const foe: EnemyUnit = {
       id: nextDarkId(),
       hex: birthTile.id, kind, label: face?.label ?? kind, art: face?.art ?? null,
-      power: base.power, hp: base.hp, maxHp: base.hp, pinnedUntil: 0, pos: { ...tileCenter(birthTile.id)! }, target: null, lastTile: birthTile.id,
+      power: base.power, hp: base.hp, maxHp: base.hp, pinnedUntil: 0, pos: { ...tileCenter(birthTile.id)! }, target: null, lastTile: birthTile.id, homePos: { ...tileCenter(birthTile.id)! },
       armor: enemyACFor(kind), lvl: 1, speedGauge: 0, defendTileId: tileId,
     };
     room.dark.set(foe.id, foe);
@@ -6545,10 +6643,14 @@ async function runRound(room: Room): Promise<void> {
     // Hollow), or, with no light standing, claws a bare Tender
     // at the gate. The Hollow only drifts and drains, at a rate.
     for (const enemy of [...room.dark.values()]) {
+      // BLUEPRINTS: the bite node multiplies this body's
+      // harm here exactly as its power multiplies at home —
+      // claw, shield hack, bare-Tender blow, Hollow drain.
+      const bpBite = tableBehaviourIntent(room, enemy, standingUnits(room))?.powerMult ?? 1;
       if (enemy.kind === "hollow") {
         // The Hollow drains the air itself, at a rate — the
         // bastion's pool, or every standing Tender's purse.
-        const drain = 2 * dtSec / (BEAT_MS / 1000);
+        const drain = 2 * bpBite * dtSec / (BEAT_MS / 1000);
         if (room.bastion?.begun && !room.bastion.resolved) {
           room.bastion.pool = Math.max(0, room.bastion.pool - drain);
         } else {
@@ -6588,7 +6690,7 @@ async function runRound(room: Room): Promise<void> {
           enemy.nextStrike = now + darkIntervalMs(enemy);
           enemy.struck = true;
           const { w, s } = hitShield;
-          s.hp -= enemy.power;
+          s.hp -= enemy.power * bpBite;
           if (hitShield.gate) w.hp = Math.max(0, s.hp);
           else w.hp = (w.shields ?? []).reduce((sum, x) => sum + Math.max(0, x.hp), 0);
           const kb = Math.hypot(enemy.pos.x - s.x, enemy.pos.y - s.y);
@@ -6706,7 +6808,7 @@ async function runRound(room: Room): Promise<void> {
           // victimAC carries into homelandFateMitigate. The
           // bastion's +3 stands only in the roll above: walls
           // turn blows aside, they do not thicken the hide.
-          let dmg = fateMitigate(fateDarkDamage(wary ? { ...enemy, power: Math.max(0, enemy.power - 1) } : enemy, roll === 20), victim.card.toughness + companyAcBonusFor(seatByKey(room, victim.ownerKey)?.classKey, seatByKey(room, victim.ownerKey)?.expKey), enemy.lvl);
+          let dmg = bpBite * fateMitigate(fateDarkDamage(wary ? { ...enemy, power: Math.max(0, enemy.power - 1) } : enemy, roll === 20), victim.card.toughness + companyAcBonusFor(seatByKey(room, victim.ownerKey)?.classKey, seatByKey(room, victim.ownerKey)?.expKey), enemy.lvl);
           const edgeWards = room.workings.filter(w => w.kind === "ward" && w.ownerKey === victim.ownerKey &&
             ((w.hexA === enemy.hex && w.hexB === victim.hex) || (w.hexA === victim.hex && w.hexB === enemy.hex)));
           const seal = edgeWards.find(w => w.engine === "seal");
@@ -6719,7 +6821,7 @@ async function runRound(room: Room): Promise<void> {
             // deepens the brightening wherever it applies.
             const sealEff = workingEffects(seatByKey(room, seal.ownerKey)?.expKey);
             const brightTerm = engineBright(room, victim.ownerKey) ? (seal.nums.brightBonus ?? 1) + (sealEff.millwright ? 1 : 0) : 0;
-            enemy.hp -= (sealEff.keystoneRiposte ? enemy.power : (seal.nums.riposte ?? 3)) + brightTerm;
+            enemy.hp -= (sealEff.keystoneRiposte ? enemy.power * bpBite : (seal.nums.riposte ?? 3)) + brightTerm;
             seal.stops++;
             // The Remembering Ray keeps this tale too.
             const sealSeat = seatByKey(room, seal.ownerKey);
@@ -6739,7 +6841,7 @@ async function runRound(room: Room): Promise<void> {
             witness(victim.pos, enemy.pos, seal.hue && seal.hue !== "unaligned" ? seal.hue : "unaligned", "light", true, enemy.hp <= 0);
             // The Seal's health rating (Nigel, 2026-10-17):
             // every blow it stops costs it that blow's power.
-            seal.hp -= enemy.power;
+            seal.hp -= enemy.power * bpBite;
             tell(room, `${seal.name} stops the ${enemy.label}'s strike cold — and answers it.`);
             if (enemy.hp <= 0) {
               // ONE DOOR (the battle port): the riposte's
@@ -6833,7 +6935,7 @@ async function runRound(room: Room): Promise<void> {
         const hit = roll === 20 || (roll !== 1 && roll + fateLevelBonus(enemy.lvl) >= ac);
         if (tender.pos) witness(enemy.pos, tender.pos, "dark", "dark", hit, false);
         if (hit) {
-          const blow = Math.max(1, enemy.power - skinAmt);
+          const blow = Math.max(1, enemy.power * bpBite - skinAmt);
           tender.tenderHp -= blow;
           if (tender.tenderHp <= 0) {
             tender.tenderHp = 0;
@@ -8336,10 +8438,11 @@ function handleConnection(ws: WebSocket, req?: { headers?: Record<string, string
       // Attune at this Table. (2026-10-24: the measure is
       // the distance between the two standing points, not
       // the hexes they happen to stand on.)
+      const bpHeal = spellGraphChangesFor(healSpell()?.key ?? "heal"); // BLUEPRINTS: reach/roll/cost/mend, both grounds
       {
         const from = casterPointOf(player);
         if (from) {
-          const healRange = bindingHealRangeFor(player.classKey, HOMELAND_CAST_RING);
+          const healRange = bindingHealRangeFor(player.classKey, HOMELAND_CAST_RING) + (bpHeal?.reachBonus ?? 0);
           if (distPx(from, unit.pos) > healRange * HEX_PX + 1) { ws.send(JSON.stringify({ type: "error", message: `Heal reaches ${healRange} hexes from where you stand — ${unit.card.name} stands beyond it.` })); return; }
         }
       }
@@ -8351,12 +8454,12 @@ function handleConnection(ws: WebSocket, req?: { headers?: Record<string, string
       // reckoning as every door's, inert, until a line is
       // ruled for its page. As at the homeland door.
       const healEmpowerment = castEmpowermentFor(player, healDef?.key ?? "heal");
-      const healCost = empoweredCastPrice(healEmpowerment, witchCompanyPrice(room, player, healDef?.cost ?? 2));
+      const healCost = empoweredCastPrice(healEmpowerment, witchCompanyPrice(room, player, Math.max(0, (healDef?.cost ?? 2) + (bpHeal?.costDelta ?? 0))));
       if (!chargePurse(room, player, healCost)) { ws.send(JSON.stringify({ type: "error", message: `Heal costs ✦${healCost} — ${room.campaign && !room.campaign.over && room.campaign.seeded ? `the bank holds ✦${Math.floor(room.campaign.bank)}` : `you hold ✦${player.energy}`}.` })); return; }
       spendCastEmpowerment(player, healEmpowerment);
       // THE CASTING LAW (Phase C): Heal is a binding-school
       // cast and rolls for its standing, energy already spent.
-      if (healDef) { const reck = rollCast(room, player, healDef, healEmpowerment.active ? REAGENT_EMPOWERMENT_BONUS : 0); if (!reck.ok) { castUnravels(room, player, healDef.name, reck, healCost); mercyRefund(room, player, healCost); sendState(room); return; } }
+      if (healDef) { const reck = rollCast(room, player, healDef, (healEmpowerment.active ? REAGENT_EMPOWERMENT_BONUS : 0) + (bpHeal?.rollBonus ?? 0)); if (!reck.ok) { castUnravels(room, player, healDef.name, reck, healCost); mercyRefund(room, player, healCost); sendState(room); return; } }
       // FATE's healing dice (the skeleton, Nigel 2026-10-17):
       // the mended Awoken's own element die — stone d4, sky
       // d6, tide d8, root d12, fire d10 — rolled once per
@@ -8373,7 +8476,7 @@ function handleConnection(ws: WebSocket, req?: { headers?: Record<string, string
       // Recovery R7): Heal is a Binding working, and a
       // Binder's Binding healing mends +4 more.
       const binderHeal = bindingHealBonusFor(player.classKey, player.expKey);
-      const amount = dieAmount + heartHeal + binderHeal;
+      const amount = dieAmount + heartHeal + binderHeal + (bpHeal?.healBonus ?? 0);
       const toHp = Math.min(unit.maxHp - unit.hp, amount);
       unit.hp += toHp;
       const toShield = Math.min(unit.maxShield - unit.shield, amount - toHp);
@@ -8410,11 +8513,12 @@ function handleConnection(ws: WebSocket, req?: { headers?: Record<string, string
       // after this door's common charge and roll. (Its ward
       // filing and ✦8 price remain an UNRULED derivation —
       // see its page in grimoire.ts.)
+      const bpSpell = spellGraphChangesFor(def.key); // BLUEPRINTS: reach/roll/cost/mend, both grounds
       const isGate = def.engine === "blackgate";
       const gateAim = isGate ? pointOf((msg as any).point) : null;
       if (isGate) {
         if (!gateAim) { ws.send(JSON.stringify({ type: "error", message: "The Black Gate stands where you point — tap the ground within reach, and the Gate rises one hex-length from where you stand, in the direction of your point. A cast that names no point cannot raise it." })); return; }
-        const gateRefusal = rangeRefusal(caster, gateAim, HOMELAND_CAST_RING, def.name);
+        const gateRefusal = rangeRefusal(caster, gateAim, HOMELAND_CAST_RING + (bpSpell?.reachBonus ?? 0), def.name);
         if (gateRefusal) { ws.send(JSON.stringify({ type: "error", message: gateRefusal })); return; }
       }
       // THE DOOR'S GRANT (ENTRANCE BUILD 3, 2026-11-02): the
@@ -8485,7 +8589,7 @@ function handleConnection(ws: WebSocket, req?: { headers?: Record<string, string
         // the Binder's doubled ring, as on the homeland.
         const aimForRange = ptB ?? grovePt ?? tileCenter(hexB) ?? null;
         if (aimForRange) {
-          const rr = rangeRefusal(caster, aimForRange, isSpringleaf ? bindingHealRangeFor(caster.classKey, HOMELAND_CAST_RING) : HOMELAND_CAST_RING, def.name);
+          const rr = rangeRefusal(caster, aimForRange, (isSpringleaf ? bindingHealRangeFor(caster.classKey, HOMELAND_CAST_RING) : HOMELAND_CAST_RING) + (bpSpell?.reachBonus ?? 0), def.name);
           if (rr) { ws.send(JSON.stringify({ type: "error", message: rr })); return; }
         }
       }
@@ -8513,12 +8617,12 @@ function handleConnection(ws: WebSocket, req?: { headers?: Record<string, string
       // holder's skills ride the cast. Second Wall: once per
       // battle, a ward at half cost.
       const eff = workingEffects(caster.expKey);
-      let castCost = def.cost;
+      let castCost = Math.max(0, def.cost + (bpSpell?.costDelta ?? 0));
       let secondWallSpent = false;
       // The Springleaf is a binding cast, not a ward: the
       // ward-side economies (Second Wall, Steady Attention)
       // do not ride it — its price is the def's ✦3, plain.
-      if (!isSpringleaf && !isGate && eff.secondWall && !caster.secondWallUsed) { castCost = Math.ceil(def.cost / 2); secondWallSpent = true; }
+      if (!isSpringleaf && !isGate && eff.secondWall && !caster.secondWallUsed) { castCost = Math.ceil(castCost / 2); secondWallSpent = true; }
       // Steady Attention (the Heart, 2026-10-18): the first
       // ward or rune of the battle costs 1✦ less — it rides
       // after the Second Wall's halving when both are held.
@@ -8550,7 +8654,7 @@ function handleConnection(ws: WebSocket, req?: { headers?: Record<string, string
       // THE CASTING LAW (Phase C): the roll comes after the
       // purse is charged — on a fizzle the energy is spent
       // and the working simply does not happen.
-      { const reck = rollCast(room, caster, def, empowerment.active ? REAGENT_EMPOWERMENT_BONUS : 0); if (!reck.ok) { castUnravels(room, caster, def.name, reck, castCost); mercyRefund(room, caster, castCost); sendState(room); return; } }
+      { const reck = rollCast(room, caster, def, (empowerment.active ? REAGENT_EMPOWERMENT_BONUS : 0) + (bpSpell?.rollBonus ?? 0)); if (!reck.ok) { castUnravels(room, caster, def.name, reck, castCost); mercyRefund(room, caster, castCost); sendState(room); return; } }
       if (isGate) {
         // THE BLACK GATE AT THE TABLE (built 2026-10-24,
         // under the no-hex-lock law — Nigel, 2026-10-23
@@ -8625,7 +8729,7 @@ function handleConnection(ws: WebSocket, req?: { headers?: Record<string, string
         // element die once, hp-then-shield — a Binder's
         // burst +4 more a head (her company, Recovery R7).
         let burst = 0;
-        const castBinderBonus = bindingHealBonusFor(caster.classKey, caster.expKey);
+        const castBinderBonus = bindingHealBonusFor(caster.classKey, caster.expKey) + (bpSpell?.healBonus ?? 0); // blueprint mend node rides the burst, a head, both grounds
         for (const u of alliesInRadius(room, centre, radiusPx)) burst += groveBurstHeal(u, false, castBinderBonus);
         // 1d4 saplings, rooting ~1.6s apart within 0.55 × the
         // radius — their rooting points are rolled now, their
@@ -8768,6 +8872,7 @@ function handleConnection(ws: WebSocket, req?: { headers?: Record<string, string
       // 2026-10-20 19:35), as at the ward's raising above:
       // the message's hue is inert; the book judges.
       const hue = caster.expKey ? await pageHueFor(caster.expKey, def) : "unaligned";
+      const bpSpell = spellGraphChangesFor(def.key); // BLUEPRINTS: reach/roll/cost, both grounds
       const eff = workingEffects(caster.expKey);
       // NO HEX-LOCK — THE AIM IS A POINT (Nigel, 2026-10-23
       // 23:04): a rune cast may carry the tapped POINTS —
@@ -8826,7 +8931,7 @@ function handleConnection(ws: WebSocket, req?: { headers?: Record<string, string
         for (let i = 0; i < hexes.length; i++) {
           const aimC = aimPoints[i] ?? tileCenter(hexes[i]);
           if (!aimC) continue;
-          const rr = rangeRefusal(caster, aimC, HOMELAND_CAST_RING, def.name);
+          const rr = rangeRefusal(caster, aimC, HOMELAND_CAST_RING + (bpSpell?.reachBonus ?? 0), def.name);
           if (rr) { ws.send(JSON.stringify({ type: "error", message: rr })); return; }
         }
       }
@@ -8849,14 +8954,14 @@ function handleConnection(ws: WebSocket, req?: { headers?: Record<string, string
       if (def.engine === "shatter") {
         const fromPt = casterPointOf(caster);
         const aimC = aimPoints[0] ?? tileCenter(hexes[0]);
-        if (fromPt && aimC && distPx(fromPt, aimC) > 2 * HEX_PX + 1) {
-          ws.send(JSON.stringify({ type: "error", message: "Beyond reach — 2 tiles is Rune Shatter's edge." })); return;
+        if (fromPt && aimC && distPx(fromPt, aimC) > (2 + (bpSpell?.reachBonus ?? 0)) * HEX_PX + 1) {
+          ws.send(JSON.stringify({ type: "error", message: `Beyond reach — ${2 + (bpSpell?.reachBonus ?? 0)} tiles is Rune Shatter's edge.` })); return;
         }
       }
       // Steady Attention (the Heart, 2026-10-18): the first
       // ward or rune of the battle costs 1✦ less — one flag,
       // shared with the ward's raising.
-      let runeCost = def.cost;
+      let runeCost = Math.max(0, def.cost + (bpSpell?.costDelta ?? 0));
       let runeSteadySpent = false;
       const runeSteadyAmt = caster.expKey ? heartEffects(caster.expKey).steadyAmount : 0;
       if (runeSteadyAmt > 0 && !caster.steadyUsed) { runeCost = Math.max(0, runeCost - runeSteadyAmt); runeSteadySpent = true; }
@@ -8879,7 +8984,7 @@ function handleConnection(ws: WebSocket, req?: { headers?: Record<string, string
       // THE CASTING LAW (Phase C): the roll comes after the
       // purse is charged — on a fizzle the energy is spent
       // and no writing stands.
-      { const reck = rollCast(room, caster, def, empowerment.active ? REAGENT_EMPOWERMENT_BONUS : 0); if (!reck.ok) { castUnravels(room, caster, def.name, reck, runeCost); mercyRefund(room, caster, runeCost); sendState(room); return; } }
+      { const reck = rollCast(room, caster, def, (empowerment.active ? REAGENT_EMPOWERMENT_BONUS : 0) + (bpSpell?.rollBonus ?? 0)); if (!reck.ok) { castUnravels(room, caster, def.name, reck, runeCost); mercyRefund(room, caster, runeCost); sendState(room); return; } }
       // ── THE NEW WORKINGS (Nigel, 2026-10-22; seated
       // 2026-10-23): they stand here, past the roll — Bats
       // loosed as a living swarm, the Hold Rune forming over
@@ -9636,7 +9741,7 @@ function handleConnection(ws: WebSocket, req?: { headers?: Record<string, string
         const foe: EnemyUnit = {
           id: nextDarkId(), hex, kind, label: face?.label ?? kind, art: face?.art ?? null,
           power: base.power + Math.floor((lvl - 1) / 3), hp: base.hp + (lvl - 1), maxHp: base.hp + (lvl - 1),
-          pinnedUntil: 0, pos: { ...tileCenter(hex)! }, target: null, lastTile: hex,
+          pinnedUntil: 0, pos: { ...tileCenter(hex)! }, target: null, lastTile: hex, homePos: { ...tileCenter(hex)! },
           armor: enemyACFor(kind) + Math.floor((lvl - 1) / 2), lvl, speedGauge: 0,
         };
         R.dark.set(foe.id, foe);

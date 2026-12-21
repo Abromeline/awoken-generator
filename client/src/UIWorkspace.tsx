@@ -4,6 +4,7 @@ import { setWheatStageOverride, setDreamWeedStageOverride } from "./BuildingMenu
 import { useEnemyArt, ENEMY_ART_QUERY_KEY } from "./enemyArt";
 import { api, GRIMOIRE_ENGINE_FIELDS, GRIMOIRE_HUES, type BetaFreeAccessState, type GrimoireGlyph, type GrimoireSpell, type GrimoireSpellInput, type GrimoireGlyphSort, type GrimoireSpellKind, type ZodiacGraphNode, type ZodiacFxClause } from "./api";
 import { ElementGlyph } from "./glyphs";
+import BlueprintEditor from "./BlueprintEditor";
 import { ELEMENTS, ELEMENT_SCHEME, applyElementPalette, elementPalette, isHexColor, type ElementName } from "./palette";
 // Current default sprites (bundled with the app)
 import glyphSealImg from "./assets/glyphs/seal.png";
@@ -59,7 +60,7 @@ const CURRENT_SPRITES: Record<string, Record<string, string>> = {
   },
 };
 
-type Section = "enemies" | "buildings" | "terrain" | "timers" | "awakening" | "elements" | "table" | "compendium" | "border" | "grimoire" | "starwright";
+type Section = "blueprints" | "enemies" | "buildings" | "terrain" | "timers" | "awakening" | "elements" | "table" | "compendium" | "border" | "grimoire" | "starwright";
 
 // The Monsters Compendium (the game's living copy of the Atelier's roll):
 // entries live in the game's own store (compendium_entries, seeded from
@@ -1053,15 +1054,16 @@ export default function UIWorkspace() {
       <BetaFreeAccessControl />
 
       <div className="workspace-tabs">
-        {(["enemies", "buildings", "terrain", "timers", "awakening", "elements", "table", "compendium", "border", "grimoire", "starwright"] as Section[]).map(s => (
+        {(["blueprints", "enemies", "buildings", "terrain", "timers", "awakening", "elements", "table", "compendium", "border", "grimoire", "starwright"] as Section[]).map(s => (
           <button key={s} className={section === s ? "active" : ""} onClick={() => setSection(s)}>
-            {s === "enemies" ? "👹 Enemies" : s === "buildings" ? "🏗️ Buildings" : s === "terrain" ? "🗺️ Terrain" : s === "timers" ? "⏱️ Timers" : s === "awakening" ? "✨ Awakening" : s === "elements" ? "🌿 Elements" : s === "table" ? "🎲 Discord Table" : s === "compendium" ? "📖 Compendium" : s === "grimoire" ? "📖 Grimoire" : s === "starwright" ? "✦ Starwright" : "🖼️ Card Border"}
+            {s === "blueprints" ? "🧩 Blueprints" : s === "enemies" ? "👹 Enemies" : s === "buildings" ? "🏗️ Buildings" : s === "terrain" ? "🗺️ Terrain" : s === "timers" ? "⏱️ Timers" : s === "awakening" ? "✨ Awakening" : s === "elements" ? "🌿 Elements" : s === "table" ? "🎲 Discord Table" : s === "compendium" ? "📖 Compendium" : s === "grimoire" ? "📖 Grimoire" : s === "starwright" ? "✦ Starwright" : "🖼️ Card Border"}
           </button>
         ))}
       </div>
 
       <input ref={fileRef} type="file" accept="image/png,image/jpeg" style={{ display: "none" }} onChange={handleFile} />
 
+      {section === "blueprints" && <BlueprintEditor />}
       {section === "enemies" && (
         <div className="workspace-grid">
           {ENEMIES.map(name => {

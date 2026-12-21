@@ -1,0 +1,327 @@
+// ── BLUEPRINTS (Nigel, 2026-12-20) ─────────────────────
+// Unreal-style visual scripting for the workshop: Nigel
+// drags nodes, wires them together, and the graph gives a
+// thing different behaviour. Behaviour graphs first (the
+// cursed species) and spell graphs first (the Grimoire's
+// spells), then world-event graphs in the next build —
+// his order, 2026-12-20 08:23.
+//
+// The law of this module: a graph is DATA, never code.
+// Nodes are a fixed whitelist of real machinery the game
+// already runs (chase/flee/wander/hold in the battle
+// settle; cost/reach/roll/heal in the cast roads). No
+// eval, no user text executed, bounded nodes/wires/steps,
+// workshop auth only at the doors (index.ts). A thing with
+// no graph attached behaves exactly as it always has.
+//
+// ONE GAME, BOTH GROUNDS (Nigel, 2026-12-20 19:46:
+// "disord is supposed to be the same game it should also
+// be effected by the blueprint system"): the same graph,
+// same nodes, same values drive the homeland settle and
+// the Discord Table referee. No homeland-only node.
+//
+// Execution model, plain: one white wire road. Start at
+// "When it acts" / "When it is cast", follow the wire;
+// a question node takes its Then or Otherwise road. The
+// first movement node reached decides how it moves;
+// pace/bite/mend nodes multiply/add as the road passes
+// them. Spell nodes add up their changes to the cast.
+
+import { sqlite } from "./store.js";
+
+export type BlueprintKind = "behaviour" | "spell";
+
+export interface BlueprintNodeDef {
+  type: string;
+  kind: BlueprintKind | "both";
+  label: string;
+  plain: string;
+  outs: string[]; // exec out ports, in drawn order
+  hasIn: boolean;
+  value?: { key: string; label: string; def: number; min: number; max: number; step: number };
+}
+
+export const BLUEPRINT_NODES: BlueprintNodeDef[] = [
+  // Behaviour road
+  { type: "start", kind: "behaviour", label: "When it acts", plain: "Every graph begins here, on both grounds — homeland and Discord Table. The road runs each time the creature takes its turn to move and bite.", outs: ["then"], hasIn: false },
+  { type: "if_near", kind: "behaviour", label: "If an Awokin is near", plain: "Asks whether the nearest standing Awokin is within this many hexes. Then road if yes, Otherwise road if no.", outs: ["then", "otherwise"], hasIn: true, value: { key: "range", label: "within hexes", def: 4, min: 1, max: 12, step: 0.5 } },
+  { type: "if_hurt", kind: "behaviour", label: "If it is hurt below", plain: "Asks whether its health has fallen below this share of whole. Then road if yes, Otherwise road if no.", outs: ["then", "otherwise"], hasIn: true, value: { key: "pct", label: "percent of whole health", def: 40, min: 5, max: 95, step: 5 } },
+  { type: "if_bold", kind: "behaviour", label: "If its kind stands bold", plain: "Boldness is Nigel's law: enough of its kind gathered near to dare an attack. Then road if bold, Otherwise if not.", outs: ["then", "otherwise"], hasIn: true },
+  { type: "chase", kind: "behaviour", label: "Chase the nearest Awokin", plain: "It walks straight at the nearest standing Awokin and bites when it arrives, whatever its kind usually does.", outs: ["then"], hasIn: true },
+  { type: "flee", kind: "behaviour", label: "Run from the nearest Awokin", plain: "It walks straight away from the nearest standing Awokin.", outs: ["then"], hasIn: true },
+  { type: "wander", kind: "behaviour", label: "Wander the cursed land", plain: "It drifts over cursed ground near its home, as unbold dark does, on both grounds.", outs: ["then"], hasIn: true },
+  { type: "hold", kind: "behaviour", label: "Hold still and guard", plain: "It does not walk. It still bites anything that comes within reach.", outs: ["then"], hasIn: true },
+  { type: "go_home", kind: "behaviour", label: "Return to its home ground", plain: "It walks back to the ground it rose from, on both grounds.", outs: ["then"], hasIn: true },
+  { type: "pace", kind: "behaviour", label: "Move at this pace", plain: "Multiplies its walking pace from here on. 1 is its usual pace, 2 is twice as fast, 0.5 is half.", outs: ["then"], hasIn: true, value: { key: "mult", label: "times its usual pace", def: 1.5, min: 0.25, max: 3, step: 0.25 } },
+  { type: "bite", kind: "behaviour", label: "Bite this hard", plain: "Multiplies the harm of its bite. 1 is usual, 2 is twice as hard, 0.5 is half.", outs: ["then"], hasIn: true, value: { key: "mult", label: "times its usual bite", def: 1.5, min: 0.25, max: 3, step: 0.25 } },
+  { type: "mend", kind: "behaviour", label: "Mend itself", plain: "It regains this much health each second, up to whole. It never mends past whole.", outs: ["then"], hasIn: true, value: { key: "perSec", label: "health each second", def: 0.5, min: 0, max: 5, step: 0.25 } },
+  // Spell road
+  { type: "cast_start", kind: "spell", label: "When it is cast", plain: "Every spell graph begins here. The road runs once, as the spell is cast, and its changes ride that cast.", outs: ["then"], hasIn: false },
+  { type: "cost", kind: "spell", label: "Change its energy cost", plain: "Adds to the spell's energy price on both grounds, homeland and Table. Negative makes it cheaper; it never falls below free.", outs: ["then"], hasIn: true, value: { key: "delta", label: "energy added (negative = cheaper)", def: 1, min: -10, max: 20, step: 1 } },
+  { type: "reach", kind: "spell", label: "Cast it farther", plain: "Adds hexes to how far from the Tender the spell may land, on both grounds — homeland and Discord Table alike.", outs: ["then"], hasIn: true, value: { key: "bonus", label: "extra hexes of reach", def: 2, min: 0, max: 6, step: 1 } },
+  { type: "roll", kind: "spell", label: "Steady the casting roll", plain: "Adds to the casting roll on both grounds, homeland and Discord Table, so the spell fizzles less. Negative makes it wilder.", outs: ["then"], hasIn: true, value: { key: "bonus", label: "added to the roll", def: 2, min: -5, max: 10, step: 1 } },
+  { type: "heal_more", kind: "spell", label: "Mend more health", plain: "Heal and the Springleaf's burst mend this much extra health, on both grounds. Other spells mend nothing, so there it changes nothing.", outs: ["then"], hasIn: true, value: { key: "bonus", label: "extra health mended", def: 3, min: 0, max: 20, step: 1 } },
+];
+
+const NODE_BY_TYPE = new Map(BLUEPRINT_NODES.map(n => [n.type, n]));
+export const BLUEPRINT_LIMITS = { nodes: 64, wires: 128, steps: 64, name: 80 };
+// The six cursed species, plus the Table's own dealt kinds
+// (hollow/unraveler/tangle still stand at the Table though
+// the homeland converted its rows to species) — every kind
+// that stands on either ground can wear a graph, so no
+// ground's dark stands outside the system.
+export const BEHAVIOUR_TARGETS = ["walker", "mauler", "worm", "moth", "fray", "creeper", "hollow", "unraveler", "tangle"] as const;
+
+export interface BlueprintDoc {
+  nodes: { id: string; type: string; x: number; y: number; values: Record<string, number> }[];
+  wires: { id: string; fromNode: string; fromPort: string; toNode: string }[];
+}
+
+function ensureTables() {
+  sqlite.exec(`CREATE TABLE IF NOT EXISTS blueprint_graphs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, kind TEXT NOT NULL,
+    doc TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 1, updated_at INTEGER NOT NULL)`);
+  sqlite.exec(`CREATE TABLE IF NOT EXISTS blueprint_versions (
+    graph_id INTEGER NOT NULL, version INTEGER NOT NULL, doc TEXT NOT NULL, saved_at INTEGER NOT NULL,
+    PRIMARY KEY (graph_id, version))`);
+  sqlite.exec(`CREATE TABLE IF NOT EXISTS blueprint_attachments (
+    target TEXT PRIMARY KEY, graph_id INTEGER NOT NULL, attached_at INTEGER NOT NULL)`);
+}
+ensureTables();
+
+/** Plain-words validation. Returns the first refusal, or
+ *  null when the graph may run. The same law the editor
+ *  shows Nigel before saving — the server never trusts
+ *  the editor's word alone. */
+export function validateBlueprint(kind: string, doc: any): string | null {
+  if (kind !== "behaviour" && kind !== "spell") return "A blueprint is a behaviour graph or a spell graph — nothing else yet.";
+  if (!doc || !Array.isArray(doc.nodes) || !Array.isArray(doc.wires)) return "The graph is missing its nodes or its wires.";
+  if (doc.nodes.length > BLUEPRINT_LIMITS.nodes) return `Too many nodes — a graph holds at most ${BLUEPRINT_LIMITS.nodes}.`;
+  if (doc.wires.length > BLUEPRINT_LIMITS.wires) return `Too many wires — a graph holds at most ${BLUEPRINT_LIMITS.wires}.`;
+  const ids = new Set<string>();
+  let starts = 0;
+  for (const n of doc.nodes) {
+    if (!n || typeof n.id !== "string" || !n.id || ids.has(n.id)) return "Two nodes share one name inside the graph, or a node has none.";
+    ids.add(n.id);
+    const def = NODE_BY_TYPE.get(String(n.type));
+    if (!def) return `“${String(n.type)}” is not a node the workshop knows.`;
+    if (def.kind !== kind) return `“${def.label}” belongs in a ${def.kind} graph, not a ${kind} graph.`;
+    if (!def.hasIn) starts++;
+    if (def.value) {
+      const v = Number(n.values?.[def.value.key] ?? def.value.def);
+      if (!Number.isFinite(v) || v < def.value.min || v > def.value.max)
+        return `“${def.label}” needs a number between ${def.value.min} and ${def.value.max}.`;
+    }
+  }
+  if (starts !== 1) return kind === "behaviour"
+    ? "A behaviour graph needs exactly one “When it acts” node to begin from."
+    : "A spell graph needs exactly one “When it is cast” node to begin from.";
+  const outTaken = new Set<string>();
+  for (const w of doc.wires) {
+    const from = doc.nodes.find((n: any) => n.id === w?.fromNode);
+    const to = doc.nodes.find((n: any) => n.id === w?.toNode);
+    if (!from || !to) return "A wire runs to a node that is not in the graph.";
+    const def = NODE_BY_TYPE.get(from.type)!;
+    if (!def.outs.includes(String(w.fromPort))) return `“${def.label}” has no road called “${String(w.fromPort)}” to wire from.`;
+    if (!NODE_BY_TYPE.get(to.type)!.hasIn) return "The beginning node takes no wire into it — the road starts there.";
+    const key = `${w.fromNode}:${w.fromPort}`;
+    if (outTaken.has(key)) return `One road out of “${def.label}” can carry only one wire.`;
+    outTaken.add(key);
+  }
+  // No road may loop back on itself: walk every road with a
+  // visited set; a graph that circles would never finish
+  // deciding, so it is refused in plain words.
+  const nextOf = new Map<string, string[]>();
+  for (const w of doc.wires) {
+    const list = nextOf.get(w.fromNode) ?? [];
+    list.push(w.toNode); nextOf.set(w.fromNode, list);
+  }
+  const state = new Map<string, number>(); // 1 = on this road, 2 = done
+  const walk = (id: string): boolean => {
+    if (state.get(id) === 1) return false;
+    if (state.get(id) === 2) return true;
+    state.set(id, 1);
+    for (const nx of nextOf.get(id) ?? []) if (!walk(nx)) return false;
+    state.set(id, 2);
+    return true;
+  };
+  for (const n of doc.nodes) if (!walk(n.id)) return "A wire loops back on itself — the road would circle forever and never decide. Break the loop.";
+  return null;
+}
+
+function cleanDoc(doc: any): BlueprintDoc {
+  return {
+    nodes: doc.nodes.map((n: any) => {
+      const def = NODE_BY_TYPE.get(n.type)!;
+      const values: Record<string, number> = {};
+      if (def.value) values[def.value.key] = Number(n.values?.[def.value.key] ?? def.value.def);
+      return { id: String(n.id), type: n.type, x: Number(n.x) || 0, y: Number(n.y) || 0, values };
+    }),
+    wires: doc.wires.map((w: any, i: number) => ({
+      id: String(w.id ?? `w${i}`), fromNode: String(w.fromNode), fromPort: String(w.fromPort), toNode: String(w.toNode),
+    })),
+  };
+}
+
+// Compiled road cache: target -> parsed doc (or null).
+// Cleared whole on any save/attach/detach — small, honest.
+let roadCache = new Map<string, { kind: BlueprintKind; doc: BlueprintDoc } | null>();
+function clearRoadCache() { roadCache = new Map(); }
+
+function attachedDoc(target: string): { kind: BlueprintKind; doc: BlueprintDoc } | null {
+  if (roadCache.has(target)) return roadCache.get(target)!;
+  let found: { kind: BlueprintKind; doc: BlueprintDoc } | null = null;
+  try {
+    const row = sqlite.prepare(
+      `SELECT g.kind AS kind, g.doc AS doc FROM blueprint_attachments a
+       JOIN blueprint_graphs g ON g.id = a.graph_id WHERE a.target = ?`).get(target) as any;
+    if (row) {
+      const doc = JSON.parse(row.doc);
+      if (!validateBlueprint(row.kind, doc)) found = { kind: row.kind, doc: cleanDoc(doc) };
+    }
+  } catch { found = null; }
+  roadCache.set(target, found);
+  return found;
+}
+
+export interface BehaviourIntent {
+  action: "chase" | "flee" | "wander" | "hold" | "go_home" | null;
+  paceMult: number; powerMult: number; mendPerSec: number;
+}
+
+/** Run a species' behaviour graph for one body, this step.
+ *  Null when the species has no graph — its standing law
+ *  runs untouched. Bounded steps; a broken graph is no
+ *  graph, never a crash in the settle. */
+export function behaviourIntentFor(species: string | null, ctx: { nearDist: number; hpFrac: number; bold: boolean }): BehaviourIntent | null {
+  if (!species) return null;
+  const found = attachedDoc(`enemy:${species}`);
+  if (!found || found.kind !== "behaviour") return null;
+  const { doc } = found;
+  const byId = new Map(doc.nodes.map(n => [n.id, n]));
+  const wireFrom = new Map(doc.wires.map(w => [`${w.fromNode}:${w.fromPort}`, w.toNode]));
+  let cur = doc.nodes.find(n => n.type === "start");
+  const intent: BehaviourIntent = { action: null, paceMult: 1, powerMult: 1, mendPerSec: 0 };
+  for (let step = 0; cur && step < BLUEPRINT_LIMITS.steps; step++) {
+    let port = "then";
+    switch (cur.type) {
+      case "if_near": port = ctx.nearDist <= (cur.values.range ?? 4) ? "then" : "otherwise"; break;
+      case "if_hurt": port = ctx.hpFrac * 100 < (cur.values.pct ?? 40) ? "then" : "otherwise"; break;
+      case "if_bold": port = ctx.bold ? "then" : "otherwise"; break;
+      case "chase": case "flee": case "wander": case "hold": case "go_home":
+        if (!intent.action) intent.action = cur.type as BehaviourIntent["action"];
+        break;
+      case "pace": intent.paceMult *= cur.values.mult ?? 1; break;
+      case "bite": intent.powerMult *= cur.values.mult ?? 1; break;
+      case "mend": intent.mendPerSec += cur.values.perSec ?? 0; break;
+    }
+    const nextId = wireFrom.get(`${cur.id}:${port}`);
+    cur = nextId ? byId.get(nextId) : undefined;
+  }
+  intent.paceMult = Math.min(6, Math.max(0.1, intent.paceMult));
+  intent.powerMult = Math.min(6, Math.max(0.1, intent.powerMult));
+  intent.mendPerSec = Math.min(10, Math.max(0, intent.mendPerSec));
+  return intent;
+}
+
+export interface SpellGraphChanges { costDelta: number; reachBonus: number; rollBonus: number; healBonus: number }
+
+/** Run a spell's graph for one cast. Null when the spell
+ *  has no graph — its standing numbers ride untouched. */
+export function spellGraphChangesFor(spellKey: string): SpellGraphChanges | null {
+  const found = attachedDoc(`spell:${spellKey}`);
+  if (!found || found.kind !== "spell") return null;
+  const { doc } = found;
+  const byId = new Map(doc.nodes.map(n => [n.id, n]));
+  const wireFrom = new Map(doc.wires.map(w => [`${w.fromNode}:${w.fromPort}`, w.toNode]));
+  let cur = doc.nodes.find(n => n.type === "cast_start");
+  const ch: SpellGraphChanges = { costDelta: 0, reachBonus: 0, rollBonus: 0, healBonus: 0 };
+  for (let step = 0; cur && step < BLUEPRINT_LIMITS.steps; step++) {
+    if (cur.type === "cost") ch.costDelta += cur.values.delta ?? 0;
+    else if (cur.type === "reach") ch.reachBonus += cur.values.bonus ?? 0;
+    else if (cur.type === "roll") ch.rollBonus += cur.values.bonus ?? 0;
+    else if (cur.type === "heal_more") ch.healBonus += cur.values.bonus ?? 0;
+    const nextId = wireFrom.get(`${cur.id}:then`);
+    cur = nextId ? byId.get(nextId) : undefined;
+  }
+  ch.costDelta = Math.min(40, Math.max(-20, ch.costDelta));
+  ch.reachBonus = Math.min(12, Math.max(0, ch.reachBonus));
+  ch.rollBonus = Math.min(20, Math.max(-10, ch.rollBonus));
+  ch.healBonus = Math.min(40, Math.max(0, ch.healBonus));
+  return ch;
+}
+
+// ── The workshop doors' work ────────────────────────────
+export function blueprintShelf(spells: { key: string; name: string }[]) {
+  const graphs = (sqlite.prepare("SELECT id, name, kind, doc, version, updated_at AS updatedAt FROM blueprint_graphs ORDER BY updated_at DESC").all() as any[])
+    .map(g => ({ id: g.id, name: g.name, kind: g.kind, doc: JSON.parse(g.doc), version: g.version, updatedAt: g.updatedAt,
+      versions: (sqlite.prepare("SELECT version, saved_at AS savedAt FROM blueprint_versions WHERE graph_id = ? ORDER BY version DESC").all(g.id) as any[]) }));
+  const attachments = sqlite.prepare("SELECT target, graph_id AS graphId FROM blueprint_attachments").all() as any[];
+  return { graphs, attachments, nodes: BLUEPRINT_NODES, limits: BLUEPRINT_LIMITS,
+    targets: { behaviour: BEHAVIOUR_TARGETS.map(s => ({ target: `enemy:${s}`, label: s[0].toUpperCase() + s.slice(1) })),
+      spell: spells.map(s => ({ target: `spell:${s.key}`, label: s.name })) } };
+}
+
+export function saveBlueprint(args: { id?: number; name: string; kind: string; doc: any }): { id: number; version: number } | { error: string } {
+  const name = String(args.name ?? "").trim().slice(0, BLUEPRINT_LIMITS.name);
+  if (!name) return { error: "Give the graph a name first — a name you will know it by." };
+  const refusal = validateBlueprint(args.kind, args.doc);
+  if (refusal) return { error: refusal };
+  const doc = JSON.stringify(cleanDoc(args.doc));
+  const now = Date.now();
+  if (args.id) {
+    const row = sqlite.prepare("SELECT kind, version FROM blueprint_graphs WHERE id = ?").get(args.id) as any;
+    if (!row) return { error: "That graph is no longer on the shelf." };
+    if (row.kind !== args.kind) return { error: "A graph keeps its kind — make a new graph for the other kind." };
+    const version = Number(row.version) + 1;
+    sqlite.prepare("UPDATE blueprint_graphs SET name = ?, doc = ?, version = ?, updated_at = ? WHERE id = ?").run(name, doc, version, now, args.id);
+    sqlite.prepare("INSERT INTO blueprint_versions (graph_id, version, doc, saved_at) VALUES (?, ?, ?, ?)").run(args.id, version, doc, now);
+    clearRoadCache();
+    return { id: args.id, version };
+  }
+  const info = sqlite.prepare("INSERT INTO blueprint_graphs (name, kind, doc, version, updated_at) VALUES (?, ?, ?, 1, ?)").run(name, args.kind, doc, now);
+  const id = Number(info.lastInsertRowid);
+  sqlite.prepare("INSERT INTO blueprint_versions (graph_id, version, doc, saved_at) VALUES (?, 1, ?, ?)").run(id, doc, now);
+  clearRoadCache();
+  return { id, version: 1 };
+}
+
+export function restoreBlueprintVersion(id: number, version: number): { version: number } | { error: string } {
+  const graph = sqlite.prepare("SELECT version FROM blueprint_graphs WHERE id = ?").get(id) as any;
+  if (!graph) return { error: "That graph is no longer on the shelf." };
+  const old = sqlite.prepare("SELECT doc FROM blueprint_versions WHERE graph_id = ? AND version = ?").get(id, version) as any;
+  if (!old) return { error: "That saved version is not on the shelf." };
+  const next = Number(graph.version) + 1;
+  const now = Date.now();
+  sqlite.prepare("UPDATE blueprint_graphs SET doc = ?, version = ?, updated_at = ? WHERE id = ?").run(old.doc, next, now, id);
+  sqlite.prepare("INSERT INTO blueprint_versions (graph_id, version, doc, saved_at) VALUES (?, ?, ?, ?)").run(id, next, old.doc, now);
+  clearRoadCache();
+  return { version: next };
+}
+
+export function deleteBlueprint(id: number): { error: string } | { ok: true } {
+  sqlite.prepare("DELETE FROM blueprint_attachments WHERE graph_id = ?").run(id);
+  sqlite.prepare("DELETE FROM blueprint_versions WHERE graph_id = ?").run(id);
+  sqlite.prepare("DELETE FROM blueprint_graphs WHERE id = ?").run(id);
+  clearRoadCache();
+  return { ok: true };
+}
+
+export function attachBlueprint(target: string, graphId: number | null): { error: string } | { ok: true } {
+  if (graphId == null) {
+    sqlite.prepare("DELETE FROM blueprint_attachments WHERE target = ?").run(target);
+    clearRoadCache();
+    return { ok: true };
+  }
+  const graph = sqlite.prepare("SELECT kind FROM blueprint_graphs WHERE id = ?").get(graphId) as any;
+  if (!graph) return { error: "That graph is no longer on the shelf." };
+  const wantKind = target.startsWith("enemy:") ? "behaviour" : target.startsWith("spell:") ? "spell" : null;
+  if (!wantKind) return { error: "That is not a thing a graph can be given to yet." };
+  if (graph.kind !== wantKind) return { error: `A ${graph.kind} graph cannot be given to that — it needs a ${wantKind} graph.` };
+  if (wantKind === "behaviour" && !(BEHAVIOUR_TARGETS as readonly string[]).includes(target.slice(6)))
+    return { error: "That kind of dark is not on the list a behaviour graph can be given to." };
+  sqlite.prepare("INSERT INTO blueprint_attachments (target, graph_id, attached_at) VALUES (?, ?, ?) ON CONFLICT(target) DO UPDATE SET graph_id = excluded.graph_id, attached_at = excluded.attached_at")
+    .run(target, graphId, Date.now());
+  clearRoadCache();
+  return { ok: true };
+}
