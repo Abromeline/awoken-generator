@@ -2952,7 +2952,11 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
         setEnergy(r.energy);
         const telling = r.events.find((e) => /Erosion|found|complete|lake|loot|dark|island|tosses|orbit|coalesce/i.test(e));
         if (telling) showHexNotice(telling);
-        if (r.changed && Date.now() - lastRefresh > 4000) {
+        // PURIFY RESPONDS (Nigel, 2026-12-21): a cleansing
+        // act answers at once, not on the 4 s throttle —
+        // each column turns as its purify lands.
+        const purifyLanded = r.events.some((e) => /purifies \d+ column/.test(e));
+        if (r.changed && (purifyLanded || Date.now() - lastRefresh > 4000)) {
           lastRefresh = Date.now();
           // shed bricks fall first; the land answers after
           if (r.fallingBricks?.length) refreshAfterFalling(r.fallingBricks);

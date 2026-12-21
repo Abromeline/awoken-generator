@@ -984,14 +984,21 @@ const TIER_NEAR = 0, TIER_MID = 1, TIER_FAR = 2;
  *  pays for the re-deal (Nigel, 2026-12-06). */
 const MID_REACH = 170;
 
-// Per-tile signature fragments cached on the tile object
+// Per-tile signature fragments cached on the tile object.
+// PURIFY RESPONDS (Nigel, 2026-12-21: rings stood over
+// columns that only showed purified once the whole job
+// registered): the fragment must carry each column's
+// purified flag — tileStructKey always did, but this
+// signature gates the terrain effect, so a purify-only
+// snapshot changed nothing here and the land never
+// rebuilt until the claim flipped the tile's curse.
 // itself: an unchanged tile (structural sharing keeps its
 // object) never re-stringifies its columns on a snapshot.
 const _tileSigCache = new WeakMap<object, string>();
 function tileSigFragment(t: any): string {
   let v = _tileSigCache.get(t);
   if (v === undefined) {
-    v = `${t.id}:${t.q},${t.r}:${t.cursed}:${t.height ?? ""}:${t.traysSealed ?? ""}:${t.rubbleHeight ?? 0}:${t.element}:${t.building ?? ""}:${t.founding ?? 0}:${t.waterLevel ?? 0}:${t.z ?? 0}:${t.mix ? `${Math.round(t.mix.sky)}/${Math.round(t.mix.stone)}/${Math.round(t.mix.tide)}/${Math.round(t.mix.root)}` : ""}:${t.attuneElement ?? ""}${t.attunePoints == null ? "" : Math.round(t.attunePoints)}:${t.columns ? t.columns.map((c: any) => `${c.i},${c.j}+${c.offset}/${c.bottom ?? ""}`).join(",") : ""}`;
+    v = `${t.id}:${t.q},${t.r}:${t.cursed}:${t.height ?? ""}:${t.traysSealed ?? ""}:${t.rubbleHeight ?? 0}:${t.element}:${t.building ?? ""}:${t.founding ?? 0}:${t.waterLevel ?? 0}:${t.z ?? 0}:${t.mix ? `${Math.round(t.mix.sky)}/${Math.round(t.mix.stone)}/${Math.round(t.mix.tide)}/${Math.round(t.mix.root)}` : ""}:${t.attuneElement ?? ""}${t.attunePoints == null ? "" : Math.round(t.attunePoints)}:${t.columns ? t.columns.map((c: any) => `${c.i},${c.j}+${c.offset}/${c.bottom ?? ""}${c.purified ? "p" : ""}`).join(",") : ""}`;
     _tileSigCache.set(t, v);
   }
   return v;
@@ -5480,6 +5487,11 @@ function readStats(rt: Runtime) {
     glideList: [...rt.glides.entries()].map(([k, g]) => ({ k, cur: [Math.round(g.curQ * 100) / 100, Math.round(g.curR * 100) / 100], tgt: [g.tgtQ, g.tgtR], z: Math.round(g.spr.position.z * 1000) / 1000 })),
     tufts,
     chunks: rt.chunks.size,
+    // purify census (2026-12-21): rings standing vs
+    // columns the served land calls purified — a drive
+    // reads both mid-job to prove each column answers
+    terraformRings: rt.ringGroup.children.filter((c) => (c as THREE.Mesh).userData.terraform).length,
+    purifiedColumns: (_propsRef?.current?.tiles ?? []).reduce((n, t) => n + (t.columns ?? []).filter((c) => c.purified).length, 0),
     queued: rt.buildQueue.length,
     lastLandUpdate: rt.lastLandUpdate,
     buildMs: (window as unknown as Record<string, unknown>).__v08BuildMs ?? null,
