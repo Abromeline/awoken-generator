@@ -144,10 +144,27 @@ export function strikeStartsAt(at: number, firstAt: number, lastAt: number, now:
 /** The five tintable elements (the palette's own keys). */
 export const SHARD_TINT_ELEMENTS = ["root", "tide", "sky", "stone", "fire"] as const;
 
+/** BLUEPRINT LAUNCH FACES (Nigel, 2026-12-21 — "i already
+ *  made flipbooks for projectiles why not use those?"):
+ *  every Launch type flies HIS matter-shard flipbook, the
+ *  six frames animated in flight, tinted by the standing
+ *  luminance-ramp law. Fire and stone already ride their
+ *  element tints; dark shard and web take these two.
+ *  No dedicated web/stone/fire flipbook of his stands in
+ *  the repo or File Post (the proj-*.webp element sprites
+ *  are the 2026-10-17 dream round, not his hand) — so no
+ *  lookalike is substituted: his frames, type tint, and
+ *  ember shed around the art carry each type. */
+export const LAUNCH_SHARD_TINTS: Record<string, string> = {
+  dark: "#8a3ffc",
+  web: "#cfe4e2",
+};
+
 /** The SVG filter id Territory defines for an element's tint,
  *  or null when the element carries no tint (neutral, unknown). */
 export function shardTintFilterId(element: string | null | undefined): string | null {
-  return element && (SHARD_TINT_ELEMENTS as readonly string[]).includes(element) ? `shard-tint-${element}` : null;
+  return element && ((SHARD_TINT_ELEMENTS as readonly string[]).includes(element) || element in LAUNCH_SHARD_TINTS)
+    ? `shard-tint-${element}` : null;
 }
 
 /** The five-stop luminance ramp for one element colour, as the

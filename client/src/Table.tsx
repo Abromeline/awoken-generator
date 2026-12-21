@@ -40,7 +40,7 @@ import glyphBlade from "./assets/glyphs/blade.png";
 import glyphBlades from "./assets/glyphs/blades.png";
 import glyphCoil from "./assets/glyphs/coil.png";
 import { ANIMATED_GLYPH } from "./effects";
-import { MATTER_SHARD_FRAMES, SHARD_DRAW_W, SHARD_DRAW_H, shardFlightMsFor, strikeStartsAt, shardTintFilterId, shardTintRamp, SHARD_TINT_ELEMENTS, shardFrameViewBox } from "./matterShard";
+import { MATTER_SHARD_FRAMES, SHARD_DRAW_W, SHARD_DRAW_H, shardFlightMsFor, strikeStartsAt, shardTintFilterId, shardTintRamp, SHARD_TINT_ELEMENTS, LAUNCH_SHARD_TINTS, shardFrameViewBox } from "./matterShard";
 import { flightMsForPace, sizeScaleForLevel, arcPoint, shotGrowthScale } from "./flightLaw";
 import { batsFrameAt, holdRuneFrameAt, SHATTER_PIECES } from "./workingFx";
 import { brambleFrameAt, brambleMoteFrameAt, BRAMBLE_DRAW_W, BRAMBLE_ASPECT, BRAMBLE_CENTRE_OFF, BRAMBLE_BASE_OFF, BRAMBLE_MOTE_SCALE } from "./brambleFx";
@@ -55,6 +55,7 @@ import blackGateImg from "./assets/effects/black-gate.png";
 import { playSummonFx, playRecallPoof, playFigureRise, figureArtEls } from "./summonFx";
 import { elementPalette } from "./palette";
 import { OrbitShards, ImpactFx } from "./MatterFxSvg";
+import { brickFrame } from "./brickArt";
 import { ELEMENT_FX, clampFx, faceForElement, type ProjectileFx } from "./matterFx";
 import StorytellerConsole, { type StTool, type StRadialState } from "./StorytellerConsole";
 import type { CampaignBoardApi, BoardTileView } from "./CampaignBoard3D";
@@ -4996,7 +4997,20 @@ export default function Table({ campaignDoor = false }: { campaignDoor?: boolean
                     </filter>
                   );
                 })}
-                {/* THE TAIL'S TINT (Nigel, 2026-11-10): the
+                {Object.entries(LAUNCH_SHARD_TINTS).map(([el, col]) => {
+              const ramp = shardTintRamp(col);
+              return (
+                <filter key={el} id={`shard-tint-${el}`} colorInterpolationFilters="sRGB" x="-5%" y="-5%" width="110%" height="110%">
+                  <feColorMatrix type="saturate" values="0" />
+                  <feComponentTransfer>
+                    <feFuncR type="table" tableValues={ramp.r} />
+                    <feFuncG type="table" tableValues={ramp.g} />
+                    <feFuncB type="table" tableValues={ramp.b} />
+                  </feComponentTransfer>
+                </filter>
+              );
+            })}
+            {/* THE TAIL'S TINT (Nigel, 2026-11-10): the
                     soft blur the tail-wake ellipses wear —
                     the homeland def's twin, one shared
                     filter; each flight's wake is an ellipse
@@ -5050,7 +5064,7 @@ export default function Table({ campaignDoor = false }: { campaignDoor?: boolean
                   // head on the arc's tangent the whole way.
                   const fade = road < 0.06 ? road / 0.06 : road > 0.94 ? (1 - road) / 0.06 : 1;
                   if (fade <= 0) return null;
-                  const tint = shot.dark ? null : shardTintFilterId(shot.element);
+                  const tint = shardTintFilterId(shot.element); // launch types wear his frames tinted (dark/web included)
                   const sizeScale = shot.dark ? 1 : sizeScaleForLevel(shot.level) * shotGrowthScale(road);
                   const shotW = SHOT_W * sizeScale, shotH = SHOT_H * sizeScale;
                   return (
@@ -5085,10 +5099,16 @@ export default function Table({ campaignDoor = false }: { campaignDoor?: boolean
                           in his own art, tinted by the standing
                           tint law. The tail's wake above is
                           untouched. */}
+                      {shot.fx?.style === "meteor" ? (() => {
+                        // MATTER METEOR: his brick painting is the core, embers shed around it
+                        const bf = brickFrame(shot.id);
+                        const bw = shotW * 0.85, bh = bw * (bf.h / bf.w);
+                        return <image data-meteor-brick="" href={bf.src} x={-bw / 2} y={-bh / 2} width={bw} height={bh} opacity={fade} />;
+                      })() : (
                       <svg data-shard-frame="" x={-shotW / 2} y={-shotH / 2} width={shotW} height={shotH} viewBox={shardFrameViewBox(slice)} overflow="hidden">
                         <image href={MATTER_SHARD_FRAMES[slice]} x={0} y={0} width={512} height={273} opacity={fade}
                           filter={tint ? `url(#${tint})` : undefined} />
-                      </svg>
+                      </svg>)}
                     </g>
                   );
                 })}

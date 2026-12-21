@@ -97,6 +97,7 @@ import { buildCursedRig, makeShadowPool, makeWebPatch, CURSED_MODEL_SCALE, type 
 import { detailDistance, getDetailLevel, onDetailChange, setDetailLevel } from "./voxelDetail";
 import { weaponImg, shieldImg, type WeaponKey } from "./weaponArt";
 import { MATTER_SHARD_FRAMES } from "./matterShard";
+import { BRICK_FRAMES } from "./brickArt";
 import { FX_POOL_3D, FX_BURST, FX_DISSOLVE, FX_METEOR, FX_ORBIT_SHARDS, ELEMENT_FX, burstSpecs, dissolveSpecs, purifySpecs, fxAt, orbitShardAt, ringAt, clampFx, faceForElement, type FxSpec } from "./matterFx";
 import type { MovementBuffers } from "./movementStream";
 import shrubArt from "./assets/shrubs/shrub.png";
@@ -921,6 +922,7 @@ interface Runtime {
   fxParts: FxParticle[];
   fxRings: FxRing[];
   shardFrameTex: THREE.Texture[];
+  brickTex: THREE.Texture[];
   purifyPoints: { x: number; y: number; z: number }[];
   lastPurifyFx: number;
   glowLights: THREE.PointLight[];
@@ -1624,6 +1626,11 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
       const t = new THREE.TextureLoader().load(src);
       t.colorSpace = THREE.SRGBColorSpace; return t;
     });
+    // MATTER METEOR core: Nigel's brick paintings (brickArt.ts)
+    const brickTex = BRICK_FRAMES.map((bf) => {
+      const t = new THREE.TextureLoader().load(bf.src);
+      t.colorSpace = THREE.SRGBColorSpace; return t;
+    });
     const rockGroup = new THREE.Group(); scene.add(rockGroup);
     // the bastion family's glow: body lit from inside, the
     // beacon art's own values (core white, body #E0F0E0, the
@@ -1658,7 +1665,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
       shardTex: shardTexture(), hemi, keyLight: key, rain: null,
       tileKeys: null, strikesInit: false, lastStrikeId: 0, lastWeaponAt: 0,
       hitMesh: null, hitTileIndex: new Map(), lastLandUpdate: null,
-      fxMesh, fxParts: [], fxRings: [], shardFrameTex, purifyPoints: [], lastPurifyFx: 0,
+      fxMesh, fxParts: [], fxRings: [], shardFrameTex, brickTex, purifyPoints: [], lastPurifyFx: 0,
       mats, barkMat, leafMat, tuftMat, tuftGeo: tuftGeometry(), waterMat,
       skyGroup, skySpin, skyMats, detailDist: detailDistance(),
       cam: { az: Math.PI / 4, el: 0.62, radius: 190, tx: 0, ty: 0, tz: 0 },
@@ -5220,12 +5227,13 @@ function spawnFlight(rt: Runtime, fx: number, fy: number, fz: number, tx: number
   const trail = pfx ? pfx.trail : FX_ORBIT_SHARDS;
   // the core is Nigel's matter shard art, frames cycling,
   // tinted by element — the same face the flat faces fly
-  const mat = new THREE.SpriteMaterial({ map: rt.shardFrameTex[0], color: new THREE.Color(tint), transparent: true, depthWrite: false, fog: false });
+  const mat = new THREE.SpriteMaterial({ map: meteor ? rt.brickTex[Math.abs(opts.seed ?? 0) % rt.brickTex.length] : rt.shardFrameTex[0],
+    color: new THREE.Color(meteor ? "#ffffff" : tint), transparent: true, depthWrite: false, fog: false });
   const spr = new THREE.Sprite(mat);
   const dist = Math.hypot(tx - fx, ty - fy);
   const dur = Math.max(0.18, Math.min(0.95, dist * 0.028)) * durScale;
   const core = meteor ? 4.6 : 2.9;
-  spr.scale.set(core, core * 0.53, 1);
+  spr.scale.set(core, core * (meteor ? 0.85 : 0.53), 1);
   spr.position.set(fx, fy, fz);
   rt.flightGroup.add(spr);
   const orbit: THREE.Sprite[] = [];
@@ -5262,8 +5270,12 @@ function advanceFlights(rt: Runtime, dt: number) {
     const py = f.fy + (f.ty - f.fy) * t;
     const pz = f.fz + (f.tz - f.fz) * t + Math.sin(Math.PI * t) * 2.4;
     f.spr.position.set(px, py, pz);
-    const frame = Math.min(rt.shardFrameTex.length - 1, Math.floor(t * rt.shardFrameTex.length));
-    (f.spr.material as THREE.SpriteMaterial).map = rt.shardFrameTex[frame];
+    if (f.meteor) {
+      (f.spr.material as THREE.SpriteMaterial).rotation = t * 5.5; // the brick tumbles
+    } else {
+      const frame = Math.min(rt.shardFrameTex.length - 1, Math.floor(t * rt.shardFrameTex.length));
+      (f.spr.material as THREE.SpriteMaterial).map = rt.shardFrameTex[frame];
+    }
     (f.spr.material as THREE.SpriteMaterial).opacity = (f.hit ? 1 : 0.65) * (t > 0.92 ? 1 - (t - 0.92) / 0.08 : 1);
     const age = t * f.dur;
     f.orbit.forEach((os, oi) => {

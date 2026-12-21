@@ -92,7 +92,7 @@ import { AspectAttunement } from "./AspectAttunement";
 import { elementPalette } from "./palette";
 import { OrbitShards, ImpactFx } from "./MatterFxSvg";
 import { ELEMENT_FX, clampFx, faceForElement, type ProjectileFx } from "./matterFx";
-import { MATTER_SHARD_FRAMES, SHARD_DRAW_W, SHARD_DRAW_H, shardFlightMsFor, strikeStartsAt, shardTintFilterId, shardTintRamp, SHARD_TINT_ELEMENTS, shardFrameViewBox } from "./matterShard";
+import { MATTER_SHARD_FRAMES, SHARD_DRAW_W, SHARD_DRAW_H, shardFlightMsFor, strikeStartsAt, shardTintFilterId, shardTintRamp, SHARD_TINT_ELEMENTS, LAUNCH_SHARD_TINTS, shardFrameViewBox } from "./matterShard";
 import { flightMsForPace, sizeScaleForLevel, arcPoint, shotGrowthScale } from "./flightLaw";
 import { brickFrame } from "./brickArt";
 import { playElementSound } from "./elementSounds";
@@ -11453,6 +11453,19 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
                 </filter>
               );
             })}
+            {Object.entries(LAUNCH_SHARD_TINTS).map(([el, col]) => {
+              const ramp = shardTintRamp(col);
+              return (
+                <filter key={el} id={`shard-tint-${el}`} colorInterpolationFilters="sRGB" x="-5%" y="-5%" width="110%" height="110%">
+                  <feColorMatrix type="saturate" values="0" />
+                  <feComponentTransfer>
+                    <feFuncR type="table" tableValues={ramp.r} />
+                    <feFuncG type="table" tableValues={ramp.g} />
+                    <feFuncB type="table" tableValues={ramp.b} />
+                  </feComponentTransfer>
+                </filter>
+              );
+            })}
             {/* THE TAIL'S TINT (Nigel, 2026-11-10): the soft
                 blur the tail-wake ellipses wear — one shared
                 filter; each flight's wake is an ellipse in
@@ -11596,7 +11609,7 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
                     his own art, tinted by the standing tint
                     law; no layer is added around it. The
                     tail's wake above is untouched. */}
-                {f.brick ? (() => {
+                {f.brick || f.pfx?.style === "meteor" ? (() => {
                   // BRICK IN FLIGHT (Nigel, 2026-10-27 /
                   // 2026-11-10): a witnessed brick blow flies
                   // Nigel's brick painting on the same road —
@@ -11606,7 +11619,7 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
                   // wash in place of both. Its variant is the
                   // strike's own, steady per blow.
                   const bf = brickFrame(f.variant ?? 0);
-                  const bw = drawW * 0.6, bh = bw * (bf.h / bf.w);
+                  const bw = drawW * (f.pfx?.style === "meteor" ? 0.85 : 0.6), bh = bw * (bf.h / bf.w);
                   return (
                     <image data-brick-flight="" href={bf.src} x={-bw / 2} y={-bh / 2} width={bw} height={bh} opacity={fade} />
                   );
