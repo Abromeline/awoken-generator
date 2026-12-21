@@ -54,9 +54,8 @@ import bulwarkShieldImg from "./assets/effects/bulwark-shield.png";
 import blackGateImg from "./assets/effects/black-gate.png";
 import { playSummonFx, playRecallPoof, playFigureRise, figureArtEls } from "./summonFx";
 import { elementPalette } from "./palette";
-import { OrbitShards, ImpactFx } from "./MatterFxSvg";
-import { brickFrame } from "./brickArt";
-import { ELEMENT_FX, clampFx, faceForElement, type ProjectileFx } from "./matterFx";
+import { OrbitShards, ImpactFx, HexBrick, WebCluster } from "./MatterFxSvg";
+import { ELEMENT_FX, clampFx, faceForElement, type ProjectileFx, ARC_TRACE_BACK } from "./matterFx";
 import StorytellerConsole, { type StTool, type StRadialState } from "./StorytellerConsole";
 import type { CampaignBoardApi, BoardTileView } from "./CampaignBoard3D";
 const CampaignBoard3D = lazy(() => import("./CampaignBoard3D"));
@@ -5029,7 +5028,7 @@ export default function Table({ campaignDoor = false }: { campaignDoor?: boolean
                       <g key={shot.id} pointerEvents="none" transform={`translate(${shot.to.x} ${shot.to.y})`}>
                         <ImpactFx seed={shot.id} elapsedMs={elapsed - shot.flightMs}
                           color={faceForElement(shot.element)?.color ?? (shot.dark ? ELEMENT_FX.dark : (ELEMENT_FX[shot.element ?? "neutral"] ?? ELEMENT_FX.neutral))}
-                          unit={34} felled={shot.killed} meteor={shot.fx?.style === "meteor"} burst={shot.fx?.burst} />
+                          unit={34} felled={shot.killed} meteor={shot.element !== "web" && shot.fx?.style === "meteor"} burst={shot.fx?.burst} kind={shot.element ?? undefined} />
                       </g>
                     );
                   }
@@ -5042,7 +5041,7 @@ export default function Table({ campaignDoor = false }: { campaignDoor?: boolean
                   // size. A dark blow keeps its straight
                   // road and its standing size.
                   const chordX = shot.to.x - shot.from.x, chordY = shot.to.y - shot.from.y;
-                  const arc = shot.dark ? null : arcPoint(chordX, chordY, road);
+                  const arc = arcPoint(chordX, chordY, road); // ARC TRACE
                   const x = shot.from.x + (arc ? arc.x : chordX * road);
                   const y = shot.from.y + (arc ? arc.y : chordY * road);
                   const heading = arc ? arc.headingDeg : Math.atan2(shot.to.y - shot.from.y, shot.to.x - shot.from.x) * 180 / Math.PI;
@@ -5067,48 +5066,39 @@ export default function Table({ campaignDoor = false }: { campaignDoor?: boolean
                   const tint = shardTintFilterId(shot.element); // launch types wear his frames tinted (dark/web included)
                   const sizeScale = shot.dark ? 1 : sizeScaleForLevel(shot.level) * shotGrowthScale(road);
                   const shotW = SHOT_W * sizeScale, shotH = SHOT_H * sizeScale;
+                  const isWeb = shot.element === "web";
+                  const isMeteor = !isWeb && shot.fx?.style === "meteor";
                   return (
-                    <g key={shot.id} pointerEvents="none" opacity={shot.hit ? 1 : 0.65} transform={`translate(${x} ${y}) rotate(${heading})`}>
-                      <OrbitShards tSec={elapsed / 1000} radius={shot.fx?.style === "meteor" ? 36 : 24} count={shot.fx ? shot.fx.trail : 3} kind={shot.element ?? undefined}
-                        color={faceForElement(shot.element)?.color ?? (shot.dark ? ELEMENT_FX.dark : (ELEMENT_FX[shot.element ?? "neutral"] ?? ELEMENT_FX.neutral))} size={5.5 * (faceForElement(shot.element)?.ember ?? 1)} />
-                      {/* THE TAIL'S TINT (Nigel, 2026-11-10),
-                          the homeland wake's twin: behind the
-                          shard, a soft ellipse of the shot's
-                          own element colour — the LIVE palette
-                          colour the tint ramp is built from,
-                          the shot's element being the strike's
-                          served element — centred behind the
-                          drawn box's heart and reaching past
-                          its tail, so it turns on the arc's
-                          tangent and grows on the road with
-                          the shard and never reaches the head.
-                          A neutral shot and a dark blow wear
-                          no wake, as they wear no tint. */}
-                      {tint && (
+                    <g key={shot.id} pointerEvents="none" opacity={shot.hit ? 1 : 0.65}>
+                      {!isWeb && !isMeteor && ARC_TRACE_BACK.map((back, ai) => {
+                        const r2 = road - back; if (r2 <= 0) return null;
+                        const a2 = arcPoint(chordX, chordY, r2);
+                        const sl2 = Math.min(MATTER_SHARD_FRAMES.length - 1, Math.floor(r2 * MATTER_SHARD_FRAMES.length));
+                        const w2 = shotW * (0.92 - ai * 0.1), h2 = shotH * (0.92 - ai * 0.1);
+                        return (
+                          <g key={`trace${ai}`} data-arc-trace={ai} transform={`translate(${shot.from.x + a2.x} ${shot.from.y + a2.y}) rotate(${a2.headingDeg})`} opacity={0.34 - ai * 0.07}>
+                            <svg x={-w2 / 2} y={-h2 / 2} width={w2} height={h2} viewBox={shardFrameViewBox(sl2)} overflow="hidden">
+                              <image href={MATTER_SHARD_FRAMES[sl2]} x={0} y={0} width={512} height={273} filter={tint ? `url(#${tint})` : undefined} />
+                            </svg>
+                          </g>
+                        );
+                      })}
+                    <g transform={`translate(${x} ${y}) rotate(${heading})`}>
+                      {!isWeb && <OrbitShards tSec={elapsed / 1000} radius={isMeteor ? 36 : 24} count={shot.fx ? shot.fx.trail : 3} kind={shot.element ?? undefined}
+                        color={faceForElement(shot.element)?.color ?? (shot.dark ? ELEMENT_FX.dark : (ELEMENT_FX[shot.element ?? "neutral"] ?? ELEMENT_FX.neutral))} size={5.5 * (faceForElement(shot.element)?.ember ?? 1)} />}
+                      {tint && !isWeb && !isMeteor && (
                         <ellipse cx={-shotW * 0.30} cy={0} rx={shotW * 0.36} ry={shotH * 0.48}
                           fill={elementPalette[shot.element as keyof typeof elementPalette]} fillOpacity={0.5}
                           filter="url(#shard-tail-soft)" />
                       )}
-                      {/* THE SHARD'S GLOW IS STRUCK (Nigel,
-                          2026-11-15, from his play): the Push
-                          83 halo, the homeland halo's twin,
-                          stood here — an engine-added wash of
-                          the element colour centred on the
-                          shard. Struck with its twin: the only
-                          glow a shot wears is the glow painted
-                          in his own art, tinted by the standing
-                          tint law. The tail's wake above is
-                          untouched. */}
-                      {shot.fx?.style === "meteor" ? (() => {
-                        // MATTER METEOR: his brick painting is the core, embers shed around it
-                        const bf = brickFrame(shot.id);
-                        const bw = shotW * 0.85, bh = bw * (bf.h / bf.w);
-                        return <image data-meteor-brick="" href={bf.src} x={-bw / 2} y={-bh / 2} width={bw} height={bh} opacity={fade} />;
-                      })() : (
+                      {isWeb ? <WebCluster tSec={elapsed / 1000} radius={27} count={9 + (shot.fx?.trail ?? 0)} />
+                      : isMeteor ? <HexBrick r={shotW * 0.34} tumble={road * 5.5} opacity={fade} color={faceForElement(shot.element)?.color ?? ELEMENT_FX[shot.element ?? "stone"] ?? ELEMENT_FX.stone} />
+                      : (
                       <svg data-shard-frame="" x={-shotW / 2} y={-shotH / 2} width={shotW} height={shotH} viewBox={shardFrameViewBox(slice)} overflow="hidden">
                         <image href={MATTER_SHARD_FRAMES[slice]} x={0} y={0} width={512} height={273} opacity={fade}
                           filter={tint ? `url(#${tint})` : undefined} />
                       </svg>)}
+                    </g>
                     </g>
                   );
                 })}

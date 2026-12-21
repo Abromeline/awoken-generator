@@ -90,8 +90,8 @@ import AspectCelebration from "./AspectCelebration";
 import { ElementGlyph, type GlyphElement } from "./glyphs";
 import { AspectAttunement } from "./AspectAttunement";
 import { elementPalette } from "./palette";
-import { OrbitShards, ImpactFx } from "./MatterFxSvg";
-import { ELEMENT_FX, clampFx, faceForElement, type ProjectileFx } from "./matterFx";
+import { OrbitShards, ImpactFx, HexBrick, WebCluster } from "./MatterFxSvg";
+import { ELEMENT_FX, clampFx, faceForElement, type ProjectileFx, ARC_TRACE_BACK } from "./matterFx";
 import { MATTER_SHARD_FRAMES, SHARD_DRAW_W, SHARD_DRAW_H, shardFlightMsFor, strikeStartsAt, shardTintFilterId, shardTintRamp, SHARD_TINT_ELEMENTS, LAUNCH_SHARD_TINTS, shardFrameViewBox } from "./matterShard";
 import { flightMsForPace, sizeScaleForLevel, arcPoint, shotGrowthScale } from "./flightLaw";
 import { brickFrame } from "./brickArt";
@@ -11517,7 +11517,7 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
             if (elapsed < 0) return null;
             const road = f.flightMs > 0 ? Math.min(elapsed / f.flightMs, 1) : 1;
             const chordX = f.tx - f.fx, chordY = f.ty - f.fy;
-            const arc = f.dark ? null : arcPoint(chordX, chordY, road);
+            const arc = arcPoint(chordX, chordY, road); // ARC TRACE: every projectile flies the arc, flipbook tangent to it
             const x = f.fx + (arc ? arc.x : chordX * road);
             const y = f.fy + (arc ? arc.y : chordY * road);
             const heading = arc ? arc.headingDeg : Math.atan2(f.ty - f.fy, f.tx - f.fx) * 180 / Math.PI;
@@ -11563,72 +11563,53 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
                 <g key={f.id} pointerEvents="none" transform={`translate(${f.tx} ${f.ty})`}>
                   <ImpactFx seed={f.seed ?? 1} elapsedMs={elapsed - f.flightMs}
                     color={faceForElement(f.element)?.color ?? (f.dark ? ELEMENT_FX.dark : (ELEMENT_FX[f.element] ?? ELEMENT_FX.neutral))}
-                    unit={46} felled={f.felled} meteor={!!f.brick || f.pfx?.style === "meteor"} burst={f.pfx?.burst} />
+                    unit={46} felled={f.felled} meteor={f.element !== "web" && (!!f.brick || f.pfx?.style === "meteor")} burst={f.pfx?.burst} kind={f.element} />
                 </g>
               );
             }
             if (fade <= 0) return null;
             const sizeScale = f.dark ? 1 : sizeScaleForLevel(f.level) * shotGrowthScale(road);
             const drawW = SHARD_DRAW_W * sizeScale, drawH = SHARD_DRAW_H * sizeScale;
+            const isWeb = f.element === "web";
+            const isMeteor = !isWeb && (!!f.brick || f.pfx?.style === "meteor");
             return (
-              <g key={f.id} pointerEvents="none" opacity={f.hit ? 1 : 0.65} transform={`translate(${x} ${y}) rotate(${heading})`}>
-                <OrbitShards tSec={elapsed / 1000} radius={f.brick || f.pfx?.style === "meteor" ? 44 : 30} count={f.pfx ? f.pfx.trail : 3} kind={f.element}
-                  color={faceForElement(f.element)?.color ?? (f.dark ? ELEMENT_FX.dark : (ELEMENT_FX[f.element] ?? ELEMENT_FX.neutral))} size={7 * (faceForElement(f.element)?.ember ?? 1)} />
-                {/* THE TAIL'S TINT (Nigel, 2026-11-10 — "i
-                    also meant for those tails to be tinted
-                    with the elemental color of each Awokin"):
-                    behind the shard, a soft wake of the
-                    shot's own element colour — the LIVE
-                    palette colour the tint ramp above is
-                    built from (palette.ts), the shot's
-                    element being the strike's served element
-                    (the striking part's element). The ellipse
-                    lives in this flight's own group, centred
-                    behind the drawn box's heart and reaching
-                    past its tail, so it turns on the arc's
-                    tangent and grows on the road with the
-                    shard, and it never reaches the head: the
-                    head reads as his art, the tail streams
-                    its element. His files are untouched; a
-                    neutral shot and a dark blow wear no wake,
-                    as they wear no tint. */}
-                {!f.dark && tint && !f.brick && (
+              <g key={f.id} pointerEvents="none" opacity={f.hit ? 1 : 0.65}>
+                {/* ARC TRACE: flipbook afterimages stand at
+                    earlier fractions of the road, each on
+                    the arc and turned to its tangent */}
+                {!isWeb && !isMeteor && ARC_TRACE_BACK.map((back, ai) => {
+                  const r2 = road - back; if (r2 <= 0) return null;
+                  const a2 = arcPoint(chordX, chordY, r2);
+                  const sl2 = Math.min(MATTER_SHARD_FRAMES.length - 1, Math.floor(r2 * MATTER_SHARD_FRAMES.length));
+                  const w2 = drawW * (0.92 - ai * 0.1), h2 = drawH * (0.92 - ai * 0.1);
+                  return (
+                    <g key={`trace${ai}`} data-arc-trace={ai} transform={`translate(${f.fx + a2.x} ${f.fy + a2.y}) rotate(${a2.headingDeg})`} opacity={0.34 - ai * 0.07}>
+                      <svg x={-w2 / 2} y={-h2 / 2} width={w2} height={h2} viewBox={shardFrameViewBox(sl2)} overflow="hidden">
+                        <image href={MATTER_SHARD_FRAMES[sl2]} x={0} y={0} width={512} height={273} filter={tint ? `url(#${tint})` : undefined} />
+                      </svg>
+                    </g>
+                  );
+                })}
+              <g transform={`translate(${x} ${y}) rotate(${heading})`}>
+                {!isWeb && <OrbitShards tSec={elapsed / 1000} radius={isMeteor ? 44 : 30} count={f.pfx ? f.pfx.trail : 3} kind={f.element}
+                  color={faceForElement(f.element)?.color ?? (f.dark ? ELEMENT_FX.dark : (ELEMENT_FX[f.element] ?? ELEMENT_FX.neutral))} size={7 * (faceForElement(f.element)?.ember ?? 1)} />}
+                {!f.dark && tint && !isMeteor && !isWeb && (
                   <ellipse cx={-drawW * 0.30} cy={0} rx={drawW * 0.36} ry={drawH * 0.48}
                     fill={elementPalette[f.element as keyof typeof elementPalette]} fillOpacity={0.5}
                     filter="url(#shard-tail-soft)" />
                 )}
-                {/* THE SHARD'S GLOW IS STRUCK (Nigel,
-                    2026-11-15, from his play): the Push 83
-                    halo — an engine-added wash of the
-                    element colour centred on the shard —
-                    stood here and washed the middle of the
-                    screen out. His word: "i simply meant
-                    for the glow of the projectile art i gave
-                    you to have a glow to it." The only glow
-                    a shot wears now is the glow painted in
-                    his own art, tinted by the standing tint
-                    law; no layer is added around it. The
-                    tail's wake above is untouched. */}
-                {f.brick || f.pfx?.style === "meteor" ? (() => {
-                  // BRICK IN FLIGHT (Nigel, 2026-10-27 /
-                  // 2026-11-10): a witnessed brick blow flies
-                  // Nigel's brick painting on the same road —
-                  // the stone pace the flight law gives it,
-                  // the arc, the growth to the zenith — worn
-                  // as painted: no tint, no tail, its own pale
-                  // wash in place of both. Its variant is the
-                  // strike's own, steady per blow.
-                  const bf = brickFrame(f.variant ?? 0);
-                  const bw = drawW * (f.pfx?.style === "meteor" ? 0.85 : 0.6), bh = bw * (bf.h / bf.w);
-                  return (
-                    <image data-brick-flight="" href={bf.src} x={-bw / 2} y={-bh / 2} width={bw} height={bh} opacity={fade} />
-                  );
-                })() : (
+                {isWeb ? (
+                  <WebCluster tSec={elapsed / 1000} radius={34} count={9 + (f.pfx?.trail ?? 0)} />
+                ) : isMeteor ? (
+                  <HexBrick r={drawW * 0.34} tumble={road * 5.5} opacity={fade}
+                    color={faceForElement(f.element)?.color ?? ELEMENT_FX[f.element] ?? ELEMENT_FX.stone} />
+                ) : (
                 <svg data-shard-frame="" x={-drawW / 2} y={-drawH / 2} width={drawW} height={drawH} viewBox={shardFrameViewBox(slice)} overflow="hidden">
                   <image href={MATTER_SHARD_FRAMES[slice]} x={0} y={0} width={512} height={273} opacity={fade}
                     filter={tint ? `url(#${tint})` : undefined} />
                 </svg>
                 )}
+              </g>
               </g>
             );
           })}

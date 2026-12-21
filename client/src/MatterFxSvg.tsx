@@ -5,7 +5,7 @@
  *  event seed and the face's own clock: no extra rAF, no
  *  state. `unit` is the face's land-unit scale for shard
  *  travel; y is screen-down, so height reads as -y. */
-import { FX_BURST, FX_DISSOLVE, FX_METEOR, burstSpecs, dissolveSpecs, fxAt, orbitShardAt, ringAt } from "./matterFx";
+import { FX_BURST, FX_DISSOLVE, FX_METEOR, burstSpecs, dissolveSpecs, fxAt, orbitShardAt, ringAt, webNodeAt, webLinks } from "./matterFx";
 
 function hexPoints(r: number, rot: number): string {
   const pts: string[] = [];
@@ -25,11 +25,6 @@ export function OrbitShards({ tSec, radius, color, size, count = 3, kind }: { tS
   if (!n) return null;
   return (
     <g pointerEvents="none" data-fx-orbit={n} data-fx-kind={kind ?? ""}>
-      {kind === "web" && Array.from({ length: n }, (_, i) => {
-        const o = orbitShardAt(i, tSec, radius, n);
-        return <line key={`s${i}`} x1={0} y1={0} x2={(-radius * (1.6 + (i % 3) * 0.5)).toFixed(1)}
-          y2={(o.y - o.z).toFixed(1)} stroke={color} strokeWidth={1.6} opacity={0.55} />;
-      })}
       {Array.from({ length: n }, (_, i) => {
         const o = orbitShardAt(i, tSec, radius, n);
         const x = o.x.toFixed(1), y = (o.y - o.z).toFixed(1);
@@ -46,18 +41,79 @@ export function OrbitShards({ tSec, radius, color, size, count = 3, kind }: { tS
   );
 }
 
+/** THE NEW HEX BRICK (Nigel, 2026-12-21): the meteor /
+ *  brick core is the hex brick itself — a hex prism,
+ *  corners 30°+60k (hex law), top face and side faces
+ *  shaded apart — never a flat brick painting enlarged.
+ *  `r` is the prism radius S/√3 in face units; the top
+ *  face is squashed by the flat faces' iso measure. */
+export function HexBrick({ r, color, tumble = 0, opacity = 1 }: { r: number; color: string; tumble?: number; opacity?: number }) {
+  const squash = 0.55, depth = r * 0.85;
+  const top: [number, number][] = [], bot: [number, number][] = [];
+  for (let k = 0; k < 6; k++) {
+    const th = (Math.PI / 180) * (30 + 60 * k) + tumble;
+    const x = Math.cos(th) * r, y = Math.sin(th) * r * squash;
+    top.push([x, y - depth / 2]); bot.push([x, y + depth / 2]);
+  }
+  const pts = (a: [number, number][]) => a.map(q => `${q[0].toFixed(1)},${q[1].toFixed(1)}`).join(" ");
+  const shades = [0.55, 0.75, 0.95, 0.8, 0.6, 0.45];
+  return (
+    <g pointerEvents="none" data-fx-hex-brick="" opacity={opacity}>
+      {[0, 1, 2, 3, 4, 5].map(k => {
+        const k2 = (k + 1) % 6;
+        if ((top[k][1] + top[k2][1]) / 2 <= -depth / 2) return null; // back faces hidden
+        return <polygon key={k} points={pts([top[k], top[k2], bot[k2], bot[k]])} fill={color} opacity={shades[k]} stroke="rgba(0,0,0,0.35)" strokeWidth={1} />;
+      })}
+      <polygon points={pts(top)} fill={color} opacity={1} stroke="rgba(255,255,255,0.5)" strokeWidth={1.2} />
+      <polygon points={pts(top.map(([x, y]) => [x * 0.55, y * 0.55 - depth * 0.22]))} fill="#ffffff" opacity={0.28} />
+    </g>
+  );
+}
+
+/** WEB IN FLIGHT (Nigel, 2026-12-21): glowing white lines
+ *  connecting its particles like a web — no shard core,
+ *  no meteor. Nodes are the particles; near pairs string. */
+export function WebCluster({ tSec, radius, count = 9 }: { tSec: number; radius: number; count?: number }) {
+  const n = Math.min(14, Math.max(5, Math.round(count)));
+  const nodes = Array.from({ length: n }, (_, i) => { const o = webNodeAt(i, tSec, radius, n); return { x: o.x, y: o.y - o.z }; });
+  const links = webLinks(nodes, radius * 1.15);
+  return (
+    <g pointerEvents="none" data-fx-web={links.length}>
+      {links.map(([i, j], k) => (
+        <g key={k}>
+          <line x1={nodes[i].x} y1={nodes[i].y} x2={nodes[j].x} y2={nodes[j].y} stroke="#ffffff" strokeWidth={3.2} opacity={0.22} strokeLinecap="round" />
+          <line x1={nodes[i].x} y1={nodes[i].y} x2={nodes[j].x} y2={nodes[j].y} stroke="#ffffff" strokeWidth={1.3} opacity={0.95} strokeLinecap="round" />
+        </g>
+      ))}
+      {nodes.map((q, i) => (
+        <g key={i} transform={`translate(${q.x.toFixed(1)} ${q.y.toFixed(1)})`}>
+          <circle r={4.6} fill="#ffffff" opacity={0.3} /><circle r={2} fill="#ffffff" opacity={1} />
+        </g>
+      ))}
+    </g>
+  );
+}
+
 /** Impact burst + ground ring, and the death dissolve when
  *  the blow felled its mark. `elapsedMs` counts from impact. */
-export function ImpactFx({ seed, elapsedMs, color, unit, felled, meteor, burst }: {
-  seed: number; elapsedMs: number; color: string; unit: number; felled?: boolean; meteor?: boolean; burst?: number;
+export function ImpactFx({ seed, elapsedMs, color, unit, felled, meteor, burst, kind }: {
+  seed: number; elapsedMs: number; color: string; unit: number; felled?: boolean; meteor?: boolean; burst?: number; kind?: string;
 }) {
   const t = elapsedMs / 1000;
   if (t < 0 || t > 1.9) return null;
   const count = burst == null ? (meteor ? FX_METEOR : FX_BURST) : Math.min(60, Math.max(0, Math.round(burst)));
   const specs = burstSpecs(seed, count, meteor ? 1.7 : 1);
   const ring = ringAt(t, unit * (meteor ? 2.6 : 1.3), meteor ? 0.8 : 0.55);
+  const webPts = kind === "web" ? specs.map(spec => { const at = fxAt(spec, Math.min(t, spec.life), unit, -unit * 0.32); return { x: at.x, y: -at.z }; }) : null;
+  const webStrands = webPts ? webLinks(webPts, unit * 1.5) : [];
   return (
-    <g pointerEvents="none" data-fx-impact={count}>
+    <g pointerEvents="none" data-fx-impact={count} data-fx-web-impact={kind === "web" ? webStrands.length : undefined}>
+      {webPts && webStrands.map(([i, j], k) => (
+        <g key={`w${k}`}>
+          <line x1={webPts[i].x} y1={webPts[i].y} x2={webPts[j].x} y2={webPts[j].y} stroke="#ffffff" strokeWidth={3} opacity={0.2} strokeLinecap="round" />
+          <line x1={webPts[i].x} y1={webPts[i].y} x2={webPts[j].x} y2={webPts[j].y} stroke="#ffffff" strokeWidth={1.2} opacity={0.9} strokeLinecap="round" />
+        </g>
+      ))}
       {ring.alpha > 0.02 && (
         <ellipse cx={0} cy={unit * 0.32} rx={ring.r} ry={ring.r * 0.42} fill="none"
           stroke={color} strokeWidth={Math.max(1.5, unit * 0.09)} opacity={ring.alpha} />

@@ -97,8 +97,7 @@ import { buildCursedRig, makeShadowPool, makeWebPatch, CURSED_MODEL_SCALE, type 
 import { detailDistance, getDetailLevel, onDetailChange, setDetailLevel } from "./voxelDetail";
 import { weaponImg, shieldImg, type WeaponKey } from "./weaponArt";
 import { MATTER_SHARD_FRAMES } from "./matterShard";
-import { BRICK_FRAMES } from "./brickArt";
-import { FX_POOL_3D, FX_BURST, FX_DISSOLVE, FX_METEOR, FX_ORBIT_SHARDS, ELEMENT_FX, burstSpecs, dissolveSpecs, purifySpecs, fxAt, orbitShardAt, ringAt, clampFx, faceForElement, type FxSpec } from "./matterFx";
+import { FX_POOL_3D, FX_BURST, FX_DISSOLVE, FX_METEOR, FX_ORBIT_SHARDS, ELEMENT_FX, burstSpecs, dissolveSpecs, purifySpecs, fxAt, orbitShardAt, ringAt, clampFx, faceForElement, type FxSpec, webNodeAt, webLinks, ARC_TRACE_BACK } from "./matterFx";
 import type { MovementBuffers } from "./movementStream";
 import shrubArt from "./assets/shrubs/shrub.png";
 import seedBeaconArt from "./assets/starseed/beacon.png";
@@ -822,6 +821,9 @@ interface Flight {
   /** BLUEPRINT EFFECTS: graphed trail/burst measures. */
   trail: number; burst: number | null;
   orbit: THREE.Sprite[]; shedAcc: number;
+  /** Nigel corrections: web = glowing lines, meteor = hex brick mesh, arc afterimages */
+  kind: string; hexMesh: THREE.Mesh | null; webLines: THREE.LineSegments | null;
+  trace: THREE.Sprite[];
 }
 interface FxParticle { spec: FxSpec; x: number; y: number; z: number; floor: number; color: THREE.Color; t0: number; unit: number }
 interface FxRing { mesh: THREE.Mesh; t0: number; maxR: number; life: number }
@@ -919,10 +921,10 @@ interface Runtime {
   /** MATTER EFFECTS: one instanced hex-shard pool + ring
    *  pool for every effect on this face (matterFx.ts). */
   fxMesh: THREE.InstancedMesh;
+  webFx: { lines: THREE.LineSegments; t0: number; x: number; y: number; z: number; seed: number }[];
   fxParts: FxParticle[];
   fxRings: FxRing[];
   shardFrameTex: THREE.Texture[];
-  brickTex: THREE.Texture[];
   purifyPoints: { x: number; y: number; z: number }[];
   lastPurifyFx: number;
   glowLights: THREE.PointLight[];
@@ -1626,11 +1628,6 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
       const t = new THREE.TextureLoader().load(src);
       t.colorSpace = THREE.SRGBColorSpace; return t;
     });
-    // MATTER METEOR core: Nigel's brick paintings (brickArt.ts)
-    const brickTex = BRICK_FRAMES.map((bf) => {
-      const t = new THREE.TextureLoader().load(bf.src);
-      t.colorSpace = THREE.SRGBColorSpace; return t;
-    });
     const rockGroup = new THREE.Group(); scene.add(rockGroup);
     // the bastion family's glow: body lit from inside, the
     // beacon art's own values (core white, body #E0F0E0, the
@@ -1665,7 +1662,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
       shardTex: shardTexture(), hemi, keyLight: key, rain: null,
       tileKeys: null, strikesInit: false, lastStrikeId: 0, lastWeaponAt: 0,
       hitMesh: null, hitTileIndex: new Map(), lastLandUpdate: null,
-      fxMesh, fxParts: [], fxRings: [], shardFrameTex, brickTex, purifyPoints: [], lastPurifyFx: 0,
+      fxMesh, fxParts: [], fxRings: [], webFx: [], shardFrameTex, purifyPoints: [], lastPurifyFx: 0,
       mats, barkMat, leafMat, tuftMat, tuftGeo: tuftGeometry(), waterMat,
       skyGroup, skySpin, skyMats, detailDist: detailDistance(),
       cam: { az: Math.PI / 4, el: 0.62, radius: 190, tx: 0, ty: 0, tz: 0 },
@@ -5220,32 +5217,93 @@ function advanceFx(rt: Runtime, now: number) {
     r.mesh.scale.set(at.r, at.r, 1);
     (r.mesh.material as THREE.MeshBasicMaterial).opacity = at.alpha;
   }
+  for (let i = rt.webFx.length - 1; i >= 0; i--) {
+    const w = rt.webFx[i]; const t = (now - w.t0) / 1000;
+    if (t > 1.4) { rt.flightGroup.remove(w.lines); w.lines.geometry.dispose(); (w.lines.material as THREE.Material).dispose(); rt.webFx.splice(i, 1); continue; }
+    const specs = burstSpecs(w.seed, 18, 1.15);
+    const pts = specs.map(sp => { const at = fxAt(sp, Math.min(t, sp.life), 3.4, -1.2); return { x: w.x + at.x, y: w.y + at.y, z: w.z + at.z }; });
+    const links = webLinks(pts, 4.6);
+    const attr = w.lines.geometry.getAttribute("position") as THREE.BufferAttribute;
+    links.slice(0, 160).forEach(([a, b], li) => { attr.setXYZ(li * 2, pts[a].x, pts[a].y, pts[a].z); attr.setXYZ(li * 2 + 1, pts[b].x, pts[b].y, pts[b].z); });
+    w.lines.geometry.setDrawRange(0, Math.min(links.length, 160) * 2);
+    attr.needsUpdate = true;
+    (w.lines.material as THREE.LineBasicMaterial).opacity = Math.max(0, 0.95 - t * 0.6);
+  }
 }
-function spawnFlight(rt: Runtime, fx: number, fy: number, fz: number, tx: number, ty: number, tz: number, tint: string, durScale = 1, opts: { seed?: number; felled?: boolean; hit?: boolean; meteor?: boolean; fx?: { style: string; trail: number; burst: number } | null } = {}) {
+/** THE NEW HEX BRICK in 3D: a true hex prism, corners
+ *  30+60k degrees, radius S/sqrt(3) for its span S (hex
+ *  law), built once and shared; the meteor core tumbles
+ *  as this mesh, never a flat painting. */
+let _hexBrickGeo: THREE.BufferGeometry | null = null;
+function hexBrickGeometry(): THREE.BufferGeometry {
+  if (_hexBrickGeo) return _hexBrickGeo;
+  const S = 2.6, rad = S / Math.sqrt(3), h = 1.5;
+  const pos: number[] = [], norm: number[] = [];
+  const corner = (k: number, z: number) => { const th = (Math.PI / 180) * (30 + 60 * k); return [Math.cos(th) * rad, Math.sin(th) * rad, z]; };
+  const tri = (a: number[], b: number[], c: number[], n: number[]) => { pos.push(...a, ...b, ...c); norm.push(...n, ...n, ...n); };
+  for (let k = 0; k < 6; k++) {
+    const k2 = (k + 1) % 6;
+    tri([0, 0, h / 2], corner(k, h / 2), corner(k2, h / 2), [0, 0, 1]);
+    tri([0, 0, -h / 2], corner(k2, -h / 2), corner(k, -h / 2), [0, 0, -1]);
+    const a = corner(k, h / 2), b = corner(k2, h / 2), c = corner(k2, -h / 2), d = corner(k, -h / 2);
+    const mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2, ml = Math.hypot(mx, my) || 1;
+    tri(a, d, c, [mx / ml, my / ml, 0]); tri(a, c, b, [mx / ml, my / ml, 0]);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute("normal", new THREE.Float32BufferAttribute(norm, 3));
+  _hexBrickGeo = g; return g;
+}
+function webLineSegments(maxLinks: number): THREE.LineSegments {
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.Float32BufferAttribute(new Float32Array(maxLinks * 6), 3));
+  const lines = new THREE.LineSegments(geo, new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.95, blending: THREE.AdditiveBlending, depthWrite: false }));
+  lines.frustumCulled = false; lines.renderOrder = 9;
+  return lines;
+}
+function spawnFlight(rt: Runtime, fx: number, fy: number, fz: number, tx: number, ty: number, tz: number, tint: string, durScale = 1, opts: { seed?: number; felled?: boolean; hit?: boolean; meteor?: boolean; kind?: string; fx?: { style: string; trail: number; burst: number } | null } = {}) {
   const pfx = clampFx(opts.fx);
-  const meteor = !!opts.meteor || pfx?.style === "meteor";
+  const kind = opts.kind ?? "";
+  const isWeb = kind === "web";
+  const meteor = !isWeb && (!!opts.meteor || pfx?.style === "meteor");
   const trail = pfx ? pfx.trail : FX_ORBIT_SHARDS;
   // the core is Nigel's matter shard art, frames cycling,
   // tinted by element — the same face the flat faces fly
-  const mat = new THREE.SpriteMaterial({ map: meteor ? rt.brickTex[Math.abs(opts.seed ?? 0) % rt.brickTex.length] : rt.shardFrameTex[0],
-    color: new THREE.Color(meteor ? "#ffffff" : tint), transparent: true, depthWrite: false, fog: false });
+  const mat = new THREE.SpriteMaterial({ map: rt.shardFrameTex[0],
+    color: new THREE.Color(tint), transparent: true, depthWrite: false, fog: false });
   const spr = new THREE.Sprite(mat);
   const dist = Math.hypot(tx - fx, ty - fy);
   const dur = Math.max(0.18, Math.min(0.95, dist * 0.028)) * durScale;
-  const core = meteor ? 4.6 : 2.9;
-  spr.scale.set(core, core * (meteor ? 0.85 : 0.53), 1);
+  const core = 2.9;
+  spr.scale.set(core, core * 0.53, 1);
   spr.position.set(fx, fy, fz);
-  rt.flightGroup.add(spr);
+  if (!meteor && !isWeb) rt.flightGroup.add(spr);
+  let hexMesh: THREE.Mesh | null = null;
+  if (meteor) {
+    hexMesh = new THREE.Mesh(hexBrickGeometry(), new THREE.MeshStandardMaterial({
+      color: new THREE.Color(tint), roughness: 0.6, metalness: 0.05,
+      emissive: new THREE.Color(tint), emissiveIntensity: 0.25, flatShading: true }));
+    hexMesh.position.set(fx, fy, fz); hexMesh.renderOrder = 8;
+    rt.flightGroup.add(hexMesh);
+  }
+  const webLines = isWeb ? webLineSegments(80) : null;
+  if (webLines) rt.flightGroup.add(webLines);
+  const trace: THREE.Sprite[] = [];
+  if (!meteor && !isWeb) for (let i = 0; i < ARC_TRACE_BACK.length; i++) {
+    const tm = new THREE.SpriteMaterial({ map: rt.shardFrameTex[0], color: new THREE.Color(tint), transparent: true, opacity: 0, depthWrite: false, fog: false });
+    const ts = new THREE.Sprite(tm); ts.scale.copy(spr.scale); ts.position.set(fx, fy, fz);
+    rt.flightGroup.add(ts); trace.push(ts);
+  }
   const orbit: THREE.Sprite[] = [];
-  for (let i = 0; i < trail; i++) {
-    const om = new THREE.SpriteMaterial({ map: rt.shardTex, color: new THREE.Color(tint), transparent: true, depthWrite: false, fog: false });
+  for (let i = 0; i < (isWeb ? Math.max(9, trail + 6) : trail); i++) {
+    const om = new THREE.SpriteMaterial({ map: rt.shardTex, color: new THREE.Color(isWeb ? "#ffffff" : tint), transparent: true, depthWrite: false, fog: false });
     const os = new THREE.Sprite(om);
     os.scale.set(0.85, 0.85, 1); os.position.set(fx, fy, fz);
     rt.flightGroup.add(os); orbit.push(os);
   }
   rt.flights.push({ spr, fx, fy, fz, tx, ty, tz, t: 0, dur, tint,
     seed: opts.seed ?? Math.floor(fx * 31 + fy * 17 + tx), felled: !!opts.felled,
-    hit: opts.hit !== false, meteor, trail, burst: pfx ? pfx.burst : null, orbit, shedAcc: 0 });
+    hit: opts.hit !== false, meteor, trail, burst: pfx ? pfx.burst : null, orbit, shedAcc: 0, kind, hexMesh, webLines, trace });
 }
 function advanceFlights(rt: Runtime, dt: number) {
   const now = performance.now();
@@ -5259,8 +5317,12 @@ function advanceFlights(rt: Runtime, dt: number) {
       spawnFx(rt, burstSpecs(f.seed, f.burst ?? (f.meteor ? FX_METEOR : FX_BURST), f.meteor ? 1.7 : 1), f.tx, f.ty, f.tz, floor, f.tint, f.meteor ? 4.2 : 3.2);
       spawnRing(rt, f.tx, f.ty, floor, f.tint, f.meteor ? 7.5 : 3.4, f.meteor ? 0.8 : 0.55);
       if (f.felled) spawnFx(rt, dissolveSpecs(f.seed), f.tx, f.ty, floor + 0.4, floor, f.tint, 2.6);
+      if (f.kind === "web") { const wl = webLineSegments(160); rt.flightGroup.add(wl); rt.webFx.push({ lines: wl, t0: now, x: f.tx, y: f.ty, z: f.tz, seed: f.seed }); }
       rt.flightGroup.remove(f.spr);
       (f.spr.material as THREE.Material).dispose();
+      if (f.hexMesh) { rt.flightGroup.remove(f.hexMesh); (f.hexMesh.material as THREE.Material).dispose(); }
+      if (f.webLines) { rt.flightGroup.remove(f.webLines); f.webLines.geometry.dispose(); (f.webLines.material as THREE.Material).dispose(); }
+      for (const ts of f.trace) { rt.flightGroup.remove(ts); (ts.material as THREE.Material).dispose(); }
       for (const os of f.orbit) { rt.flightGroup.remove(os); (os.material as THREE.Material).dispose(); }
       rt.flights.splice(i, 1);
       continue;
@@ -5270,15 +5332,40 @@ function advanceFlights(rt: Runtime, dt: number) {
     const py = f.fy + (f.ty - f.fy) * t;
     const pz = f.fz + (f.tz - f.fz) * t + Math.sin(Math.PI * t) * 2.4;
     f.spr.position.set(px, py, pz);
-    if (f.meteor) {
-      (f.spr.material as THREE.SpriteMaterial).rotation = t * 5.5; // the brick tumbles
-    } else {
+    if (f.hexMesh) { f.hexMesh.position.set(px, py, pz); f.hexMesh.rotation.set(t * 5.5, t * 3.7, t * 4.4); }
+    if (!f.meteor && f.kind !== "web") {
       const frame = Math.min(rt.shardFrameTex.length - 1, Math.floor(t * rt.shardFrameTex.length));
       (f.spr.material as THREE.SpriteMaterial).map = rt.shardFrameTex[frame];
+      const dz = (f.tz - f.fz) + Math.PI * 2.4 * Math.cos(Math.PI * t);
+      const dh = Math.hypot(f.tx - f.fx, f.ty - f.fy) || 1;
+      (f.spr.material as THREE.SpriteMaterial).rotation = Math.atan2(dz, dh);
+      f.trace.forEach((ts, ai) => {
+        const r2 = t - ARC_TRACE_BACK[ai];
+        const tm = ts.material as THREE.SpriteMaterial;
+        if (r2 <= 0) { tm.opacity = 0; return; }
+        ts.position.set(f.fx + (f.tx - f.fx) * r2, f.fy + (f.ty - f.fy) * r2,
+          f.fz + (f.tz - f.fz) * r2 + Math.sin(Math.PI * r2) * 2.4);
+        tm.map = rt.shardFrameTex[Math.min(rt.shardFrameTex.length - 1, Math.floor(r2 * rt.shardFrameTex.length))];
+        tm.rotation = Math.atan2((f.tz - f.fz) + Math.PI * 2.4 * Math.cos(Math.PI * r2), dh);
+        tm.opacity = 0.32 - ai * 0.07;
+      });
+    }
+    if (f.webLines) {
+      const age0 = t * f.dur;
+      const nodes = f.orbit.map((os, oi) => { const o = webNodeAt(oi, age0, 1.5, f.orbit.length); return { x: px + o.x, y: py + o.y, z: pz + o.z }; });
+      nodes.forEach((nd, oi) => f.orbit[oi].position.set(nd.x, nd.y, nd.z));
+      const links = webLinks(nodes, 1.9);
+      const attr = f.webLines.geometry.getAttribute("position") as THREE.BufferAttribute;
+      links.slice(0, 80).forEach(([i, j], li) => {
+        attr.setXYZ(li * 2, nodes[i].x, nodes[i].y, nodes[i].z);
+        attr.setXYZ(li * 2 + 1, nodes[j].x, nodes[j].y, nodes[j].z);
+      });
+      f.webLines.geometry.setDrawRange(0, Math.min(links.length, 80) * 2);
+      attr.needsUpdate = true;
     }
     (f.spr.material as THREE.SpriteMaterial).opacity = (f.hit ? 1 : 0.65) * (t > 0.92 ? 1 - (t - 0.92) / 0.08 : 1);
     const age = t * f.dur;
-    f.orbit.forEach((os, oi) => {
+    if (f.kind !== "web") f.orbit.forEach((os, oi) => {
       const o = orbitShardAt(oi, age + f.seed % 7, f.meteor ? 1.9 : 1.25, f.trail);
       os.position.set(px + o.x, py + o.y, pz + o.z);
       (os.material as THREE.SpriteMaterial).opacity = 0.9;
@@ -5313,7 +5400,7 @@ function noteStrikes(rt: Runtime, p: VoxelLand3DProps) {
     // the dark's blow keeps its ruled slower pace (the flat
     // face's third speed, carried as a longer flight)
     spawnFlight(rt, from.x, from.y, seatTopAt(land, s.fromQ, s.fromR) + 1.8, to.x, to.y, seatTopAt(land, s.toQ, s.toR) + 1.2, tint, s.kind === "dark" ? 2.6 : 1,
-      { seed: s.id, felled: s.felled, hit: s.hit, meteor: !!s.brick, fx: (s as any).fx });
+      { seed: s.id, felled: s.felled, hit: s.hit, meteor: !!s.brick, kind: s.element ?? undefined, fx: (s as any).fx });
   }
   for (const s of p.weaponStrikes) {
     if (s.at <= rt.lastWeaponAt) continue;

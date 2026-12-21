@@ -183,6 +183,35 @@ export function orbitShardAt(index: number, t: number, radius: number, count = F
   };
 }
 
+/** WEB PROJECTILE (Nigel, 2026-12-21): not a shard and
+ *  not a meteor — glowing white lines connecting its
+ *  particles like a web. Nodes ride around and behind the
+ *  flight point; every near pair is strung. The same node
+ *  reckoning spreads at impact (webLinks over burst
+ *  positions). */
+export function webNodeAt(index: number, t: number, radius: number, count = 9) {
+  const a = (index / Math.max(1, count)) * Math.PI * 2 + Math.sin(t * 3 + index) * 0.35;
+  const ring = index === 0 ? 0 : radius * (0.45 + 0.55 * ((index * 37) % 10) / 9);
+  return {
+    x: Math.cos(a) * ring - radius * 0.55 * ((index * 53) % 10) / 9,
+    y: Math.sin(a) * ring * 0.72,
+    z: Math.sin(a * 1.6 + t * 4) * radius * 0.3,
+  };
+}
+export function webLinks<T extends { x: number; y: number }>(pts: T[], maxDist: number): [number, number][] {
+  const out: [number, number][] = [];
+  for (let i = 0; i < pts.length; i++) for (let j = i + 1; j < pts.length; j++) {
+    const d = Math.hypot(pts[i].x - pts[j].x, pts[i].y - pts[j].y);
+    if (d <= maxDist) out.push([i, j]);
+  }
+  return out;
+}
+/** ARC TRACE (Nigel, 2026-12-21): flipbook afterimages
+ *  stand at these earlier fractions of the road, each
+ *  turned onto the arc's tangent there — the frames trace
+ *  the arc of the projectile's path. */
+export const ARC_TRACE_BACK = [0.035, 0.07, 0.11, 0.16];
+
 /** A ground ring's measure at t: radius grows, alpha falls. */
 export function ringAt(t: number, maxR: number, life = 0.55) {
   const k = Math.min(1, t / life);
