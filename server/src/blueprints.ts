@@ -68,15 +68,17 @@ export const BLUEPRINT_NODES: BlueprintNodeDef[] = [
   { type: "hold", kind: "behaviour", label: "Hold still and guard", plain: "It does not walk. It still bites anything that comes within reach.", outs: ["then"], hasIn: true },
   { type: "go_home", kind: "behaviour", label: "Return to its home ground", plain: "It walks back to the ground it rose from, on both grounds.", outs: ["then"], hasIn: true },
   { type: "pace", kind: "behaviour", label: "Move at this pace", plain: "Multiplies its walking pace from here on. 1 is its usual pace, 2 is twice as fast, 0.5 is half.", outs: ["then"], hasIn: true, fields: [num("mult", "times its usual pace", 1.5, 0.25, 3, 0.25)] },
-  { type: "attack", kind: "behaviour", label: "Attack", plain: "It strikes the nearest Awokin within this reach, this hard, this often — on both grounds. Cooldown 0 keeps its usual strike timing. This replaced Bite this hard.", outs: ["then"], hasIn: true, fields: [num("mult", "times its usual harm", 1.5, 0.25, 3, 0.25), num("reach", "reach in hexes", 1.5, 0.5, 4, 0.5), num("cooldown", "seconds between strikes (0 = usual)", 0, 0, 30, 0.5)] },
+  { type: "attack", kind: "behaviour", label: "Attack", plain: "It strikes the nearest Awokin within this reach, this hard, this often — on both grounds. Cooldown 0 keeps its usual strike timing. This replaced Bite this hard.", outs: ["then"], hasIn: true, fields: [num("mult", "times its usual harm", 1.5, 0.25, 3, 0.25), num("reach", "reach in hexes", 1.5, 0.5, 4, 0.5), num("cooldown", "seconds between strikes (0 = usual)", 0, 0, 30, 0.5), num("fxBurst", "effect burst shards on impact", 14, 0, 60, 1)] },
   { type: "summon", kind: "behaviour", label: "Summon", plain: "It calls more of the dark beside it, on both grounds: pick which enemy, ghost or solid, its size, how many at once, how many of its summons may stand at once, and how often. Ghosts are translucent, frailer, and thin out after a while.", outs: ["then"], hasIn: true, fields: [
     { key: "kind", label: "which enemy", type: "choice", def: "walker", options: ["walker", "mauler", "worm", "moth", "fray", "creeper", "hollow", "unraveler", "tangle"].map(k => ({ value: k, label: k[0].toUpperCase() + k.slice(1) })) },
     { key: "ghost", label: "ghost (off = solid)", type: "toggle", def: true },
     { key: "size", label: "size", type: "choice", def: "small", options: [{ value: "small", label: "Small" }, { value: "medium", label: "Medium" }, { value: "large", label: "Large" }] },
     num("count", "how many at once", 2, 1, 6, 1), num("cap", "most of its summons standing", 4, 1, 12, 1), num("cooldown", "seconds between summons", 6, 1, 60, 1)] },
-    { type: "launch", kind: "behaviour", label: "Launch", plain: "It hurls projectiles at the nearest Awokin within range, on both grounds. Pick the type — dark shard (plain harm), web (half harm, holds them), stone (harm and a shove), fire (harm, then burns) — how many per volley, how often, and the damage each carries. Shots travel; harm lands on arrival, shield first.", outs: ["then"], hasIn: true, fields: [
+    { type: "launch", kind: "behaviour", label: "Launch", plain: "It hurls projectiles at the nearest Awokin within range, on both grounds. Pick the effect style — shard cluster, matter meteor, or plain — its trail shards and impact burst. Pick the type — dark shard (plain harm), web (half harm, holds them), stone (harm and a shove), fire (harm, then burns) — how many per volley, how often, and the damage each carries. Shots travel; harm lands on arrival, shield first.", outs: ["then"], hasIn: true, fields: [
     { key: "projectile", label: "projectile type", type: "choice", def: "shard", options: [{ value: "shard", label: "Dark shard" }, { value: "web", label: "Web" }, { value: "stone", label: "Stone" }, { value: "fire", label: "Fire" }] },
-    num("count", "projectiles per volley", 1, 1, 8, 1), num("range", "range in hexes", 5, 1, 10, 0.5), num("harm", "damage each", 3, 1, 20, 1), num("cooldown", "seconds between volleys", 5, 1, 60, 1)] },
+    num("count", "projectiles per volley", 1, 1, 8, 1), num("range", "range in hexes", 5, 1, 10, 0.5), num("harm", "damage each", 3, 1, 20, 1), num("cooldown", "seconds between volleys", 5, 1, 60, 1),
+    { key: "fxStyle", label: "effect style", type: "choice", def: "cluster", options: [{ value: "cluster", label: "Shard cluster" }, { value: "meteor", label: "Matter meteor" }, { value: "plain", label: "Plain" }] },
+    num("fxTrail", "trail shards around it", 3, 0, 12, 1), num("fxBurst", "effect burst shards on impact", 14, 0, 60, 1)] },
   { type: "mend", kind: "behaviour", label: "Mend itself", plain: "It regains this much health each second, up to whole. It never mends past whole.", outs: ["then"], hasIn: true, fields: [num("perSec", "health each second", 0.5, 0, 5, 0.25)] },
   // Spell road
   { type: "cast_start", kind: "spell", label: "When it is cast", plain: "Every spell graph begins here. The road runs once, as the spell is cast, and its changes ride that cast.", outs: ["then"], hasIn: false },
@@ -251,9 +253,10 @@ function attachedDoc(target: string): { kind: BlueprintKind; doc: BlueprintDoc }
 export interface BehaviourIntent {
   action: "chase" | "flee" | "wander" | "hold" | "go_home" | null;
   paceMult: number; powerMult: number; mendPerSec: number;
-  attack: { nodeId: string; mult: number; reach: number; cooldownSec: number } | null;
+  attack: { nodeId: string; mult: number; reach: number; cooldownSec: number; fxBurst: number } | null;
   summons: { nodeId: string; kind: string; ghost: boolean; size: string; count: number; cap: number; cooldownSec: number }[];
-  launches: { nodeId: string; projectile: string; count: number; range: number; harm: number; cooldownSec: number }[];
+  launches: { nodeId: string; projectile: string; count: number; range: number; harm: number; cooldownSec: number;
+    fx: { style: string; trail: number; burst: number } }[];
 }
 
 /** Per-body action cooldowns (summon/launch), in memory:
@@ -309,7 +312,8 @@ export function behaviourIntentFor(species: string | null, ctx: { nearDist: numb
       case "pace": intent.paceMult *= Number(cur.values.mult ?? 1); break;
       case "attack":
         if (!intent.attack) intent.attack = { nodeId: cur.id, mult: Number(cur.values.mult ?? 1.5),
-          reach: Number(cur.values.reach ?? 1.5), cooldownSec: Number(cur.values.cooldown ?? 0) };
+          reach: Number(cur.values.reach ?? 1.5), cooldownSec: Number(cur.values.cooldown ?? 0),
+          fxBurst: Math.min(60, Math.max(0, Number(cur.values.fxBurst ?? 14))) };
         break;
       case "summon":
         intent.summons.push({ nodeId: cur.id, kind: String(cur.values.kind ?? "walker"),
@@ -320,7 +324,10 @@ export function behaviourIntentFor(species: string | null, ctx: { nearDist: numb
       case "launch":
         intent.launches.push({ nodeId: cur.id, projectile: String(cur.values.projectile ?? "shard"),
           count: Number(cur.values.count ?? 1), range: Number(cur.values.range ?? 5),
-          harm: Number(cur.values.harm ?? 3), cooldownSec: Number(cur.values.cooldown ?? 5) });
+          harm: Number(cur.values.harm ?? 3), cooldownSec: Number(cur.values.cooldown ?? 5),
+          fx: { style: ["cluster", "meteor", "plain"].includes(String(cur.values.fxStyle)) ? String(cur.values.fxStyle) : "cluster",
+            trail: Math.min(12, Math.max(0, Number(cur.values.fxTrail ?? 3))),
+            burst: Math.min(60, Math.max(0, Number(cur.values.fxBurst ?? 14))) } });
         break;
       case "mend": intent.mendPerSec += Number(cur.values.perSec ?? 0); break;
     }

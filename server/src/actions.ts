@@ -13774,6 +13774,11 @@ export type HomelandStrike = {
    *  The blow's element still reads "stone": the brick is
    *  Rock's working, judged by Rock's reckoning. */
   brick?: boolean;
+  /** BLUEPRINT EFFECTS (Nigel, 2026-12-21): a graphed
+   *  Launch/Attack carries its effect style, trail shards
+   *  and impact burst on the witness, so every face draws
+   *  the projectile Nigel wired. Absent = standing effects. */
+  fx?: { style: string; trail: number; burst: number };
 };
 const homelandStrikeLog = new Map<string, HomelandStrike[]>();
 let homelandStrikeSeq = 0;
@@ -14344,7 +14349,7 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
       recordHomelandStrike(ownerKey, { kind: "dark", tileId: victim.tileId, wandererId: d.id,
         awakenedId: victim.awakenedId, fromTileId: d.tileId, fromQ: d.q, fromR: d.r,
         toQ: victim.q, toR: victim.r, at: tNow, hit: true, dmg: ln.harm, felled: false,
-        element: ln.projectile === "shard" ? "dark" : ln.projectile });
+        element: ln.projectile === "shard" ? "dark" : ln.projectile, fx: ln.fx });
     }
     blueprintShots.set(ownerKey, shots);
   };
@@ -14374,7 +14379,8 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
           if (res.dissipated) { victim.dead = true; const wk = works.find(w => w.placementId === victim!.id); if (wk) wk.gone = true; }
           recordHomelandStrike(ownerKey, { kind: "dark", tileId: victim.tileId, wandererId: d.id,
             awakenedId: victim.awakenedId, fromTileId: d.tileId, fromQ: d.q, fromR: d.r,
-            toQ: victim.q, toR: victim.r, at: tNow, hit: true, dmg: harm, felled: victim.dead, element: "dark" });
+            toQ: victim.q, toR: victim.r, at: tNow, hit: true, dmg: harm, felled: victim.dead, element: "dark",
+            fx: { style: "cluster", trail: 3, burst: atk.fxBurst } });
         }
       }
       if (event === "hurt") {

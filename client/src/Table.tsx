@@ -55,7 +55,7 @@ import blackGateImg from "./assets/effects/black-gate.png";
 import { playSummonFx, playRecallPoof, playFigureRise, figureArtEls } from "./summonFx";
 import { elementPalette } from "./palette";
 import { OrbitShards, ImpactFx } from "./MatterFxSvg";
-import { ELEMENT_FX } from "./matterFx";
+import { ELEMENT_FX, clampFx, faceForElement, type ProjectileFx } from "./matterFx";
 import StorytellerConsole, { type StTool, type StRadialState } from "./StorytellerConsole";
 import type { CampaignBoardApi, BoardTileView } from "./CampaignBoard3D";
 const CampaignBoard3D = lazy(() => import("./CampaignBoard3D"));
@@ -261,7 +261,7 @@ interface SharedState {
    *  the fed energy banked toward the next stage, and that
    *  stage's fed measure while one stands. */
   seed?: { level: number; stage: string; fedEnergy: number; nextStageAt: number | null };
-  strikes?: { id?: number; at?: number; from: { x: number; y: number }; to: { x: number; y: number }; element: string | null; side: "light" | "dark"; hit: boolean; killed: boolean; weapon: string | null; pierce?: boolean; copy?: boolean; level?: number; pace?: number }[];
+  strikes?: { id?: number; at?: number; from: { x: number; y: number }; to: { x: number; y: number }; element: string | null; side: "light" | "dark"; hit: boolean; killed: boolean; weapon: string | null; pierce?: boolean; copy?: boolean; level?: number; pace?: number; fx?: { style: string; trail: number; burst: number } }[];
   /** MANIFEST (Phase C): live copies of a Tender's weapon,
    *  orbiting their figure until they fade. */
   manifests?: { ownerKey: string; weaponKey: string; count: number; expiresAt: number }[];
@@ -913,7 +913,7 @@ export default function Table({ campaignDoor = false }: { campaignDoor?: boolean
    * against its own ground. */
   const SHOT_W = SHARD_DRAW_W * TILE_SIZE / 54;
   const SHOT_H = SHARD_DRAW_H * TILE_SIZE / 54;
-  const [shots, setShots] = useState<{ id: number; from: { x: number; y: number }; to: { x: number; y: number }; element: string | null; dark: boolean; hit: boolean; killed: boolean; idx: number; pierce?: boolean; startsAt: number; flightMs: number; level: number }[]>([]);
+  const [shots, setShots] = useState<{ id: number; from: { x: number; y: number }; to: { x: number; y: number }; element: string | null; dark: boolean; hit: boolean; killed: boolean; idx: number; pierce?: boolean; startsAt: number; flightMs: number; level: number; fx?: ProjectileFx | null }[]>([]);
   const shotIdRef = useRef(0);
   // Each shot's timers, kept by the shot's own id (the Fix
   // Pass, 2026-10-20): a shot's life is ITS OWN, held in
@@ -967,6 +967,7 @@ export default function Table({ campaignDoor = false }: { campaignDoor?: boolean
         startsAt: strikeStartsAt(st.at ?? now, batchFirstAt, batchLastAt, now),
         flightMs: dark ? shardFlightMsFor(true) : flightMsForPace(shardFlightMsFor(false), st.pace ?? 3.0),
         level: dark ? 1 : Math.max(1, st.level ?? 1),
+        fx: clampFx(st.fx),
       };
     });
     setShots(prev => [...prev.slice(-(SHOT_KEEP - fresh.length)), ...fresh]);
@@ -5013,8 +5014,8 @@ export default function Table({ campaignDoor = false }: { campaignDoor?: boolean
                     return (
                       <g key={shot.id} pointerEvents="none" transform={`translate(${shot.to.x} ${shot.to.y})`}>
                         <ImpactFx seed={shot.id} elapsedMs={elapsed - shot.flightMs}
-                          color={shot.dark ? ELEMENT_FX.dark : (ELEMENT_FX[shot.element ?? "neutral"] ?? ELEMENT_FX.neutral)}
-                          unit={34} felled={shot.killed} />
+                          color={faceForElement(shot.element)?.color ?? (shot.dark ? ELEMENT_FX.dark : (ELEMENT_FX[shot.element ?? "neutral"] ?? ELEMENT_FX.neutral))}
+                          unit={34} felled={shot.killed} meteor={shot.fx?.style === "meteor"} burst={shot.fx?.burst} />
                       </g>
                     );
                   }
@@ -5054,8 +5055,8 @@ export default function Table({ campaignDoor = false }: { campaignDoor?: boolean
                   const shotW = SHOT_W * sizeScale, shotH = SHOT_H * sizeScale;
                   return (
                     <g key={shot.id} pointerEvents="none" opacity={shot.hit ? 1 : 0.65} transform={`translate(${x} ${y}) rotate(${heading})`}>
-                      <OrbitShards tSec={elapsed / 1000} radius={24}
-                        color={shot.dark ? ELEMENT_FX.dark : (ELEMENT_FX[shot.element ?? "neutral"] ?? ELEMENT_FX.neutral)} size={5.5} />
+                      <OrbitShards tSec={elapsed / 1000} radius={shot.fx?.style === "meteor" ? 36 : 24} count={shot.fx ? shot.fx.trail : 3} kind={shot.element ?? undefined}
+                        color={faceForElement(shot.element)?.color ?? (shot.dark ? ELEMENT_FX.dark : (ELEMENT_FX[shot.element ?? "neutral"] ?? ELEMENT_FX.neutral))} size={5.5 * (faceForElement(shot.element)?.ember ?? 1)} />
                       {/* THE TAIL'S TINT (Nigel, 2026-11-10),
                           the homeland wake's twin: behind the
                           shard, a soft ellipse of the shot's

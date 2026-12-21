@@ -97,7 +97,7 @@ import { buildCursedRig, makeShadowPool, makeWebPatch, CURSED_MODEL_SCALE, type 
 import { detailDistance, getDetailLevel, onDetailChange, setDetailLevel } from "./voxelDetail";
 import { weaponImg, shieldImg, type WeaponKey } from "./weaponArt";
 import { MATTER_SHARD_FRAMES } from "./matterShard";
-import { FX_POOL_3D, FX_BURST, FX_DISSOLVE, FX_METEOR, FX_ORBIT_SHARDS, ELEMENT_FX, burstSpecs, dissolveSpecs, purifySpecs, fxAt, orbitShardAt, ringAt, type FxSpec } from "./matterFx";
+import { FX_POOL_3D, FX_BURST, FX_DISSOLVE, FX_METEOR, FX_ORBIT_SHARDS, ELEMENT_FX, burstSpecs, dissolveSpecs, purifySpecs, fxAt, orbitShardAt, ringAt, clampFx, faceForElement, type FxSpec } from "./matterFx";
 import type { MovementBuffers } from "./movementStream";
 import shrubArt from "./assets/shrubs/shrub.png";
 import seedBeaconArt from "./assets/starseed/beacon.png";
@@ -818,6 +818,8 @@ interface Flight {
    *  core — orbiting shards, shed trail, impact burst,
    *  death dissolve when the blow felled its mark. */
   tint: string; seed: number; felled: boolean; hit: boolean; meteor: boolean;
+  /** BLUEPRINT EFFECTS: graphed trail/burst measures. */
+  trail: number; burst: number | null;
   orbit: THREE.Sprite[]; shedAcc: number;
 }
 interface FxParticle { spec: FxSpec; x: number; y: number; z: number; floor: number; color: THREE.Color; t0: number; unit: number }
@@ -1610,13 +1612,12 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     const ringGroup = new THREE.Group(); scene.add(ringGroup);
     const stillGroup = new THREE.Group(); scene.add(stillGroup);
     const flightGroup = new THREE.Group(); scene.add(flightGroup);
-    // MATTER EFFECTS pool: hex prisms (corners 30°+60k by
-    // construction of the 6-gon), one instanced draw for
-    // every shard particle on the face, capped for iPad.
-    const fxGeo = new THREE.CylinderGeometry(0.16, 0.16, 0.3, 6);
-    fxGeo.rotateX(Math.PI / 2); fxGeo.rotateZ(Math.PI / 6);
+    // MATTER EFFECTS pool: small glowing ember bits (Nigel,
+    // 2026-12-21 — not hex shards), one instanced draw,
+    // additive so they glow, capped for iPad.
+    const fxGeo = new THREE.IcosahedronGeometry(0.14, 0);
     const fxMesh = new THREE.InstancedMesh(fxGeo,
-      new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.95 }), FX_POOL_3D);
+      new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.95, blending: THREE.AdditiveBlending, depthWrite: false }), FX_POOL_3D);
     fxMesh.count = 0; fxMesh.frustumCulled = false; fxMesh.renderOrder = 8;
     scene.add(fxMesh);
     const shardFrameTex = MATTER_SHARD_FRAMES.map((src) => {
@@ -5213,19 +5214,22 @@ function advanceFx(rt: Runtime, now: number) {
     (r.mesh.material as THREE.MeshBasicMaterial).opacity = at.alpha;
   }
 }
-function spawnFlight(rt: Runtime, fx: number, fy: number, fz: number, tx: number, ty: number, tz: number, tint: string, durScale = 1, opts: { seed?: number; felled?: boolean; hit?: boolean; meteor?: boolean } = {}) {
+function spawnFlight(rt: Runtime, fx: number, fy: number, fz: number, tx: number, ty: number, tz: number, tint: string, durScale = 1, opts: { seed?: number; felled?: boolean; hit?: boolean; meteor?: boolean; fx?: { style: string; trail: number; burst: number } | null } = {}) {
+  const pfx = clampFx(opts.fx);
+  const meteor = !!opts.meteor || pfx?.style === "meteor";
+  const trail = pfx ? pfx.trail : FX_ORBIT_SHARDS;
   // the core is Nigel's matter shard art, frames cycling,
   // tinted by element — the same face the flat faces fly
   const mat = new THREE.SpriteMaterial({ map: rt.shardFrameTex[0], color: new THREE.Color(tint), transparent: true, depthWrite: false, fog: false });
   const spr = new THREE.Sprite(mat);
   const dist = Math.hypot(tx - fx, ty - fy);
   const dur = Math.max(0.18, Math.min(0.95, dist * 0.028)) * durScale;
-  const core = opts.meteor ? 4.6 : 2.9;
+  const core = meteor ? 4.6 : 2.9;
   spr.scale.set(core, core * 0.53, 1);
   spr.position.set(fx, fy, fz);
   rt.flightGroup.add(spr);
   const orbit: THREE.Sprite[] = [];
-  for (let i = 0; i < FX_ORBIT_SHARDS; i++) {
+  for (let i = 0; i < trail; i++) {
     const om = new THREE.SpriteMaterial({ map: rt.shardTex, color: new THREE.Color(tint), transparent: true, depthWrite: false, fog: false });
     const os = new THREE.Sprite(om);
     os.scale.set(0.85, 0.85, 1); os.position.set(fx, fy, fz);
@@ -5233,7 +5237,7 @@ function spawnFlight(rt: Runtime, fx: number, fy: number, fz: number, tx: number
   }
   rt.flights.push({ spr, fx, fy, fz, tx, ty, tz, t: 0, dur, tint,
     seed: opts.seed ?? Math.floor(fx * 31 + fy * 17 + tx), felled: !!opts.felled,
-    hit: opts.hit !== false, meteor: !!opts.meteor, orbit, shedAcc: 0 });
+    hit: opts.hit !== false, meteor, trail, burst: pfx ? pfx.burst : null, orbit, shedAcc: 0 });
 }
 function advanceFlights(rt: Runtime, dt: number) {
   const now = performance.now();
@@ -5244,7 +5248,7 @@ function advanceFlights(rt: Runtime, dt: number) {
       // IMPACT: burst, bounce and settle; a felling blow
       // also dissolves the body where it died
       const floor = f.tz - 1.2;
-      spawnFx(rt, burstSpecs(f.seed, f.meteor ? FX_METEOR : FX_BURST, f.meteor ? 1.7 : 1), f.tx, f.ty, f.tz, floor, f.tint, f.meteor ? 4.2 : 3.2);
+      spawnFx(rt, burstSpecs(f.seed, f.burst ?? (f.meteor ? FX_METEOR : FX_BURST), f.meteor ? 1.7 : 1), f.tx, f.ty, f.tz, floor, f.tint, f.meteor ? 4.2 : 3.2);
       spawnRing(rt, f.tx, f.ty, floor, f.tint, f.meteor ? 7.5 : 3.4, f.meteor ? 0.8 : 0.55);
       if (f.felled) spawnFx(rt, dissolveSpecs(f.seed), f.tx, f.ty, floor + 0.4, floor, f.tint, 2.6);
       rt.flightGroup.remove(f.spr);
@@ -5263,13 +5267,13 @@ function advanceFlights(rt: Runtime, dt: number) {
     (f.spr.material as THREE.SpriteMaterial).opacity = (f.hit ? 1 : 0.65) * (t > 0.92 ? 1 - (t - 0.92) / 0.08 : 1);
     const age = t * f.dur;
     f.orbit.forEach((os, oi) => {
-      const o = orbitShardAt(oi, age + f.seed % 7, f.meteor ? 1.9 : 1.25);
+      const o = orbitShardAt(oi, age + f.seed % 7, f.meteor ? 1.9 : 1.25, f.trail);
       os.position.set(px + o.x, py + o.y, pz + o.z);
       (os.material as THREE.SpriteMaterial).opacity = 0.9;
     });
     // shed trail: matter falling off the cluster in flight
     f.shedAcc += dt;
-    if (f.shedAcc > 0.035) {
+    if (f.trail > 0 && f.shedAcc > 0.035 * (3 / f.trail)) {
       f.shedAcc = 0;
       spawnFx(rt, [{ vx: (Math.random() - 0.5) * 0.3, vy: (Math.random() - 0.5) * 0.3, vz: -0.2,
         ox: 0, oy: 0, oz: 0, size: f.meteor ? 1.1 : 0.65, spin: 6, phase: now / 300,
@@ -5293,11 +5297,11 @@ function noteStrikes(rt: Runtime, p: VoxelLand3DProps) {
     rt.lastStrikeId = Math.max(rt.lastStrikeId, s.id);
     const from = axialWorld(s.fromQ, s.fromR);
     const to = axialWorld(s.toQ, s.toR);
-    const tint = s.kind === "dark" ? "#e0483e" : (SHARD_TINTS[s.element ?? "neutral"] ?? SHARD_TINTS.neutral);
+    const tint = faceForElement(s.element)?.color ?? (s.kind === "dark" ? ELEMENT_FX.dark : (SHARD_TINTS[s.element ?? "neutral"] ?? SHARD_TINTS.neutral));
     // the dark's blow keeps its ruled slower pace (the flat
     // face's third speed, carried as a longer flight)
     spawnFlight(rt, from.x, from.y, seatTopAt(land, s.fromQ, s.fromR) + 1.8, to.x, to.y, seatTopAt(land, s.toQ, s.toR) + 1.2, tint, s.kind === "dark" ? 2.6 : 1,
-      { seed: s.id, felled: s.felled, hit: s.hit, meteor: !!s.brick });
+      { seed: s.id, felled: s.felled, hit: s.hit, meteor: !!s.brick, fx: (s as any).fx });
   }
   for (const s of p.weaponStrikes) {
     if (s.at <= rt.lastWeaponAt) continue;

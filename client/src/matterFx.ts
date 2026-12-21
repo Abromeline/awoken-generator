@@ -19,11 +19,36 @@ export const FX_METEOR = 34;
 export const FX_PURIFY = 10;
 export const FX_ORBIT_SHARDS = 3;
 
+/** BLUEPRINT EFFECTS (Nigel, 2026-12-21): a graphed
+ *  Launch/Attack carries its effect on the strike witness —
+ *  style, trail shards, impact burst — clamped here too so
+ *  no face ever draws past the budget. */
+export interface ProjectileFx { style: "cluster" | "meteor" | "plain"; trail: number; burst: number }
+export function clampFx(fx?: { style?: string; trail?: number; burst?: number } | null): ProjectileFx | null {
+  if (!fx) return null;
+  const style = fx.style === "meteor" || fx.style === "plain" ? fx.style : "cluster";
+  return { style,
+    trail: style === "plain" ? 0 : Math.min(12, Math.max(0, Math.round(fx.trail ?? FX_ORBIT_SHARDS))),
+    burst: Math.min(60, Math.max(0, Math.round(fx.burst ?? FX_BURST))) };
+}
+
 export const ELEMENT_FX: Record<string, string> = {
   root: "#8fae5f", tide: "#5fa8bf", sky: "#aebcf0",
   stone: "#c2a06a", fire: "#e07a45", neutral: "#d8d2c2",
-  dark: "#b04a8a",
+  dark: "#8a3ffc",
+  web: "#e8f2f0",
 };
+
+/** PROJECTILE FACES (Nigel, 2026-12-21): types must LOOK
+ *  different, and particles are small glowing ember bits,
+ *  not hex shards. One face table every seat reads. */
+export const PROJECTILE_FACE: Record<string, { color: string; core: string; ember: number; coreScale: number }> = {
+  dark:  { color: "#8a3ffc", core: "#2a1038", ember: 0.8, coreScale: 1 },     // violet-black shards
+  web:   { color: "#e8f2f0", core: "#cfe4e2", ember: 0.55, coreScale: 0.9 },  // pale strands
+  stone: { color: "#9a7d5a", core: "#6e5a42", ember: 1.5, coreScale: 1.3 },   // heavy chunks + dust
+  fire:  { color: "#ff7a2a", core: "#ffb347", ember: 0.9, coreScale: 1.05 },  // embers + flame trail
+};
+export const faceForElement = (el?: string | null) => PROJECTILE_FACE[el ?? ""] ?? null;
 
 export function fxRng(seed: number) {
   let a = (seed >>> 0) || 1;
@@ -148,8 +173,8 @@ export function fxAt(spec: FxSpec, t: number, unit: number, floorZ = -Infinity) 
 
 /** The shards orbiting a projectile's core: offsets around
  *  the core at time t (seconds), radius in face units. */
-export function orbitShardAt(index: number, t: number, radius: number) {
-  const ang = t * 9 + (index * Math.PI * 2) / FX_ORBIT_SHARDS;
+export function orbitShardAt(index: number, t: number, radius: number, count = FX_ORBIT_SHARDS) {
+  const ang = t * 9 + (index * Math.PI * 2) / Math.max(1, count);
   return {
     x: Math.cos(ang) * radius,
     y: Math.sin(ang) * radius * 0.55,

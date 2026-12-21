@@ -305,6 +305,8 @@ export interface HomelandStrike {
    *  brick art on the stone road instead of the matter
    *  shard. Absent from every other blow. */
   brick?: boolean;
+  /** BLUEPRINT EFFECTS: graphed Launch/Attack style/trail/burst. */
+  fx?: { style: string; trail: number; burst: number };
 }
 
 /** A fall of Shard Rain on the homeland, served by

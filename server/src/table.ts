@@ -1068,6 +1068,9 @@ interface Strike {
    *  absent pace to neutral and an absent level to 1. */
   level?: number;
   pace?: number;
+  /** BLUEPRINT EFFECTS (Nigel, 2026-12-21): graphed
+   *  Launch/Attack effect style/trail/burst, as homeland. */
+  fx?: { style: string; trail: number; burst: number };
 }
 
 /** A CAMPAIGN at the Table (Phase B, 2026-10-18; design of
@@ -3078,7 +3081,7 @@ function bpTableLaunch(room: Room, e: EnemyUnit, ln: BehaviourIntent["launches"]
     room.bpShots.push({ at: now + travel, unitKey: unitKeyOf(victim), harm: ln.harm,
       projectile: ln.projectile, from: { ...e.pos } });
     witnessStrike(room, { at: now, from: roundPos(e.pos), to: roundPos(victim.pos),
-      element: ln.projectile === "shard" ? "dark" : ln.projectile, side: "dark", hit: true, killed: false });
+      element: ln.projectile === "shard" ? "dark" : ln.projectile, side: "dark", hit: true, killed: false, fx: ln.fx });
   }
 }
 function bpTableEventRoad(room: Room, e: EnemyUnit, event: "hurt" | "dies", now: number): void {
@@ -3107,7 +3110,8 @@ function bpTableEventRoad(room: Room, e: EnemyUnit, event: "hurt" | "dies", now:
         if (victim.shield > 0) { const absorbed = Math.min(victim.shield, wound); victim.shield -= absorbed; wound -= absorbed; }
         victim.hp -= wound;
         witnessStrike(room, { at: now, from: roundPos(e.pos), to: roundPos(victim.pos),
-          element: "dark", side: "dark", hit: true, killed: victim.hp <= 0 });
+          element: "dark", side: "dark", hit: true, killed: victim.hp <= 0,
+          fx: { style: "cluster", trail: 3, burst: intent.attack.fxBurst } });
         if (victim.hp <= 0) { noteDissipation(room, victim); removeUnit(room, victim);
           tell(room, `${victim.card.name} dissipates to its Tender's roster.`); }
       }
