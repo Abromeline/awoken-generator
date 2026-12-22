@@ -40,7 +40,7 @@ import { RiseChurn } from "./riseChurn";
 import { TENDER_CLASSES, tenderDirOf, tenderPose, tenderCastPose, CAST_MS, type TenderClassId, type TenderDir } from "./tenderArt";
 import { WEAPONS, WEAPON_ORDER, weaponImg, shieldImg, type WeaponKey } from "./weaponArt";
 import { WORKING_DEFS } from "./workingsData";
-import { coarsePointer, loadHotbar, saveHotbar, toggleHotbarKey, HOTBAR_MAX } from "./hotbar";
+import { coarsePointer, mobileLandscape, mobilePortrait, loadHotbar, saveHotbar, toggleHotbarKey, HOTBAR_MAX } from "./hotbar";
 import GroundWheel, { type WheelEntry, type WheelTabId } from "./GroundWheel";
 import { deckWindow, nextDeckPage } from "./deckWindow";
 import { mergeTilesDelta } from "./territoryDelta";
@@ -1270,6 +1270,20 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
   // casting law now, and a row readies its working in the
   // hand's cast mode for the tap-to-cast on the land.
   const touchForm = coarsePointer();
+  // Joystick only in landscape mobile (Nigel, 2026-12-22),
+  // read live so turning the phone shows/hides it at once.
+  const [joyGround, setJoyGround] = useState(() => mobileLandscape());
+  const [portraitGround, setPortraitGround] = useState(() => mobilePortrait());
+  useEffect(() => {
+    const read = () => { setJoyGround(mobileLandscape()); setPortraitGround(mobilePortrait()); };
+    const mqs = ["(pointer: coarse) and (orientation: landscape)", "(pointer: coarse) and (orientation: portrait)", "(any-pointer: fine)"]
+      .map(q => window.matchMedia(q));
+    mqs.forEach(m => m.addEventListener?.("change", read));
+    window.addEventListener("resize", read); window.addEventListener("orientationchange", read);
+    read();
+    return () => { mqs.forEach(m => m.removeEventListener?.("change", read));
+      window.removeEventListener("resize", read); window.removeEventListener("orientationchange", read); };
+  }, []);
   const [tenderCtl, setTenderCtl] = useState(false);
   const tenderTouchRef = useRef<{ x: number; y: number } | null>(null);
   const [tenderRadial, setTenderRadial] = useState<{ x: number; y: number } | null>(null);
@@ -10180,6 +10194,18 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
     // wheel where the hand rests (client measure in this seat).
     if (!tenderStandRef.current) return;
     if (castMode) { endMapCastRunRef.current(); return; }
+    // After another menu (terraform/palette) the default
+    // right-click is the zodiac wheel again (Nigel,
+    // 2026-12-22): put the menu down and clear its armed
+    // state instead of marching a stale selection or
+    // swallowing the click whole.
+    if (terraformMode || paletteOpen || tenderTerraformArmed) {
+      setTerraformMode(false); setPaletteOpen(false); setTenderTerraformArmed(false);
+      setTfSelection([]); setTfHeld(null); setOrdersWheel(null); setPendingMarch(null);
+      setSelectedAwoken(null); setSelectedGroup([]);
+      setTenderRadial({ x: clientX, y: clientY });
+      return;
+    }
     if (tenderInputBlockedRef.current) return;
     const chosenIds = selectedAwoken !== null ? [selectedAwoken] : selectedGroup;
     if (chosenIds.length > 0 && orderRightClickMarch(chosenIds, axialSvgPoint(axial))) return;
@@ -11347,6 +11373,14 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
               rightPressRef.current = null;
               if (rp && !rp.moved && tenderStandRef.current) {
                 if (castMode) { endMapCastRunRef.current(); return; }
+                if (terraformMode || paletteOpen || tenderTerraformArmed) {
+                  setTerraformMode(false); setPaletteOpen(false); setTenderTerraformArmed(false);
+                  setTfSelection([]); setTfHeld(null); setOrdersWheel(null); setPendingMarch(null);
+                  setSelectedAwoken(null); setSelectedGroup([]);
+                  const p0 = svgPoint(e.clientX, e.clientY);
+                  if (p0) setTenderRadial(p0);
+                  return;
+                }
                 if (!tenderInputBlockedRef.current) {
                   const p = svgPoint(e.clientX, e.clientY);
                   if (p) {
@@ -11732,7 +11766,19 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
             own held-keys, the wheel's button beside it. A
             separate overlay, so the compass zoom and the map
             stay live under the other hand while he walks. */}
-        {touchForm && tenderStand && (
+        {portraitGround && (
+          <div className="rotate-prompt" role="dialog" aria-label="Turn your phone sideways">
+            <div className="rotate-prompt-card">
+              <div className="rotate-prompt-glyph" aria-hidden="true">⟳</div>
+              <p>Awokin plays sideways. Turn your phone to landscape.</p>
+              <button type="button" className="abtn gold" onClick={async () => {
+                try { await document.documentElement.requestFullscreen?.(); } catch { /* the prompt stands */ }
+                try { await (screen.orientation as any)?.lock?.("landscape"); } catch { /* unsupported: turning by hand still works */ }
+              }}>Turn landscape</button>
+            </div>
+          </div>
+        )}
+        {joyGround && tenderStand && (
           <div className="tender-joystick" role="group" aria-label="Move your Tender"
             onPointerDown={(e) => { try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* courtesy */ } onJoyVec(e); }}
             onPointerMove={(e) => { if (e.buttons & 1) onJoyVec(e); }}
@@ -11741,7 +11787,7 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
             <div className="tender-joystick-knob" style={{ transform: `translate(${joyKnob.x}px, ${joyKnob.y}px)` }} />
           </div>
         )}
-        {tenderCtl && tenderStand && (
+        {tenderCtl && joyGround && tenderStand && (
           <div className="tender-controller" role="group" aria-label="Tender controller">
             <div className="tender-pad"
               onPointerDown={(e) => { try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* capture is a courtesy */ } onPadVec(e); }}
@@ -11986,7 +12032,7 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
             ? { sprigs: grassSprigs, hp: (t as any).hp ?? 10, gift: Math.floor(grassSprigs / 10) }
             : null;
           return (
-            <div className="orb-info-popup orb-info-tilebox" role="status" aria-label="Tile attunement">
+            <div className="orb-info-popup orb-info-tilebox" role="status" aria-label="Tile attunement" style={{ top: terraformMode ? 336 : 200 }}>
               <div className="orb-info-title">Tile attunement</div>
               {rows.length > 0 ? rows.map(r => (
                 <div key={r.el} className="orb-info-row"><span>{mixLabels[r.el]}</span><span>{r.pts}</span></div>
@@ -12153,9 +12199,18 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
         const shieldNow = (placement as any)?.shield as number | undefined;
         const level = Math.max(1, (a as any).level ?? Math.floor(Math.sqrt(((a as any).experience ?? 0) / 100)));
         const aspects = (a.layers ?? []).filter((l: any) => l.category === "aspect");
+        const inHand = hand.some(h => h.id === a.id);
         return (
           <div className="orb-info-popup orb-info-awoken">
-            <TradingCard item={a} />
+            <div className="orb-info-cardrow">
+              <TradingCard item={a} />
+              {inHand && !placement && (
+                <button type="button" className="abtn gold orb-info-summon" data-deck-summon={a.id}
+                  onClick={() => { setOrbInfo(null); void castDeckSummon({ awakenedId: a.id, name: a.name }); }}>
+                  Summon
+                </button>
+              )}
+            </div>
             <div className="orb-info-stats">
               <div className="orb-info-name">{a.name}</div>
               <div className="orb-info-row"><span>Health</span><span>{Math.ceil(hpNow)} of {Math.ceil(hpMax)}</span></div>
@@ -12208,7 +12263,7 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
         </button>
       </div>
       <div className="bottom-dock">
-        <div className="hand-label">Your Awokin. Summoning rides the wheel — right-click anywhere, pick an Awokin under the Awoken branch, and they stand at your side.</div>
+        <div className="hand-label">Your Awokin. Tap a card to see it whole and summon them to your side — or right-click for the zodiac wheel.</div>
         <div className="dock-row">
         <div className="dock-hand">
           {hand.map((a, i) => {
@@ -12240,6 +12295,9 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
                   }
                   return;
                 }
+                // Deck hand tap: the full card, as a field tap
+                // shows it, with Summon beside it (Nigel, 2026-12-22).
+                setOrbInfo({ kind: "awoken", awakenedId: a.id });
               }}>
               <Corner element={el} className="hcorner tl" />
               <Corner element={el} className="hcorner br" />

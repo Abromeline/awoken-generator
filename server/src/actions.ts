@@ -22403,7 +22403,7 @@ export const handlers = {
     const sp = summonersPowerFor(actorKeyFor(ctx), progress.level, progress.classKey);
     const curse = standTile.cursed ? -3 : 0;
     const roll = homelandDN(20);
-    const dc = 10 + power;
+    const dc = Math.ceil((10 + power) / 2); // Nigel 2026-12-22: summoning difficulty halved, all classes
     const landed = roll === 20 || (roll !== 1 && roll + gift + sp + curse >= dc);
     if (!landed) {
       // THE WITCH'S MISCAST MERCY (Recovery R8): a faltering

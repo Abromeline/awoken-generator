@@ -1,0 +1,9 @@
+{
+  "name": "Awokin",
+  "short_name": "Awokin",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "start_url": "/",
+  "background_color": "#04040c",
+  "theme_color": "#04040c"
+}

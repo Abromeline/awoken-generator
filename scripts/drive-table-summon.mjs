@@ -5,7 +5,7 @@
 //   Tenders are the only way to summon Awokin at the Table.
 //   The deck hand is REMOVED; summoning is a CAST through the
 //   action wheel: d20 + gift + SUMMONER'S POWER − 3 (when the
-//   caster stands in the curse) vs DC 10 + the Awokin's power.
+//   caster stands in the curse) vs halved DC ceil((10 + power)/2).
 //   The purse follows the Table spell doors: the price is
 //   charged BEFORE the roll — a faltering call spends it.
 // Proved here, against watcher truth and the actors' own
@@ -203,7 +203,7 @@ const B = await mkTender("Wheel Sage", 800, "sage", "disc-wheel-b");
 const bSagekin = mkAwokin(B.ownerKey, B.name, "Sagekin", 8);
 await call("addToParty", { awakenedId: bSagekin }, B.token);
 // The Sage's gift runs −2 (the summon gift's pencil) and
-// her own +3 rides it, so her cast against DC 18 lands at
+// her own +3 rides it, so her cast against DC 9 lands at
 // 20% — her bench is deep so the retry purse cannot
 // starve mid-proof.
 fillers(B, 40, "BBench");
@@ -404,7 +404,7 @@ ok("the retired hand-era 'summon' message no longer answers", true);
 const alphaRun = await castUntil(a, { awakenedId: aAlpha, hex: aHex }, 8, "Alpha's summon");
 ok("Alpha lands on held ground at the Tender's side", fieldOf(A.name).some((u) => u.name === "Alpha" && u.hex === aHex));
 ok("the tale names the summoner's power (+0 at Lv 6)", /summoner's power \+0/.test(alphaRun.tale), alphaRun.tale);
-ok("the tale names the DC (10 + power 8 = 18)", /against DC 18/.test(alphaRun.tale), alphaRun.tale);
+ok("the tale names the DC (halved ceil((10 + power 8)/2) = 9)", /against DC 9/.test(alphaRun.tale), alphaRun.tale);
 ok("no curse term rides a held-ground cast", !/curse presses/.test(alphaRun.tale), alphaRun.tale);
 console.log(`    (Alpha took ${alphaRun.attempts} cast(s), ${alphaRun.falters} falter(s) — every one charged ✦8 before its roll)`);
 
@@ -427,7 +427,7 @@ ok("the fifth body on one tile meets the stack cap, refused before any charge", 
 const b = new Actor(); await b.join(B.tt, ROOM); await b.waitYou("B's seat");
 ok("the Sage's seat carries summoner's power +3 to show the wheel (her own +3; no level step at Lv 6)", b.you.summonersPower === 3, String(b.you.summonersPower));
 const sageRun = await castUntil(b, { awakenedId: bSagekin, hex: seatOf(B.name).hex }, 8, "Sagekin's summon");
-ok("the Sage's tale carries +3 against the same DC 18 — her own +3 over the Warden's +0", /summoner's power \+3/.test(sageRun.tale) && /against DC 18/.test(sageRun.tale), sageRun.tale);
+ok("the Sage's tale carries +3 against the same DC 9 — her own +3 over the Warden's +0", /summoner's power \+3/.test(sageRun.tale) && /against DC 9/.test(sageRun.tale), sageRun.tale);
 
 // ── §C. LEVEL THREE — no step yet under the Spread ───────
 const c = new Actor(); await c.join(C.tt, ROOM); await c.waitYou("C's seat");

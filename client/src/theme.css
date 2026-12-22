@@ -1523,6 +1523,10 @@ body.defeat-flash {
   position:fixed;left:16px;bottom:244px;z-index:87;width:184px;
 }
 .orb-info-tilebox{
+  /* Under the terraform/build-palette menu, never over the
+     deck hand (Nigel, 2026-12-22). Top set inline: deeper
+     while the terraform panel stands open. */
+  left:12px;bottom:auto;width:200px;max-height:calc(100vh - 330px);overflow-y:auto;
   background:rgba(10,10,20,0.94);border:1px solid rgba(255,215,0,0.55);border-radius:10px;
   padding:10px 12px;color:#f0e6cc;box-shadow:0 4px 18px rgba(0,0,0,0.55);
 }
@@ -1576,7 +1580,11 @@ body.defeat-flash {
   pointer-events:none;
 }
 .dock-hand{
-  display:flex;gap:8px;overflow-x:auto;flex:1;align-items:flex-end;
+  /* Centred hand, locked clear of the joystick's ground
+     (Nigel, 2026-12-22): the fan centres in the screen and
+     its box never runs under the stick. */
+  display:flex;gap:8px;overflow-x:auto;flex:1;align-items:flex-end;justify-content:center;
+  max-width:100vw;box-sizing:border-box;
   /* Headroom for the card border's spill (the morning fit's crown
      and book-base overhang each dock card by ~30px). */
   padding-top:30px;padding-bottom:34px;min-height:80px;
@@ -3786,3 +3794,22 @@ body.defeat-flash {
 /* The 3D seat's order strip: the chosen Awokin's orders and
    the shaping verbs — select the Awokin, select the land,
    select the act, and it happens. */
+
+/* Deck-card popup: full card + Summon at its right (Nigel, 2026-12-22) */
+.orb-info-cardrow{display:flex;align-items:flex-start;gap:10px;}
+.orb-info-summon{align-self:center;white-space:nowrap;}
+.orb-info-awoken{width:auto;max-width:calc(100vw - 32px);bottom:170px;}
+.orb-info-cardrow>.card-frame-field{width:230px;flex:none;}
+.orb-info-awoken .orb-info-stats{width:230px;box-sizing:border-box;}
+/* Rotate prompt: portrait mobile plays landscape (Nigel, 2026-12-22) */
+.rotate-prompt{position:fixed;inset:0;z-index:4000;display:flex;align-items:center;justify-content:center;background:rgba(4,4,12,0.82);}
+.rotate-prompt-card{text-align:center;color:#f0e6cc;padding:24px;max-width:300px;}
+.rotate-prompt-glyph{font-size:56px;color:#ffd700;line-height:1;}
+/* Joystick: landscape mobile only — CSS backstop to the JS gate */
+@media not ((pointer: coarse) and (orientation: landscape)) { .tender-joystick{display:none !important;} }
+@media (any-pointer: fine) { .tender-joystick{display:none !important;} }
+/* Hand keeps clear of the stick in landscape mobile */
+@media (pointer: coarse) and (orientation: landscape) {
+  .bottom-dock{padding-left:calc(150px + env(safe-area-inset-left));}
+  .dock-hand{justify-content:center;}
+}
