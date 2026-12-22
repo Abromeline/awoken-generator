@@ -90,7 +90,7 @@ import AspectCelebration from "./AspectCelebration";
 import { ElementGlyph, type GlyphElement } from "./glyphs";
 import { AspectAttunement } from "./AspectAttunement";
 import { elementPalette } from "./palette";
-import { OrbitShards, ImpactFx, HexBrick, WebCluster, WorldEventFx, GlowingHex, LayeredRain } from "./MatterFxSvg";
+import { OrbitShards, ImpactFx, HexBrick, WebCluster, WorldEventFx, GlowingHex, LayeredRain, RainRipples } from "./MatterFxSvg";
 import { ELEMENT_FX, clampFx, faceForElement, type ProjectileFx, ARC_TRACE_BACK } from "./matterFx";
 import { MATTER_SHARD_FRAMES, SHARD_DRAW_W, SHARD_DRAW_H, shardFlightMsFor, strikeStartsAt, shardTintFilterId, shardTintRamp, SHARD_TINT_ELEMENTS, LAUNCH_SHARD_TINTS, shardFrameViewBox } from "./matterShard";
 import { flightMsForPace, sizeScaleForLevel, arcPoint, shotGrowthScale } from "./flightLaw";
@@ -1009,7 +1009,7 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
   const [starHexes, setStarHexes] = useState<{ tileId: number; q: number; r: number }[]>([]);
   // WATER (Nigel, 2026-12-22): served water cells, rain
   // orders and falls — one reckoning, every face.
-  const [water, setWater] = useState<{ cells: { i: number; j: number; tileId: number; level: number; source: boolean; lake: boolean; ground: number }[]; rain: { tileId: number; raining: boolean; q: number; r: number }[]; falls: { id: number; i: number; j: number; tileId: number; at: number; edge: boolean }[] }>({ cells: [], rain: [], falls: [] });
+  const [water, setWater] = useState<{ cells: { i: number; j: number; tileId: number; level: number; source: boolean; lake: boolean; ground: number }[]; rain: { tileId: number; raining: boolean; q: number; r: number }[]; falls: { id: number; i: number; j: number; tileId: number; at: number; edge: boolean }[]; moisture?: { tileId: number; avg: number }[] }>({ cells: [], rain: [], falls: [], moisture: [] });
   const worldSeenRef = useRef(0); const worldInitRef = useRef(false);
   const noteWorldEvents = (evs: { id: number; kind: string; tileId: number; q: number; r: number; at: number; burst?: number; colour?: string }[] | null | undefined) => {
     if (!evs?.length) return;
@@ -2924,7 +2924,7 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
     notePlacementStrikes(refreshed.strikes, refreshed.tiles);
     noteWorldEvents(refreshed.worldEvents);
     setIfChanged("starHexes", refreshed.starHexes ?? [], setStarHexes);
-    setIfChanged("water", refreshed.water ?? { cells: [], rain: [], falls: [] }, setWater);
+    setIfChanged("water", refreshed.water ?? { cells: [], rain: [], falls: [], moisture: [] }, setWater);
     noteRainFalls(refreshed.rainFalls);
     if (typeof refreshed.terrainBank === "number") setTerrainBank(refreshed.terrainBank);
     noteFieldLosses(refreshed);
@@ -11516,6 +11516,14 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
               <feGaussianBlur stdDeviation="6" />
             </filter>
           </defs>
+          {(water.moisture ?? []).filter(m => m.avg >= 35).map((m) => {
+            const t = tiles.find(x => x.id === m.tileId); if (!t) return null;
+            const c = tileCenterScreen(t, pan, zoom);
+            const size = HEX_BASE_SIZE * zoom;
+            return <ellipse key={`moist-${m.tileId}`} data-soil-moisture={m.avg}
+              cx={c.cx} cy={c.cy} rx={size * 1.35} ry={size * 0.75} fill="#1d2b26"
+              opacity={Math.min(0.3, (m.avg - 35) / 100 * 0.45)} pointerEvents="none" />;
+          })}
           {water.cells.map((c) => {
             const t = tiles.find(x => x.id === c.tileId); if (!t) return null;
             const size = HEX_BASE_SIZE * zoom;
@@ -11525,6 +11533,25 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
             return <ellipse key={`water-${c.i}-${c.j}`} data-water-cell={c.source ? "source" : c.lake ? "lake" : "flow"}
               cx={cx} cy={cy} rx={r} ry={r * 0.55} fill={c.lake ? "#2e9fd8" : "#3fa8d8"}
               opacity={0.25 + 0.6 * (c.level / 8)} stroke="#bfe2f2" strokeWidth={0.6} pointerEvents="none" />;
+          })}
+          {/* Ripples where rain meets standing water:
+              every pool/lake cell under Create Water rain
+              or the ambient storm (Nigel, 2026-12-22). */}
+          {water.cells.filter(c => mood?.mood === "storm" || water.rain.some(rn => rn.raining && rn.tileId === c.tileId)).slice(0, 300).map((c) => {
+            const t = tiles.find(x => x.id === c.tileId); if (!t) return null;
+            const size = HEX_BASE_SIZE * zoom;
+            const { px, py } = isoOffset(c.i / 17, c.j / 17, size);
+            const cx = 250 + px + pan.x, cy = 170 + py + pan.y - tileLiftPx(t, zoom);
+            return <g key={`rip-${c.i}-${c.j}`} transform={`translate(${cx} ${cy})`}>
+              <RainRipples tSec={marchNow / 1000} unit={Math.max(3, size / 17 * 1.6)} seed={c.i * 31 + c.j} /></g>;
+          })}
+          {/* Ambient storm rain is the same layered-depth
+              rain as Create Water, sparse over every tile —
+              the old square particles are gone (Nigel). */}
+          {mood?.mood === "storm" && tiles.slice(0, 120).map((t) => {
+            const c = tileCenterScreen(t, pan, zoom);
+            return <g key={`storm-rain-${t.id}`} transform={`translate(${c.cx} ${c.cy})`} data-storm-rain="">
+              <LayeredRain tSec={marchNow / 1000} unit={HEX_BASE_SIZE * zoom * 0.8} seed={t.id * 7} sparse /></g>;
           })}
           {water.rain.filter(rn => rn.raining).map((rn) => {
             const t = tiles.find(x => x.id === rn.tileId); if (!t) return null;

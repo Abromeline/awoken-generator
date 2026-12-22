@@ -54,7 +54,7 @@ import bulwarkShieldImg from "./assets/effects/bulwark-shield.png";
 import blackGateImg from "./assets/effects/black-gate.png";
 import { playSummonFx, playRecallPoof, playFigureRise, figureArtEls } from "./summonFx";
 import { elementPalette } from "./palette";
-import { OrbitShards, ImpactFx, HexBrick, WebCluster, WorldEventFx, LayeredRain } from "./MatterFxSvg";
+import { OrbitShards, ImpactFx, HexBrick, WebCluster, WorldEventFx, LayeredRain, RainRipples } from "./MatterFxSvg";
 import { ELEMENT_FX, clampFx, faceForElement, type ProjectileFx, ARC_TRACE_BACK } from "./matterFx";
 import StorytellerConsole, { type StTool, type StRadialState } from "./StorytellerConsole";
 import type { CampaignBoardApi, BoardTileView } from "./CampaignBoard3D";
@@ -4886,6 +4886,19 @@ export default function Table({ campaignDoor = false }: { campaignDoor?: boolean
                 return <ellipse key={`water-${c.i}-${c.j}`} data-water-cell={c.source ? "source" : c.lake ? "lake" : "flow"}
                   cx={origin.cx + px} cy={origin.cy + py} rx={r} ry={r * 0.55} fill="#3fa8d8"
                   opacity={0.25 + 0.6 * (c.level / 8)} pointerEvents="none" />;
+              })}
+              {(((shared as any).water?.cells ?? []) as any[])
+                .filter((c: any) => sky.mood === "storm" || (((shared as any).water?.rain ?? []) as any[]).some((rn: any) => rn.raining && rn.tileId === c.tileId))
+                .slice(0, 300).map((c: any) => {
+                const origin = centerOf("0,0"); if (!origin) return null;
+                const { px, py } = isoOffset(c.i / 17, c.j / 17, TILE_SIZE);
+                return <g key={`rip-${c.i}-${c.j}`} transform={`translate(${origin.cx + px} ${origin.cy + py})`}>
+                  <RainRipples tSec={nowMs / 1000} unit={Math.max(3, TILE_SIZE / 17 * 1.6)} seed={c.i * 31 + c.j} /></g>;
+              })}
+              {sky.mood === "storm" && tiles.slice(0, 120).map((t: any) => {
+                const c = centerOf(t.id ?? `${t.q},${t.r}`); if (!c) return null;
+                return <g key={`storm-rain-${t.id ?? `${t.q},${t.r}`}`} transform={`translate(${c.cx} ${c.cy})`} data-storm-rain="">
+                  <LayeredRain tSec={nowMs / 1000} unit={TILE_SIZE * 0.8} seed={(t.q ?? 0) * 31 + (t.r ?? 0)} sparse /></g>;
               })}
               {(((shared as any).water?.rain ?? []) as any[]).filter((rn: any) => rn.raining).map((rn: any) => {
                 const c = centerOf(`${rn.q},${rn.r}`); if (!c) return null;

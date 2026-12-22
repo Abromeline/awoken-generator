@@ -2601,7 +2601,7 @@ function sharedState(room: Room) {
     rainFalls: (room.rainFalls ?? []).filter(f => Date.now() - f.at < 3700),
     // WATER (Nigel, 2026-12-22): the hosted land's water
     // rides the room snapshot — one game, every face.
-    water: room.hosted ? waterView(room.hosted.ownerKey) : { cells: [], rain: [], falls: [] },
+    water: room.hosted ? waterView(room.hosted.ownerKey) : { cells: [], rain: [], falls: [], moisture: [] },
     bladeFlights: (room.bladeFlights ?? []).filter(f => Date.now() - f.at < 3000),
     bladeCasts: (room.bladeCasts ?? []).filter(f => Date.now() - f.at < 3000),
     manifests: (room.manifests ?? []).filter(m => m.expiresAt > Date.now()).map(m => ({ ownerKey: m.ownerKey, weaponKey: m.weaponKey, count: m.count, expiresAt: m.expiresAt })),

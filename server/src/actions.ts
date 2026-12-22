@@ -13992,6 +13992,46 @@ export const WATER_MAX_LEVEL = 8;
 export const WATER_BASIN_SOURCES = 7;
 export const WATER_LARGE_BODY = 19;
 export const WATER_RAIN_TIDE_PER_10S = 1;
+/* RAIN POOLING / SOAK (Nigel, 2026-12-22): rain over a
+ * tile is reckoned per column against soil moisture
+ * 0–100. Rain arrives at a rate (moisture points/min);
+ * the ground infiltrates at a capacity set by its element
+ * and how saturated it already is — dry ground drinks
+ * fast, saturated ground barely drinks at all. What
+ * cannot soak in is excess: it stands as surface water
+ * (the same water cells/flow as the rest of the system)
+ * or runs off downhill to the low column, pouring off
+ * the world edge where the slope ends there. Between
+ * rains the soil dries: evaporation plus Root plants
+ * drinking (sprigs), faster on fire/baked ground.
+ * Saturated soil also slows surface evaporation, and
+ * standing water keeps its column saturated. Cursed,
+ * baked and fire ground infiltrate poorly, so rain
+ * pools and runs off them instead of soaking.
+ * Keeper measures, flagged for Nigel's pricing: storm
+ * rain 3 pts/min over every tile; Create Water rain
+ * 60/30/12 pts/min centre/mid/edge of the tile;
+ * infiltration root 8, tide 6, sky 5, stone 2.5, fire 1,
+ * other 4 pts/min dry, cursed ≤1, baked ≤0.5,
+ * fire-imbued ≤1, scaled by (1 − moisture/100) + 0.1;
+ * 5 excess points = 1 water level; runoff share
+ * 40% + 15%/level of drop, cap 85%; drying 0.6/min
+ * evaporation + up to 1.2/min Root uptake at 60 sprigs,
+ * ×2 fire/baked, ×0.5 cursed; untouched soil starts at
+ * 20; a pooled cell held at full level under Create
+ * Water rain becomes a source (cap 19, as before);
+ * moisture settles at most every 5s, absence capped
+ * 10 min like the rest of the water. */
+export const RAIN_STORM_PTS_PER_MIN = 3;
+export const SOIL_START_MOISTURE = 20;
+const SOIL_INFILTRATION: Record<string, number> = { root: 8, tide: 6, sky: 5, stone: 2.5, fire: 1 };
+function soilInfiltrationCap(tile: any): number {
+  let cap = SOIL_INFILTRATION[String(tile?.element ?? "")] ?? 4;
+  if (tile?.cursed) cap = Math.min(cap, 1);
+  if (tile?.baked) cap = Math.min(cap, 0.5);
+  if (Number(tile?.imbuedFire ?? 0) >= 10) cap = Math.min(cap, 1);
+  return cap;
+}
 type WaterCell = { i: number; j: number; tileId: number; level: number; source: boolean; lake: boolean; ground: number };
 const waterFallsLog = new Map<string, { id: number; i: number; j: number; tileId: number; at: number; edge: boolean }[]>();
 let waterFallSeq = 0;
@@ -14005,12 +14045,16 @@ function ensureWaterTables(): void {
     owner_key TEXT NOT NULL, tile_id INTEGER NOT NULL, active INTEGER NOT NULL DEFAULT 1,
     raining INTEGER NOT NULL DEFAULT 0, settled_at INTEGER NOT NULL, cost_bank REAL NOT NULL DEFAULT 0,
     PRIMARY KEY (owner_key, tile_id))`);
+  sqlite.exec(`CREATE TABLE IF NOT EXISTS soil_moisture_tiles (
+    owner_key TEXT NOT NULL, tile_id INTEGER NOT NULL,
+    moisture_json TEXT NOT NULL, updated_at INTEGER NOT NULL,
+    PRIMARY KEY (owner_key, tile_id))`);
   sqlite.exec(`CREATE TABLE IF NOT EXISTS water_event_state (
     owner_key TEXT NOT NULL, kind TEXT NOT NULL, place_key TEXT NOT NULL,
     last_at INTEGER NOT NULL DEFAULT 0, note TEXT,
     PRIMARY KEY (owner_key, kind, place_key))`);
 }
-export function waterView(ownerKey: string): { cells: WaterCell[]; rain: { tileId: number; raining: boolean; q: number; r: number }[]; falls: { id: number; i: number; j: number; tileId: number; at: number; edge: boolean }[] } {
+export function waterView(ownerKey: string): { cells: WaterCell[]; rain: { tileId: number; raining: boolean; q: number; r: number }[]; falls: { id: number; i: number; j: number; tileId: number; at: number; edge: boolean }[]; moisture: { tileId: number; avg: number }[] } {
   try {
     ensureWaterTables();
     const cells = (sqlite.prepare("SELECT col_i AS i, col_j AS j, tile_id AS tileId, level, source, lake, ground FROM water_cells WHERE owner_key = ?").all(ownerKey) as any[])
@@ -14019,8 +14063,11 @@ export function waterView(ownerKey: string): { cells: WaterCell[]; rain: { tileI
       JOIN territory_tiles t ON t.id = o.tile_id WHERE o.owner_key = ? AND o.active = 1`).all(ownerKey) as any[])
       .map(r => ({ tileId: Number(r.tileId), raining: !!r.raining, q: Number(r.q), r: Number(r.r) }));
     const falls = (waterFallsLog.get(ownerKey) ?? []).filter(f => f.at >= Date.now() - 30000);
-    return { cells, rain, falls };
-  } catch { return { cells: [], rain: [], falls: [] }; }
+    const moisture = (sqlite.prepare("SELECT tile_id AS tileId, moisture_json AS mj FROM soil_moisture_tiles WHERE owner_key = ?").all(ownerKey) as any[])
+      .map(r => { try { const a = JSON.parse(r.mj) as number[]; return { tileId: Number(r.tileId), avg: a.length ? Math.round(a.reduce((x, y) => x + y, 0) / a.length) : 0 }; } catch { return { tileId: Number(r.tileId), avg: 0 }; } })
+      .filter(m => m.avg > 0);
+    return { cells, rain, falls, moisture };
+  } catch { return { cells: [], rain: [], falls: [], moisture: [] }; }
 }
 function waterGroundMap(ownerKey: string, tiles: any[]): Map<string, { tile: any; ground: number }> {
   const colsByTile = columnStatesByTile(ownerKey);
@@ -14041,10 +14088,18 @@ async function settleWater(ownerKey: string, tilesIn?: any[]): Promise<void> {
   const now = Date.now();
   const cellRows = sqlite.prepare("SELECT col_i AS i, col_j AS j, tile_id AS tileId, level, source, lake, ground FROM water_cells WHERE owner_key = ?").all(ownerKey) as any[];
   const rainRows = sqlite.prepare("SELECT tile_id AS tileId, raining, settled_at AS settledAt, cost_bank AS costBank FROM rain_orders WHERE owner_key = ? AND active = 1").all(ownerKey) as any[];
-  if (!cellRows.length && !rainRows.length) return;
+  const moistureRows = sqlite.prepare("SELECT tile_id AS tileId, moisture_json AS mj FROM soil_moisture_tiles WHERE owner_key = ?").all(ownerKey) as any[];
+  const moodNow = (await getWorldMood()).mood;
+  const storming = moodNow === "storm";
+  if (!cellRows.length && !rainRows.length && !moistureRows.length && !storming) return;
   const meta = sqlite.prepare("SELECT last_at AS lastAt, note FROM water_event_state WHERE owner_key = ? AND kind = 'settle' AND place_key = 'land'").get(ownerKey) as any;
   const lastAt = meta ? Number(meta.lastAt) : now;
   const elapsedMs = Math.min(10 * 60000, Math.max(0, now - lastAt));
+  // Map reads poll: reckon water at most every 2s unless
+  // a Create Water order is live (its rain is witnessed
+  // at once). Moisture/storm time accumulates in its own
+  // watermark, so nothing is lost by waiting.
+  if (meta && now - lastAt < 2000 && !rainRows.length) return;
   const tiles = tilesIn ?? await db.select().from(schema.territoryTiles).where(eq(schema.territoryTiles.ownerKey, ownerKey));
   const tileById = new Map((tiles as any[]).map(t => [t.id, t]));
   const ground = waterGroundMap(ownerKey, tiles as any[]);
@@ -14058,6 +14113,89 @@ async function settleWater(ownerKey: string, tilesIn?: any[]): Promise<void> {
     sqlite.prepare("INSERT INTO water_event_state (owner_key, kind, place_key, last_at) VALUES (?, ?, ?, ?) ON CONFLICT(owner_key, kind, place_key) DO UPDATE SET last_at = excluded.last_at")
       .run(ownerKey, kind, place, now);
     return true;
+  };
+
+  // ── Soil moisture, per column (packed one row per
+  // tile: COLUMN_OWNED_OFFSETS order). ──
+  const moisture = new Map<number, number[]>();
+  const moistureLoadedJson = new Map<number, string>();
+  for (const r of moistureRows) {
+    try {
+      const a = JSON.parse(r.mj) as number[];
+      if (Array.isArray(a) && a.length === COLUMN_OWNED_OFFSETS.length)
+        moisture.set(Number(r.tileId), a.map(v => Math.max(0, Math.min(100, Number(v) || 0))));
+        moistureLoadedJson.set(Number(r.tileId), r.mj);
+    } catch { /* a malformed row simply re-wets from the start measure */ }
+  }
+  const moistureOf = (tile: any): number[] => {
+    let a = moisture.get(tile.id);
+    if (!a) { a = new Array(COLUMN_OWNED_OFFSETS.length).fill(SOIL_START_MOISTURE); moisture.set(tile.id, a); }
+    return a;
+  };
+  const moistureAt = (i: number, j: number): number => {
+    const g = ground.get(`${i},${j}`); if (!g) return 0;
+    const idx = COLUMN_OWNED_OFFSETS.findIndex(o =>
+      COLUMN_LATTICE_STEP * g.tile.q + o.di === i && COLUMN_LATTICE_STEP * g.tile.r + o.dj === j);
+    return idx < 0 ? 0 : (moisture.get(g.tile.id)?.[idx] ?? SOIL_START_MOISTURE);
+  };
+  const rainedTiles = new Set<number>();
+  const addSurfaceWater = (i: number, j: number, levelDelta: number, promote: boolean): void => {
+    if (levelDelta <= 0) return;
+    const g = ground.get(`${i},${j}`);
+    if (!g) { falls.push({ i, j, tileId: 0, edge: true }); return; }
+    const key = `${i},${j}`;
+    let cell = cells.get(key);
+    if (!cell) {
+      if (cells.size >= 6000) return; // budget guard, Keeper measure
+      cell = { i, j, tileId: g.tile.id, level: 0, source: false, lake: false, ground: g.ground }; cells.set(key, cell);
+    }
+    cell.level = Math.min(WATER_MAX_LEVEL, cell.level + levelDelta);
+    cell.tileId = g.tile.id; cell.ground = g.ground;
+    if (promote && cell.level >= WATER_MAX_LEVEL && !cell.source) {
+      const sourcesHere = [...cells.values()].filter(c => c.source && c.tileId === g.tile.id).length;
+      if (sourcesHere < 19) cell.source = true;
+    }
+  };
+  // Rain over one tile for dtMin at rateAt(column distance
+  // from tile centre) pts/min: soak what the soil can
+  // drink, pool/run off the excess.
+  const applyRain = (tile: any, dtMin: number, rateAt: (d: number) => number, promote: boolean): void => {
+    if (dtMin <= 0) return;
+    rainedTiles.add(tile.id);
+    const cols = moistureOf(tile);
+    const cap = soilInfiltrationCap(tile);
+    const ci = COLUMN_LATTICE_STEP * tile.q, cj = COLUMN_LATTICE_STEP * tile.r;
+    COLUMN_OWNED_OFFSETS.forEach((o, idx) => {
+      const i = ci + o.di, j = cj + o.dj;
+      const g = ground.get(`${i},${j}`); if (!g) return;
+      const input = rateAt(columnHexDist(o.di, o.dj)) * dtMin;
+      if (input <= 0) return;
+      const m = cols[idx];
+      const effCap = cap * (1 - m / 100) + 0.1;
+      const soaked = Math.min(input, effCap * dtMin);
+      const mRaw = m + soaked;
+      const excess = (input - soaked) + Math.max(0, mRaw - 100);
+      cols[idx] = Math.min(100, mRaw);
+      if (excess <= 0) return;
+      const levelDelta = excess / 5;
+      // Slope runoff: the excess seeks the low neighbour.
+      let low: { i: number; j: number; ground: number } | null = null;
+      let edgeLow = false;
+      for (const [di, dj] of COLUMN_AXIAL_DIRS) {
+        const ng = ground.get(`${i + di},${j + dj}`);
+        if (!ng) { edgeLow = true; continue; }
+        if (ng.ground < g.ground && (!low || ng.ground < low.ground)) low = { i: i + di, j: j + dj, ground: ng.ground };
+      }
+      if (low) {
+        const frac = Math.min(0.85, 0.4 + 0.15 * (g.ground - low.ground));
+        addSurfaceWater(i, j, levelDelta * (1 - frac), promote);
+        addSurfaceWater(low.i, low.j, levelDelta * frac, promote);
+      } else if (edgeLow && excess > 0) {
+        // Flat at the world's edge: half pools, half pours off.
+        addSurfaceWater(i, j, levelDelta * 0.5, promote);
+        falls.push({ i, j, tileId: tile.id, edge: true });
+      } else addSurfaceWater(i, j, levelDelta, promote);
+    });
   };
 
   // ── Create Water: Tide Awokin converge, rain falls,
@@ -14104,30 +14242,57 @@ async function settleWater(ownerKey: string, tilesIn?: any[]): Promise<void> {
       }
       if (raining) {
         rainingTiles.add(tile.id);
-        // Rain makes source hexes centre-out, and raises
-        // the water already standing under it.
-        const ci = COLUMN_LATTICE_STEP * tile.q, cj = COLUMN_LATTICE_STEP * tile.r;
-        const spots: { i: number; j: number; d: number }[] = [];
-        for (let di = -3; di <= 3; di++) for (let dj = -3; dj <= 3; dj++) {
-          const d = columnHexDist(di, dj); if (d > 3) continue;
-          if (ground.has(`${ci + di},${cj + dj}`)) spots.push({ i: ci + di, j: cj + dj, d });
-        }
-        spots.sort((a, b) => a.d - b.d || a.i - b.i || a.j - b.j);
-        let sources = spots.filter(s => cells.get(`${s.i},${s.j}`)?.source).length;
-        for (const s of spots) {
-          const g = ground.get(`${s.i},${s.j}`)!;
-          const key = `${s.i},${s.j}`;
-          const cell = cells.get(key);
-          if (!cell && sources < 19) {
-            cells.set(key, { i: s.i, j: s.j, tileId: g.tile.id, level: WATER_MAX_LEVEL, source: true, lake: false, ground: g.ground });
-            sources++;
-          } else if (cell && !cell.source && sources < 19 && s.d <= 1) {
-            cell.source = true; cell.level = WATER_MAX_LEVEL; sources++;
-          } else if (cell) cell.level = Math.min(WATER_MAX_LEVEL, cell.level + 1);
-        }
+        // The rain soaks first (soil moisture), pools and
+        // runs off only what the ground cannot drink;
+        // pooled columns held full under this rain become
+        // sources, and contained sources still earn the
+        // basin lake below. A first settle reckons at
+        // least half a minute of fall (Keeper measure) so
+        // the pool is witnessed, not merely promised.
+        const rainMin = Math.max(0.5, Math.min(2, dtSec / 60));
+        applyRain(tile, rainMin, d => d <= 1 ? 60 : d <= 3 ? 30 : 12, true);
       }
       sqlite.prepare("UPDATE rain_orders SET raining = ?, settled_at = ?, cost_bank = ? WHERE owner_key = ? AND tile_id = ?")
         .run(raining ? 1 : 0, now, costBank, ownerKey, order.tileId);
+    }
+  }
+
+  // ── Ambient storm rain + soil drying ──
+  // The storm rains over every tile at the storm rate;
+  // dry soil drinks it, saturated soil pools it. Between
+  // rains every tracked column dries by evaporation and
+  // Root uptake. Settled at most every 5s (absence
+  // capped 10 min) so map reads stay light.
+  {
+    const mMeta = sqlite.prepare("SELECT last_at AS lastAt FROM water_event_state WHERE owner_key = ? AND kind = 'moisture' AND place_key = 'land'").get(ownerKey) as any;
+    const mLast = mMeta ? Number(mMeta.lastAt) : now;
+    const mElapsedMs = Math.min(10 * 60000, Math.max(0, now - mLast));
+    if (mElapsedMs >= 5000 || (storming && !mMeta)) {
+      const dtMin = mElapsedMs / 60000;
+      if (storming && dtMin > 0) {
+        for (const tile of tiles as any[]) {
+          if (rainedTiles.has(tile.id)) continue; // Create Water rain already fell there
+          applyRain(tile, dtMin, () => RAIN_STORM_PTS_PER_MIN, false);
+        }
+      }
+      if (dtMin > 0) {
+        for (const tile of tiles as any[]) {
+          const cols = moisture.get(tile.id); if (!cols) continue;
+          const sprigs = Math.min(60, Math.max(0, Number(tile.sprigs) || 0));
+          let dryRate = 0.6 + (sprigs / 60) * 1.2; // evaporation + Root drinking
+          if (tile.element === "fire" || tile.baked) dryRate *= 2;
+          if (tile.cursed) dryRate *= 0.5;
+          const rained = rainedTiles.has(tile.id);
+          for (let idx = 0; idx < cols.length; idx++) {
+            // Rain-wet columns do not also dry this settle;
+            // columns under standing water stay saturated.
+            if (rained) continue;
+            cols[idx] = Math.max(0, cols[idx] - dryRate * dtMin);
+          }
+        }
+      }
+      sqlite.prepare("INSERT INTO water_event_state (owner_key, kind, place_key, last_at) VALUES (?, 'moisture', 'land', ?) ON CONFLICT(owner_key, kind, place_key) DO UPDATE SET last_at = excluded.last_at")
+        .run(ownerKey, now);
     }
   }
 
@@ -14244,7 +14409,9 @@ async function settleWater(ownerKey: string, tilesIn?: any[]): Promise<void> {
       const hindered = waterHindered(tile);
       if ((large || x.source || x.lake) && !hindered) continue;
       const sprigs = Math.min(60, Math.max(0, Number(tile?.sprigs) || 0));
-      const mitigation = (sprigs / 60) * 0.9;
+      // Plants mitigate, and saturated soil mitigates too:
+      // wet ground feeds the pool back instead of drinking it.
+      const mitigation = Math.min(0.95, (sprigs / 60) * 0.9 + (moistureAt(x.i, x.j) / 100) * 0.5);
       const rate = (1 / 30) * (1 - mitigation) * (hindered ? 3 : 1); // levels per minute
       x.level -= rate * (elapsedMs / 60000);
       if (x.level <= 0.05) { x.level = 0; x.source = false; x.lake = false; }
@@ -14272,11 +14439,42 @@ async function settleWater(ownerKey: string, tilesIn?: any[]): Promise<void> {
   }
   for (const [k, c] of [...cells]) if (c.level <= 0.05) cells.delete(k);
 
-  sqlite.prepare("DELETE FROM water_cells WHERE owner_key = ?").run(ownerKey);
-  const ins = sqlite.prepare("INSERT INTO water_cells (owner_key, col_i, col_j, tile_id, level, source, lake, ground, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)");
-  for (const c of cells.values()) ins.run(ownerKey, c.i, c.j, c.tileId, c.level, c.source ? 1 : 0, c.lake ? 1 : 0, c.ground, now);
+  // Standing water saturates its column.
+  for (const c of cells.values()) {
+    const tile = tileById.get(c.tileId); if (!tile) continue;
+    const cols = moistureOf(tile);
+    const idx = COLUMN_OWNED_OFFSETS.findIndex(o =>
+      COLUMN_LATTICE_STEP * tile.q + o.di === c.i && COLUMN_LATTICE_STEP * tile.r + o.dj === c.j);
+    if (idx >= 0) cols[idx] = 100;
+  }
+  {
+    const up = sqlite.prepare("INSERT INTO soil_moisture_tiles (owner_key, tile_id, moisture_json, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(owner_key, tile_id) DO UPDATE SET moisture_json = excluded.moisture_json, updated_at = excluded.updated_at");
+    for (const [tileId, cols] of moisture) {
+      const json = JSON.stringify(cols.map(v => Math.round(v * 100) / 100));
+      if (moistureLoadedJson.get(tileId) !== json) up.run(ownerKey, tileId, json, now);
+    }
+  }
+  // Persist only the cells that changed (levels rounded
+  // to quarters): map reads poll, and rewriting thousands
+  // of standing cells per read is write load the world
+  // does not need.
+  const roundLevel = (v: number) => Math.round(v * 4) / 4;
+  const loadedSig = new Map<string, string>();
+  for (const c of cellRows) loadedSig.set(`${c.i},${c.j}`,
+    `${c.tileId},${roundLevel(Number(c.level))},${c.source ? 1 : 0},${c.lake ? 1 : 0},${c.ground}`);
+  sqlite.transaction(() => {
+    const up = sqlite.prepare("INSERT INTO water_cells (owner_key, col_i, col_j, tile_id, level, source, lake, ground, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(owner_key, col_i, col_j) DO UPDATE SET tile_id=excluded.tile_id, level=excluded.level, source=excluded.source, lake=excluded.lake, ground=excluded.ground, updated_at=excluded.updated_at");
+    for (const c of cells.values()) {
+      const sig = `${c.tileId},${roundLevel(c.level)},${c.source ? 1 : 0},${c.lake ? 1 : 0},${c.ground}`;
+      if (loadedSig.get(`${c.i},${c.j}`) !== sig)
+        up.run(ownerKey, c.i, c.j, c.tileId, roundLevel(c.level), c.source ? 1 : 0, c.lake ? 1 : 0, c.ground, now);
+      loadedSig.delete(`${c.i},${c.j}`);
+    }
+    const del = sqlite.prepare("DELETE FROM water_cells WHERE owner_key = ? AND col_i = ? AND col_j = ?");
+    for (const key of loadedSig.keys()) { const [i, j] = key.split(",").map(Number); del.run(ownerKey, i, j); }
+  })();
   sqlite.prepare("INSERT INTO water_event_state (owner_key, kind, place_key, last_at, note) VALUES (?, 'settle', 'land', ?, ?) ON CONFLICT(owner_key, kind, place_key) DO UPDATE SET last_at = excluded.last_at, note = excluded.note")
-    .run(ownerKey, now, JSON.stringify(lakeKeysNow));
+    .run(ownerKey, now, JSON.stringify({ lakes: lakeKeysNow }));
   if (falls.length) {
     const log = waterFallsLog.get(ownerKey) ?? [];
     for (const f of falls.slice(-64)) log.push({ ...f, id: ++waterFallSeq, at: now });

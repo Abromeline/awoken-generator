@@ -204,8 +204,12 @@ export function GlowingHex({ r, tSec }: { r: number; tSec: number }) {
  *  03): far fine faint sheet, mid sheet, near long bright
  *  soft streaks, concentric ripples where drops land.
  *  Deterministic from seed + face clock; unit = tile size. */
-export function LayeredRain({ tSec, unit, seed = 1 }: { tSec: number; unit: number; seed?: number }) {
-  const sheets = [
+export function LayeredRain({ tSec, unit, seed = 1, sparse = false }: { tSec: number; unit: number; seed?: number; sparse?: boolean }) {
+  const sheets = sparse ? [
+    { n: 14, len: 0.34, w: 0.7, alpha: 0.28, speed: 2.6, spread: 1.5 },
+    { n: 10, len: 0.52, w: 1.1, alpha: 0.45, speed: 3.6, spread: 1.35 },
+    { n: 6, len: 0.85, w: 2.0, alpha: 0.7, speed: 5.2, spread: 1.2 },
+  ] : [
     { n: 46, len: 0.34, w: 0.7, alpha: 0.28, speed: 2.6, spread: 1.5 },
     { n: 34, len: 0.52, w: 1.1, alpha: 0.45, speed: 3.6, spread: 1.35 },
     { n: 18, len: 0.85, w: 2.0, alpha: 0.7, speed: 5.2, spread: 1.2 },
@@ -228,6 +232,30 @@ export function LayeredRain({ tSec, unit, seed = 1 }: { tSec: number; unit: numb
         const y = unit * (0.15 + rnd(i + 980) * 0.55);
         return <ellipse key={`rip-${i}`} cx={x} cy={y} rx={unit * 0.22 * phase} ry={unit * 0.09 * phase}
           fill="none" stroke="#bfe2f2" strokeWidth={1} opacity={0.55 * (1 - phase)} />;
+      })}
+    </g>);
+}
+
+/** RAIN RIPPLES ON STANDING WATER (Nigel, 2026-12-22:
+ *  he especially liked the ripples where rain meets
+ *  pools): expanding concentric rings on a water
+ *  surface, deterministic from seed + face clock.
+ *  unit = the water hex's on-screen radius. */
+export function RainRipples({ tSec, unit, seed = 1 }: { tSec: number; unit: number; seed?: number }) {
+  const rnd = (k: number) => { const x = Math.sin(seed * 269.5 + k * 183.3) * 28001.8384; return x - Math.floor(x); };
+  return (
+    <g pointerEvents="none" data-rain-ripples="">
+      {Array.from({ length: 3 }, (_, i) => {
+        const phase = (tSec * 0.9 + rnd(i + 40)) % 1;
+        const x = (rnd(i + 50) * 2 - 1) * unit * 0.55;
+        const y = (rnd(i + 60) * 2 - 1) * unit * 0.3;
+        return (
+          <g key={i}>
+            <ellipse cx={x} cy={y} rx={unit * 0.85 * phase} ry={unit * 0.47 * phase}
+              fill="none" stroke="#dff2fb" strokeWidth={Math.max(0.7, unit * 0.09)} opacity={0.75 * (1 - phase)} />
+            <ellipse cx={x} cy={y} rx={unit * 0.5 * phase} ry={unit * 0.28 * phase}
+              fill="none" stroke="#bfe2f2" strokeWidth={Math.max(0.5, unit * 0.06)} opacity={0.55 * (1 - phase)} />
+          </g>);
       })}
     </g>);
 }

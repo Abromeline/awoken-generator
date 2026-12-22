@@ -661,7 +661,7 @@ export interface VoxelLand3DProps {
   worldEvents?: { id: number; kind: string; tileId: number; q: number; r: number; at: number; burst?: number; colour?: string }[];
   starHexes?: { tileId: number; q: number; r: number }[];
   /** WATER (Nigel, 2026-12-22): served cells/rain/falls. */
-  water?: { cells: { i: number; j: number; tileId: number; level: number; source: boolean; lake: boolean; ground: number }[]; rain: { tileId: number; raining: boolean; q: number; r: number }[]; falls: { id: number; i: number; j: number; tileId: number; at: number; edge: boolean }[] };
+  water?: { cells: { i: number; j: number; tileId: number; level: number; source: boolean; lake: boolean; ground: number }[]; rain: { tileId: number; raining: boolean; q: number; r: number }[]; falls: { id: number; i: number; j: number; tileId: number; at: number; edge: boolean }[]; moisture?: { tileId: number; avg: number }[] };
   weaponStrikes: { tileId: number; at: number; felled: boolean }[];
   /** A tap on a fielded Awokin's tile, with the tap's client
    *  point — Territory opens the Awokin's own orders wheel
@@ -950,7 +950,7 @@ interface Runtime {
   shardTex: THREE.Texture;
   hemi: THREE.HemisphereLight;
   keyLight: THREE.DirectionalLight;
-  rain: THREE.Points | null;
+  rain: THREE.Group | null;
   tileKeys: Map<number, string> | null;
   strikesInit: boolean;
   lastStrikeId: number;
@@ -5638,29 +5638,82 @@ function applyMood(rt: Runtime, mood: string | null) {
     rt.hemi.color.set(0x8fa0c8); rt.hemi.intensity = 1.05;
     rt.keyLight.color.set(0xdfe8ff); rt.keyLight.intensity = 1.25;
     if (!rt.rain) rt.rain = buildRain(rt);
+    (rt as any).storming = true;
+    syncWaterRipples(rt);
   } else {
-    if (rt.rain) { rt.scene.remove(rt.rain); rt.rain.geometry.dispose(); (rt.rain.material as THREE.Material).dispose(); rt.rain = null; }
+    (rt as any).storming = false;
+    if (rt.rain) { rt.scene.remove(rt.rain); rt.rain.traverse(o => { const m = o as THREE.LineSegments; if (m.geometry) m.geometry.dispose(); }); rt.rain = null; }
+    syncWaterRipples(rt);
     if (m === "thickening") { rt.hemi.color.set(0x9aa3c8); rt.hemi.intensity = 1.25; rt.keyLight.color.set(0xe8ddc8); rt.keyLight.intensity = 1.5; }
     else if (m === "thinning") { rt.hemi.color.set(0xcfe0f8); rt.hemi.intensity = 1.85; rt.keyLight.color.set(0xfff4e0); rt.keyLight.intensity = 2.1; }
     else { rt.hemi.color.set(0xbccbe8); rt.hemi.intensity = 1.6; rt.keyLight.color.set(0xfff0da); rt.keyLight.intensity = 1.9; }
   }
 }
-function buildRain(rt: Runtime): THREE.Points {
-  const N = 420;
-  const pos = new Float32Array(N * 3);
+/** AMBIENT STORM RAIN (Nigel, 2026-12-22): the old
+ *  white square points are gone — the storm now falls
+ *  as the same layered-depth rain he picked for Create
+ *  Water: far fine sheet, mid sheet, near long bright
+ *  streaks, slanting as they fall around the camera. */
+function buildRain(rt: Runtime): THREE.Group {
+  const group = new THREE.Group();
+  const sheets = [
+    { n: 650, len: 1.5, alpha: 0.26, speed: 24 },
+    { n: 450, len: 2.3, alpha: 0.45, speed: 32 },
+    { n: 240, len: 3.7, alpha: 0.72, speed: 44 },
+  ];
   const rng = mulberry32(4242);
-  for (let i = 0; i < N; i++) {
-    pos[i * 3] = (rng() - 0.5) * 150;
-    pos[i * 3 + 1] = (rng() - 0.5) * 150;
-    pos[i * 3 + 2] = rng() * 42;
+  for (const sh of sheets) {
+    const pos = new Float32Array(sh.n * 6);
+    for (let i = 0; i < sh.n; i++) {
+      const x = (rng() - 0.5) * 120, y = (rng() - 0.5) * 120, z = rng() * 44;
+      pos.set([x, y, z, x + 0.4, y, z - sh.len], i * 6);
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+    const lines = new THREE.LineSegments(g, new THREE.LineBasicMaterial({
+      color: 0xcfe8f4, transparent: true, opacity: sh.alpha, depthWrite: false }));
+    lines.frustumCulled = false; lines.renderOrder = 7;
+    (lines as any).userData.rainSpeed = sh.speed;
+    (lines as any).userData.layeredRain = true;
+    group.add(lines);
   }
-  const g = new THREE.BufferGeometry();
-  g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
-  const m = new THREE.PointsMaterial({ color: 0xaec6e8, size: 0.85, transparent: true, opacity: 0.55, sizeAttenuation: true, depthWrite: false });
-  const pts = new THREE.Points(g, m);
-  pts.position.set(rt.goal.tx, rt.goal.ty, 2);
-  rt.scene.add(pts);
-  return pts;
+  group.position.set(rt.goal.tx, rt.goal.ty, 2);
+  rt.scene.add(group);
+  return group;
+}
+/** RAIN RIPPLES ON STANDING WATER in 3D (Nigel,
+ *  2026-12-22): expanding rings on every pool/lake
+ *  surface while rain falls on it — Create Water rain
+ *  over its tile, ambient storm over everything. */
+function syncWaterRipples(rt: Runtime) {
+  const old = (rt as any).rippleGroup as THREE.Group | undefined;
+  if (old) { rt.scene.remove(old); old.traverse(o => { const m = o as THREE.Mesh; if (m.geometry) m.geometry.dispose(); }); }
+  (rt as any).rippleGroup = undefined; (rt as any).ripples = [];
+  const land = rt.land; if (!land) return;
+  const cells = ((rt as any).lastWaterCells ?? []) as { i: number; j: number; tileId: number; level: number }[];
+  const rainingTiles = new Set<number>(((rt as any).lastRainingTiles ?? []) as number[]);
+  const storming = !!(rt as any).storming;
+  const wet = cells.filter(c => storming || rainingTiles.has(c.tileId)).slice(0, 240);
+  if (!wet.length) return;
+  const group = new THREE.Group(); (rt as any).rippleGroup = group; rt.scene.add(group);
+  const ripples: { mesh: THREE.Mesh; phase: number }[] = [];
+  wet.forEach((c, idx) => {
+    const at = axialWorld(c.i / 17, c.j / 17);
+    const top = seatTopAt(land, c.i / 17, c.j / 17);
+    const h = 0.12 + (c.level / 8) * 0.5;
+    for (let k = 0; k < 2; k++) {
+      const geo = new THREE.RingGeometry(0.15, 0.2, 24);
+      const mat = new THREE.MeshBasicMaterial({ color: 0xdff2fb, transparent: true, opacity: 0.6,
+        depthWrite: false, side: THREE.DoubleSide });
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.position.set(at.x, at.y, top + h + 0.03);
+      mesh.renderOrder = 8;
+      (mesh as any).userData.rainRipple = true;
+      group.add(mesh);
+      ripples.push({ mesh, phase: ((idx * 37 + k * 53) % 100) / 100 });
+    }
+  });
+  (rt as any).ripples = ripples;
 }
 /** WATER in 3D (Nigel, 2026-12-22): served cells as
  *  translucent hex prisms (corners 30+60k, radius S/√3 —
@@ -5691,7 +5744,9 @@ function syncWater(rt: Runtime, p: VoxelLand3DProps) {
     (im as any).userData.waterCells = cells.length;
     group.add(im);
   }
+  (rt as any).lastWaterCells = cells;
   const raining = (p.water?.rain ?? []).filter(r => r.raining);
+  (rt as any).lastRainingTiles = raining.map(r => r.tileId);
   if (raining.length) {
     // Layered depth: far fine, mid, near bright streaks.
     const sheets = [{ n: 130, len: 1.6, alpha: 0.3 }, { n: 90, len: 2.4, alpha: 0.5 }, { n: 45, len: 3.8, alpha: 0.75 }];
@@ -5717,6 +5772,7 @@ function syncWater(rt: Runtime, p: VoxelLand3DProps) {
       group.add(lines); (rt as any).waterRain = lines;
     }
   }
+  syncWaterRipples(rt);
   for (const f of p.water?.falls ?? []) {
     const at = axialWorld(f.i / 17, f.j / 17);
     const top = seatTopAt(land, f.i / 17, f.j / 17);
@@ -5735,15 +5791,28 @@ function advanceRain(rt: Runtime, dt: number) {
     }
     pos.needsUpdate = true;
   }
+  // Ripples expand and fade on the standing water.
+  const ripples = ((rt as any).ripples ?? []) as { mesh: THREE.Mesh; phase: number }[];
+  for (const r of ripples) {
+    r.phase = (r.phase + dt * 0.9) % 1;
+    const sc = 0.35 + r.phase * 1.5;
+    r.mesh.scale.set(sc, sc, 1);
+    (r.mesh.material as THREE.MeshBasicMaterial).opacity = 0.65 * (1 - r.phase);
+  }
   if (!rt.rain) return;
   rt.rain.position.x = rt.cam.tx; rt.rain.position.y = rt.cam.ty;
-  const pos = rt.rain.geometry.getAttribute("position") as THREE.BufferAttribute;
-  for (let i = 0; i < pos.count; i++) {
-    let z = pos.getZ(i) - dt * 26;
-    if (z < 0) z += 42;
-    pos.setZ(i, z);
+  for (const child of rt.rain.children) {
+    const lines = child as THREE.LineSegments;
+    const speed = (lines as any).userData.rainSpeed ?? 30;
+    const pos = lines.geometry.getAttribute("position") as THREE.BufferAttribute;
+    for (let i = 0; i < pos.count; i += 2) {
+      let z = pos.getZ(i) - dt * speed;
+      if (z < 0) z += 44;
+      const len = pos.getZ(i) - pos.getZ(i + 1);
+      pos.setZ(i, z); pos.setZ(i + 1, z - len);
+    }
+    pos.needsUpdate = true;
   }
-  pos.needsUpdate = true;
 }
 
 /* THE FLOAT (Nigel, 2026-12-05): on the voxel map Awokin
