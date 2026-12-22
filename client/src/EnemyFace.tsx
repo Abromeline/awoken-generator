@@ -78,6 +78,38 @@ export function FrayFaceSvgImage({ art: _art, x, y, width, height, opacity }: {
   );
 }
 
+/** Dougie on the flat face: his body is the 3D manta rig, so
+ *  here he wears a dark manta silhouette whose wings wave on
+ *  its own heartbeat (before this he fell through to an empty
+ *  image — no face, no wave, Nigel 2026-12-22). Drawn at half
+ *  his former span, matching the halved 3D rig. */
+function DougieFaceSvgImage({ x, y, width, height, opacity }: {
+  x: number; y: number; width: number; height: number; opacity?: number;
+}) {
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    const t = window.setInterval(() => setTick(v => v + 1), 100);
+    return () => window.clearInterval(t);
+  }, []);
+  const cx = x + width / 2, cy = y + height * 0.42;
+  const span = width * 0.5, wave = Math.sin(Date.now() / 900) * height * 0.16;
+  const bob = Math.sin(Date.now() / 900 + 0.6) * height * 0.03;
+  return (
+    <g opacity={opacity} pointerEvents="none">
+      <ellipse cx={cx} cy={y + height * 0.92} rx={span * 0.8} ry={height * 0.07} fill="rgba(0,0,0,0.45)" />
+      <path d={`M ${cx - span} ${cy + bob + wave}
+        Q ${cx - span * 0.45} ${cy + bob - height * 0.20} ${cx} ${cy + bob - height * 0.10}
+        Q ${cx + span * 0.45} ${cy + bob - height * 0.20} ${cx + span} ${cy + bob + wave}
+        Q ${cx + span * 0.4} ${cy + bob + height * 0.16} ${cx + width * 0.03} ${cy + bob + height * 0.14}
+        L ${cx} ${cy + bob + height * 0.42} L ${cx - width * 0.03} ${cy + bob + height * 0.14}
+        Q ${cx - span * 0.4} ${cy + bob + height * 0.16} ${cx - span} ${cy + bob + wave} Z`}
+        fill="rgba(4,14,20,0.94)" stroke="#9fe8ff" strokeOpacity={0.4} strokeWidth={Math.max(0.6, width * 0.012)} />
+      <circle cx={cx - width * 0.05} cy={cy + bob - height * 0.04} r={Math.max(1, width * 0.02)} fill="#9fe8ff" />
+      <circle cx={cx + width * 0.05} cy={cy + bob - height * 0.04} r={Math.max(1, width * 0.02)} fill="#9fe8ff" />
+    </g>
+  );
+}
+
 /** An enemy's face for SVG surfaces (the homeland map) —
  *  the one kind-true binding (Bind Them All, Nigel's tap
  *  2026-10-24 23:40). The Fray walks: its cycle is its
@@ -102,6 +134,7 @@ export function EnemyFaceSvgImage({ kind, art, x, y, width, height, opacity }: {
   if (kind === "fray") {
     return <FrayFaceSvgImage art={art} x={x} y={y} width={width} height={height} opacity={opacity} />;
   }
+  if (kind === "dougie") return <DougieFaceSvgImage x={x} y={y} width={width} height={height} opacity={opacity} />;
   // THE CURSED SPECIES ON THE 2D FACE (3D enemies only,
   // Nigel 2026-12-16): walker/mauler/worm/moth/ghost have no
   // 2D drawing — their bodies are the 3D rigs — so this face

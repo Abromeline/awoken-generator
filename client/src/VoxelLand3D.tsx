@@ -3738,7 +3738,7 @@ function advanceCursed(rt: Runtime, dt: number) {
     } else {
       entry.pool.visible = false;
       entry.rig.group.visible = true;
-      const hover = wd.species === "moth" ? 3.4 * scale : wd.species === "dougie" ? 9.5 : 0; // Dougie flies over the columns
+      const hover = wd.species === "moth" ? 3.4 * scale : wd.species === "dougie" ? 5.5 : 0; // Dougie flies over the columns
       entry.rig.group.position.set(w.x, w.y, surf + hover);
       entry.rig.group.quaternion
         .setFromAxisAngle(new THREE.Vector3(0, 0, 1), entry.heading)
