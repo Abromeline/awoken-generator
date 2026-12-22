@@ -474,6 +474,9 @@ export interface GenColumn {
    *  taper layers), before the mountain push and before any
    *  cliff closure against a lower neighbour. */
   taperDepth: number;
+  /** Floating island column (tile z>=2): slab + taper only,
+   *  air and mist below — never filled to the ground. */
+  floating?: boolean;
 }
 export interface GenTile {
   tile: TerritoryTile;
@@ -599,10 +602,12 @@ function columnSkin(t: TerritoryTile, salt: number, purified = false): Skin {
 function islandMap(tiles: TerritoryTile[]): Map<number, { centre: { i: number; j: number }; maxDist: number }> {
   const islandOf = new Map<number, { centre: { i: number; j: number }; maxDist: number }>();
   const cleanAt = new Map<string, TerritoryTile>();
-  for (const t of tiles) if (!t.cursed) cleanAt.set(`${t.q},${t.r}`, t);
+  // Bands never merge: floating land over ground is its own
+  // island, dealt its own taper (2026-12-22).
+  for (const t of tiles) if (!t.cursed) cleanAt.set(`${t.q},${t.r}:${(t.z ?? 0) >= 2 ? "f" : "g"}`, t);
   const seenAt = new Set<string>();
   for (const t of cleanAt.values()) {
-    const startKey = `${t.q},${t.r}`;
+    const startKey = `${t.q},${t.r}:${(t.z ?? 0) >= 2 ? "f" : "g"}`;
     if (seenAt.has(startKey)) continue;
     const members: TerritoryTile[] = [];
     const stack = [t];
@@ -611,8 +616,9 @@ function islandMap(tiles: TerritoryTile[]): Map<number, { centre: { i: number; j
       const m = stack.pop()!;
       members.push(m);
       for (const [dq, dr] of AXIAL_DIRS) {
-        const n = cleanAt.get(`${m.q + dq},${m.r + dr}`);
-        if (n && !seenAt.has(`${n.q},${n.r}`)) { seenAt.add(`${n.q},${n.r}`); stack.push(n); }
+        const nk = `${m.q + dq},${m.r + dr}:${(m.z ?? 0) >= 2 ? "f" : "g"}`;
+        const n = cleanAt.get(nk);
+        if (n && !seenAt.has(nk)) { seenAt.add(nk); stack.push(n); }
       }
     }
     // the island's columns and their centroid, in lattice
@@ -711,7 +717,7 @@ function generateTile(
       cols.push({
         i, j, x: w.x, y: w.y, top, bottom, offset,
         skin: columnSkin(t, i * 131 + j * 17, purifiedCols.has(`${i},${j}`)),
-        tileId: t.id, dist: off.dist, rubble, raise, taperDepth,
+        tileId: t.id, dist: off.dist, rubble, raise, taperDepth, floating: (t.z ?? 0) >= 2,
       });
     }
     const region = cursedDealing.regionOf.get(t.id);
@@ -746,7 +752,7 @@ function generateTile(
         i: c.i, j: c.j, x: w.x, y: w.y, top: crown, bottom: crown - 1,
         offset: 0, skin: columnSkin(t, c.i * 131 + c.j * 17),
         tileId: t.id, dist: hexDist(c.i - centre.i, c.j - centre.j),
-        rubble: 0, raise: 0, taperDepth: 1,
+        rubble: 0, raise: 0, taperDepth: 1, floating: (t.z ?? 0) >= 2,
       });
     }
     return { tile: t, cx: cw.x, cy: cw.y, crown, waterTop: null,
@@ -804,7 +810,7 @@ function generateTile(
     cols.push({
       i, j, x: w.x, y: w.y, top, bottom, offset,
       skin: columnSkin(t, i * 131 + j * 17),
-      tileId: t.id, dist: off.dist, rubble, raise, taperDepth,
+      tileId: t.id, dist: off.dist, rubble, raise, taperDepth, floating: (t.z ?? 0) >= 2,
     });
   }
   // Water (design §3 layer 5, first form): a tide hex that
@@ -838,7 +844,11 @@ function cliffClose(colAt: (i: number, j: number) => GenColumn | undefined, cols
   for (const col of cols) {
     for (const [di, dj] of AXIAL_DIRS) {
       const n = colAt(col.i + di, col.j + dj);
-      if (n && col.bottom > n.top + 1) col.bottom = n.top + 1;
+      // FLOATING ISLAND (Nigel, 2026-12-22): a floating
+      // column is slab + underside taper only — cliff
+      // closure never fills it down to the ground below.
+      // The air gap (and mist) under it is the point.
+      if (n && !!col.floating === !!n.floating && col.bottom > n.top + 1) col.bottom = n.top + 1;
     }
   }
 }
@@ -876,7 +886,10 @@ export function generateLand(tiles: TerritoryTile[]): GenLand {
   for (const t of tiles) {
     const gt = generateTile(t, byAxial, islandOf, cursedDealing);
     genTiles.push(gt);
-    for (const col of gt.columns) columns.set(`${col.i},${col.j}`, col);
+    for (const col of gt.columns) {
+      const k = `${col.i},${col.j}`, standing = columns.get(k);
+      if (!standing || col.top > standing.top) columns.set(k, col);
+    }
   }
   cliffClose((i, j) => columns.get(`${i},${j}`), columns.values());
   const { centre, radius } = landFrame(tiles);

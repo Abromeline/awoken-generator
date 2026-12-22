@@ -1657,8 +1657,8 @@ export const api = {
    *  over time; painting again calls the rain off. */
   createWater: (args: { tileId: number }) =>
     post<{ ok: true; raining: boolean; tileId: number; tideHands?: number; notice: string }>("createWater", args),
-  terraformFound: (args: { coords: { q: number; r: number }[] }) =>
-    post<{ ok: true; founded: { id: number; q: number; r: number }[] }>("terraformFound", args),
+  terraformFound: (args: { coords: { q: number; r: number; z?: number }[] }) =>
+    post<{ ok: true; founded: { id: number; q: number; r: number; z: number }[] }>("terraformFound", args),
   /** TENDER TERRAFORM (Nigel, 2026-12-15): hold a point and
    *  the nearest top bricks pull out to orbit it; release
    *  and they fall where let go. Column coords (i, j). */
