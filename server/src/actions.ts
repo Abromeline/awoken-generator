@@ -14008,21 +14008,30 @@ export const WATER_RAIN_TIDE_PER_10S = 1;
  * standing water keeps its column saturated. Cursed,
  * baked and fire ground infiltrate poorly, so rain
  * pools and runs off them instead of soaking.
- * Keeper measures, flagged for Nigel's pricing: storm
- * rain 3 pts/min over every tile; Create Water rain
- * 60/30/12 pts/min centre/mid/edge of the tile;
+ * Keeper measures, flagged for Nigel's pricing (slowed
+ * 2026-12-22 on Nigel's word — the first tuning drowned
+ * the map, pooling in seconds): storm rain 0.8 pts/min
+ * over every tile, so dry ground soaks for over an hour
+ * before it can pool and even saturated ground gains
+ * only ~1 level per half hour of storm; Create Water
+ * rain 9/5.5/2.5 pts/min centre/mid/edge, so dry Root
+ * ground drinks the mid/edge outright and the centre
+ * pools only shallowly for minutes before saturation
+ * lets it fill at under a level a minute;
  * infiltration root 8, tide 6, sky 5, stone 2.5, fire 1,
  * other 4 pts/min dry, cursed ≤1, baked ≤0.5,
  * fire-imbued ≤1, scaled by (1 − moisture/100) + 0.1;
- * 5 excess points = 1 water level; runoff share
+ * 10 excess points = 1 water level; runoff share
  * 40% + 15%/level of drop, cap 85%; drying 0.6/min
  * evaporation + up to 1.2/min Root uptake at 60 sprigs,
  * ×2 fire/baked, ×0.5 cursed; untouched soil starts at
  * 20; a pooled cell held at full level under Create
- * Water rain becomes a source (cap 19, as before);
+ * Water rain becomes a source (cap 19, as before), at
+ * most one new source per tile per minute, so a basin
+ * earns its lake over minutes, never in one settle;
  * moisture settles at most every 5s, absence capped
  * 10 min like the rest of the water. */
-export const RAIN_STORM_PTS_PER_MIN = 3;
+export const RAIN_STORM_PTS_PER_MIN = 0.8;
 export const SOIL_START_MOISTURE = 20;
 const SOIL_INFILTRATION: Record<string, number> = { root: 8, tide: 6, sky: 5, stone: 2.5, fire: 1 };
 function soilInfiltrationCap(tile: any): number {
@@ -14153,7 +14162,9 @@ async function settleWater(ownerKey: string, tilesIn?: any[]): Promise<void> {
     cell.tileId = g.tile.id; cell.ground = g.ground;
     if (promote && cell.level >= WATER_MAX_LEVEL && !cell.source) {
       const sourcesHere = [...cells.values()].filter(c => c.source && c.tileId === g.tile.id).length;
-      if (sourcesHere < 19) cell.source = true;
+      // Sources promote slowly: one new source per tile
+      // per minute (Nigel, 2026-12-22 — no instant lake).
+      if (sourcesHere < 19 && throttle("source_promote", `tile:${g.tile.id}`, 60000)) cell.source = true;
     }
   };
   // Rain over one tile for dtMin at rateAt(column distance
@@ -14177,7 +14188,7 @@ async function settleWater(ownerKey: string, tilesIn?: any[]): Promise<void> {
       const excess = (input - soaked) + Math.max(0, mRaw - 100);
       cols[idx] = Math.min(100, mRaw);
       if (excess <= 0) return;
-      const levelDelta = excess / 5;
+      const levelDelta = excess / 10;
       // Slope runoff: the excess seeks the low neighbour.
       let low: { i: number; j: number; ground: number } | null = null;
       let edgeLow = false;
@@ -14246,11 +14257,11 @@ async function settleWater(ownerKey: string, tilesIn?: any[]): Promise<void> {
         // runs off only what the ground cannot drink;
         // pooled columns held full under this rain become
         // sources, and contained sources still earn the
-        // basin lake below. A first settle reckons at
-        // least half a minute of fall (Keeper measure) so
-        // the pool is witnessed, not merely promised.
-        const rainMin = Math.max(0.5, Math.min(2, dtSec / 60));
-        applyRain(tile, rainMin, d => d <= 1 ? 60 : d <= 3 ? 30 : 12, true);
+        // basin lake below. Rain is reckoned only for the
+        // time it has actually fallen — no witnessed-pool
+        // minimum (struck 2026-12-22, it drowned the map).
+        const rainMin = Math.min(2, dtSec / 60);
+        applyRain(tile, rainMin, d => d <= 1 ? 9 : d <= 3 ? 5.5 : 2.5, true);
       }
       sqlite.prepare("UPDATE rain_orders SET raining = ?, settled_at = ?, cost_bank = ? WHERE owner_key = ? AND tile_id = ?")
         .run(raining ? 1 : 0, now, costBank, ownerKey, order.tileId);

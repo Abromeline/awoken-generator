@@ -70,8 +70,8 @@ db.prepare("DELETE FROM water_cells WHERE owner_key=?").run(ownerKey);
 db.prepare("DELETE FROM soil_moisture_tiles WHERE owner_key=?").run(ownerKey);
 setMood("storm"); windMoisture(10);
 let terr = (await call("getTerritory", {}, token)).data;
-check("dry soil soaks storm rain, no pool stands",
-  (terr.water?.cells ?? []).length === 0 && (avgMoisture(terr, T(0, 0)) ?? 0) >= 40,
+check("dry soil soaks storm rain for minutes, no pool stands",
+  (terr.water?.cells ?? []).length === 0 && (avgMoisture(terr, T(0, 0)) ?? 0) >= 24 && (avgMoisture(terr, T(0, 0)) ?? 99) <= 36,
   `cells=${terr.water?.cells?.length} centreMoisture=${avgMoisture(terr, T(0, 0))}`);
 
 // 2) Saturated contained basin pools.
@@ -81,8 +81,8 @@ setMoisture(T(0, 0), 95);
 setMood("storm"); windMoisture(10);
 terr = (await call("getTerritory", {}, token)).data;
 const centreCells = (terr.water?.cells ?? []).filter(c => c.tileId === T(0, 0));
-check("saturated contained ground pools",
-  centreCells.length >= 50 && centreCells.some(c => c.level >= 2),
+check("saturated contained ground pools gradually (10 min storm = shallow, not drowned)",
+  centreCells.length >= 50 && centreCells.some(c => c.level > 0) && Math.max(0, ...centreCells.map(c => c.level)) <= 1,
   `centreCells=${centreCells.length} maxLevel=${Math.max(0, ...centreCells.map(c => c.level))}`);
 
 // 3) Slope runoff: saturated high tile sheds to the low neighbour.
@@ -109,14 +109,54 @@ check("soil dries, Root plants drink it faster",
   plantedAvg != null && bareAvg != null && plantedAvg < bareAvg && bareAvg < 80,
   `planted=${plantedAvg} bare=${bareAvg}`);
 
+
+// 4b) Create Water timing: dry ground soaks first, pooling
+// is shallow after a minute, sources promote one a minute.
+db.prepare("INSERT INTO aspect_attunement (owner_key,element,points,updated_at) VALUES (?,?,500,?) ON CONFLICT(owner_key,element) DO UPDATE SET points=500").run(ownerKey, "tide", now);
+const parts = [];
+for (const cat of ["body", "arms", "head"]) {
+  const pid = Number(db.prepare("INSERT INTO layer_assets (name,category,rarity,power,toughness,element,image_blob_key,mime_type,created_at) VALUES (?,?, 'common',3,10,'tide',?,'image/png',?)")
+    .run(`Rain ${cat}`, cat, `rain/${cat}.png`, now).lastInsertRowid);
+  parts.push({ source_id: `db:${pid}`, name: `Rain ${cat}`, category: cat, rarity: "common", power: 3, toughness: 10, element: "tide" });
+}
+const rainAwakened = Number(db.prepare("INSERT INTO awakened (name,minted_name,image_blob_key,composition_json,collection,owner_name,owner_key,created_at) VALUES ('RainSoak','RainSoak','rain/one.png',?,'tender','RainDrive',?,?)")
+  .run(JSON.stringify(parts), ownerKey, now).lastInsertRowid);
+db.prepare("INSERT INTO field_placements (owner_key,awakened_id,tile_id,placed_at,last_moved_at,stance,follow,hp,pos_q,pos_r,shield,shield_max,stance_ordered) VALUES (?,?,?,?,?,'defense',0,500,0,0,0,0,0)")
+  .run(ownerKey, rainAwakened, T(0, 0), now, now);
+db.prepare("DELETE FROM water_cells WHERE owner_key=?").run(ownerKey);
+for (const id of tileIds.values()) setMoisture(id, 20);
+setMood("quiet");
+const cw = await call("createWater", { tileId: T(0, 0) }, token);
+db.prepare("UPDATE rain_orders SET settled_at=? WHERE owner_key=?").run(Date.now() - 60000, ownerKey);
+terr = (await call("getTerritory", {}, token)).data;
+const cwCells = (terr.water?.cells ?? []).filter(c => c.tileId === T(0, 0));
+check("Create Water on dry ground: one minute pools only shallowly, no sources",
+  cw.data?.raining === true && Math.max(0, ...cwCells.map(c => c.level)) <= 0.5 && !cwCells.some(c => c.source),
+  `cells=${cwCells.length} maxLevel=${Math.max(0, ...cwCells.map(c => c.level))} sources=${cwCells.filter(c => c.source).length}`);
+// Full pooled cells under the rain promote at most one source a minute.
+db.prepare("DELETE FROM water_cells WHERE owner_key=?").run(ownerKey);
+db.prepare("DELETE FROM water_event_state WHERE owner_key=? AND kind='source_promote'").run(ownerKey);
+for (let i = -2; i <= 2; i++) for (let j = -2; j <= 2; j++)
+  db.prepare("INSERT INTO water_cells (owner_key,col_i,col_j,tile_id,level,source,lake,ground,updated_at) VALUES (?,?,?,?,8,0,0,1,?)")
+    .run(ownerKey, i, j, T(0, 0), Date.now());
+setMoisture(T(0, 0), 100);
+db.prepare("UPDATE rain_orders SET settled_at=? WHERE owner_key=?").run(Date.now() - 60000, ownerKey);
+terr = (await call("getTerritory", {}, token)).data;
+const promoted = (terr.water?.cells ?? []).filter(c => c.source);
+check("sources promote slowly: one per tile per minute, no instant lake",
+  promoted.length === 1 && !(terr.water?.cells ?? []).some(c => c.lake),
+  `sources=${promoted.length}`);
+await call("createWater", { tileId: T(0, 0) }, token); // rain off
+
 // 5) Browser: storm layered rain + ripples on the pool, flat and 3D.
 db.prepare("DELETE FROM water_cells WHERE owner_key=?").run(ownerKey);
 for (const id of tileIds.values()) setMoisture(id, 20);
 setMoisture(T(0, 0), 95); // one saturated basin pool under the storm
 setMood("storm"); windMoisture(10);
 terr = (await call("getTerritory", {}, token)).data;
-check("storm pools stand for the picture", (terr.water?.cells ?? []).length > 0,
-  `cells=${terr.water?.cells?.length}`);
+check("storm pools stand shallow for the picture, map not drowned",
+  (terr.water?.cells ?? []).length > 0 && Math.max(0, ...(terr.water?.cells ?? []).map(c => c.level)) <= 1,
+  `cells=${terr.water?.cells?.length} maxLevel=${Math.max(0, ...(terr.water?.cells ?? []).map(c => c.level))}`);
 const browser = await puppeteer.launch({ headless: true, executablePath: join(process.env.HOME, "workspace/tools-chrome/cft-156/chrome-linux64/chrome"), protocolTimeout: 300000,
   args: ["--no-sandbox", "--disable-dev-shm-usage", "--mute-audio", "--enable-unsafe-swiftshader", "--use-angle=swiftshader"] });
 const page = await browser.newPage();
