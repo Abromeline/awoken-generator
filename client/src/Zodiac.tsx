@@ -53,11 +53,11 @@ type ElementKey = (typeof ELEMENTS)[number];
 const EL_COLOR: Record<ElementKey, string> = { root: "#6a8a4e", tide: "#4e8a9b", sky: "#8d9fd6", stone: "#9c7c4c", fire: "#b8542e" };
 /** Reach law (Phase C): an attuned weapon reaches as its element
  *  reaches; unattuned, it keeps its base reach. */
-const ELEMENT_REACH: Record<string, number> = { stone: 1, root: 2, fire: 2, tide: 3, sky: 4 };
-const BASE_REACH: Record<string, number> = { swordshield: 1, sword: 1, spear: 2, arrow: 4 };
+const ELEMENT_REACH: Record<string, number> = { stone: 1, root: 4, fire: 4, tide: 6, sky: 8 };
+const BASE_REACH: Record<string, number> = { swordshield: 1, sword: 1, spear: 2, arrow: 8 };
 const SIGNATURES: Record<string, { name: string; desc: string }> = {
   arrow: { name: "Pierce", desc: "+1 target per pass" },
-  spear: { name: "Longshaft", desc: "+1 hex reach" },
+  spear: { name: "Longshaft", desc: "+1 column reach" },
   sword: { name: "Keen", desc: "+2 damage" },
   swordshield: { name: "Aegis", desc: "+1 AC" },
 };
@@ -421,7 +421,7 @@ export default function Zodiac({ onClose, onChooseClass }: { onClose: () => void
           {exp.weaponKey === key ? <span className="weapon-held">⚔ In hand</span> : <button type="button" className="zodiac-btn" disabled={charBusy || !exp.classKey} onClick={() => wieldM.mutate(key)}>Wield</button>}
         </div>
         <h5 className="book-name">{WEAPONS[key].name}</h5>
-        <p className="book-marks">d{WEAPONS[key].die} · {WEAPONS[key].note} · Reach {reach}{w.element && w.depth >= 1 ? ` — ${w.element}` : ""} · Lv {w.level} · {w.xp} xp · damage +{w.level}</p>
+        <p className="book-marks">d{WEAPONS[key].die} · {WEAPONS[key].note} · Reach {reach} columns{w.element && w.depth >= 1 ? ` — ${w.element}` : ""} · Lv {w.level} · {w.xp} xp · damage +{w.level}</p>
         <p className="book-line">{WEAPONS[key].blurb}</p>
         <div className="attune-row book-nodes" aria-label={`${WEAPONS[key].name} attunement`}>
           <span>Attunement{w.element ? ` — ${EL_EMOJI[w.element] ?? ""} ${w.element}` : " — none"}:</span>

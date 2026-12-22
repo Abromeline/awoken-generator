@@ -9359,7 +9359,7 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
           const dc = isoOffset(t.q, t.r, size);
           const cx = base.cx + (dp.px - dc.px);
           const cy = base.cy + (dp.py - dc.py);
-          const wh = size * 0.95;
+          const wh = size * 0.475; // enemies halved (Nigel, 2026-12-22)
           const sway = Math.sin(marchNow / 620 + w.id * 1.7) * 1.6 / zoom;
           // THE WOUND TRACK (Nigel, 2026-10-20): a Fray his
           // weapon has bitten wears its wounds — a thin dark
