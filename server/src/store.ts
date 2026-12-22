@@ -74,6 +74,13 @@ CREATE TABLE IF NOT EXISTS beta_entitlements (
   stripe_session_id TEXT NOT NULL UNIQUE,
   purchased_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS dimension_donations (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  tender_id INTEGER NOT NULL,
+  stripe_session_id TEXT NOT NULL UNIQUE,
+  amount_cents INTEGER NOT NULL,
+  created_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS beta_codes (
   code TEXT PRIMARY KEY NOT NULL,
   redeemed_by INTEGER,

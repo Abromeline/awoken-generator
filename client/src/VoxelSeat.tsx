@@ -51,6 +51,17 @@ export default function VoxelSeat({ tenderItems, assets, tenderName, hasTender, 
     if (unlocked) return;
     api.workshopStatus().then((r: any) => { if (!r.locked || r.remembered) setUnlocked(true); }).catch(() => {});
   }, [unlocked]);
+  // DIMENSION ACCESS (Nigel, 2026-12-22): level 3 opens the
+  // 3D land, and so does a donation to the gamemaker at any
+  // amount, even $0.00 — the server's dimensionUnlocked
+  // carries both roads. MERGE NOTE with dimension-gate
+  // f7257e4 (tenderLevel>=3): keep dimensionUnlocked, it
+  // already includes the level road.
+  const [dimensionOpen, setDimensionOpen] = useState(false);
+  useEffect(() => {
+    if (!hasTender) return;
+    api.getTenderExp().then((r: any) => setDimensionOpen(!!r.dimensionUnlocked)).catch(() => {});
+  }, [hasTender]);
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
@@ -131,7 +142,7 @@ export default function VoxelSeat({ tenderItems, assets, tenderName, hasTender, 
     }
   };
 
-  if (!unlocked) {
+  if (!unlocked && !dimensionOpen) {
     return (
       <div className="voxel-seat voxel-seat-gate">
         <header className="voxel-seat-head">

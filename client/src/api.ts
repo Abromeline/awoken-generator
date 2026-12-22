@@ -1489,7 +1489,7 @@ export const api = {
   updateLayerAssetElement: (value: { id: number; element: string | null }) => post<{ ok: boolean }>("updateLayerAssetElement", value),
   claimSpark: (value: { tileId: number }) => post<{ ok: boolean; fireLevel: number }>("claimSpark", value),
   getTenderRank: () => post<{ ok: boolean; myRank: number; myCount: number; totalTenders: number; nearby: { rank: number; name: string; count: number; isMe: boolean }[] }>("getTenderRank", {}),
-  getTenderExp: () => post<{ totalExp: number; lifetimeWakes: number; level: number; expIntoLevel: number; expForNextLevel: number | null; healTier: number; healAmount: number; wardRuneUnlocked: boolean; maxTenderHp: number; classKey: string | null; classRiteAvailable: boolean; reclassTokens: number; startingSpellKey: string | null; unlockedSpells: string[]; spellPoints: number; weaponKey: string | null; arsenal: { key: string; level: number; xp: number; element: string | null; depth: number; manifest: boolean; signature: boolean }[]; pools: Record<string, number>; awokenCount: number }>("getTenderExp", {}),
+  getTenderExp: () => post<{ totalExp: number; lifetimeWakes: number; level: number; expIntoLevel: number; expForNextLevel: number | null; healTier: number; healAmount: number; wardRuneUnlocked: boolean; dimensionUnlocked: boolean; maxTenderHp: number; classKey: string | null; classRiteAvailable: boolean; reclassTokens: number; startingSpellKey: string | null; unlockedSpells: string[]; spellPoints: number; weaponKey: string | null; arsenal: { key: string; level: number; xp: number; element: string | null; depth: number; manifest: boolean; signature: boolean }[]; pools: Record<string, number>; awokenCount: number }>("getTenderExp", {}),
   /** THE RUNIC WEAPON (2026-10-19; trigger amended
    *  2026-10-23 — chosen with the class at three woken, not
    *  at Lv 3); re-picking rides the second-thoughts economy. */
@@ -1775,6 +1775,8 @@ export const api = {
    *  seat while an opening stands; the workshop reads and flips
    *  the event (workshop-gated server-side). */
   betaFreeClaim: () => postPath<{ owned: boolean; seatsLeft: number }>("/api/beta/free-claim", {}),
+  donateStatus: () => postPath<{ granted: boolean }>("/api/donate/status"),
+  createDonationCheckout: (amountCents: number) => postPath<{ url: string }>("/api/donate/checkout", { amountCents }),
   betaFreeAccess: () => postPath<BetaFreeAccessState>("/api/beta/free-access"),
   betaSetFreeAccess: (on: boolean) => postPath<BetaFreeAccessState>("/api/beta/free-access", { on }),
   getWelcome: () => postPath<WelcomeStatus>("/api/welcome"),

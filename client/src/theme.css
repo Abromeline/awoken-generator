@@ -1004,6 +1004,16 @@ body.defeat-flash {
   cursor: pointer; box-shadow: 0 8px 32px rgba(0,0,0,0.5);
 }
 .beta-door-link:hover { color: #fff; text-decoration: underline; }
+.donate-door-link {
+  position: fixed; top: 136px; right: 16px; z-index: 40;
+  padding: 5px 11px;
+  background: rgba(10,10,20,0.88);
+  border: 1px solid rgba(184,155,94,0.65); border-radius: 10px;
+  color: #b89b5e; font-weight: 600; font-size: 12px; line-height: 1.5;
+  cursor: pointer; box-shadow: 0 8px 32px rgba(0,0,0,0.5);
+}
+.donate-door-link:hover { color: #fff; text-decoration: underline; }
+.donate-note { top: 176px; }
 .beta-note {
   position: fixed; top: 140px; right: 16px; z-index: 40;
   max-width: 290px; padding: 9px 12px;
@@ -1076,6 +1086,7 @@ body.defeat-flash {
   .margin-guide-bubble { width: 170px; left: 64px; top: 16px; font-size: 12px; }
   .art-shop-button { right: 8px; }
   .beta-door-link { right: 8px; }
+  .donate-door-link { right: 8px; }
   .beta-note { right: 8px; }
 }
 @media (max-width: 520px) {

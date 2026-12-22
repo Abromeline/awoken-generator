@@ -22,6 +22,7 @@ import { and, eq } from "drizzle-orm";
 import { heartEffects } from "./skills.js";
 import { entranceSpellKeyFor } from "./entrance.js";
 import { spellPointView, unlockedSpellKeys } from "./spellPoints.js";
+import { donationAccessForOwner } from "./donate.js";
 
 /**
  * Cumulative EXP at which each level is reached (index 0 = Lv 1).
@@ -100,6 +101,13 @@ export interface TenderProgressView {
   healTier: number;
   healAmount: number;
   wardRuneUnlocked: boolean;
+  /** Dimension gate: true at Tender Lv 3+, or at any level
+   *  once a donation to the gamemaker stands on the account
+   *  — even $0.00 (Nigel, 2026-12-22). MERGE NOTE with the
+   *  dimension-gate build (f7257e4), which adds this same
+   *  field as level>=3 alone: keep the OR — level road or
+   *  donation road, either opens the 3D land. */
+  dimensionUnlocked: boolean;
   maxTenderHp: number;
   /** The Class Gate (Nigel, 2026-10-19; the choosing's
    *  trigger amended 2026-10-23 — choose at three woken, not
@@ -161,6 +169,7 @@ function view(totalExp: number, lifetimeWakes: number, cls?: { classKey: string 
     healTier: healTierForLevel(level),
     healAmount: healAmountForLevel(level),
     wardRuneUnlocked: level >= 3,
+    dimensionUnlocked: level >= 3,
     maxTenderHp: tenderMaxHpForLevel(level),
     classKey: cls?.classKey ?? null,
     classRiteAvailable: !!cls?.classKey && !cls.classFreeRiteUsed,
@@ -191,6 +200,7 @@ async function countAwokenHeld(ownerKey: string): Promise<number> {
  *  progress, so the Table, the header and the map never
  *  disagree about the same Tender. */
 function withHeart(ownerKey: string, v: TenderProgressView): TenderProgressView {
+  if (!v.dimensionUnlocked && donationAccessForOwner(ownerKey)) v.dimensionUnlocked = true;
   const h = heartEffects(ownerKey);
   if (h.tenderHp) v.maxTenderHp += h.tenderHp;
   if (h.heal) v.healAmount += h.heal;
