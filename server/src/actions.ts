@@ -4391,6 +4391,7 @@ async function enforceBeaconRings(ownerKey: string, tiles: any[]): Promise<void>
       .where(eq(schema.territoryTiles.id, t.id));
     t.cursed = 0; t.element = "root"; t.curseHp = null; t.curseMaxHp = null;
     Object.assign(t, PURIFIED_TILE_FIELDS);
+    markTileColumnsPurified(ownerKey, t);
     // THE SPRIGS FILL: ring-purified root ground is born
     // grassed, like every root birth.
     await grantRootSprigBaseline(t);
@@ -9986,12 +9987,30 @@ async function generateFirstWorld(ownerKey: string): Promise<number> {
  *  `tiles`, when given, is the caller's just-loaded tile
  *  rows, mutated in place so the read that fired the
  *  guarantee serves the square it made. */
+/** SAFE GROUND, DEFINED (Nigel, 2026-12-22): purified is
+ *  not enough — the hex must be ground a Tender can stand
+ *  and rebuild on: uncursed, on the ground plane (z 0, not
+ *  a floating isle), and not stone still gathering
+ *  (buildStage 1). The old guarantee slept if ANY tile was
+ *  uncursed, so a Tender whose only clean tile floated or
+ *  was still forming had no purified ground to stand on —
+ *  the hole Nigel spotted in the drive seat. */
+export function isSafeStandablePurified(t: any): boolean {
+  return !!t && !t.cursed && (t.z ?? 0) === 0 && (t.buildStage ?? 0) !== 1;
+}
+function markTileColumnsPurified(ownerKey: string, tile: any): void {
+  const ci = COLUMN_LATTICE_STEP * tile.q, cj = COLUMN_LATTICE_STEP * tile.r;
+  for (const o of COLUMN_OWNED_OFFSETS) {
+    const st = columnStateOf(ownerKey, tile.id, ci + o.di, cj + o.dj);
+    st.purified = true;
+    if (st.mark === "purify") { st.mark = null; st.markOrder = null; }
+    persistColumnState(ownerKey, tile.id, st);
+  }
+}
 async function ensureOneSafeSquare(ownerKey: string, tiles?: any[]): Promise<{ ensured: boolean; tileId: number | null }> {
   const rows: any[] = tiles ?? await db.select().from(schema.territoryTiles).where(eq(schema.territoryTiles.ownerKey, ownerKey));
   if (!rows.length) return { ensured: false, tileId: null };
-  if (rows.some((t: any) => !t.cursed)) return { ensured: false, tileId: null };
-  // The first seed's hex, while its hold is live and
-  // unbanked: the referee's ground, never this law's.
+  if (rows.some(isSafeStandablePurified)) return { ensured: false, tileId: null };
   let seedHexId: number | null = null;
   try {
     const ev = firstSeedEventRow(ownerKey);
@@ -10002,26 +10021,63 @@ async function ensureOneSafeSquare(ownerKey: string, tiles?: any[]): Promise<{ e
   } catch { /* no seed ledger — the chain walks on */ }
   const standable = (t: any) => (t.z ?? 0) === 0 && (t.buildStage ?? 0) !== 1 && t.id !== seedHexId;
   const ring = (t: any) => Math.max(Math.abs(t.q), Math.abs(t.r), Math.abs(t.q + t.r));
+  const byNearHeart = (a: any, b: any) => ring(a) - ring(b) || a.id - b.id;
   let chosen: any = null;
+  // Anchor chain: bastion building, then any beacon-stage
+  // seed / bastion building (its ring ground is purified by
+  // enforceBeaconRings; if that ground cannot be stood on,
+  // the nearest standable ring hex is the square), then
+  // heart, then nearest standable ground to heart.
   try {
     const b = sqlite.prepare("SELECT b.tile_id AS tileId FROM star_seeds s JOIN territory_buildings b ON b.id = s.bastion_building_id WHERE s.owner_key = ? AND s.bastion_building_id IS NOT NULL LIMIT 1").get(ownerKey) as { tileId: number } | undefined;
     if (b) chosen = rows.find((t: any) => t.id === b.tileId && standable(t)) ?? null;
-  } catch { /* no bastion yet — the chain walks on */ }
-  if (!chosen) chosen = rows.find((t: any) => t.q === 0 && t.r === 0 && standable(t)) ?? null;
+  } catch { /* no bastion yet */ }
   if (!chosen) {
-    chosen = rows.filter(standable).sort((a: any, b: any) => ring(a) - ring(b) || a.id - b.id)[0] ?? null;
+    const ringKeys = beaconRingKeys(ownerKey, rows);
+    if (ringKeys.size) chosen = rows.filter((t: any) => standable(t) && ringKeys.has(`${t.q},${t.r}`)).sort(byNearHeart)[0] ?? null;
   }
-  if (!chosen) return { ensured: false, tileId: null };
-  // The anchor lands ROOT (Nigel, 2026-10-25: "Make the safe hex
-  // Root too") — the purify default rules here as everywhere: no
-  // element claims this ground, so it takes the default.
-  const upd = { cursed: 0, element: "root" as const, curseHp: null, curseMaxHp: null, ...PURIFIED_TILE_FIELDS };
+  if (!chosen) chosen = rows.find((t: any) => t.q === 0 && t.r === 0 && standable(t)) ?? null;
+  if (!chosen) chosen = rows.filter(standable).sort(byNearHeart)[0] ?? null;
+  if (!chosen) {
+    // No standable tile exists at all (every tile floats,
+    // is still gathering, or is the live seed's hex alone):
+    // mint ONE purified root hex beside the heart/anchor on
+    // empty ground — new land, never overwriting progress.
+    const occupied = new Set(rows.map((t: any) => `${t.q},${t.r}`));
+    const anchor = rows.find((t: any) => t.q === 0 && t.r === 0) ?? [...rows].sort(byNearHeart)[0];
+    const dirs = [[1,0],[1,-1],[0,-1],[-1,0],[-1,1],[0,1],[2,-1],[2,-2],[1,-2],[-1,-1],[-2,0],[-2,1],[-1,2],[1,1]];
+    const spot = dirs.map(([dq,dr]) => ({ q: anchor.q + dq, r: anchor.r + dr })).find(c => !occupied.has(`${c.q},${c.r}`));
+    if (!spot) return { ensured: false, tileId: null };
+    const [minted] = await db.insert(schema.territoryTiles).values({
+      ownerKey, q: spot.q, r: spot.r, element: "root", cursed: 0,
+      curseHp: null, curseMaxHp: null, lastPassiveAt: new Date(), ...PURIFIED_TILE_FIELDS,
+    } as any).returning();
+    rows.push(minted);
+    markTileColumnsPurified(ownerKey, minted);
+    await grantRootSprigBaseline(minted);
+    return { ensured: true, tileId: minted.id };
+  }
+  const upd = { cursed: 0, element: "root" as const, curseHp: null, curseMaxHp: null, curseDrain: 0, ...PURIFIED_TILE_FIELDS };
   await db.update(schema.territoryTiles).set(upd as any).where(eq(schema.territoryTiles.id, chosen.id));
   Object.assign(chosen, upd);
-  // THE SPRIGS FILL: the safe square is root ground, and
-  // root ground is born grassed.
+  markTileColumnsPurified(ownerKey, chosen);
   await grantRootSprigBaseline(chosen);
   return { ensured: true, tileId: chosen.id };
+}
+
+/** Audit/backfill every land (Nigel, 2026-12-22): run on
+ *  the master clock's slow hand so existing Tender
+ *  accounts with no safe purified ground are given their
+ *  square without waiting for a login read. Returns counts
+ *  for drives/logs; lands already safe are untouched. */
+export async function auditSafeGroundAllLands(): Promise<{ lands: number; ensured: number }> {
+  const lands = sqlite.prepare("SELECT DISTINCT owner_key AS k FROM territory_tiles").all() as { k: string }[];
+  let ensured = 0;
+  for (const { k } of lands) {
+    const r = await ensureOneSafeSquare(k);
+    if (r.ensured) ensured++;
+  }
+  return { lands: lands.length, ensured };
 }
 
 /** The element a victorious company claims land with: the dominant
@@ -16620,7 +16676,9 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
         // a beacon can not fall, so no curse pressure gathers
         // on it; the dark turns to other ground, or to none.
         const ringKeys = beaconRingKeys(ownerKey, tiles as any[]);
-        const chewable = (n: any) => n && !n.cursed && !ringKeys.has(`${n.q},${n.r}`);
+        const safeCount = (tiles as any[]).filter(isSafeStandablePurified).length;
+        const chewable = (n: any) => n && !n.cursed && !ringKeys.has(`${n.q},${n.r}`)
+          && !(safeCount <= 1 && isSafeStandablePurified(n));
         const nbrs = [[1, 0], [1, -1], [0, -1], [-1, 0], [-1, 1], [0, 1]]
           .map(([dq, dr]) => byKey.get(`${here.q + dq},${here.r + dr}`)).filter(chewable) as any[];
         const target = (chewable(here) ? here : undefined) ?? nbrs.find(n => axialDist(d, n) <= ENEMY_BITE_REACH + columnRangeInTerritories(0.5));
@@ -19035,6 +19093,11 @@ export const handlers = {
       if (beaconRingKeys(ownerKey, landTiles as any[]).has(`${tile[0].q},${tile[0].r}`)) {
         return { ok: true as const, hp: newHp, cursed: false };
       }
+      // THE LAST SAFE HEX CAN NOT FALL (Nigel, 2026-12-22):
+      // a Tender always keeps ground to rebuild from.
+      if (isSafeStandablePurified(tile[0]) && !(landTiles as any[]).some((t: any) => t.id !== tile[0].id && isSafeStandablePurified(t))) {
+        return { ok: true as const, hp: newHp, cursed: false };
+      }
     }
     if (newHp === 0 && !tile[0].cursed) {
       await db.update(schema.territoryTiles)
@@ -19828,12 +19891,12 @@ export const handlers = {
     const byId = new Map<number, any>(tiles.map((t: any) => [t.id, t]));
     try {
       const b = sqlite.prepare("SELECT b.tile_id AS tileId FROM star_seeds s JOIN territory_buildings b ON b.id = s.bastion_building_id WHERE s.owner_key = ? AND s.bastion_building_id IS NOT NULL LIMIT 1").get(ownerKey) as { tileId: number } | undefined;
-      if (b && byId.has(b.tileId) && !byId.get(b.tileId).cursed) return b.tileId;
+      if (b && byId.has(b.tileId) && isSafeStandablePurified(byId.get(b.tileId))) return b.tileId;
     } catch { /* no bastion standing — the safe hex answers */ }
-    const heart = tiles.find((t: any) => t.q === 0 && t.r === 0 && !t.cursed);
+    const heart = tiles.find((t: any) => t.q === 0 && t.r === 0 && isSafeStandablePurified(t));
     if (heart) return heart.id;
     const ring = (t: any) => Math.max(Math.abs(t.q), Math.abs(t.r), Math.abs(t.q + t.r));
-    const pure = tiles.filter((t: any) => !t.cursed)
+    const pure = tiles.filter(isSafeStandablePurified)
       .sort((a: any, b: any) => ring(a) - ring(b) || a.id - b.id);
     return pure[0]?.id ?? null;
   },
@@ -19852,11 +19915,11 @@ export const handlers = {
         if (b && byId.has(b.tileId)) chosen = b.tileId;
       } catch { /* no bastion yet — the chain walks on */ }
       if (chosen == null) {
-        const heart = tiles.find((t: any) => t.q === 0 && t.r === 0 && !t.cursed);
+        const heart = tiles.find((t: any) => t.q === 0 && t.r === 0 && isSafeStandablePurified(t));
         if (heart) chosen = heart.id;
       }
       if (chosen == null) {
-        const pure = tiles.filter((t: any) => !t.cursed)
+        const pure = tiles.filter(isSafeStandablePurified)
           .sort((a: any, b: any) => (Math.abs(a.q) + Math.abs(a.r)) - (Math.abs(b.q) + Math.abs(b.r)) || a.id - b.id);
         if (pure[0]) chosen = pure[0].id;
       }
@@ -20000,6 +20063,7 @@ export const handlers = {
       // law, above): at home the land is his own and the two
       // keys are one.
       const anchorKey = opts?.landKey ?? ownerKey;
+      await ensureOneSafeSquare(anchorKey, tiles);
       let anchor = await this.bastionAnchorTileId(anchorKey, tiles);
       if (anchor == null) {
         // THE SAFE HEX'S OFFICE, KEPT AT THE WAKE ITSELF
@@ -25317,9 +25381,9 @@ export const handlers = {
     const ownerKey = landKeyFor(ctx);
     const existingTiles = await db.select({ id: schema.territoryTiles.id }).from(schema.territoryTiles)
       .where(eq(schema.territoryTiles.ownerKey, ownerKey)).limit(1);
-    if (existingTiles.length) return { ok: true, created: false };
+    if (existingTiles.length) { await ensureOneSafeSquare(ownerKey); return { ok: true, created: false }; }
     const existing = firstSeedEventRow(ownerKey);
-    if (existing) return { ok: true, created: false, seedId: existing.seed_id };
+    if (existing) { await ensureOneSafeSquare(ownerKey); return { ok: true, created: false, seedId: existing.seed_id }; }
     const centerId = await generateFirstWorld(ownerKey);
     const now = Date.now();
     const ins = sqlite.prepare("INSERT INTO star_seeds (owner_key, tile_id, level, state, created_at) VALUES (?, ?, 1, 'first', ?)")
@@ -28097,7 +28161,9 @@ export const handlers = {
           eq(schema.territoryTiles.cursed, 0)
         ));
       const defeatRingKeys = beaconRingKeys(ownerKey, purified as any[]);
-      const border = purified.filter(t => !(t.q === 0 && t.r === 0) && !defeatRingKeys.has(`${t.q},${t.r}`));
+      const safePurified = purified.filter(isSafeStandablePurified);
+      const border = purified.filter(t => !(t.q === 0 && t.r === 0) && !defeatRingKeys.has(`${t.q},${t.r}`)
+        && !(safePurified.length <= 1 && isSafeStandablePurified(t)));
       if (border.length) {
         const victim = border[Math.floor(Math.random() * border.length)];
         const victims = await db.select({ id: schema.fieldPlacements.id, awakenedId: schema.fieldPlacements.awakenedId })
@@ -31453,6 +31519,11 @@ export async function runMasterClockTick(now: number = Date.now()): Promise<void
   const lands = sqlite.prepare("SELECT DISTINCT owner_key AS k FROM territory_tiles").all() as { k: string }[];
   for (const { k } of lands) {
     await yieldToOrders();
+    // SAFE GROUND AUDIT (Nigel, 2026-12-22): existing
+    // accounts with no standable purified hex are given
+    // their square on the clock, login or not.
+    try { await ensureOneSafeSquare(k); }
+    catch (e) { console.error(`[master-clock] safe ground failed for ${k}:`, e); }
     try { await settleLandByClock(k, now); }
     catch (e) { console.error(`[master-clock] land ${k} failed:`, e); }
     // CURSED FRONTIER RINGS (Nigel, 2026-12-15): the bounded
