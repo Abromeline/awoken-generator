@@ -14045,9 +14045,19 @@ export const WATER_RAIN_TIDE_PER_10S = 1;
  * infiltration root 8, tide 6, sky 5, stone 2.5, fire 1,
  * other 4 pts/min dry, cursed ≤1, baked ≤0.5,
  * fire-imbued ≤1, scaled by (1 − moisture/100) + 0.1;
+ * grass (Nigel, 2026-12-22) increases a tile's soak and
+ * decreases its evaporation, scaled by sprig count:
+ * infiltration ×(1 + sprigs/60) — a full stand of 60
+ * drinks twice as fast (the cursed/baked/fire ceilings
+ * rise only half as much, poor ground stays poor) —
+ * and soil evaporation falls by up to 75% under a full
+ * stand, Root uptake drinking a gentler 0.25/min at 60
+ * sprigs, so grassy soil holds its moisture longer
+ * than bare soil (surface-pool evaporation already
+ * falls up to 90% with sprigs, above);
  * 10 excess points = 1 water level; runoff share
  * 40% + 15%/level of drop, cap 85%; drying 0.6/min
- * evaporation + up to 1.2/min Root uptake at 60 sprigs,
+ * evaporation (less under grass, above) + Root uptake,
  * ×2 fire/baked, ×0.5 cursed; untouched soil starts at
  * 20; a pooled cell held at full level under Create
  * Water rain becomes a source (cap 19, as before), at
@@ -14058,11 +14068,20 @@ export const WATER_RAIN_TIDE_PER_10S = 1;
 export const RAIN_STORM_PTS_PER_MIN = 0.8;
 export const SOIL_START_MOISTURE = 20;
 const SOIL_INFILTRATION: Record<string, number> = { root: 8, tide: 6, sky: 5, stone: 2.5, fire: 1 };
+/** Grass cover 0–1: sprigs against the full stand of 60. */
+const sprigCover = (tile: any): number =>
+  Math.min(60, Math.max(0, Number(tile?.sprigs) || 0)) / 60;
 function soilInfiltrationCap(tile: any): number {
-  let cap = SOIL_INFILTRATION[String(tile?.element ?? "")] ?? 4;
-  if (tile?.cursed) cap = Math.min(cap, 1);
-  if (tile?.baked) cap = Math.min(cap, 0.5);
-  if (Number(tile?.imbuedFire ?? 0) >= 10) cap = Math.min(cap, 1);
+  // Grass increases soak (Nigel, 2026-12-22): roots open
+  // the soil, so infiltration rises with sprig count up
+  // to double under a full stand. The poor-ground
+  // ceilings rise only half as much — grass helps baked
+  // or cursed ground drink, it does not redeem it.
+  const cover = sprigCover(tile);
+  let cap = (SOIL_INFILTRATION[String(tile?.element ?? "")] ?? 4) * (1 + cover);
+  if (tile?.cursed) cap = Math.min(cap, 1 * (1 + cover / 2));
+  if (tile?.baked) cap = Math.min(cap, 0.5 * (1 + cover / 2));
+  if (Number(tile?.imbuedFire ?? 0) >= 10) cap = Math.min(cap, 1 * (1 + cover / 2));
   return cap;
 }
 type WaterCell = { i: number; j: number; tileId: number; level: number; source: boolean; lake: boolean; ground: number };
@@ -14313,8 +14332,13 @@ async function settleWater(ownerKey: string, tilesIn?: any[]): Promise<void> {
       if (dtMin > 0) {
         for (const tile of tiles as any[]) {
           const cols = moisture.get(tile.id); if (!cols) continue;
-          const sprigs = Math.min(60, Math.max(0, Number(tile.sprigs) || 0));
-          let dryRate = 0.6 + (sprigs / 60) * 1.2; // evaporation + Root drinking
+          // Grass decreases evaporation (Nigel, 2026-12-22):
+          // shade and still air under the stand cut soil
+          // evaporation by up to 75% at 60 sprigs; Root
+          // uptake drinks a gentler share, so grassy soil
+          // holds moisture longer than bare soil.
+          const cover = sprigCover(tile);
+          let dryRate = 0.6 * (1 - 0.75 * cover) + cover * 0.25;
           if (tile.element === "fire" || tile.baked) dryRate *= 2;
           if (tile.cursed) dryRate *= 0.5;
           const rained = rainedTiles.has(tile.id);
@@ -14443,10 +14467,12 @@ async function settleWater(ownerKey: string, tilesIn?: any[]): Promise<void> {
       const tile = tileById.get(x.tileId);
       const hindered = waterHindered(tile);
       if ((large || x.source || x.lake) && !hindered) continue;
-      const sprigs = Math.min(60, Math.max(0, Number(tile?.sprigs) || 0));
-      // Plants mitigate, and saturated soil mitigates too:
-      // wet ground feeds the pool back instead of drinking it.
-      const mitigation = Math.min(0.95, (sprigs / 60) * 0.9 + (moistureAt(x.i, x.j) / 100) * 0.5);
+      // Grass decreases evaporation (Nigel, 2026-12-22):
+      // a full stand cuts pool evaporation by up to 90%,
+      // scaled by sprig count; saturated soil mitigates
+      // too — wet ground feeds the pool back instead of
+      // drinking it.
+      const mitigation = Math.min(0.95, sprigCover(tile) * 0.9 + (moistureAt(x.i, x.j) / 100) * 0.5);
       const rate = (1 / 30) * (1 - mitigation) * (hindered ? 3 : 1); // levels per minute
       x.level -= rate * (elapsedMs / 60000);
       if (x.level <= 0.05) { x.level = 0; x.source = false; x.lake = false; }

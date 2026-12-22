@@ -97,7 +97,8 @@ check("saturated slope runs off to low ground", lowCells.length > 0,
   `lowCells=${lowCells.length} falls=${terr.water?.falls?.length}`);
 db.prepare("UPDATE territory_tiles SET sealed_trays=0, height=1 WHERE id=?").run(T(2, -1));
 
-// 4) Drying: evaporation + Root uptake (sprigs drink faster).
+// 4) Drying: grass decreases evaporation (Nigel,
+// 2026-12-22) — the planted tile holds moisture longer.
 db.prepare("DELETE FROM water_cells WHERE owner_key=?").run(ownerKey);
 db.prepare("UPDATE territory_tiles SET element='stone', sprigs=60 WHERE id=?").run(T(-2, 0));
 db.prepare("UPDATE territory_tiles SET element='stone', sprigs=0 WHERE id=?").run(T(-2, 1));
@@ -105,9 +106,24 @@ setMoisture(T(-2, 0), 80); setMoisture(T(-2, 1), 80);
 setMood("quiet"); windMoisture(10);
 terr = (await call("getTerritory", {}, token)).data;
 const plantedAvg = avgMoisture(terr, T(-2, 0)), bareAvg = avgMoisture(terr, T(-2, 1));
-check("soil dries, Root plants drink it faster",
-  plantedAvg != null && bareAvg != null && plantedAvg < bareAvg && bareAvg < 80,
+check("soil dries, grass holds moisture longer (less evaporation)",
+  plantedAvg != null && bareAvg != null && plantedAvg > bareAvg && plantedAvg < 80 && bareAvg < 80,
   `planted=${plantedAvg} bare=${bareAvg}`);
+
+// 4a) Grass increases soak: same stone, same wet soil,
+// same storm — the grassy tile drinks more and pools less.
+db.prepare("DELETE FROM water_cells WHERE owner_key=?").run(ownerKey);
+for (const id of tileIds.values()) setMoisture(id, 20);
+setMoisture(T(-2, 0), 80); setMoisture(T(-2, 1), 80);
+setMood("storm"); windMoisture(10);
+terr = (await call("getTerritory", {}, token)).data;
+const soakPlanted = avgMoisture(terr, T(-2, 0)), soakBare = avgMoisture(terr, T(-2, 1));
+const plantedCells = (terr.water?.cells ?? []).filter(c => c.tileId === T(-2, 0)).length;
+const bareCells = (terr.water?.cells ?? []).filter(c => c.tileId === T(-2, 1)).length;
+check("grass increases tile soak: grassy soil drinks more, pools less",
+  soakPlanted != null && soakBare != null && soakPlanted > soakBare && plantedCells <= bareCells,
+  `plantedMoisture=${soakPlanted} bareMoisture=${soakBare} plantedCells=${plantedCells} bareCells=${bareCells}`);
+db.prepare("UPDATE territory_tiles SET element='root', sprigs=0 WHERE id IN (?,?)").run(T(-2, 0), T(-2, 1));
 
 
 // 4b) Create Water timing: dry ground soaks first, pooling
