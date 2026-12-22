@@ -101,6 +101,9 @@ import starfallMeteorSheet from "./assets/effects/starfall-meteor-sheet.png";
 import { FX_POOL_3D, FX_BURST, FX_DISSOLVE, FX_METEOR, FX_ORBIT_SHARDS, ELEMENT_FX, burstSpecs, dissolveSpecs, purifySpecs, PURIFY_GLOW, fxAt, orbitShardAt, ringAt, clampFx, faceForElement, type FxSpec, webNodeAt, webLinks, ARC_TRACE_BACK } from "./matterFx";
 import type { MovementBuffers } from "./movementStream";
 import shrubArt from "./assets/shrubs/shrub.png";
+import { grassFrameAt, GRASS_SEQS } from "./grassFx";
+import { BRAMBLE_FRAMES } from "./brambleFx";
+import { windLeanDeg, bendDeg, grassThickness, seedMote } from "./rootGrowthFx";
 import seedBeaconArt from "./assets/starseed/beacon.png";
 import rockColor from "./assets/voxel/rock-color.jpg";
 import rockNormal from "./assets/voxel/rock-normalgl.jpg";
@@ -4210,6 +4213,34 @@ function updateStills(rt: Runtime, p: VoxelLand3DProps, loader: THREE.TextureLoa
     const cc = gt.columns.reduce((best, c) => (c.dist < best.dist ? c : best), gt.columns[0]);
     return { x: cc.x, y: cc.y, top: cc.top };
   };
+  // ROOT GRASS (Nigel, 2026-12-22): his sprig flipbooks
+  // billboarded in 3D, wind lean + bend away from figures,
+  // thickness from sprig count. Capped for iPad.
+  {
+    const nowMs = Date.now();
+    let sprigSprites = 0;
+    for (const gt of land.tiles) {
+      const sprigs = Math.floor(Number((gt.tile as any).sprigs ?? 0));
+      if (gt.tile.cursed || sprigs < 1 || sprigSprites >= 260) continue;
+      const cc = centreTop(gt);
+      const tufts = Math.min(6, 2 + Math.floor(sprigs / 15));
+      for (let i = 0; i < tufts && sprigSprites < 260; i++) {
+        const f = grassFrameAt(nowMs, gt.tile.id, i);
+        const h = 1.15 * grassThickness(sprigs) * (0.8 + ((gt.tile.id * 7 + i * 13) % 10) / 25);
+        const spr = makeSprite(h, GRASS_SEQS[f.seq].wRel);
+        const ox = (((gt.tile.id * 31 + i * 17) % 100) / 100 - 0.5) * 3.4;
+        const oy = (((gt.tile.id * 43 + i * 29) % 100) / 100 - 0.5) * 3.4;
+        spr.position.set(cc.x + ox, cc.y + oy, hexZ(cc.top) - 0.05);
+        let bend = 0;
+        for (const pl of p.placements) { const pt = land.byTileId.get(pl.tileId); if (pt) bend += bendDeg(gt.tile.q - pt.tile.q, gt.tile.r - pt.tile.r).deg; }
+        (spr.material as THREE.SpriteMaterial).rotation = (windLeanDeg(nowMs, gt.tile.id + i) + Math.min(26, bend)) * Math.PI / 180;
+        spr.userData.rootGrass = true;
+        rt.stillGroup.add(spr); sprigSprites++;
+        loader.load(f.src, (tex) => { tex.colorSpace = THREE.SRGBColorSpace; dressSprite(spr, tex, h); });
+      }
+    }
+    (rt as any).rootGrassSprites = sprigSprites;
+  }
   for (const sh of p.shrubs) {
     const gt = land.byTileId.get(sh.tileId);
     if (!gt) continue;
@@ -4219,6 +4250,38 @@ function updateStills(rt: Runtime, p: VoxelLand3DProps, loader: THREE.TextureLoa
     spr.position.set(cc.x, cc.y, hexZ(cc.top) - 0.05);
     rt.stillGroup.add(spr);
     loader.load(shrubArt, (tex) => { tex.colorSpace = THREE.SRGBColorSpace; dressSprite(spr, tex, h); });
+    // PARTICLE-SEEDED GROWTH (Nigel's pick): real branching
+    // shrub/thorn/tree geometry scaled by growth, Root motes
+    // spiralling in while it grows, his bramble flipbook on
+    // crossed billboards beside it.
+    const out: TreeOut = { bark: [], leaf: [] };
+    const kind = sh.tileId % 3;
+    growTree(cc.x + 1.1, cc.y - 0.6, hexZ(cc.top), `root-growth-${sh.tileId}`, (kind === 2 ? 2.6 : 1.3) * (0.3 + sh.growth), 0.16, kind === 2 ? 4 : 3, 0.55 + sh.growth * 0.5, out);
+    if (out.bark.length) rt.stillGroup.add(new THREE.Mesh(mergeGeoms(out.bark), rt.barkMat));
+    if (out.leaf.length) rt.stillGroup.add(new THREE.Mesh(mergeGeoms(out.leaf), rt.leafMat));
+    if (kind === 1) { // thorn cones
+      const thorns: THREE.BufferGeometry[] = [];
+      for (let i = 0; i < 14; i++) { const g = new THREE.ConeGeometry(0.07, 0.42, 5); g.rotateX(Math.PI / 2.4); g.translate(cc.x + 1.1 + Math.cos(i * 2.4) * 0.7, cc.y - 0.6 + Math.sin(i * 2.4) * 0.7, hexZ(cc.top) + 0.5 + (i % 5) * 0.28); thorns.push(whiteColors(g)); }
+      rt.stillGroup.add(new THREE.Mesh(mergeGeoms(thorns), rt.barkMat));
+    }
+    const bFrame = BRAMBLE_FRAMES[Math.min(31, Math.floor(sh.growth * 32))];
+    for (const yaw of [0, Math.PI / 3, -Math.PI / 3]) {
+      const bs = makeSprite(1.5 * (0.4 + sh.growth), 1.3);
+      bs.position.set(cc.x - 1.2, cc.y + 0.7, hexZ(cc.top) - 0.05);
+      (bs.material as THREE.SpriteMaterial).rotation = yaw * 0.12;
+      rt.stillGroup.add(bs);
+      loader.load(bFrame, (tex) => { tex.colorSpace = THREE.SRGBColorSpace; dressSprite(bs, tex, 1.5 * (0.4 + sh.growth)); });
+    }
+    if (sh.growth < 1) {
+      const pts: number[] = [];
+      const t01 = (Date.now() % 4000) / 4000;
+      for (let i = 0; i < 42; i++) { const m = seedMote(i, (t01 + i / 42) % 1, sh.tileId); pts.push(cc.x + m.x, cc.y + m.y, hexZ(cc.top) + m.z); }
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute("position", new THREE.Float32BufferAttribute(pts, 3));
+      const motes = new THREE.Points(geo, new THREE.PointsMaterial({ color: 0x9dff7a, size: 0.16, transparent: true, opacity: 0.9, depthWrite: false }));
+      motes.userData.rootSeedMotes = true;
+      rt.stillGroup.add(motes);
+    }
   }
   const shroomStems: THREE.BufferGeometry[] = [], shroomCaps: THREE.BufferGeometry[] = [];
   for (const ms of p.moonShrooms) {

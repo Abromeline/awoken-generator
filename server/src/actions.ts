@@ -3076,8 +3076,13 @@ export async function settleGrassForTile(ownerKey: string, tile: any, nowMs: num
     if (nowMs > cursorMs) {
       const aw = await db.select({ compositionJson: schema.awakened.compositionJson })
         .from(schema.awakened).where(eq(schema.awakened.id, r.awakenedId)).limit(1);
-      if (aw.length && abilityQualifies(grass.requires, await elementSumsOf(aw[0]))) {
-        grown += ((nowMs - cursorMs) / CLOCK_HOUR_MS) * SPRIGS_PER_HOUR;
+      if (aw.length) {
+        const sums = await elementSumsOf(aw[0]);
+        if (abilityQualifies(grass.requires, sums)) {
+          // ROOT PATH (Nigel, 2026-12-22): stronger Root grows
+          // thicker grass — rate scales with Root strength.
+          grown += ((nowMs - cursorMs) / CLOCK_HOUR_MS) * SPRIGS_PER_HOUR * (0.5 + sums.root / 2);
+        }
       }
     }
     await db.update(schema.fieldPlacements)
@@ -8535,7 +8540,26 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
       case "toWhim": {
         if (tgtTile && tgt) {
           if (l.intent === "plant") {
-            const sprigs = Math.min(60, (Number(tgtTile.sprigs) || 0) + 2);
+            // ROOT PATH SPROUT WAVE (Nigel, 2026-12-22): sprouts
+            // wave along the Root Awokin's road home→target,
+            // thicker for a stronger Root; the Tender's path
+            // sprouts nothing (no Tender road calls this).
+            const strength = 1 + Math.floor((w.power ?? 2) / 2);
+            const homeTile = cleanById.get(w.p.tileId);
+            if (homeTile) {
+              const steps = Math.max(1, Math.round(Math.hypot(tgtTile.q - homeTile.q, tgtTile.r - homeTile.r)));
+              for (let k = 0; k < steps; k++) {
+                const q = Math.round(homeTile.q + (tgtTile.q - homeTile.q) * k / steps);
+                const r = Math.round(homeTile.r + (tgtTile.r - homeTile.r) * k / steps);
+                const pt = tilesByCoord.get(tileCoordKeyOf(q, r))?.[0];
+                if (pt && !pt.cursed) {
+                  const ps = Math.min(60, (Number(pt.sprigs) || 0) + strength);
+                  sqlite.prepare(`UPDATE territory_tiles SET sprigs=? WHERE id=?`).run(ps, pt.id);
+                  pt.sprigs = ps;
+                }
+              }
+            }
+            const sprigs = Math.min(60, (Number(tgtTile.sprigs) || 0) + 2 + strength);
             sqlite.prepare(`UPDATE territory_tiles SET sprigs=? WHERE id=?`).run(sprigs, tgtTile.id);
             tgtTile.sprigs = sprigs; changed = true;
             events.push(`Sprigs thicken where ${w.aw.name} tended.`);

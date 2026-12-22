@@ -98,6 +98,7 @@ import { brickFrame } from "./brickArt";
 import { playElementSound } from "./elementSounds";
 import { BRAMBLE_GROW_MS, BRAMBLE_MOTE_GROW_MS, BRAMBLE_ASPECT, BRAMBLE_DRAW_W, BRAMBLE_CENTRE_OFF, BRAMBLE_BASE_OFF, BRAMBLE_MOTE_SCALE, brambleFrameAt, brambleMoteFrameAt } from "./brambleFx";
 import { GRASS_SEQS, GRASS_DRAW_W, grassFrameAt, grassTuftSeat, grassTuftSeatWide } from "./grassFx";
+import { windLeanDeg, bendDeg, grassThickness } from "./rootGrowthFx";
 import { targetProfilesFor, targetWordsFor, profileAccepts } from "./workingTargets";
 import { useEnemyArt } from "./enemyArt";
 import { EnemyFaceSvgImage } from "./EnemyFace";
@@ -146,7 +147,7 @@ const TERRAIN: Record<string, string> = {
  *  2026-12-02 raise made the baseline the full stand: a
  *  root tile now wears all twelve tufts from birth, each
  *  drawn half size — GRASS_DRAW_W in grassFx.) */
-function GrassStand({ tileId, sprigs, cx, cy, s }: { tileId: number; sprigs: number; cx: number; cy: number; s: number }) {
+function GrassStand({ tileId, sprigs, cx, cy, s, bend = 0 }: { tileId: number; sprigs: number; cx: number; cy: number; s: number; bend?: number }) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     const iv = window.setInterval(() => setNow(Date.now()), 100);
@@ -161,9 +162,11 @@ function GrassStand({ tileId, sprigs, cx, cy, s }: { tileId: number; sprigs: num
       {Array.from({ length: tufts }, (_, i) => {
         const f = grassFrameAt(now, tileId, i);
         const seat = i < 6 ? grassTuftSeat(tileId, i) : grassTuftSeatWide(tileId, i);
-        const w = GRASS_DRAW_W * s * GRASS_SEQS[f.seq].wRel * seat.scale;
+        const w = GRASS_DRAW_W * s * GRASS_SEQS[f.seq].wRel * seat.scale * grassThickness(whole);
         const h = w * GRASS_SEQS[f.seq].hPerW;
-        return <image key={i} data-tuft-seq={f.seq} href={f.src} x={cx + seat.dx * s - w / 2} y={cy + seat.dy * s - h} width={w} height={h} preserveAspectRatio="none" />;
+        const lean = windLeanDeg(now, tileId * 0.7 + i * 1.3) + bend;
+        const bx = cx + seat.dx * s, by = cy + seat.dy * s;
+        return <image key={i} data-tuft-seq={f.seq} data-grass-lean={lean.toFixed(1)} href={f.src} x={bx - w / 2} y={by - h} width={w} height={h} preserveAspectRatio="none" transform={`rotate(${lean.toFixed(2)} ${bx} ${by})`} />;
       })}
     </g>
   );
@@ -7153,7 +7156,7 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
               never stands on cursed ground: the count the
               server serves there is 0 by its own law. */}
           {!t.cursed && Math.floor((t as any).sprigs ?? 0) >= 1 && (
-            <GrassStand tileId={t.id} sprigs={(t as any).sprigs} cx={cx} cy={cy} s={s} />
+            <GrassStand tileId={t.id} sprigs={(t as any).sprigs} cx={cx} cy={cy} s={s} bend={(() => { let b = 0; for (const pl of placements) { const pt = tiles.find((x: any) => x.id === pl.tileId); if (pt) { const bb = bendDeg(t.q - pt.q, t.r - pt.r); b += bb.deg * Math.sign(Math.cos(bb.dir) || 1); } } const tt = tenderStand ? tiles.find((x: any) => x.id === tenderStand.tileId) : null; if (tt) { const bb = bendDeg(t.q - tt.q, t.r - tt.r); b += bb.deg * Math.sign(Math.cos(bb.dir) || 1); } return Math.max(-30, Math.min(30, b)); })()} />
           )}
           {/* The spark claim marker (t.spark === 1) is NOT
               painted here — it stands in the sparkClaimLayer

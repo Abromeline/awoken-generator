@@ -44,6 +44,8 @@ import { MATTER_SHARD_FRAMES, SHARD_DRAW_W, SHARD_DRAW_H, shardFlightMsFor, stri
 import { flightMsForPace, sizeScaleForLevel, arcPoint, shotGrowthScale } from "./flightLaw";
 import { batsFrameAt, holdRuneFrameAt, SHATTER_PIECES } from "./workingFx";
 import { brambleFrameAt, brambleMoteFrameAt, BRAMBLE_DRAW_W, BRAMBLE_ASPECT, BRAMBLE_CENTRE_OFF, BRAMBLE_BASE_OFF, BRAMBLE_MOTE_SCALE } from "./brambleFx";
+import { grassFrameAt, GRASS_SEQS, GRASS_DRAW_W, grassTuftSeat } from "./grassFx";
+import { windLeanDeg, bendDeg, grassThickness } from "./rootGrowthFx";
 import seedSaplingArt from "./assets/starseed/sapling.png";
 import seedBeaconArt from "./assets/starseed/beacon.png";
 import { WORKING_FACE } from "./workingFaces";
@@ -158,6 +160,7 @@ interface MapTileView {
    *  level as the server reckons it — 0 dark · 1 faint ·
    *  2 fighting. The field renders exactly this. */
   light?: number;
+  sprigs?: number;
 }
 
 interface FieldUnitView {
@@ -4144,6 +4147,22 @@ export default function Table({ campaignDoor = false }: { campaignDoor?: boolean
                           <text className="curse-hp-label" x={cx} y={cy + 34}>{Math.max(0, Math.ceil(t.curseHp))}</text>
                         )}
                       </>
+                    )}
+                    {!t.cursed && (t.element === "root" || (t.sprigs ?? 0) >= 1) && (
+                      <g data-table-grass={t.id} pointerEvents="none">
+                        {Array.from({ length: 6 }, (_, i) => {
+                          const tileNum = Math.abs([...t.id].reduce((a, c) => a * 31 + c.charCodeAt(0), 7));
+                          const f = grassFrameAt(Date.now(), tileNum, i);
+                          const seat = grassTuftSeat(tileNum, i);
+                          const w = GRASS_DRAW_W * TILE_SIZE * GRASS_SEQS[f.seq].wRel * seat.scale * grassThickness(t.sprigs ?? 60);
+                          const h = w * GRASS_SEQS[f.seq].hPerW;
+                          const bx = cx + seat.dx * TILE_SIZE, by = cy + seat.dy * TILE_SIZE;
+                          let bend = 0;
+                          for (const u of shared.field) { const ut = tileById.get(u.hex); if (ut) bend += bendDeg(t.q - ut.q, t.r - ut.r).deg; }
+                          const lean = windLeanDeg(Date.now(), tileNum + i) + Math.min(26, bend);
+                          return <image key={i} href={f.src} x={bx - w / 2} y={by - h} width={w} height={h} preserveAspectRatio="none" transform={`rotate(${lean.toFixed(2)} ${bx} ${by})`} />;
+                        })}
+                      </g>
                     )}
                     {overlay && <polygon points={hexCellPoints(cx, cy, TILE_SIZE)} fill={overlay.fill} opacity={overlay.opacity} pointerEvents="none" />}
                     <polygon
