@@ -11532,9 +11532,12 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
             const size = HEX_BASE_SIZE * zoom;
             const { px, py } = isoOffset(c.i / 17, c.j / 17, size);
             const cx = 250 + px + pan.x, cy = 170 + py + pan.y - tileLiftPx(t, zoom);
-            const r = Math.max(2, size / 17 * 1.25);
-            return <ellipse key={`water-${c.i}-${c.j}`} data-water-cell={c.source ? "source" : c.lake ? "lake" : "flow"}
-              cx={cx} cy={cy} rx={r} ry={r * 0.55} fill={c.lake ? "#2e9fd8" : "#3fa8d8"}
+            // A water cell is a hex like every other cell:
+            // the fitted face at column grain (size/17),
+            // tiling edge-to-edge with its neighbours —
+            // never an ellipse (Nigel, 2026-12-22).
+            return <polygon key={`water-${c.i}-${c.j}`} data-water-cell={c.source ? "source" : c.lake ? "lake" : "flow"}
+              points={hexCellPoints(cx, cy, size / 17)} fill={c.lake ? "#2e9fd8" : "#3fa8d8"}
               opacity={0.25 + 0.6 * (c.level / 8)} stroke="#bfe2f2" strokeWidth={0.6} pointerEvents="none" />;
           })}
           {/* Ripples where rain meets standing water:

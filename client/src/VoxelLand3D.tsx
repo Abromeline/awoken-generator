@@ -3302,7 +3302,7 @@ function buildMidTile(land: GenLand, gt: GenTile, isDark: boolean, bucketFor: (s
   }
 }
 
-function addWaterPrism(bucket: Bucket, cx: number, cy: number, zTop: number, zBot: number, rad = PRISM_R * 0.99) {
+function addWaterPrism(bucket: Bucket, cx: number, cy: number, zTop: number, zBot: number, rad = PRISM_R) {
   const uvScale = 3.0;
   const zTw = hexZ(zTop), zBw = hexZ(zBot); // counted in hexes
   const cen = bucket.vert(cx, cy, zTw, 0, 0, 1, cx / uvScale, cy / uvScale, 1, 1, 1);
@@ -5790,8 +5790,16 @@ function syncWater(rt: Runtime, p: VoxelLand3DProps) {
   (rt as any).waterRain = undefined;
   const cells = p.water?.cells ?? [];
   if (cells.length) {
-    const geo = new THREE.CylinderGeometry(PRISM_R * 0.98, PRISM_R * 0.98, 1, 6);
-    geo.rotateX(Math.PI / 2); geo.rotateZ(Math.PI / 6);
+    // Hex law (Nigel, 2026-12-22 screenshot: water tiles
+    // wore the wrong rotation): a 6-sided cylinder's ring
+    // vertices (sinθ, cosθ) land, after rotateX(π/2) alone,
+    // at corners 30°+60k in the ground plane — the same
+    // corners CORNERS deals the terrain prisms, radius
+    // PRISM_R = S/√3, so neighbours at bearings 0°+60k
+    // share full edges. The old extra rotateZ(π/6) turned
+    // the corners to 0°+60k, pointing at the neighbours.
+    const geo = new THREE.CylinderGeometry(PRISM_R, PRISM_R, 1, 6);
+    geo.rotateX(Math.PI / 2);
     const mat = new THREE.MeshStandardMaterial({ color: "#2e9fd8", transparent: true, opacity: 0.62,
       roughness: 0.15, metalness: 0.05, emissive: new THREE.Color("#0d2c44"), emissiveIntensity: 0.5, depthWrite: false });
     const im = new THREE.InstancedMesh(geo, mat, Math.min(cells.length, 6000));

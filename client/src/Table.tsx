@@ -4901,9 +4901,11 @@ export default function Table({ campaignDoor = false }: { campaignDoor?: boolean
               {(((shared as any).water?.cells ?? []) as any[]).map((c: any) => {
                 const origin = centerOf("0,0"); if (!origin) return null;
                 const { px, py } = isoOffset(c.i / 17, c.j / 17, TILE_SIZE);
-                const r = Math.max(1.5, TILE_SIZE / 17 * 1.25);
-                return <ellipse key={`water-${c.i}-${c.j}`} data-water-cell={c.source ? "source" : c.lake ? "lake" : "flow"}
-                  cx={origin.cx + px} cy={origin.cy + py} rx={r} ry={r * 0.55} fill="#3fa8d8"
+                // Hex cell at column grain, edge-to-edge
+                // with neighbours — never an ellipse
+                // (Nigel, 2026-12-22).
+                return <polygon key={`water-${c.i}-${c.j}`} data-water-cell={c.source ? "source" : c.lake ? "lake" : "flow"}
+                  points={hexCellPoints(origin.cx + px, origin.cy + py, TILE_SIZE / 17)} fill="#3fa8d8"
                   opacity={0.25 + 0.6 * (c.level / 8)} pointerEvents="none" />;
               })}
               {(((shared as any).water?.cells ?? []) as any[])
