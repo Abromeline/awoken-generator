@@ -3786,3 +3786,9 @@ body.defeat-flash {
 /* The 3D seat's order strip: the chosen Awokin's orders and
    the shaping verbs — select the Awokin, select the land,
    select the act, and it happens. */
+
+/* 2D float indicator: staged mist breathes under floating land */
+.float-mist{animation:float-mist-breathe 4.5s ease-in-out infinite}
+.float-mist-stage-1{opacity:.55}
+.float-mist-stage-3{animation-duration:6s}
+@keyframes float-mist-breathe{0%,100%{opacity:.75}50%{opacity:1}}

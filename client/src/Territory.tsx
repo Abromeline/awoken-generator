@@ -6900,6 +6900,34 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
             <ellipse cx={cx} cy={cy + floatRise(s, (t as any).z) + s * 0.12} rx={s * 1.05} ry={s * 0.5}
               fill="rgba(0,0,0,0.32)" pointerEvents="none" />
           )}
+          {/* 2D FLOAT INDICATOR (Nigel, 2026-12-22): staged mist
+              under floating land, same stages as 3D — z1 motes
+              only (trying to float free), z2-3 motes+billows
+              (broken free), z4+ billows+motes+layered sheets
+              (risen clear, expandable/linkable). A floating
+              column never reads as stacked cursed tiles. */}
+          {(() => {
+            const z = (t as any).z ?? 0;
+            if (t.cursed || z < 1) return null;
+            const stage = z >= 4 ? 3 : z >= 2 ? 2 : 1;
+            const baseY = cy + s * 0.55;
+            return (
+              <g className={`float-mist float-mist-stage-${stage}`} pointerEvents="none">
+                {stage >= 3 && [0, 1, 2].map((i) => (
+                  <ellipse key={`sheet-${i}`} cx={cx + (i - 1) * s * 0.3} cy={baseY + i * s * 0.16} rx={s * (1.15 - i * 0.18)} ry={s * 0.2}
+                    fill="rgba(190,235,245,0.20)" />
+                ))}
+                {stage >= 2 && [-0.55, 0, 0.55].map((dx, i) => (
+                  <ellipse key={`billow-${i}`} cx={cx + dx * s} cy={baseY + (i % 2) * s * 0.12} rx={s * 0.42} ry={s * 0.2}
+                    fill="rgba(210,245,250,0.38)" />
+                ))}
+                {[-0.7, -0.35, 0, 0.35, 0.7].map((dx, i) => (
+                  <circle key={`mote-${i}`} cx={cx + dx * s} cy={baseY - s * 0.08 + (i % 3) * s * 0.1} r={s * 0.055}
+                    fill="rgba(160,230,245,0.75)" />
+                ))}
+              </g>
+            );
+          })()}
           {/* Isometric tile: 1920x1280 PNG; painted face measured 1730×944
               with its center at (964, 546) source px. The x/y place the
               image so the face center lands exactly on the tile's

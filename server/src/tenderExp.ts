@@ -9,13 +9,18 @@
  *          (tier 1 +⌊level/3⌋; restores 5 × tier HP).
  *   Ward, Rune — unlocked at Lv 3.
  *
- * The wake rate is his anchor, verbatim: "waking the first
- * 20 Awoken gets you into Lv 3, but it slows down after
- * that." So a wake pays by lifetime count — 10 EXP for each
- * of the first ten wakes, 5 for the next ten (20 wakes =
- * 150 EXP = Lv 3 exactly), then 2, then 1. Battle and
- * raising awards ride awardTenderExp through the same
- * ledger; their rates are set where those systems live.
+ * DIMENSION GATE (Nigel, 2026-12-22): 2D is where a
+ * Tender starts; the 3D land opens at Tender Lv 3, not
+ * before. Wake EXP retuned so the gate is pack-or-time:
+ * 4 EXP a wake for the first 40 wakes, then 2, then 1.
+ * The free twenty wakes pay 80 EXP = Lv 2 (threshold 50),
+ * 70 short of Lv 3 (150). One $5 pack's twenty wakes pay
+ * 80 more = 160, crossing Lv 3 on the pack's 18th wake.
+ * Without a pack the 70 comes from time: battle EXP
+ * (2 a felling, 5 a field broken), purifying a territory
+ * (+10 Tender EXP), and later wakes. Stored EXP and
+ * thresholds are untouched, so every Tender already Lv 3+
+ * keeps the 3D land — grandfathered by their standing.
  */
 import { db, schema } from "./store.js";
 import { and, eq } from "drizzle-orm";
@@ -66,11 +71,21 @@ export function levelForExp(exp: number): number {
 
 /** EXP a wake pays, by how many wakes came before it. */
 export function wakeExpFor(lifetimeWakesBefore: number): number {
-  if (lifetimeWakesBefore < 10) return 10;
-  if (lifetimeWakesBefore < 20) return 5;
-  if (lifetimeWakesBefore < 40) return 2;
+  if (lifetimeWakesBefore < 40) return 4;
+  if (lifetimeWakesBefore < 80) return 2;
   return 1;
 }
+/** The pre-gate wake rate, only for seeding a legacy ledger
+ *  from a standing collection — history keeps the level it
+ *  already earned (grandfathered), new wakes pay the new rate. */
+function legacyWakeExpFor(i: number): number {
+  if (i < 10) return 10;
+  if (i < 20) return 5;
+  if (i < 40) return 2;
+  return 1;
+}
+/** The dimension gate: the 3D land opens at Tender Lv 3. */
+export const DIMENSION_GATE_LEVEL = 3;
 
 /** A Tender's HP, by level (Nigel, 2026-10-16): 20 + 5 per
  *  level. And the shield law that governs how it is ever
@@ -100,6 +115,8 @@ export interface TenderProgressView {
   healTier: number;
   healAmount: number;
   wardRuneUnlocked: boolean;
+  /** Dimension gate: true at Tender Lv 3+ — the 3D land is open. */
+  dimensionUnlocked: boolean;
   maxTenderHp: number;
   /** The Class Gate (Nigel, 2026-10-19; the choosing's
    *  trigger amended 2026-10-23 — choose at three woken, not
@@ -161,6 +178,7 @@ function view(totalExp: number, lifetimeWakes: number, cls?: { classKey: string 
     healTier: healTierForLevel(level),
     healAmount: healAmountForLevel(level),
     wardRuneUnlocked: level >= 3,
+    dimensionUnlocked: level >= DIMENSION_GATE_LEVEL,
     maxTenderHp: tenderMaxHpForLevel(level),
     classKey: cls?.classKey ?? null,
     classRiteAvailable: !!cls?.classKey && !cls.classFreeRiteUsed,
@@ -233,7 +251,7 @@ export async function getTenderProgress(ownerKey: string): Promise<TenderProgres
   const tenderOwned = mine.length;
   if (tenderOwned > 0) {
     let exp = 0;
-    for (let i = 0; i < tenderOwned; i++) exp += wakeExpFor(i);
+    for (let i = 0; i < tenderOwned; i++) exp += legacyWakeExpFor(i);
     await db.insert(schema.tenderProgress)
       .values({ ownerKey, totalExp: exp, lifetimeWakes: tenderOwned, updatedAt: new Date() })
       .catch(() => null);
