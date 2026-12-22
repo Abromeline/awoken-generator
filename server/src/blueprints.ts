@@ -86,6 +86,10 @@ export const BLUEPRINT_NODES: BlueprintNodeDef[] = [
   { type: "when_star_falls", kind: "world", label: "When a star falls", plain: "The road runs where a star seed lands, on both grounds — Nigel's meteor falls there, and on cursed ground the glowing hex begins purifying the territory column by column. Wire it to Summon, Launch, Attack or Ember burst at the fall spot.", outs: ["then"], hasIn: false },
   { type: "when_tile_purified", kind: "world", label: "When a tile stands fully purified", plain: "The road runs at the tile the moment its last column purifies and the territory is claimed — a gold ember burst already marks the completion; wire this to answer it, Summon if the dark should reply.", outs: ["then"], hasIn: false },
   { type: "when_beacon_unlit", kind: "world", label: "When the beacon goes unlit", plain: "The road runs at the beacon the moment its light goes out and the curse can gain ground again. Wire it to Summon for ghost Walkers gathering at the rim.", outs: ["then"], hasIn: false },
+  { type: "when_basin_forms", kind: "world", label: "When a basin forms", plain: "The road runs at the water the moment a contained body of source hexes first stands as a lake that will not empty when it spills. Wire it to answer the new water.", outs: ["then"], hasIn: false },
+  { type: "when_dam_breaks", kind: "world", label: "When a dam breaks", plain: "The road runs at the breach the moment ground that held a lake drops and the water pours through. Wire it to Summon or Launch at the breach.", outs: ["then"], hasIn: false },
+  { type: "when_water_overflows", kind: "world", label: "When water overflows", plain: "The road runs where a full lake spills past its rim or pours off the edge of the world. The lake itself does not empty.", outs: ["then"], hasIn: false },
+  { type: "when_water_meets_fire", kind: "world", label: "When water meets fire", plain: "The road runs where water touches fire or fire-imbued ground and bursts into steam, pushing and obscuring. Wire it to answer the steam.", outs: ["then"], hasIn: false },
   { type: "ember_burst", kind: "world", label: "Ember burst", plain: "Small glowing embers burst at the place the event happened. Pick how many and their colour — gold marks a territory completed.", outs: ["then"], hasIn: true, fields: [num("count", "embers in the burst", 40, 1, 120, 1), { key: "colour", label: "ember colour", type: "choice", def: "gold", options: [{ value: "gold", label: "Gold" }, { value: "ember", label: "Ember orange" }, { value: "violet", label: "Violet" }, { value: "white", label: "White" }] }] },
   // Spell road
   { type: "cast_start", kind: "spell", label: "When it is cast", plain: "Every spell graph begins here. The road runs once, as the spell is cast, and its changes ride that cast.", outs: ["then"], hasIn: false },
@@ -169,7 +173,7 @@ export function validateBlueprint(kind: string, rawDoc: any): string | null {
   if (kind === "behaviour" && startTypes.size === 0)
     return "A behaviour graph needs a beginning — “When it acts”, “When it is hurt”, or “When it dies”.";
   if (kind === "world" && startTypes.size === 0)
-    return "A world graph needs a beginning — “When a star falls”, “When a tile stands fully purified”, or “When the beacon goes unlit”.";
+    return "A world graph needs a beginning — a star falls, a tile purified, the beacon unlit, a basin forms, a dam breaks, water overflows, or water meets fire.";
   if (kind === "spell" && !startTypes.has("cast_start"))
     return "A spell graph needs exactly one “When it is cast” node to begin from.";
   const outTaken = new Set<string>();
@@ -376,7 +380,7 @@ export function spellGraphChangesFor(spellKey: string): SpellGraphChanges | null
   return ch;
 }
 
-export type WorldEventKind = "star_falls" | "tile_purified" | "beacon_unlit";
+export type WorldEventKind = "star_falls" | "tile_purified" | "beacon_unlit" | "basin_forms" | "dam_breaks" | "water_overflows" | "water_meets_fire";
 export interface WorldIntent {
   attack: BehaviourIntent["attack"];
   summons: BehaviourIntent["summons"];
@@ -393,7 +397,7 @@ export function worldIntentFor(event: WorldEventKind): WorldIntent | null {
   const { doc } = found;
   const byId = new Map(doc.nodes.map(n => [n.id, n]));
   const wireFrom = new Map(doc.wires.map(w => [`${w.fromNode}:${w.fromPort}`, w.toNode]));
-  const startType = event === "star_falls" ? "when_star_falls" : event === "tile_purified" ? "when_tile_purified" : "when_beacon_unlit";
+  const startType = `when_${event}`;
   let cur = doc.nodes.find(n => n.type === startType);
   if (!cur) return null;
   const intent: WorldIntent = { attack: null, summons: [], launches: [], bursts: [] };

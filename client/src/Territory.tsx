@@ -90,7 +90,7 @@ import AspectCelebration from "./AspectCelebration";
 import { ElementGlyph, type GlyphElement } from "./glyphs";
 import { AspectAttunement } from "./AspectAttunement";
 import { elementPalette } from "./palette";
-import { OrbitShards, ImpactFx, HexBrick, WebCluster, WorldEventFx, GlowingHex } from "./MatterFxSvg";
+import { OrbitShards, ImpactFx, HexBrick, WebCluster, WorldEventFx, GlowingHex, LayeredRain } from "./MatterFxSvg";
 import { ELEMENT_FX, clampFx, faceForElement, type ProjectileFx, ARC_TRACE_BACK } from "./matterFx";
 import { MATTER_SHARD_FRAMES, SHARD_DRAW_W, SHARD_DRAW_H, shardFlightMsFor, strikeStartsAt, shardTintFilterId, shardTintRamp, SHARD_TINT_ELEMENTS, LAUNCH_SHARD_TINTS, shardFrameViewBox } from "./matterShard";
 import { flightMsForPace, sizeScaleForLevel, arcPoint, shotGrowthScale } from "./flightLaw";
@@ -1007,6 +1007,9 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
   // glowing hexes standing on cursed ground.
   const [worldFx, setWorldFx] = useState<{ id: number; kind: string; tileId: number; q: number; r: number; at: number; burst?: number; colour?: string }[]>([]);
   const [starHexes, setStarHexes] = useState<{ tileId: number; q: number; r: number }[]>([]);
+  // WATER (Nigel, 2026-12-22): served water cells, rain
+  // orders and falls — one reckoning, every face.
+  const [water, setWater] = useState<{ cells: { i: number; j: number; tileId: number; level: number; source: boolean; lake: boolean; ground: number }[]; rain: { tileId: number; raining: boolean; q: number; r: number }[]; falls: { id: number; i: number; j: number; tileId: number; at: number; edge: boolean }[] }>({ cells: [], rain: [], falls: [] });
   const worldSeenRef = useRef(0); const worldInitRef = useRef(false);
   const noteWorldEvents = (evs: { id: number; kind: string; tileId: number; q: number; r: number; at: number; burst?: number; colour?: string }[] | null | undefined) => {
     if (!evs?.length) return;
@@ -1469,7 +1472,7 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
   // the work, nearest first, orders top priority. Brush
   // radius in columns is a Keeper measure.
   type PaletteTool = "root" | "sky" | "tide" | "stone" | "fire"
-    | "mine" | "purify" | "sprig" | "tree" | "light" | "clear";
+    | "mine" | "purify" | "sprig" | "tree" | "light" | "water" | "clear";
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteTool, setPaletteTool] = useState<PaletteTool>("root");
   const [paletteBrush, setPaletteBrush] = useState(1);
@@ -1526,6 +1529,22 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
     });
     const cursedCols = cols.filter((c) => tileOf(c.tileId)?.cursed);
     try {
+      if (tool === "water") {
+        // CREATE WATER (Nigel, 2026-12-22): paint a tile and
+        // Tide Awokin converge over it and rain, costing
+        // Tide attunement points over time; paint again to
+        // call the rain off.
+        const tileIds = [...new Set(cols.map((c) => c.tileId))].filter(id => id > 0);
+        if (!tileIds.length) { showHexNotice("Paint a tile to create water — Tide Awokin will converge and rain over it."); return; }
+        let notice = "";
+        for (const tileId of tileIds) {
+          try { const r = await api.createWater({ tileId }); notice = r.notice; }
+          catch (e) { notice = refusalText(e, "The rain would not take."); }
+        }
+        await refreshTerritory();
+        showHexNotice(notice);
+        return;
+      }
       if (tool === "tree" || tool === "light") {
         // Tree and light stand on a hex, not a column: the
         // brush names hexes, one planting a hex a stroke,
@@ -2905,6 +2924,7 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
     notePlacementStrikes(refreshed.strikes, refreshed.tiles);
     noteWorldEvents(refreshed.worldEvents);
     setIfChanged("starHexes", refreshed.starHexes ?? [], setStarHexes);
+    setIfChanged("water", refreshed.water ?? { cells: [], rain: [], falls: [] }, setWater);
     noteRainFalls(refreshed.rainFalls);
     if (typeof refreshed.terrainBank === "number") setTerrainBank(refreshed.terrainBank);
     noteFieldLosses(refreshed);
@@ -11150,7 +11170,7 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
               seeds={seedsQ.data?.seeds ?? []}
               lighthouseLit={beaconBattle?.lighthouseLit ?? false}
               mood={mood}
-              strikes={servedStrikes} worldEvents={worldFx} starHexes={starHexes}
+              strikes={servedStrikes} worldEvents={worldFx} starHexes={starHexes} water={water}
               weaponStrikes={servedWeaponStrikes}
               onLandStanding={() => setSeatLandReady(true)}
               selectedIds={selectedAwoken !== null ? [selectedAwoken] : selectedGroup}
@@ -11496,6 +11516,22 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
               <feGaussianBlur stdDeviation="6" />
             </filter>
           </defs>
+          {water.cells.map((c) => {
+            const t = tiles.find(x => x.id === c.tileId); if (!t) return null;
+            const size = HEX_BASE_SIZE * zoom;
+            const { px, py } = isoOffset(c.i / 17, c.j / 17, size);
+            const cx = 250 + px + pan.x, cy = 170 + py + pan.y - tileLiftPx(t, zoom);
+            const r = Math.max(2, size / 17 * 1.25);
+            return <ellipse key={`water-${c.i}-${c.j}`} data-water-cell={c.source ? "source" : c.lake ? "lake" : "flow"}
+              cx={cx} cy={cy} rx={r} ry={r * 0.55} fill={c.lake ? "#2e9fd8" : "#3fa8d8"}
+              opacity={0.25 + 0.6 * (c.level / 8)} stroke="#bfe2f2" strokeWidth={0.6} pointerEvents="none" />;
+          })}
+          {water.rain.filter(rn => rn.raining).map((rn) => {
+            const t = tiles.find(x => x.id === rn.tileId); if (!t) return null;
+            const c = tileCenterScreen(t, pan, zoom);
+            return <g key={`rain-${rn.tileId}`} transform={`translate(${c.cx} ${c.cy})`}>
+              <LayeredRain tSec={marchNow / 1000} unit={HEX_BASE_SIZE * zoom * 0.8} seed={rn.tileId} /></g>;
+          })}
           {starHexes.map((h) => {
             const t = tiles.find(x => x.id === h.tileId); if (!t) return null;
             const c = tileCenterScreen(t, pan, zoom);
@@ -12309,6 +12345,7 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
             { tool: "sprig", label: "Sprig", glyph: "🌿" },
             { tool: "tree", label: "Tree", img: buildingImage("tree") },
             { tool: "light", label: "Light", img: buildingImage("dream-wheat") },
+            { tool: "water", label: "Create Water", glyph: "🌧" },
             { tool: "clear", label: "Clear", glyph: "⌫" },
           ] as { tool: PaletteTool; label: string; img?: string; glyph?: string }[]).map((t) => (
             <button key={t.tool} data-palette-tool={t.tool} aria-pressed={paletteTool === t.tool}

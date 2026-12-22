@@ -29,7 +29,7 @@ import { eq } from "drizzle-orm";
 import { db, schema, sqlite, withWriteContext } from "./store.js";
 import { DISCORD_CLIENT_ID, DISCORD_CLIENT_SECRET } from "./config.js";
 import { tenderOwnerKey, hashPassword, verifyPassword, tenderFromToken } from "./tenders.js";
-import { awakenedPayloadById, calculateMaxEnergy, resolveCurrentEnemyArt, handlers, incursionRoster, stagedIdsFor, payFellDrip, addAspectPoints, HOMELAND_CAST_RING, bulwarkShieldCountFor, rockWallHpForLevel, grantDividedXpPot, XP_PER_ATTACK, seedLevelForFed, seedStageForLevel, SEED_FED_FOR_LEVEL_2, SEED_FED_FOR_LEVEL_3, tenderStandingFeedRateFor, LIGHTHOUSE_SHADOW_UPKEEP_PER_MINUTE, PROTECTION_ONLINE_GAP_MS, shadowDropChanceFor, LIGHT_DARK, LIGHT_FAINT, LIGHT_FIGHTING, LIGHT_BEACON_RADIUS, LIGHT_BURN_DIE, LIGHT_BURN_TICK_S, type AttunementElement, recentWorldEvents } from "./actions.js";
+import { awakenedPayloadById, calculateMaxEnergy, resolveCurrentEnemyArt, handlers, incursionRoster, stagedIdsFor, payFellDrip, addAspectPoints, HOMELAND_CAST_RING, bulwarkShieldCountFor, rockWallHpForLevel, grantDividedXpPot, XP_PER_ATTACK, seedLevelForFed, seedStageForLevel, SEED_FED_FOR_LEVEL_2, SEED_FED_FOR_LEVEL_3, tenderStandingFeedRateFor, LIGHTHOUSE_SHADOW_UPKEEP_PER_MINUTE, PROTECTION_ONLINE_GAP_MS, shadowDropChanceFor, LIGHT_DARK, LIGHT_FAINT, LIGHT_FIGHTING, LIGHT_BEACON_RADIUS, LIGHT_BURN_DIE, LIGHT_BURN_TICK_S, type AttunementElement, recentWorldEvents, waterView } from "./actions.js";
 import { enemyACFor, enemyArmorBonus, strikeTargetAcFor, ENEMY_AC_BASE, ENEMY_ARMOR_DEFAULTS } from "./enemyAC.js";
 import { rollFellDrops, drainDropNotices, rollFellTake, describeDrops, dropDisplayName, addToInventory, inventoryCanHold, type FellDrop } from "./drops.js";
 import { getTenderProgress, healTierForLevel, healAmountForLevel, tenderMaxHpForLevel, awardTenderExp } from "./tenderExp.js";
@@ -2599,6 +2599,9 @@ function sharedState(room: Room) {
     // demo's 3700 ms window (2026-11-03 correction), so a
     // client can draw the gif's full play, not a cut of it.
     rainFalls: (room.rainFalls ?? []).filter(f => Date.now() - f.at < 3700),
+    // WATER (Nigel, 2026-12-22): the hosted land's water
+    // rides the room snapshot — one game, every face.
+    water: room.hosted ? waterView(room.hosted.ownerKey) : { cells: [], rain: [], falls: [] },
     bladeFlights: (room.bladeFlights ?? []).filter(f => Date.now() - f.at < 3000),
     bladeCasts: (room.bladeCasts ?? []).filter(f => Date.now() - f.at < 3000),
     manifests: (room.manifests ?? []).filter(m => m.expiresAt > Date.now()).map(m => ({ ownerKey: m.ownerKey, weaponKey: m.weaponKey, count: m.count, expiresAt: m.expiresAt })),

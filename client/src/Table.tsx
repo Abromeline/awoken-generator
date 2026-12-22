@@ -54,7 +54,7 @@ import bulwarkShieldImg from "./assets/effects/bulwark-shield.png";
 import blackGateImg from "./assets/effects/black-gate.png";
 import { playSummonFx, playRecallPoof, playFigureRise, figureArtEls } from "./summonFx";
 import { elementPalette } from "./palette";
-import { OrbitShards, ImpactFx, HexBrick, WebCluster, WorldEventFx } from "./MatterFxSvg";
+import { OrbitShards, ImpactFx, HexBrick, WebCluster, WorldEventFx, LayeredRain } from "./MatterFxSvg";
 import { ELEMENT_FX, clampFx, faceForElement, type ProjectileFx, ARC_TRACE_BACK } from "./matterFx";
 import StorytellerConsole, { type StTool, type StRadialState } from "./StorytellerConsole";
 import type { CampaignBoardApi, BoardTileView } from "./CampaignBoard3D";
@@ -4879,6 +4879,19 @@ export default function Table({ campaignDoor = false }: { campaignDoor?: boolean
               {/* WORLD EVENTS (Nigel, 2026-12-22): starfall's
                   meteor and gold completion bursts, served
                   happenings drawn at their place. */}
+              {(((shared as any).water?.cells ?? []) as any[]).map((c: any) => {
+                const origin = centerOf("0,0"); if (!origin) return null;
+                const { px, py } = isoOffset(c.i / 17, c.j / 17, TILE_SIZE);
+                const r = Math.max(1.5, TILE_SIZE / 17 * 1.25);
+                return <ellipse key={`water-${c.i}-${c.j}`} data-water-cell={c.source ? "source" : c.lake ? "lake" : "flow"}
+                  cx={origin.cx + px} cy={origin.cy + py} rx={r} ry={r * 0.55} fill="#3fa8d8"
+                  opacity={0.25 + 0.6 * (c.level / 8)} pointerEvents="none" />;
+              })}
+              {(((shared as any).water?.rain ?? []) as any[]).filter((rn: any) => rn.raining).map((rn: any) => {
+                const c = centerOf(`${rn.q},${rn.r}`); if (!c) return null;
+                return <g key={`rain-${rn.tileId}`} transform={`translate(${c.cx} ${c.cy})`}>
+                  <LayeredRain tSec={nowMs / 1000} unit={TILE_SIZE * 0.8} seed={rn.tileId} /></g>;
+              })}
               {((shared as any).worldEvents ?? []).filter((e: any) => nowMs - e.at < 3600).map((e: any) => {
                 const c = centerOf(e.tileId); if (!c) return null;
                 return <g key={`world-${e.id}-${e.at}`} transform={`translate(${c.cx} ${c.cy})`}>

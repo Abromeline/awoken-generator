@@ -13961,6 +13961,330 @@ export async function fireWorldEvent(ownerKey: string, kind: WorldEventKind,
   } finally { blueprintEventLeave(key); }
 }
 
+
+/* ── WATER (Nigel, 2026-12-22) ─────────────────────────────
+ * Hex water emission, Minecraft-shaped on the column
+ * lattice: a source hex emits forever, flowing water
+ * thins with distance and dies unfed, and two sources
+ * touching the same empty hex at one height make it a
+ * source. Infinity is earned by the basin: a contained
+ * body of source hexes at one level stands as a lake —
+ * spill is overflow emission and the lake does not empty.
+ * Water reaching the edge of the terrain world pours over
+ * and is gone. Evaporation is real (Nigel): Root plants
+ * nearby mitigate it — the more plants in a territory,
+ * the less evaporation — and large bodies and springs
+ * produce enough to offset it naturally, fully
+ * evaporating only when other factors hinder that
+ * production (fire-imbued, baked or cursed ground).
+ * Fire meeting water bursts into steam. Basin forms /
+ * dam breaks / overflow / water meets fire are world
+ * events the graphs can answer. Create Water (terrain
+ * editor) orders Tide Awokin to converge over a tile and
+ * rain, costing Tide attunement points over time.
+ * Keeper measures, flagged for Nigel's play: level 1–8,
+ * flow step 2s, basin = 7 contained sources, large body
+ * = 19 cells, evaporation 1 level / 30 min unfed shallow
+ * (sprigs mitigate up to 90%), rain 1 Tide point / 10s,
+ * rain source cap 19, settle caps elapsed at 10 min so
+ * absence never quietly deletes a Tender's water. */
+export const WATER_MAX_LEVEL = 8;
+export const WATER_BASIN_SOURCES = 7;
+export const WATER_LARGE_BODY = 19;
+export const WATER_RAIN_TIDE_PER_10S = 1;
+type WaterCell = { i: number; j: number; tileId: number; level: number; source: boolean; lake: boolean; ground: number };
+const waterFallsLog = new Map<string, { id: number; i: number; j: number; tileId: number; at: number; edge: boolean }[]>();
+let waterFallSeq = 0;
+function ensureWaterTables(): void {
+  sqlite.exec(`CREATE TABLE IF NOT EXISTS water_cells (
+    owner_key TEXT NOT NULL, col_i INTEGER NOT NULL, col_j INTEGER NOT NULL,
+    tile_id INTEGER NOT NULL, level REAL NOT NULL, source INTEGER NOT NULL DEFAULT 0,
+    lake INTEGER NOT NULL DEFAULT 0, ground INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL,
+    PRIMARY KEY (owner_key, col_i, col_j))`);
+  sqlite.exec(`CREATE TABLE IF NOT EXISTS rain_orders (
+    owner_key TEXT NOT NULL, tile_id INTEGER NOT NULL, active INTEGER NOT NULL DEFAULT 1,
+    raining INTEGER NOT NULL DEFAULT 0, settled_at INTEGER NOT NULL, cost_bank REAL NOT NULL DEFAULT 0,
+    PRIMARY KEY (owner_key, tile_id))`);
+  sqlite.exec(`CREATE TABLE IF NOT EXISTS water_event_state (
+    owner_key TEXT NOT NULL, kind TEXT NOT NULL, place_key TEXT NOT NULL,
+    last_at INTEGER NOT NULL DEFAULT 0, note TEXT,
+    PRIMARY KEY (owner_key, kind, place_key))`);
+}
+export function waterView(ownerKey: string): { cells: WaterCell[]; rain: { tileId: number; raining: boolean; q: number; r: number }[]; falls: { id: number; i: number; j: number; tileId: number; at: number; edge: boolean }[] } {
+  try {
+    ensureWaterTables();
+    const cells = (sqlite.prepare("SELECT col_i AS i, col_j AS j, tile_id AS tileId, level, source, lake, ground FROM water_cells WHERE owner_key = ?").all(ownerKey) as any[])
+      .map(c => ({ i: Number(c.i), j: Number(c.j), tileId: Number(c.tileId), level: Number(c.level), source: !!c.source, lake: !!c.lake, ground: Number(c.ground) }));
+    const rain = (sqlite.prepare(`SELECT o.tile_id AS tileId, o.raining, t.q AS q, t.r AS r FROM rain_orders o
+      JOIN territory_tiles t ON t.id = o.tile_id WHERE o.owner_key = ? AND o.active = 1`).all(ownerKey) as any[])
+      .map(r => ({ tileId: Number(r.tileId), raining: !!r.raining, q: Number(r.q), r: Number(r.r) }));
+    const falls = (waterFallsLog.get(ownerKey) ?? []).filter(f => f.at >= Date.now() - 30000);
+    return { cells, rain, falls };
+  } catch { return { cells: [], rain: [], falls: [] }; }
+}
+function waterGroundMap(ownerKey: string, tiles: any[]): Map<string, { tile: any; ground: number }> {
+  const colsByTile = columnStatesByTile(ownerKey);
+  const map = new Map<string, { tile: any; ground: number }>();
+  for (const tile of tiles) {
+    const byKey = new Map((colsByTile.get(tile.id) ?? []).map(c => [`${c.i},${c.j}`, c]));
+    const crown = crownHexesOf(tile);
+    for (const o of COLUMN_OWNED_OFFSETS) {
+      const i = COLUMN_LATTICE_STEP * tile.q + o.di, j = COLUMN_LATTICE_STEP * tile.r + o.dj;
+      map.set(`${i},${j}`, { tile, ground: crown + (byKey.get(`${i},${j}`)?.offset ?? 0) });
+    }
+  }
+  return map;
+}
+const waterHindered = (tile: any) => !!tile && (tile.cursed || tile.baked || tile.element === "fire" || Number(tile.imbuedFire ?? 0) >= 10);
+async function settleWater(ownerKey: string, tilesIn?: any[]): Promise<void> {
+  ensureWaterTables();
+  const now = Date.now();
+  const cellRows = sqlite.prepare("SELECT col_i AS i, col_j AS j, tile_id AS tileId, level, source, lake, ground FROM water_cells WHERE owner_key = ?").all(ownerKey) as any[];
+  const rainRows = sqlite.prepare("SELECT tile_id AS tileId, raining, settled_at AS settledAt, cost_bank AS costBank FROM rain_orders WHERE owner_key = ? AND active = 1").all(ownerKey) as any[];
+  if (!cellRows.length && !rainRows.length) return;
+  const meta = sqlite.prepare("SELECT last_at AS lastAt, note FROM water_event_state WHERE owner_key = ? AND kind = 'settle' AND place_key = 'land'").get(ownerKey) as any;
+  const lastAt = meta ? Number(meta.lastAt) : now;
+  const elapsedMs = Math.min(10 * 60000, Math.max(0, now - lastAt));
+  const tiles = tilesIn ?? await db.select().from(schema.territoryTiles).where(eq(schema.territoryTiles.ownerKey, ownerKey));
+  const tileById = new Map((tiles as any[]).map(t => [t.id, t]));
+  const ground = waterGroundMap(ownerKey, tiles as any[]);
+  const cells = new Map<string, WaterCell>();
+  for (const c of cellRows) cells.set(`${c.i},${c.j}`, { i: Number(c.i), j: Number(c.j), tileId: Number(c.tileId), level: Number(c.level), source: !!c.source, lake: !!c.lake, ground: Number(c.ground) });
+  const events: { kind: WorldEventKind; tile: any }[] = [];
+  const falls: { i: number; j: number; tileId: number; edge: boolean }[] = [];
+  const throttle = (kind: string, place: string, ms: number): boolean => {
+    const row = sqlite.prepare("SELECT last_at AS lastAt FROM water_event_state WHERE owner_key = ? AND kind = ? AND place_key = ?").get(ownerKey, kind, place) as any;
+    if (row && now - Number(row.lastAt) < ms) return false;
+    sqlite.prepare("INSERT INTO water_event_state (owner_key, kind, place_key, last_at) VALUES (?, ?, ?, ?) ON CONFLICT(owner_key, kind, place_key) DO UPDATE SET last_at = excluded.last_at")
+      .run(ownerKey, kind, place, now);
+    return true;
+  };
+
+  // ── Create Water: Tide Awokin converge, rain falls,
+  // Tide attunement points pay over time. ──
+  let rainingTiles = new Set<number>();
+  if (rainRows.length) {
+    const placements = sqlite.prepare(`SELECT p.id, p.tile_id AS tileId, p.pos_q AS posQ, p.pos_r AS posR, a.composition_json AS compositionJson
+      FROM field_placements p JOIN awakened a ON a.id = p.awakened_id
+      WHERE p.owner_key = ? AND COALESCE(p.hp, 1) > 0`).all(ownerKey) as any[];
+    const tideHands: any[] = [];
+    for (const p of placements) {
+      const sums = await elementSumsOf({ compositionJson: p.compositionJson });
+      if (sums.tide > 0 && sums.tide >= Math.max(sums.root, sums.sky, sums.stone, sums.fire)) tideHands.push(p);
+    }
+    for (const order of rainRows) {
+      const tile = tileById.get(Number(order.tileId));
+      if (!tile) { sqlite.prepare("DELETE FROM rain_orders WHERE owner_key = ? AND tile_id = ?").run(ownerKey, order.tileId); continue; }
+      const dtSec = Math.min(60, Math.max(0, (now - Number(order.settledAt)) / 1000));
+      let arrived = 0;
+      for (const p of tideHands) {
+        const q = p.posQ == null ? tile.q : Number(p.posQ), r = p.posR == null ? tile.r : Number(p.posR);
+        const dq = tile.q - q, dr = tile.r - r;
+        const dist = Math.hypot(dq, dr);
+        if (dist <= 1) { arrived++; continue; }
+        const step = Math.min(dist - 0.6, 0.08 * Math.max(dtSec, 2)); // converge pace, Keeper measure
+        const nq = q + (dq / dist) * step, nr = r + (dr / dist) * step;
+        sqlite.prepare("UPDATE field_placements SET pos_q = ?, pos_r = ? WHERE id = ?").run(nq, nr, p.id);
+        p.posQ = nq; p.posR = nr;
+        if (Math.hypot(tile.q - nq, tile.r - nr) <= 1) arrived++;
+      }
+      let raining = arrived > 0;
+      let costBank = Number(order.costBank) || 0;
+      if (raining && dtSec > 0) {
+        costBank += (dtSec / 10) * WATER_RAIN_TIDE_PER_10S;
+        const whole = Math.floor(costBank);
+        if (whole > 0) {
+          const paid = await spendAttunement(ownerKey, "tide", whole);
+          if (!paid.ok) {
+            // The pool ran dry: the rain stops, plainly.
+            sqlite.prepare("UPDATE rain_orders SET active = 0, raining = 0, settled_at = ?, cost_bank = 0 WHERE owner_key = ? AND tile_id = ?").run(now, ownerKey, order.tileId);
+            raining = false; costBank = 0;
+          } else costBank -= whole;
+        }
+      }
+      if (raining) {
+        rainingTiles.add(tile.id);
+        // Rain makes source hexes centre-out, and raises
+        // the water already standing under it.
+        const ci = COLUMN_LATTICE_STEP * tile.q, cj = COLUMN_LATTICE_STEP * tile.r;
+        const spots: { i: number; j: number; d: number }[] = [];
+        for (let di = -3; di <= 3; di++) for (let dj = -3; dj <= 3; dj++) {
+          const d = columnHexDist(di, dj); if (d > 3) continue;
+          if (ground.has(`${ci + di},${cj + dj}`)) spots.push({ i: ci + di, j: cj + dj, d });
+        }
+        spots.sort((a, b) => a.d - b.d || a.i - b.i || a.j - b.j);
+        let sources = spots.filter(s => cells.get(`${s.i},${s.j}`)?.source).length;
+        for (const s of spots) {
+          const g = ground.get(`${s.i},${s.j}`)!;
+          const key = `${s.i},${s.j}`;
+          const cell = cells.get(key);
+          if (!cell && sources < 19) {
+            cells.set(key, { i: s.i, j: s.j, tileId: g.tile.id, level: WATER_MAX_LEVEL, source: true, lake: false, ground: g.ground });
+            sources++;
+          } else if (cell && !cell.source && sources < 19 && s.d <= 1) {
+            cell.source = true; cell.level = WATER_MAX_LEVEL; sources++;
+          } else if (cell) cell.level = Math.min(WATER_MAX_LEVEL, cell.level + 1);
+        }
+      }
+      sqlite.prepare("UPDATE rain_orders SET raining = ?, settled_at = ?, cost_bank = ? WHERE owner_key = ? AND tile_id = ?")
+        .run(raining ? 1 : 0, now, costBank, ownerKey, order.tileId);
+    }
+  }
+
+  // ── Flow steps ──
+  const steps = Math.min(3, Math.max(cells.size ? 1 : 0, Math.floor(elapsedMs / 2000))); // flow settles a few steps; evaporation reckons the capped absence
+  for (let step = 0; step < steps; step++) {
+    const next = new Map<string, WaterCell>();
+    for (const [k, c] of cells) next.set(k, { ...c });
+    const ensure = (i: number, j: number, level: number): WaterCell | null => {
+      const g = ground.get(`${i},${j}`); if (!g) return null;
+      const key = `${i},${j}`;
+      let cell = next.get(key);
+      if (!cell) { cell = { i, j, tileId: g.tile.id, level: 0, source: false, lake: false, ground: g.ground }; next.set(key, cell); }
+      if (level > cell.level) cell.level = Math.min(WATER_MAX_LEVEL, level);
+      cell.tileId = g.tile.id; cell.ground = g.ground;
+      return cell;
+    };
+    for (const c of cells.values()) {
+      const gHere = ground.get(`${c.i},${c.j}`);
+      if (!gHere) continue; // ground gone: the water is gone with it
+      c.ground = gHere.ground; c.tileId = gHere.tile.id;
+      const self = next.get(`${c.i},${c.j}`)!;
+      self.ground = c.ground; self.tileId = c.tileId;
+      if (c.source || c.lake) self.level = WATER_MAX_LEVEL;
+      let fed = c.source || c.lake;
+      for (const [di, dj] of COLUMN_AXIAL_DIRS) {
+        const ni = c.i + di, nj = c.j + dj;
+        const g = ground.get(`${ni},${nj}`);
+        const nCell = cells.get(`${ni},${nj}`);
+        if (nCell && (nCell.source || nCell.lake || (g && g.ground === c.ground && nCell.level >= c.level - 1) || (g && g.ground > c.ground && nCell.level > 0))) fed = true;
+        if (!g) {
+          // The edge of the terrain world: it pours over
+          // and is gone (Nigel). A lake/spring keeps pouring.
+          falls.push({ i: c.i, j: c.j, tileId: c.tileId, edge: true });
+          if ((c.lake || c.source) && throttle("water_overflows", `tile:${c.tileId}`, 60000))
+            events.push({ kind: "water_overflows", tile: gHere.tile });
+          continue;
+        }
+        if (g.ground < c.ground) {
+          // Downhill: a waterfall into the lower column.
+          ensure(ni, nj, (c.source || c.lake) ? 7 : Math.max(1, c.level - 1));
+          falls.push({ i: ni, j: nj, tileId: g.tile.id, edge: false });
+          if ((c.lake || c.source) && throttle("water_overflows", `tile:${c.tileId}`, 60000))
+            events.push({ kind: "water_overflows", tile: gHere.tile });
+        } else if (g.ground === c.ground && c.level > 1 && (nCell?.level ?? 0) < c.level - 1) {
+          ensure(ni, nj, c.level - 1);
+        }
+        // Higher ground is a dam: no flow, water is held.
+      }
+      if (!fed && !c.source && !c.lake) self.level = c.level - 1; // unfed flow dies
+    }
+    // Two sources make a source (Minecraft's rule, on hexes).
+    for (const [key, g] of ground) {
+      if (cells.get(key)?.source) continue;
+      const [i, j] = key.split(",").map(Number);
+      let touching = 0;
+      for (const [di, dj] of COLUMN_AXIAL_DIRS) {
+        const n = cells.get(`${i + di},${j + dj}`);
+        if (n?.source && n.ground === g.ground) touching++;
+      }
+      if (touching >= 2) {
+        const cell = ensure(i, j, WATER_MAX_LEVEL);
+        if (cell) cell.source = true;
+      }
+    }
+    cells.clear();
+    for (const [k, c] of next) if (c.level > 0.05 && ground.has(k)) cells.set(k, c);
+    if (cells.size > 6000) break; // budget guard, Keeper measure
+  }
+
+  // ── Basins: contained source bodies become lakes ──
+  const seen = new Set<string>();
+  const lakeKeysNow: string[] = [];
+  for (const c of cells.values()) {
+    const key = `${c.i},${c.j}`;
+    if (seen.has(key)) continue;
+    const comp: WaterCell[] = [];
+    const queue = [c]; seen.add(key);
+    while (queue.length) {
+      const cur = queue.pop()!; comp.push(cur);
+      for (const [di, dj] of COLUMN_AXIAL_DIRS) {
+        const nk = `${cur.i + di},${cur.j + dj}`;
+        const n = cells.get(nk);
+        if (n && !seen.has(nk)) { seen.add(nk); queue.push(n); }
+      }
+    }
+    const sources = comp.filter(x => x.source);
+    const sameLevel = sources.length > 0 && sources.every(x => x.ground === sources[0].ground);
+    let contained = true, breach: WaterCell | null = null;
+    for (const x of comp) for (const [di, dj] of COLUMN_AXIAL_DIRS) {
+      const g = ground.get(`${x.i + di},${x.j + dj}`);
+      if (g && g.ground < x.ground) { contained = false; breach = x; }
+      if (!g) contained = false;
+    }
+    const compKey = comp.map(x => `${x.i},${x.j}`).sort()[0];
+    if (sameLevel && sources.length >= WATER_BASIN_SOURCES && contained) {
+      const wasLake = comp.some(x => x.lake);
+      for (const x of comp) { x.lake = true; x.level = WATER_MAX_LEVEL; }
+      lakeKeysNow.push(compKey);
+      if (!wasLake) events.push({ kind: "basin_forms", tile: tileById.get(comp[0].tileId) });
+    } else if (comp.some(x => x.lake) && !contained && breach) {
+      // Ground that held the lake dropped: the dam breaks.
+      // The lake keeps spilling through the breach
+      // (overflow), it does not vanish.
+      lakeKeysNow.push(compKey);
+      if (throttle("dam_breaks", `tile:${breach.tileId}`, 60000))
+        events.push({ kind: "dam_breaks", tile: tileById.get(breach.tileId) });
+    }
+    // ── Evaporation (Nigel): plants mitigate, large
+    // bodies and springs offset, hindered production fails.
+    const large = comp.filter(x => x.source || x.lake).length >= WATER_LARGE_BODY;
+    for (const x of comp) {
+      const tile = tileById.get(x.tileId);
+      const hindered = waterHindered(tile);
+      if ((large || x.source || x.lake) && !hindered) continue;
+      const sprigs = Math.min(60, Math.max(0, Number(tile?.sprigs) || 0));
+      const mitigation = (sprigs / 60) * 0.9;
+      const rate = (1 / 30) * (1 - mitigation) * (hindered ? 3 : 1); // levels per minute
+      x.level -= rate * (elapsedMs / 60000);
+      if (x.level <= 0.05) { x.level = 0; x.source = false; x.lake = false; }
+    }
+    // ── Steam: water meets fire ──
+    for (const x of comp) {
+      const tile = tileById.get(x.tileId);
+      if (!tile || !(tile.element === "fire" || Number(tile.imbuedFire ?? 0) >= 10)) continue;
+      if (!throttle("water_meets_fire", `tile:${x.tileId}`, 30000)) continue;
+      x.level = Math.max(0, x.level - 2);
+      if (x.level <= 0.05) { x.source = false; x.lake = false; }
+      events.push({ kind: "water_meets_fire", tile });
+      // The burst pushes figures standing in it away.
+      const cx = x.i / COLUMN_LATTICE_STEP, cy = x.j / COLUMN_LATTICE_STEP;
+      const near = sqlite.prepare("SELECT id, pos_q AS posQ, pos_r AS posR FROM field_placements WHERE owner_key = ? AND pos_q IS NOT NULL").all(ownerKey) as any[];
+      for (const p of near) {
+        const dq = Number(p.posQ) - cx, dr = Number(p.posR) - cy;
+        const d = Math.hypot(dq, dr);
+        if (d > 0.01 && d < 1.2)
+          sqlite.prepare("UPDATE field_placements SET pos_q = ?, pos_r = ? WHERE id = ?")
+            .run(Number(p.posQ) + (dq / d) * 0.3, Number(p.posR) + (dr / d) * 0.3, p.id);
+      }
+      break;
+    }
+  }
+  for (const [k, c] of [...cells]) if (c.level <= 0.05) cells.delete(k);
+
+  sqlite.prepare("DELETE FROM water_cells WHERE owner_key = ?").run(ownerKey);
+  const ins = sqlite.prepare("INSERT INTO water_cells (owner_key, col_i, col_j, tile_id, level, source, lake, ground, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)");
+  for (const c of cells.values()) ins.run(ownerKey, c.i, c.j, c.tileId, c.level, c.source ? 1 : 0, c.lake ? 1 : 0, c.ground, now);
+  sqlite.prepare("INSERT INTO water_event_state (owner_key, kind, place_key, last_at, note) VALUES (?, 'settle', 'land', ?, ?) ON CONFLICT(owner_key, kind, place_key) DO UPDATE SET last_at = excluded.last_at, note = excluded.note")
+    .run(ownerKey, now, JSON.stringify(lakeKeysNow));
+  if (falls.length) {
+    const log = waterFallsLog.get(ownerKey) ?? [];
+    for (const f of falls.slice(-64)) log.push({ ...f, id: ++waterFallSeq, at: now });
+    waterFallsLog.set(ownerKey, log.filter(f => f.at >= now - 30000).slice(-256));
+  }
+  for (const e of events) if (e.tile) await fireWorldEvent(ownerKey, e.kind, { tileId: e.tile.id, q: e.tile.q, r: e.tile.r });
+}
+
 /** THE WEAPON'S OWN WITNESS (the projectile rendering fix,
  * 2026-10-27): settleHomelandWeapon strikes every blow its
  * cadence deals — up to forty in a single settle after a
@@ -19960,6 +20284,7 @@ export const handlers = {
     // here, before the safe-square guarantee reckons what
     // purified ground stands.
     await enforceBeaconRings(ownerKey, tiles as any[]);
+    await settleWater(ownerKey, tiles as any[]);
     await yieldToOrders();
     // ONE SAFE SQUARE, ALWAYS (Nigel, 2026-10-23 22:40):
     // the guarantee stands here, on the ordinary read, after
@@ -20751,7 +21076,7 @@ export const handlers = {
     // changed rows when they unlock. Generation likewise
     // mints nothing beyond the rim (FRONTIER_DEPTH).
     const wireTiles = territoryTilesForWire(ownerKey, frontierVisibleTiles(tiles as any[]), tilesBaseVersion);
-    return { guestAwoken, tiles: wireTiles.tiles, tilesVersion: wireTiles.tilesVersion, tilesDelta: wireTiles.tilesDelta, removedTileIds: wireTiles.removedTileIds, ...(wireTiles.tileOrder ? { tileOrder: wireTiles.tileOrder } : {}), placements, buildings, mood, workings, islandMarches: this.islandMarchView(ownerKey), bricks: brickViews, levitations, peakFlight, tender: tenderView, wanderers: wandererViews, weaponStrike: weaponStrikeView, weaponStrikes: recentHomelandWeaponStrikes(ownerKey), strikes: recentHomelandStrikes(ownerKey), worldEvents: recentWorldEvents(ownerKey), starHexes: starHexView(ownerKey), rainFalls: recentHomelandRainFalls(ownerKey), terrainBank: await terrainBankFor(ownerKey), elsewhere, summoning, battle: await battleStateView(ownerKey),
+    return { guestAwoken, tiles: wireTiles.tiles, tilesVersion: wireTiles.tilesVersion, tilesDelta: wireTiles.tilesDelta, removedTileIds: wireTiles.removedTileIds, ...(wireTiles.tileOrder ? { tileOrder: wireTiles.tileOrder } : {}), placements, buildings, mood, workings, islandMarches: this.islandMarchView(ownerKey), bricks: brickViews, levitations, peakFlight, tender: tenderView, wanderers: wandererViews, weaponStrike: weaponStrikeView, weaponStrikes: recentHomelandWeaponStrikes(ownerKey), strikes: recentHomelandStrikes(ownerKey), worldEvents: recentWorldEvents(ownerKey), starHexes: starHexView(ownerKey), water: waterView(ownerKey), rainFalls: recentHomelandRainFalls(ownerKey), terrainBank: await terrainBankFor(ownerKey), elsewhere, summoning, battle: await battleStateView(ownerKey),
       webPatches: (sqlite.prepare("SELECT id, q, r, radius, expires_at AS expiresAt FROM cursed_web_patches WHERE owner_key = ? AND expires_at > ?").all(ownerKey, Date.now()) as any[])
         .map(p => ({ id: Number(p.id), q: Number(p.q), r: Number(p.r), radius: Number(p.radius) || 1.2, expiresAt: Number(p.expiresAt) })), pack: inventoryView(ctx?.room ? actorKeyFor(ctx) : ownerKey), dropNotices: drainDropNotices(ctx?.room ? actorKeyFor(ctx) : ownerKey), loot: homelandPackView(ownerKey), dropEvents: drainDropEvents(ownerKey), buildPieces, moonShrooms, runes, shrubs, purifies, darkGrowth, warding: wardingView(ownerKey, ctx?.room ? actorKeyFor(ctx) : ownerKey, Date.now()), alchemy: alchemyView(ctx?.room ? actorKeyFor(ctx) : ownerKey), defenceWorks: [...(sqlite.prepare("SELECT id, placement_id AS placementId, kind, nodes FROM defence_works WHERE owner_key = ?").all(ownerKey) as any[]).map(w => { let nodes: { q: number; r: number; hp: number; maxHp: number; mote?: number; pq?: number; pr?: number; born?: number; bank?: number }[] = []; try { nodes = JSON.parse(w.nodes ?? "[]"); } catch { nodes = []; } return { id: Number(w.id), placementId: Number(w.placementId), kind: String(w.kind), nodes }; }), ...shrubWorks] };
   },
@@ -21518,6 +21843,50 @@ export const handlers = {
       centre: mark === null || marked === 0 ? null : ordered[0],
       territories: tileIds.length,
     };
+  },
+
+
+  /** CREATE WATER (Nigel, 2026-12-22): the terrain
+   *  editor's water tool — Tide Awokin converge over the
+   *  tile and rain; creating rain costs Tide attunement
+   *  points over time (settleWater pays them, and the
+   *  rain stops when the pool runs dry). Painting the
+   *  tool again on a raining tile calls the rain off. */
+  async createWater(args: unknown, ctx?: ActionContext) {
+    const parsed = z.object({ tileId: z.number().int().positive() }).safeParse(args);
+    if (!parsed.success) badRequest("Choose a tile for the rain.");
+    if (!ctx?.tender) throw Object.assign(new Error("Claim your secret code first."), { status: 403 });
+    const ownerKey = landKeyFor(ctx);
+    const tiles = (await db.select().from(schema.territoryTiles)
+      .where(eq(schema.territoryTiles.ownerKey, ownerKey))) as any[];
+    const tile = tiles.find(t => t.id === parsed.data.tileId);
+    if (!tile) badRequest("That tile is not yours to rain on.");
+    if ((tile as any).baked) badRequest("That ground is baked sealed — rain will not take there.");
+    ensureWaterTables();
+    const standing = sqlite.prepare("SELECT active FROM rain_orders WHERE owner_key = ? AND tile_id = ?").get(ownerKey, tile.id) as any;
+    if (standing?.active) {
+      sqlite.prepare("UPDATE rain_orders SET active = 0, raining = 0 WHERE owner_key = ? AND tile_id = ?").run(ownerKey, tile.id);
+      return { ok: true as const, raining: false, tileId: tile.id, notice: "The rain is called off — the Tide Awokin stand down." };
+    }
+    const placements = sqlite.prepare(`SELECT a.composition_json AS compositionJson FROM field_placements p
+      JOIN awakened a ON a.id = p.awakened_id WHERE p.owner_key = ? AND COALESCE(p.hp, 1) > 0`).all(ownerKey) as any[];
+    let tideHands = 0;
+    for (const p of placements) {
+      const sums = await elementSumsOf({ compositionJson: p.compositionJson });
+      if (sums.tide > 0 && sums.tide >= Math.max(sums.root, sums.sky, sums.stone, sums.fire)) tideHands++;
+    }
+    if (!tideHands) badRequest("No Tide Awokin stand on the field to make rain — field one first.");
+    const pools = await attunementPools(actorKeyFor(ctx));
+    if ((pools.tide ?? 0) < 1) badRequest("Creating rain costs Tide attunement points over time — the Tide pool is empty.");
+    sqlite.prepare(`INSERT INTO rain_orders (owner_key, tile_id, active, raining, settled_at, cost_bank)
+      VALUES (?, ?, 1, 0, ?, 0) ON CONFLICT(owner_key, tile_id) DO UPDATE SET active = 1, raining = 0, settled_at = excluded.settled_at, cost_bank = 0`)
+      .run(ownerKey, tile.id, Date.now());
+    await settleWater(ownerKey, tiles);
+    const view = waterView(ownerKey);
+    const raining = view.rain.some(r => r.tileId === tile.id && r.raining);
+    return { ok: true as const, raining, tileId: tile.id, tideHands,
+      notice: raining ? "Rain falls — Tide attunement points pay for it over time."
+        : "Tide Awokin converge over the tile — rain begins when they arrive, paid in Tide attunement points over time." };
   },
 
   /** GHOST RINGS (Nigel, 2026-12-11): two rings of empty

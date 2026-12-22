@@ -168,6 +168,17 @@ export function WorldEventFx({ kind, elapsedMs, unit, burst, colour, seed }: {
         {elapsedMs >= fallMs && <ImpactFx seed={seed} elapsedMs={elapsedMs - fallMs} color="#b8ffb0" unit={unit} burst={34} meteor />}
       </g>);
   }
+  if (kind === "water_meets_fire") {
+    // Steam burst: white embers billowing up, obscuring.
+    return (<g pointerEvents="none" data-world-event={kind}>
+      <ImpactFx seed={seed} elapsedMs={elapsedMs} color="#ffffff" unit={unit * 1.3} burst={40} meteor />
+    </g>);
+  }
+  if (kind === "basin_forms" || kind === "dam_breaks" || kind === "water_overflows") {
+    return (<g pointerEvents="none" data-world-event={kind}>
+      <ImpactFx seed={seed} elapsedMs={elapsedMs} color="#54c8ec" unit={unit} burst={30} />
+    </g>);
+  }
   if (kind === "burst" || kind === "tile_purified") {
     const count = Math.min(120, Math.max(1, Math.round(burst ?? 60)));
     return (
@@ -186,5 +197,37 @@ export function GlowingHex({ r, tSec }: { r: number; tSec: number }) {
       <polygon points={hexPoints(r, 0)} fill="#b8ffb0" opacity={0.14 * pulse} />
       <polygon points={hexPoints(r, 0)} fill="none" stroke="#d8ffd0" strokeWidth={Math.max(1.5, r * 0.05)} opacity={0.9 * pulse} />
       <polygon points={hexPoints(r * 0.72, 0)} fill="none" stroke="#8fe87a" strokeWidth={Math.max(1, r * 0.03)} opacity={0.7 * pulse} />
+    </g>);
+}
+
+/** LAYERED-DEPTH RAIN (Nigel's pick, 2026-12-22, example
+ *  03): far fine faint sheet, mid sheet, near long bright
+ *  soft streaks, concentric ripples where drops land.
+ *  Deterministic from seed + face clock; unit = tile size. */
+export function LayeredRain({ tSec, unit, seed = 1 }: { tSec: number; unit: number; seed?: number }) {
+  const sheets = [
+    { n: 46, len: 0.34, w: 0.7, alpha: 0.28, speed: 2.6, spread: 1.5 },
+    { n: 34, len: 0.52, w: 1.1, alpha: 0.45, speed: 3.6, spread: 1.35 },
+    { n: 18, len: 0.85, w: 2.0, alpha: 0.7, speed: 5.2, spread: 1.2 },
+  ];
+  const rnd = (k: number) => { const x = Math.sin(seed * 127.1 + k * 311.7) * 43758.5453; return x - Math.floor(x); };
+  return (
+    <g pointerEvents="none" data-layered-rain="">
+      {sheets.map((sh, si) => Array.from({ length: sh.n }, (_, i) => {
+        const k = si * 100 + i;
+        const x0 = (rnd(k) * 2 - 1) * unit * sh.spread;
+        const cycle = (tSec * sh.speed + rnd(k + 500) * 4) % 4;
+        const y = -unit * 3.4 + cycle * unit * 1.05;
+        const slant = unit * 0.08;
+        return <line key={`${si}-${i}`} x1={x0} y1={y} x2={x0 + slant} y2={y + unit * sh.len}
+          stroke="#cfe8f4" strokeWidth={sh.w} strokeLinecap="round" opacity={sh.alpha} />;
+      }))}
+      {Array.from({ length: 12 }, (_, i) => {
+        const phase = (tSec * 1.4 + rnd(i + 900)) % 1;
+        const x = (rnd(i + 950) * 2 - 1) * unit * 1.25;
+        const y = unit * (0.15 + rnd(i + 980) * 0.55);
+        return <ellipse key={`rip-${i}`} cx={x} cy={y} rx={unit * 0.22 * phase} ry={unit * 0.09 * phase}
+          fill="none" stroke="#bfe2f2" strokeWidth={1} opacity={0.55 * (1 - phase)} />;
+      })}
     </g>);
 }

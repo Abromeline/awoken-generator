@@ -660,6 +660,8 @@ export interface VoxelLand3DProps {
   strikes: HomelandStrike[];
   worldEvents?: { id: number; kind: string; tileId: number; q: number; r: number; at: number; burst?: number; colour?: string }[];
   starHexes?: { tileId: number; q: number; r: number }[];
+  /** WATER (Nigel, 2026-12-22): served cells/rain/falls. */
+  water?: { cells: { i: number; j: number; tileId: number; level: number; source: boolean; lake: boolean; ground: number }[]; rain: { tileId: number; raining: boolean; q: number; r: number }[]; falls: { id: number; i: number; j: number; tileId: number; at: number; edge: boolean }[] };
   weaponStrikes: { tileId: number; at: number; felled: boolean }[];
   /** A tap on a fielded Awokin's tile, with the tap's client
    *  point — Territory opens the Awokin's own orders wheel
@@ -2016,6 +2018,12 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     noteStrikes(rt, props);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.strikes, props.weaponStrikes, props.worldEvents, props.starHexes]);
+  useEffect(() => {
+    const rt = rtRef.current;
+    if (!rt || !rt.land) return;
+    syncWater(rt, props);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [props.water]);
 
   /* ── CUT AND LEVITATE: the held rocks rebuilt on their
      record's change; a fresh landed flight flown once ── */
@@ -5428,6 +5436,12 @@ function noteStrikes(rt: Runtime, p: VoxelLand3DProps) {
     const z = seatTopAt(land, e.q, e.r) + 1.2;
     if (e.kind === "star_falls") {
       spawnFlight(rt, at.x, at.y, z + 30, at.x, at.y, z, "#b8ffb0", 7, { seed: e.id, starfall: true, fx: { style: "meteor", trail: 0, burst: 34 } });
+    } else if (e.kind === "water_meets_fire") {
+      spawnFx(rt, burstSpecs(e.id, 40, 1.9), at.x, at.y, z + 1, z - 1.2, "#ffffff", 4.6);
+      spawnRing(rt, at.x, at.y, z - 1.2, "#ffffff", 8, 0.9);
+    } else if (e.kind === "basin_forms" || e.kind === "dam_breaks" || e.kind === "water_overflows") {
+      spawnFx(rt, burstSpecs(e.id, 30, 1.4), at.x, at.y, z + 1, z - 1.2, "#54c8ec", 4);
+      spawnRing(rt, at.x, at.y, z - 1.2, "#54c8ec", 7, 0.8);
     } else if (e.kind === "burst" || e.kind === "tile_purified") {
       const colour = ({ gold: "#ffd75e", ember: "#ff8a3c", violet: "#b07aff", white: "#ffffff" } as Record<string, string>)[e.colour ?? "gold"] ?? "#ffd75e";
       spawnFx(rt, burstSpecs(e.id, Math.min(60, e.burst ?? 60), 1.7), at.x, at.y, z + 1, z - 1.2, colour, 4.2);
@@ -5648,7 +5662,79 @@ function buildRain(rt: Runtime): THREE.Points {
   rt.scene.add(pts);
   return pts;
 }
+/** WATER in 3D (Nigel, 2026-12-22): served cells as
+ *  translucent hex prisms (corners 30+60k, radius S/√3 —
+ *  hex law), height by level; layered-depth rain as three
+ *  streak sheets over raining tiles; falls pour at edges. */
+function syncWater(rt: Runtime, p: VoxelLand3DProps) {
+  const land = rt.land; if (!land) return;
+  const old = (rt as any).waterGroup as THREE.Group | undefined;
+  if (old) { rt.scene.remove(old); old.traverse(o => { if ((o as THREE.Mesh).geometry) (o as THREE.Mesh).geometry.dispose(); }); }
+  const group = new THREE.Group(); (rt as any).waterGroup = group; rt.scene.add(group);
+  (rt as any).waterRain = undefined;
+  const cells = p.water?.cells ?? [];
+  if (cells.length) {
+    const geo = new THREE.CylinderGeometry(PRISM_R * 0.98, PRISM_R * 0.98, 1, 6);
+    geo.rotateX(Math.PI / 2); geo.rotateZ(Math.PI / 6);
+    const mat = new THREE.MeshStandardMaterial({ color: "#2e9fd8", transparent: true, opacity: 0.62,
+      roughness: 0.15, metalness: 0.05, emissive: new THREE.Color("#0d2c44"), emissiveIntensity: 0.5, depthWrite: false });
+    const im = new THREE.InstancedMesh(geo, mat, Math.min(cells.length, 6000));
+    const m = new THREE.Matrix4(), q = new THREE.Quaternion(), v = new THREE.Vector3(), sc = new THREE.Vector3();
+    cells.slice(0, 6000).forEach((c, idx) => {
+      const at = axialWorld(c.i / 17, c.j / 17);
+      const top = seatTopAt(land, c.i / 17, c.j / 17);
+      const h = 0.12 + (c.level / 8) * 0.5;
+      v.set(at.x, at.y, top + h / 2); sc.set(1, 1, h);
+      m.compose(v, q, sc); im.setMatrixAt(idx, m);
+    });
+    im.instanceMatrix.needsUpdate = true; im.frustumCulled = false; im.renderOrder = 3;
+    (im as any).userData.waterCells = cells.length;
+    group.add(im);
+  }
+  const raining = (p.water?.rain ?? []).filter(r => r.raining);
+  if (raining.length) {
+    // Layered depth: far fine, mid, near bright streaks.
+    const sheets = [{ n: 130, len: 1.6, alpha: 0.3 }, { n: 90, len: 2.4, alpha: 0.5 }, { n: 45, len: 3.8, alpha: 0.75 }];
+    const pos: number[] = [];
+    let seed = 7;
+    const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+    for (const rn of raining) {
+      const gt = land.byTileId.get(rn.tileId); if (!gt) continue;
+      const top = seatTopAt(land, gt.tile.q, gt.tile.r);
+      for (const sh of sheets) for (let i = 0; i < sh.n; i++) {
+        const x = gt.cx + (rnd() * 2 - 1) * 7, y = gt.cy + (rnd() * 2 - 1) * 7;
+        const z = top + rnd() * 34;
+        pos.push(x, y, z, x + 0.35, y, z - sh.len);
+      }
+    }
+    if (pos.length) {
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+      const lines = new THREE.LineSegments(geo, new THREE.LineBasicMaterial({
+        color: "#cfe8f4", transparent: true, opacity: 0.55, depthWrite: false }));
+      lines.frustumCulled = false; lines.renderOrder = 7;
+      (lines as any).userData.layeredRain = true;
+      group.add(lines); (rt as any).waterRain = lines;
+    }
+  }
+  for (const f of p.water?.falls ?? []) {
+    const at = axialWorld(f.i / 17, f.j / 17);
+    const top = seatTopAt(land, f.i / 17, f.j / 17);
+    spawnFx(rt, burstSpecs(f.id, 6, 0.8), at.x, at.y, top, top - 6, "#54c8ec", 2.4);
+  }
+}
 function advanceRain(rt: Runtime, dt: number) {
+  const wr = (rt as any).waterRain as THREE.LineSegments | undefined;
+  if (wr) {
+    const pos = wr.geometry.getAttribute("position") as THREE.BufferAttribute;
+    for (let i = 0; i < pos.count; i += 2) {
+      let z = pos.getZ(i) - dt * 30;
+      if (z < 0) z += 34;
+      const len = pos.getZ(i) - pos.getZ(i + 1);
+      pos.setZ(i, z); pos.setZ(i + 1, z - len);
+    }
+    pos.needsUpdate = true;
+  }
   if (!rt.rain) return;
   rt.rain.position.x = rt.cam.tx; rt.rain.position.y = rt.cam.ty;
   const pos = rt.rain.geometry.getAttribute("position") as THREE.BufferAttribute;
