@@ -12276,7 +12276,7 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
               <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                 <button className="abtn small" style={{color:"#0d2b12",background:"#7de08f"}} onClick={() => void tfMark("raise")}>▲ Raise</button>
                 <button className="abtn small" style={{color:"#2b1206",background:"#ff9a55"}} onClick={() => void tfMark("mine")}>⛏ Mine</button>
-                <button className="abtn small" style={{color:"#0d2b12",background:"#eaffea"}} onClick={() => void tfMark("purify")}>✦ Purify</button>
+                <button className="abtn small" style={{color:"#0d2b12",background:"#54DCEC"}} onClick={() => void tfMark("purify")}>✦ Purify</button>
                 <button className="abtn small" style={{color:"#221a08",background:"#e8dcc0"}} onClick={() => void tfMark(null)}>Clear mark</button>
                 <button className="abtn small" style={{color:"#221a08",background:"#ffd700"}} disabled={tfSelection.length !== 1 && !tfHeld}
                   onClick={() => {

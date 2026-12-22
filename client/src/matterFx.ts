@@ -17,6 +17,14 @@ export const FX_BURST = 14;
 export const FX_DISSOLVE = 26;
 export const FX_METEOR = 34;
 export const FX_PURIFY = 10;
+/** PURIFY GLOW (Nigel, 2026-12-22): purification wears
+ *  the glowshroom's glowing blue — sampled from his
+ *  dream-shroom art's cap gradient (white-hot pole
+ *  #FFFFFF, ice #D9FAFD, bright cyan body, saturated
+ *  blue rim), the same values makeShroomCapTexture
+ *  wears. Rings and motes both. */
+export const PURIFY_GLOW = "#54DCEC";
+export const PURIFY_GLOW_RIM = "#16BFFC";
 export const FX_ORBIT_SHARDS = 3;
 
 /** BLUEPRINT EFFECTS (Nigel, 2026-12-21): a graphed
@@ -70,6 +78,9 @@ export interface FxSpec {
   life: number;
   /** gravity multiplier; negative rises (purify light) */
   grav: number;
+  /** per-particle transparency (Nigel, 2026-12-22:
+   *  random per mote); absent = fully opaque */
+  alpha?: number;
 }
 
 /** An impact burst: shards thrown outward and up, falling
@@ -116,7 +127,11 @@ export function dissolveSpecs(seed: number, count = FX_DISSOLVE): FxSpec[] {
   return out;
 }
 
-/** Purification light: motes born at the column, rising. */
+/** Purification light (tuned Nigel, 2026-12-22): a slow
+ *  constant stream lifting away, not puffs — motes are
+ *  emitted one at a time on a short cadence (the seats
+ *  emit; see advanceFx), rise slowly, live long, and
+ *  each carries its own random transparency. */
 export function purifySpecs(seed: number, count = FX_PURIFY): FxSpec[] {
   const rng = fxRng(seed * 31 + 7);
   const out: FxSpec[] = [];
@@ -124,12 +139,13 @@ export function purifySpecs(seed: number, count = FX_PURIFY): FxSpec[] {
     const ang = rng() * Math.PI * 2;
     const r = rng() * 0.5;
     out.push({
-      vx: Math.cos(ang) * 0.12, vy: Math.sin(ang) * 0.12,
-      vz: 0.8 + rng() * 0.9,
-      ox: Math.cos(ang) * r, oy: Math.sin(ang) * r, oz: rng() * 0.4,
-      size: 0.4 + rng() * 0.6, spin: (rng() - 0.5) * 4,
+      vx: Math.cos(ang) * 0.05, vy: Math.sin(ang) * 0.05,
+      vz: 0.26 + rng() * 0.34,
+      ox: Math.cos(ang) * r, oy: Math.sin(ang) * r, oz: rng() * 0.25,
+      size: 0.35 + rng() * 0.55, spin: (rng() - 0.5) * 2,
       phase: rng() * Math.PI * 2,
-      life: 1.1 + rng() * 0.8, grav: -0.12,
+      life: 2.6 + rng() * 1.9, grav: -0.03,
+      alpha: 0.22 + rng() * 0.78,
     });
   }
   return out;
@@ -168,7 +184,7 @@ export function fxAt(spec: FxSpec, t: number, unit: number, floorZ = -Infinity) 
     }
   }
   const fade = t > spec.life * 0.72 ? Math.max(0, 1 - (t - spec.life * 0.72) / (spec.life * 0.28)) : 1;
-  return { x, y, z, alpha: fade, settled, rot: spec.phase + spec.spin * t };
+  return { x, y, z, alpha: fade * (spec.alpha ?? 1), settled, rot: spec.phase + spec.spin * t };
 }
 
 /** The shards orbiting a projectile's core: offsets around

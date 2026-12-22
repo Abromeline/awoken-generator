@@ -98,7 +98,7 @@ import { detailDistance, getDetailLevel, onDetailChange, setDetailLevel } from "
 import { weaponImg, shieldImg, type WeaponKey } from "./weaponArt";
 import { MATTER_SHARD_FRAMES } from "./matterShard";
 import starfallMeteorSheet from "./assets/effects/starfall-meteor-sheet.png";
-import { FX_POOL_3D, FX_BURST, FX_DISSOLVE, FX_METEOR, FX_ORBIT_SHARDS, ELEMENT_FX, burstSpecs, dissolveSpecs, purifySpecs, fxAt, orbitShardAt, ringAt, clampFx, faceForElement, type FxSpec, webNodeAt, webLinks, ARC_TRACE_BACK } from "./matterFx";
+import { FX_POOL_3D, FX_BURST, FX_DISSOLVE, FX_METEOR, FX_ORBIT_SHARDS, ELEMENT_FX, burstSpecs, dissolveSpecs, purifySpecs, PURIFY_GLOW, fxAt, orbitShardAt, ringAt, clampFx, faceForElement, type FxSpec, webNodeAt, webLinks, ARC_TRACE_BACK } from "./matterFx";
 import type { MovementBuffers } from "./movementStream";
 import shrubArt from "./assets/shrubs/shrub.png";
 import seedBeaconArt from "./assets/starseed/beacon.png";
@@ -2968,7 +2968,7 @@ function syncTerraformMarkers(rt: Runtime) {
     const centre = m.order === 0;
     add(m.key, m.kind === "raise"
         ? ({ root: 0x7de08f, sky: 0xafc4ff, tide: 0x4ec9d8, stone: 0xd8a84e, fire: 0xffa500 } as Record<string, number>)[m.element ?? ""] ?? 0x51ff7a
-        : m.kind === "purify" ? 0xeaffea : m.kind === "sprig" ? 0xb8ff6a : 0xff7a33,
+        : m.kind === "purify" ? 0x16bffc : m.kind === "sprig" ? 0xb8ff6a : 0xff7a33,
       centre ? 0.14 : 0.09, centre ? 0.34 : 0.22, 0.3);
   }
   for (const key of [...sel].slice(0, 2400)) {
@@ -5187,14 +5187,17 @@ function spawnRing(rt: Runtime, x: number, y: number, z: number, tint: string, m
   rt.flightGroup.add(mesh);
   rt.fxRings.push({ mesh, t0: performance.now(), maxR, life });
 }
+const _fxC = new THREE.Color();
 const _fxM = new THREE.Matrix4(); const _fxQ = new THREE.Quaternion();
 const _fxE = new THREE.Euler(); const _fxV = new THREE.Vector3(); const _fxS = new THREE.Vector3();
 function advanceFx(rt: Runtime, now: number) {
-  // purify light rises from columns under purification
-  if (rt.purifyPoints.length && now - rt.lastPurifyFx > 900) {
+  // purify light: a constant slow stream lifting away
+  // (Nigel, 2026-12-22) — one mote per column on a short
+  // cadence, never a puff; glowshroom blue.
+  if (rt.purifyPoints.length && now - rt.lastPurifyFx > 150) {
     rt.lastPurifyFx = now;
     for (const pt of rt.purifyPoints.slice(0, 8))
-      spawnFx(rt, purifySpecs(Math.floor(pt.x * 13 + pt.y * 7 + now / 900), 5), pt.x, pt.y, pt.z, pt.z, "#eaffea", 2.2);
+      spawnFx(rt, purifySpecs(Math.floor(pt.x * 131 + pt.y * 71 + now / 150), 1), pt.x, pt.y, pt.z, pt.z, PURIFY_GLOW, 2.2);
   }
   let n = 0;
   for (let i = rt.fxParts.length - 1; i >= 0; i--) {
@@ -5209,7 +5212,7 @@ function advanceFx(rt: Runtime, now: number) {
     _fxS.set(sc, sc, sc);
     _fxM.compose(_fxV, _fxQ, _fxS);
     rt.fxMesh.setMatrixAt(n, _fxM);
-    rt.fxMesh.setColorAt(n, p.color);
+    rt.fxMesh.setColorAt(n, _fxC.copy(p.color).multiplyScalar(Math.max(0.04, at.alpha)));
     n++;
   }
   rt.fxMesh.count = n;
