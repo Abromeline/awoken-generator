@@ -5033,6 +5033,8 @@ const PASSIVE = {
   darkBitsPerHex: 30,     // Nigel: 30 bits = 1 neutral hex, never a column
   darkCoalesceDist: 0.55, // tiles: settled clumps closer than this join
   darkFallMs: 1600,       // Keeper-set: the fall from death height to ground
+  cursedMatterAgeMs: 5 * 60_000, // Keeper-set: stranded matter this old on cursed land merges into it (Nigel, 2026-12-22)
+  cursedMatterRaisesPerTick: 3,  // Keeper-set: columns raised per cursed tile per tick
   // ── TELEKINETIC BRICK WORK (Nigel, 2026-12-14) ──
   // No delay picking up: the brick is levitated / pulled
   // straight out of its column and moved by mind to its
@@ -5513,7 +5515,7 @@ function lakePoolBonus(ownerKey: string): number {
   } catch { return 0; }
 }
 type DarkRow = { id: number; bits: number; state: string; angle: number; radius: number;
-  z_hexes: number; from_q: number; from_r: number; fall_ends_at: number; updated_at: number };
+  z_hexes: number; from_q: number; from_r: number; fall_ends_at: number; updated_at: number; created_at?: number; brick_id?: number | null };
 /** The ground top (in hexes) under a point: the nearest
  *  tile's crown plus that column's stored offset — cursed
  *  relief included, so settled matter rests on the true
@@ -7403,10 +7405,96 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
             (owner_key, bits, state, angle, radius, z_hexes, from_q, from_r, fall_ends_at, updated_at, created_at)
             VALUES (?,?, 'settled', 0, 0, ?, ?, ?, 0, ?, ?)`)
             .run(ownerKey, rest, row.z_hexes, row.from_q, row.from_r, now, now);
-          rows.push({ ...row, id: Number(info.lastInsertRowid), bits: rest, state: "settled" });
+          rows.push({ ...row, id: Number(info.lastInsertRowid), bits: rest, state: "settled", brick_id: null });
         }
         events.push("Thirty dark bits coalesce into one neutral hex where they fell — an Awokin can bring it home.");
         changed = true;
+      }
+    }
+    // CURSED MATTER MERGES (Nigel, 2026-12-22): stranded
+    // piles on cursed land that nothing picks up become
+    // full cursed hex columns merged into the map — life
+    // in the cursed lands, obstacles invaders navigate.
+    // Aged settled/hex piles gather per cursed tile; every
+    // 30 bits raise one real column (offset +1, a placed
+    // dark brick entity), purifiable with the tile.
+    {
+      const aged = rows.filter((r) => (r.state === "settled" || r.state === "hex")
+        && now - (r.created_at ?? r.updated_at) >= PASSIVE.cursedMatterAgeMs);
+      const byTile = new Map<number, { tile: any; piles: DarkRow[] }>();
+      for (const r of aged) {
+        let best: any = null, bestD = Infinity;
+        for (const t of tiles) {
+          if (!t.cursed || (t.z ?? 0) !== 0) continue;
+          const d = Math.hypot(t.q - r.from_q, t.r - r.from_r);
+          if (d < bestD) { bestD = d; best = t; }
+        }
+        if (!best || bestD > 0.9) continue;
+        const g = byTile.get(best.id) ?? { tile: best, piles: [] };
+        g.piles.push(r); byTile.set(best.id, g);
+      }
+      for (const { tile, piles } of byTile.values()) {
+        piles.sort((a, b) => (a.created_at ?? 0) - (b.created_at ?? 0) || a.id - b.id);
+        let raises = 0;
+        while (raises < PASSIVE.cursedMatterRaisesPerTick
+            && piles.reduce((a, r) => a + r.bits, 0) >= PASSIVE.darkBitsPerHex) {
+          const total = piles.reduce((a, r) => a + r.bits, 0);
+          const cq = piles.reduce((a, r) => a + r.from_q * r.bits, 0) / total;
+          const cr = piles.reduce((a, r) => a + r.from_r * r.bits, 0) / total;
+          // Lowest unpurified owned column near the gather.
+          let spot: { c: ColumnState; d: number } | null = null;
+          for (const o of COLUMN_OWNED_OFFSETS) {
+            const i = COLUMN_LATTICE_STEP * tile.q + o.di;
+            const j = COLUMN_LATTICE_STEP * tile.r + o.dj;
+            const c = columnStateOf(ownerKey, tile.id, i, j);
+            if (c.purified || c.offset >= 6) continue;
+            const d = Math.hypot(i / COLUMN_LATTICE_STEP - cq, j / COLUMN_LATTICE_STEP - cr);
+            if (!spot || c.offset < spot.c.offset || (c.offset === spot.c.offset && d < spot.d))
+              spot = { c, d };
+          }
+          if (!spot) break;
+          // Consume 30 bits oldest-first; a consumed hex's
+          // own brick becomes the placed cursed brick.
+          let need = PASSIVE.darkBitsPerHex, reuseBrick: number | null = null;
+          for (const r of [...piles]) {
+            if (need <= 0) break;
+            const take = Math.min(need, r.bits);
+            need -= take; r.bits -= take;
+            if (r.bits <= 0) {
+              if (r.brick_id && !reuseBrick) reuseBrick = r.brick_id;
+              else if (r.brick_id)
+                sqlite.prepare("DELETE FROM brick_entities WHERE id=?").run(r.brick_id);
+              sqlite.prepare("DELETE FROM dark_matter WHERE id=?").run(r.id);
+              rows = rows.filter((x) => x.id !== r.id);
+              piles.splice(piles.indexOf(r), 1);
+            } else {
+              sqlite.prepare("UPDATE dark_matter SET bits=?, state='settled', brick_id=NULL, updated_at=? WHERE id=?")
+                .run(r.bits, now, r.id);
+              if (r.state === "hex" && r.brick_id && !reuseBrick) reuseBrick = r.brick_id;
+              else if (r.brick_id && r.state === "hex")
+                sqlite.prepare("DELETE FROM brick_entities WHERE id=?").run(r.brick_id);
+              r.state = "settled"; r.brick_id = null;
+            }
+          }
+          const c = spot.c;
+          c.offset += 1; c.purified = false;
+          // Stamp the tile's relief: unstamped cursed column
+          // rows are struck on read; merged matter IS cursed
+          // land relief and must serve on every face.
+          sqlite.prepare("UPDATE territory_tiles SET frontier_relief=MAX(COALESCE(frontier_relief,0),1) WHERE id=?").run(tile.id);
+          persistColumnState(ownerKey, tile.id, c);
+          sqlite.prepare(`UPDATE brick_entities SET side='side', updated_at=? WHERE owner_key=?
+            AND tile_id=? AND col_i=? AND col_j=? AND state='placed' AND side='top'`)
+            .run(brickNow(), ownerKey, tile.id, c.i, c.j);
+          if (reuseBrick)
+            sqlite.prepare(`UPDATE brick_entities SET tile_id=?, col_i=?, col_j=?, level=?, side='top',
+              state='placed', carrier_placement_id=NULL, element='dark', updated_at=? WHERE id=?`)
+              .run(tile.id, c.i, c.j, 1 + c.offset, brickNow(), reuseBrick);
+          else
+            insertBrick(ownerKey, tile.id, c.i, c.j, 1 + c.offset, "top", "dark", "placed");
+          raises++; changed = true;
+          events.push("Stranded dark matter merges into the cursed land — a cursed hex column rises where the bits lay.");
+        }
       }
     }
     return rows;
@@ -15674,6 +15762,13 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
       const imbued = ground && !ground.cursed ? Math.max(0, Number(ground.imbuedFire) || 0) : 0;
       return WALL_HACK_DMG * bakedHarmFactor(imbued);
     };
+    // CURSED MATTER COLUMNS (Nigel, 2026-12-22): raised
+    // dark bricks merged into cursed land are obstacles —
+    // ground invaders steer around them below.
+    const darkColumns = (sqlite.prepare(`SELECT b.col_i AS i, b.col_j AS j FROM brick_entities b
+      JOIN territory_tiles t ON t.id = b.tile_id
+      WHERE b.owner_key=? AND b.element='dark' AND b.state='placed' AND b.side='top' AND t.cursed=1`)
+      .all(ownerKey) as any[]).map((b) => ({ q: b.i / COLUMN_LATTICE_STEP, r: b.j / COLUMN_LATTICE_STEP }));
     for (const d of darks) {
       if (d.dead || lit) continue;
       if (d.pinnedBeats > 0 || tNow < d.heldUntil) continue; // a Lattice's hold, or the Hold Rune's: it neither wanders nor chews
@@ -15938,8 +16033,28 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
       const dist = axialDist(d, goal);
       const travel = Math.min(pace * dt, Math.max(0, dist - holdAt));
       if (travel <= 0) continue;
-      const ux = (goal.q - d.q) / (dist || 1), ur = (goal.r - d.r) / (dist || 1);
-      const nq = d.q + ux * travel, nr = d.r + ur * travel;
+      let ux = (goal.q - d.q) / (dist || 1), ur = (goal.r - d.r) / (dist || 1);
+      let nq = d.q + ux * travel, nr = d.r + ur * travel;
+      // Steer around raised cursed-matter columns: try the
+      // straight step, then ±60°/±120° turns (cartesian),
+      // first step that lands clear of every dark column.
+      if (darkColumns.length && d.species !== "dougie" && d.species !== "moth" && d.species !== "ghost") {
+        const clear = (q: number, r: number) =>
+          darkColumns.every((c) => Math.hypot(c.q - q, c.r - r) > 0.04);
+        if (!clear(nq, nr)) {
+          const cx = ux + ur / 2, cy = (Math.sqrt(3) / 2) * ur;
+          let steered = false;
+          for (const deg of [60, -60, 120, -120]) {
+            const a = (deg * Math.PI) / 180;
+            const rx = cx * Math.cos(a) - cy * Math.sin(a);
+            const ry = cx * Math.sin(a) + cy * Math.cos(a);
+            const sq = rx - ry / Math.sqrt(3), sr = ry / (Math.sqrt(3) / 2);
+            const tq = d.q + sq * travel, tr = d.r + sr * travel;
+            if (clear(tq, tr)) { ux = sq; ur = sr; nq = tq; nr = tr; steered = true; break; }
+          }
+          if (!steered) continue; // boxed in by cursed columns: holds
+        }
+      }
       // A standing rock blocks the step outright (the PG's
       // law): the dark halts at the line and hacks instead.
       // A Bulwark shield blocks the same way (Recovery R12:
