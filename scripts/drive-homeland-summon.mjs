@@ -115,7 +115,7 @@ console.log("§A the homeland cast — no target, purse before roll, the curse's
   // level grants no summoner's power either way).
   db.prepare("UPDATE tender_progress SET class_key = 'warden' WHERE owner_key = ?").run(G.ownerKey);
   const plain = seedAwokin(G.ownerKey, "Plain Summoner", "Plain Member", 2);   // power 6
-  const giant = seedAwokin(G.ownerKey, "Plain Summoner", "Giant Member", 30);  // power 90 — DC 100: only a natural 20 lands
+  const giant = seedAwokin(G.ownerKey, "Plain Summoner", "Giant Member", 30);  // power 90 — DC 50 halved: only a natural 20 lands
   const third = seedAwokin(G.ownerKey, "Plain Summoner", "Third Member", 2);   // power 6
   const outsider = seedAwokin(G.ownerKey, "Plain Summoner", "No Member", 2);
   for (const id of [plain, giant, third]) await call("addToParty", { awakenedId: id }, G.token);
@@ -180,8 +180,8 @@ console.log("§A the homeland cast — no target, purse before roll, the curse's
   ok("a falter spends the price and stands nothing",
     !!falter && falterSpend === 90 && placedOf(G.ownerKey, giant) === (falter ? 0 : 1),
     falter ? `spent ${falterSpend}` : "the Giant landed on a natural 20 before any falter");
-  ok("the falter's reckoning is whole — roll, DC 100 (10 + power 90), cost 90, no curse term",
-    !!falter && falter.dc === 100 && falter.cost === 90 && falter.curse === 0 && falter.summonersPower === 0,
+  ok("the falter's reckoning is whole — roll, DC 50 (halved: ceil((10 + power 90)/2)), cost 90, no curse term",
+    !!falter && falter.dc === 50 && falter.cost === 90 && falter.curse === 0 && falter.summonersPower === 0,
     JSON.stringify(falter));
 
   // The plain member lands — no tile named anywhere; the
@@ -192,8 +192,8 @@ console.log("§A the homeland cast — no target, purse before roll, the curse's
     if (r.summoned) landed = r;
   }
   ok("the member is summoned by the cast — it stands fielded", !!landed && placedOf(G.ownerKey, plain) === 1);
-  ok("§G control: the cast's arithmetic is the base — DC 16 (10 + power 6), summoner's power 0, no gift, no curse",
-    !!landed && landed.dc === 16 && landed.summonersPower === 0 && landed.gift === 0 && landed.curse === 0,
+  ok("§G control: the cast's arithmetic is the base — DC 8 (halved: ceil((10 + power 6)/2)), summoner's power 0, no gift, no curse",
+    !!landed && landed.dc === 8 && landed.summonersPower === 0 && landed.gift === 0 && landed.curse === 0,
     JSON.stringify(landed));
   const landTile = db.prepare("SELECT q, r FROM territory_tiles WHERE id = ?").get(landed.tileId);
   ok("the landing is the Tender's own tile or a free beside-tile (dist ≤ 1), chosen by the server",
@@ -235,7 +235,7 @@ console.log("§B the wheel itself — the branch lists the party; the pick casts
   const now = Date.now();
   db.prepare(`INSERT INTO tender_progress (owner_key, class_key, weapon_key, hp, weapon_next_at, updated_at)
     VALUES (?, 'warden', 'sword', 100, ?, ?) ON CONFLICT(owner_key) DO UPDATE SET class_key = 'warden', hp = 100`).run(S.ownerKey, now + 600000, now);
-  const friend = seedAwokin(S.ownerKey, "Summon Stage", "Stage Friend", 2); // power 6, cost 6, DC 16, SP +6 at Lv 10
+  const friend = seedAwokin(S.ownerKey, "Summon Stage", "Stage Friend", 2); // power 6, cost 6, DC 8 halved, SP +6 at Lv 10
   await call("addToParty", { awakenedId: friend }, S.token);
   const insTile = db.prepare("INSERT INTO territory_tiles (owner_key, q, r, element, cursed, created_at) VALUES (?, ?, ?, 'root', 0, ?)");
   for (let q = -3; q <= 3; q++) for (let r = -3; r <= 3; r++) {

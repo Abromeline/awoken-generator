@@ -2334,6 +2334,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     // across it. The left hand still holds the gesture; its
     // later release finds the bricks settled and drops none.
     if (e.pointerType === "mouse" && e.button === 2 && terraformLine.current && rt?.tenderHold) {
+      pointers.current.delete(e.pointerId); // free the press, or every later right-click reads as a second finger (Nigel 2026-12-22)
       const { a, b } = terraformLine.current;
       terraformLine.current = null;
       setOverlay(null);
@@ -2351,7 +2352,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
         .catch(() => { if (rt.tenderHold?.bricks === bricks) rt.tenderHold = null; looseHeldBricks(rt, bricks, []); });
       return;
     }
-    if (e.pointerType === "mouse" && e.button === 2 && gesture.current?.kind === "terraform") return;
+    if (e.pointerType === "mouse" && e.button === 2 && gesture.current?.kind === "terraform") { pointers.current.delete(e.pointerId); return; }
     const gst = gesture.current;
     const wasSingle = pointers.current.size === 1;
     pointers.current.delete(e.pointerId);

@@ -8079,7 +8079,7 @@ function handleConnection(ws: WebSocket, req?: { headers?: Record<string, string
       const sp = summonersPowerFor(player.expKey, player.tenderLevel, player.classKey);
       const curse = curseCastTerm(room, player);
       const roll = dN(20);
-      const dc = 10 + card.power;
+      const dc = Math.ceil((10 + card.power) / 2); // Nigel 2026-12-22: summoning difficulty halved, all classes
       const reckoning = `rolled ${roll}, gift ${signedTerm(gift)}, summoner's power ${signedTerm(sp)}${curse ? ", −3 the curse presses" : ""} — against DC ${dc}`;
       player.castAt = Date.now();
       if (!(roll === 20 || (roll !== 1 && roll + gift + sp + curse >= dc))) {

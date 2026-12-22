@@ -16,6 +16,22 @@ export function coarsePointer(): boolean {
     && window.matchMedia("(pointer: coarse)").matches;
 }
 
+/** Joystick ground (Nigel, 2026-12-22): landscape mobile
+ *  only — a coarse first hand, turned sideways, and NO fine
+ *  pointer anywhere (a PC with a touchscreen still has its
+ *  mouse, and must never see the stick). */
+export function mobileLandscape(): boolean {
+  return typeof window !== "undefined" && typeof window.matchMedia === "function"
+    && window.matchMedia("(pointer: coarse) and (orientation: landscape)").matches
+    && !window.matchMedia("(any-pointer: fine)").matches;
+}
+/** Portrait mobile: the rotate prompt's ground. */
+export function mobilePortrait(): boolean {
+  return typeof window !== "undefined" && typeof window.matchMedia === "function"
+    && window.matchMedia("(pointer: coarse) and (orientation: portrait)").matches
+    && !window.matchMedia("(any-pointer: fine)").matches;
+}
+
 export function loadHotbar(storageKey: string): string[] {
   try {
     const raw = window.localStorage.getItem(storageKey);
