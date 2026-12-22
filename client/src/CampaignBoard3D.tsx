@@ -934,7 +934,7 @@ export default function CampaignBoard3D(props: Props) {
         const textP = key === "dougie"
           ? fetch(`${ASSET}/props/dougie.obj`).then(res => res.text())
           : Promise.resolve(poolEntry?.objText ?? "");
-        loadPropGeo(key === "dougie" ? "dougie" : `${key}:${(poolEntry?.objText ?? "").length}`, textP, key === "dougie" ? 3.6 : 1.8).then(geo => {
+        loadPropGeo(key === "dougie" ? "dougie" : `${key}:${(poolEntry?.objText ?? "").length}`, textP, key === "dougie" ? 1.8 : 1.8).then(geo => {
           if (disposed || !propGroup.children.includes(grp)) return;
           if (geo) {
             const m = new THREE.Mesh(geo, propMat);

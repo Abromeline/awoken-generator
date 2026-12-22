@@ -1187,7 +1187,11 @@ function buildDougie(): CursedRig {
   const downstroke = (t: number, lag = 0) => Math.pow(Math.max(0, -Math.cos(0.115 * (t - lag) - 5.4)), 1.5);
   const pose = (p: CursedPose) => {
     const t = p.t;
-    if (mat.userData.uTime) mat.userData.uTime.value = t;
+    // uTime is a float32 shader uniform: p.t is epoch seconds
+    // (~1.8e9), where float32 spacing is ~128 — sin(uTime*0.115)
+    // froze solid and the wing wave never played (Nigel,
+    // 2026-12-22). Feed the shader time within one flap period.
+    if (mat.userData.uTime) mat.userData.uTime.value = t % (Math.PI * 2 / 0.115);
     group.position.y += Math.sin(t * 0.115 + 0.6) * 0.35; // hover bob (seat sets base each frame)
     for (let i = 0; i < MOTES; i++) {
       const m = seeds[i], d = Math.hypot(m.x, m.z);
@@ -1227,7 +1231,7 @@ export const CURSED_MODEL_SCALE: Record<string, [number, number, number]> = {
   fray: [0.55, 0.75, 1.0],
   creeper: [0.62, 0.85, 1.15],
   ghost: [0.62, 0.62, 0.62],
-  dougie: [1, 1, 1],
+  dougie: [0.5, 0.5, 0.5], // halved (Nigel, 2026-12-22)
 };
 
 /** Shadow pool disc (spawn warning) in land space: caller
