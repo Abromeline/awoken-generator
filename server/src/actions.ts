@@ -42,7 +42,7 @@ import { castModFor, partyBattleSeatFor } from "./table.js";
 // bindings are only ever called at request time, long after
 // both modules stand).
 import { roomSeatsOnLand, moveRoomSeatStand, roomPackForLand, nextRoomPackSeat, roomPackSetMode, noteRoomTale, roomLandLastSeatSeenAt, type RoomPackMode } from "./rooms.js";
-import { behaviourIntentFor, blueprintActionReady, blueprintEventEnter, blueprintEventLeave, type BehaviourIntent, worldIntentFor, type WorldEventKind, spellGraphChangesFor, blueprintShelf, saveBlueprint, restoreBlueprintVersion, deleteBlueprint, attachBlueprint } from "./blueprints.js";
+import { columnRangeInTerritories, behaviourIntentFor, blueprintActionReady, blueprintEventEnter, blueprintEventLeave, type BehaviourIntent, worldIntentFor, type WorldEventKind, spellGraphChangesFor, blueprintShelf, saveBlueprint, restoreBlueprintVersion, deleteBlueprint, attachBlueprint } from "./blueprints.js";
 import { enemyACFor, enemyArmorBonus, strikeTargetAcFor, ENEMY_AC_BASE, ENEMY_ARMOR_DEFAULTS } from "./enemyAC.js";
 import {
   CURSED_SPECIES, CURSED_STATS, GHOST_STATS, CURSED_CAPS, CURSED_TOTAL_CAP,
@@ -2170,7 +2170,7 @@ async function settleBrickWallClaims(ownerKey: string): Promise<void> {
     const inRange = rows
       .filter(r => r.hovering > 0 && standOf.has(r.awakenedId))
       .map(r => ({ row: r, dist: Math.min(...hexes.map(h => axialDist(standOf.get(r.awakenedId)!, h))) }))
-      .filter(x => x.dist <= BRICK_RANGE)
+      .filter(x => x.dist <= columnRangeInTerritories(BRICK_RANGE))
       .sort((a, b) => a.dist - b.dist || a.row.awakenedId - b.row.awakenedId);
     if (!inRange.length) continue;
     let frac = wall.frac;
@@ -13175,7 +13175,8 @@ export const TOWER_VOLLEY_MS = 8000;
  *  clocks empty, exactly as an unwitnessed blow is lost. */
 const towerVolleyCarry = new Map<string, number>();
 const BATTLE_BEAT_MS = 2800;
-const ENEMY_BITE_REACH = 1.35;
+const ENEMY_BITE_REACH_COLUMNS = 1.35;
+const ENEMY_BITE_REACH = columnRangeInTerritories(ENEMY_BITE_REACH_COLUMNS);
 const ENEMY_BASE_SEC_PER_HEX = 6; // twice the neutral march — the "slower than Awoken" law
 const WET_MS = 10000; // the Proving Ground's pencil for Wet's length
 /** WATERING's measures (Nigel, 2026-10-24, above): the
@@ -13930,7 +13931,7 @@ export async function fireWorldEvent(ownerKey: string, kind: WorldEventKind,
       .filter(f => Number(f.hp ?? 1) > 0 && f.posQ != null)
       .sort((a, b) => axialDist(place, { q: a.posQ, r: a.posR }) - axialDist(place, { q: b.posQ, r: b.posR }));
     for (const ln of intent.launches) {
-      const targets = placements.filter(f => axialDist(place, { q: f.posQ, r: f.posR }) <= ln.range);
+      const targets = placements.filter(f => axialDist(place, { q: f.posQ, r: f.posR }) <= columnRangeInTerritories(ln.range));
       if (!targets.length) continue;
       if (!blueprintActionReady(`world:${ownerKey}:${ln.nodeId}`, now, ln.cooldownSec)) continue;
       const shots = blueprintShots.get(ownerKey) ?? [];
@@ -13948,7 +13949,7 @@ export async function fireWorldEvent(ownerKey: string, kind: WorldEventKind,
     }
     if (intent.attack) {
       const atk = intent.attack;
-      const victim = placements.find(f => axialDist(place, { q: f.posQ, r: f.posR }) <= atk.reach);
+      const victim = placements.find(f => axialDist(place, { q: f.posQ, r: f.posR }) <= columnRangeInTerritories(atk.reach));
       if (victim && blueprintActionReady(`world:${ownerKey}:${atk.nodeId}`, now, Math.max(atk.cooldownSec, 1))) {
         const harm = Math.max(1, Math.ceil(2 * atk.mult)); // Keeper measure: the world's own strike base
         const res = await damagePlacementShielded(victim, harm);
@@ -14904,7 +14905,7 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
     // hex ahead of her, turned with her (the PG's law).
     let near: Dark | null = null; let nearD = Infinity;
     for (const d of darks) { if (d.dead) continue; const dd = axialDist(f, d); if (dd < nearD) { nearD = dd; near = d; } }
-    if (!near || nearD > (HOMELAND_ELEMENT_REACH[f.dominant] ?? 1) + DEFENCE_WORK_ENGAGE) return;
+    if (!near || nearD > columnRangeInTerritories((HOMELAND_ELEMENT_REACH[f.dominant] ?? 1) + DEFENCE_WORK_ENGAGE)) return;
     const len = Math.hypot(near.q - f.q, near.r - f.r) || 1;
     const fx = (near.q - f.q) / len, fr = (near.r - f.r) / len;
     const px = -fr, pr = fx; // the line runs along her facing's perpendicular
@@ -15015,7 +15016,7 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
     }
   };
   const bpLaunch = (d: Dark, ln: BehaviourIntent["launches"][number], tNow: number): void => {
-    const targets = fighters.filter(f => !f.dead && axialDist(d, f) <= ln.range)
+    const targets = fighters.filter(f => !f.dead && axialDist(d, f) <= columnRangeInTerritories(ln.range))
       .sort((a, b) => axialDist(d, a) - axialDist(d, b));
     if (!targets.length) return;
     if (!blueprintActionReady(`home:${ownerKey}:${d.id}:${ln.nodeId}`, tNow, ln.cooldownSec)) return;
@@ -15049,7 +15050,7 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
         const atk = intent.attack;
         let victim: Fighter | null = null; let vd = Infinity;
         for (const f of fighters) { if (f.dead) continue; const dd = axialDist(d, f); if (dd < vd) { vd = dd; victim = f; } }
-        if (victim && vd <= atk.reach
+        if (victim && vd <= columnRangeInTerritories(atk.reach)
           && blueprintActionReady(`home:${ownerKey}:${d.id}:${atk.nodeId}`, tNow, Math.max(atk.cooldownSec, 1))) {
           const harm = Math.max(1, Math.ceil(d.power * atk.mult));
           victim.row.hp = victim.hp; victim.row.shield = victim.shield; victim.row.shieldMax = victim.shieldMax;
@@ -15791,7 +15792,7 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
           if (!tgt) tgt = { q: d.homeQ, r: d.homeR };
           if (d.species === "mauler" && nearF && nearFD <= 6.5) { d.mode = "scrape"; d.modeUntil = tNow + 1_200; }
           else if ((d.species === "fray" || d.species === "creeper") && nearF && nearFD <= 4.5) { d.mode = "coil"; d.modeUntil = tNow + 700; }
-          else { goal = tgt; holdAt = d.species === "moth" ? 1.6 : ENEMY_BITE_REACH; if (d.species === "worm") d.mode = "erupt"; }
+          else { goal = tgt; holdAt = d.species === "moth" ? columnRangeInTerritories(1.6) : ENEMY_BITE_REACH; if (d.species === "worm") d.mode = "erupt"; }
         } else if (d.species === "dougie") {
           // Locked heading across the columns, slow and
           // gargantuan; walls/bramble/light do not turn him
@@ -15815,7 +15816,7 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
             pace *= 3.2;
             goal = { q: d.q + d.dirQ * 6, r: d.r + d.dirR * 6 }; holdAt = 0;
             if (tNow >= d.modeUntil) {
-              d.mode = nearFD <= ENEMY_BITE_REACH + 0.4 ? "" : "stun";
+              d.mode = nearFD <= ENEMY_BITE_REACH + columnRangeInTerritories(0.4) ? "" : "stun";
               d.modeUntil = tNow + 2_500;
               goal = null;
             }
@@ -16209,7 +16210,7 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
       // Victims in bite reach, chosen by its kind's hunger
       // (the Table's own: the Fray worries the weakest, the
       // Unraveler hunts the strongest).
-      const biteReach = bpAttack ? bpAttack.reach : d.species === "walker" ? 2.3 : ENEMY_BITE_REACH; // the slam's reach over low defences
+      const biteReach = bpAttack ? columnRangeInTerritories(bpAttack.reach) : d.species === "walker" ? columnRangeInTerritories(2.3) : ENEMY_BITE_REACH; // the slam's reach over low defences
       const inReach = fighters.filter(f => !f.dead && axialDist(d, f) <= biteReach);
       if (d.species === "walker" && inReach.length) { d.mode = "slam"; d.modeUntil = tNow + 1_200; }
       if (inReach.length) {
@@ -16341,7 +16342,7 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
           const bt = byId.get(b.tileId);
           if (!bt) continue;
           const dist = axialDist(d, bt);
-          if (dist <= (bpAttack ? bpAttack.reach : ENEMY_BITE_REACH) && dist < bittenDist) { bitten = { key: b.key, tile: bt }; bittenDist = dist; }
+          if (dist <= (bpAttack ? columnRangeInTerritories(bpAttack.reach) : ENEMY_BITE_REACH) && dist < bittenDist) { bitten = { key: b.key, tile: bt }; bittenDist = dist; }
         }
         if (bitten) {
           const stand = bitten.tile;
@@ -16384,7 +16385,7 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
         const chewable = (n: any) => n && !n.cursed && !ringKeys.has(`${n.q},${n.r}`);
         const nbrs = [[1, 0], [1, -1], [0, -1], [-1, 0], [-1, 1], [0, 1]]
           .map(([dq, dr]) => byKey.get(`${here.q + dq},${here.r + dr}`)).filter(chewable) as any[];
-        const target = (chewable(here) ? here : undefined) ?? nbrs.find(n => axialDist(d, n) <= ENEMY_BITE_REACH + 0.5);
+        const target = (chewable(here) ? here : undefined) ?? nbrs.find(n => axialDist(d, n) <= ENEMY_BITE_REACH + columnRangeInTerritories(0.5));
         if (target) {
           if (d.chewTileId !== target.id) { d.chewTileId = target.id; d.chewProgress = 0; }
           let raw = 0; for (let i = 0; i < d.power; i++) raw += homelandDN(6);
@@ -16464,7 +16465,7 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
       if (tNow < f.nextAt) continue;
       f.nextAt += interval * Math.max(1, Math.floor((tNow - f.nextAt) / interval) + 1);
       f.row.battleNextAt = f.nextAt;
-      const reach = (HOMELAND_ELEMENT_REACH[f.dominant] ?? 1) + 0.35;
+      const reach = columnRangeInTerritories((HOMELAND_ELEMENT_REACH[f.dominant] ?? 1) + 0.35);
       if (f.stance === "binding") {
         // Binders do their heal: the most-wounded ally in
         // her reach mends by her own element's die (the
@@ -16531,7 +16532,7 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
       // answers exactly as it always has.
       {
         const bricksHeld = f.brickStone >= 2 ? (brickHoverByAwakened.get(f.awakenedId) ?? 0) : 0;
-        if (bricksHeld > 0 && axialDist(f, target) <= BRICK_RANGE + 0.35) {
+        if (bricksHeld > 0 && axialDist(f, target) <= columnRangeInTerritories(BRICK_RANGE + 0.35)) {
           brickHoverByAwakened.set(f.awakenedId, bricksHeld - 1);
           sqlite.prepare("UPDATE raised_bricks SET hovering = hovering - 1 WHERE owner_key = ? AND awakened_id = ? AND hovering > 0").run(ownerKey, f.awakenedId);
           const judged = judgeBrickThrow(ownerKey, f.level, progress.classKey, Math.max(1, enemyACFor(target.kind) - target.cracked), axialDist(f, target));
@@ -20319,7 +20320,7 @@ export const handlers = {
     while (nextAt <= now && strikes < 40) {
       const foes = (sqlite.prepare("SELECT id, tile_id AS tileId, hp, seed_rising AS seedRising, kind, max_hp AS maxHpCol, pos_q AS posQ, pos_r AS posR FROM homeland_wanderers WHERE owner_key = ? AND mode NOT IN ('pooling','queued')").all(ownerKey) as { id: number; tileId: number; hp: number | null; seedRising: number | null }[])
         .map(w => ({ ...w, tile: tiles.find((t: any) => t.id === w.tileId), hpNow: w.hp == null ? HOMELAND_FRAY_HP : Number(w.hp) }))
-        .filter(w => w.tile && hexDist(stand, w.tile) <= range)
+        .filter(w => w.tile && hexDist(stand, { q: (w as any).posQ ?? w.tile.q, r: (w as any).posR ?? w.tile.r }) <= columnRangeInTerritories(range))
         .sort((a, b) => hexDist(stand, a.tile) - hexDist(stand, b.tile) || a.id - b.id);
       if (!foes.length) { nextAt = now; dirty = true; break; } // no prey: the cadence is spent, never banked
       const strikeAt = nextAt;
@@ -23339,8 +23340,8 @@ export const handlers = {
     const standTile = stand ? castTileById.get(stand.tileId) : null;
     const assertCastReach = (tile: any, range: number = HOMELAND_CAST_RING + (bpSpell?.reachBonus ?? 0)) => {
       if (!standTile || !tile) badRequest("You have no stand on this land to cast from.");
-      if (hexDistTiles(standTile as any, tile as any) > range) {
-        badRequest(`“${spell.name}” lies beyond your casting reach — ring ${range} of where you stand.`);
+      if (hexDistTiles(standTile as any, tile as any) > columnRangeInTerritories(range)) {
+        badRequest(`“${spell.name}” lies beyond your casting reach — ${range} columns from where you stand.`);
       }
     };
     // THE POINT AIM, resolved (2026-10-24): the tile the
@@ -23359,8 +23360,8 @@ export const handlers = {
     const assertPointReach = (range: number = HOMELAND_CAST_RING + (bpSpell?.reachBonus ?? 0)) => {
       if (!aimPoint) return;
       if (!standTile) badRequest("You have no stand on this land to cast from.");
-      if (axialDist({ q: (standTile as any).q, r: (standTile as any).r }, aimPoint) > range + 1e-9) {
-        badRequest(`“${spell.name}” lies beyond your casting reach — ring ${range} of where you stand.`);
+      if (axialDist({ q: (standTile as any).q, r: (standTile as any).r }, aimPoint) > columnRangeInTerritories(range) + 1e-9) {
+        badRequest(`“${spell.name}” lies beyond your casting reach — ${range} columns from where you stand.`);
       }
     };
 
@@ -23397,8 +23398,8 @@ export const handlers = {
       // reach refusal on this ground is.
       if (standTile && myTile) {
         const healRange = bindingHealRangeFor(progress.classKey, HOMELAND_CAST_RING) + (bpSpell?.reachBonus ?? 0);
-        if (hexDistTiles(standTile as any, myTile as any) > healRange) {
-          badRequest(`“${spell.name}” lies beyond your casting reach — ring ${healRange} of where you stand.`);
+        if (hexDistTiles(standTile as any, myTile as any) > columnRangeInTerritories(healRange)) {
+          badRequest(`“${spell.name}” lies beyond your casting reach — ${healRange} columns from where you stand.`);
         }
       }
       const maxHp = (payload?.toughness ?? 3) + (myTile && towerTiles.some((tt) => hexDist(myTile, tt) <= 1) ? towerBonus : 0);
@@ -23929,9 +23930,9 @@ export const handlers = {
       // the tapped point when the cast carries one, the
       // named hex's heart on the hex road.
       if (aimPoint
-        ? axialDist({ q: (standTile as any).q, r: (standTile as any).r }, aimPoint) > SHATTER_RANGE + 1e-9
-        : hexDistTiles(standTile as any, tile as any) > SHATTER_RANGE) {
-        badRequest("Beyond reach — 2 tiles is Rune Shatter's edge.");
+        ? axialDist({ q: (standTile as any).q, r: (standTile as any).r }, aimPoint) > columnRangeInTerritories(SHATTER_RANGE) + 1e-9
+        : hexDistTiles(standTile as any, tile as any) > columnRangeInTerritories(SHATTER_RANGE)) {
+        badRequest("Beyond reach — 2 columns is Rune Shatter's edge.");
       }
       if (!(await spendCastEnergy(newWorkingPrice))) badRequest(`Not enough energy — ${spell.name} costs ${newWorkingPrice}.`);
       const cast = homelandCastRoll(progress, spell, castBonus);
@@ -24195,10 +24196,10 @@ export const handlers = {
         && wanderer.pos_q != null && wanderer.pos_r != null
         ? axialDist({ q: wNums.aimQ, r: wNums.aimR }, { q: Number(wanderer.pos_q), r: Number(wanderer.pos_r) })
         : hexDistTiles(rt, markTile);
-      return dist <= 2;
+      return dist <= columnRangeInTerritories(2);
     };
     const answering = blades.filter(bladeAnswersClick);
-    if (!answering.length) badRequest("Beyond its reach — a Single Blade answers only a dark thing within two hexes of its writing, and no blade of yours stands within reach of this one. Every blade stays armed.");
+    if (!answering.length) badRequest("Beyond its reach — a Single Blade answers only a dark thing within two columns of its writing, and no blade of yours stands within reach of this one. Every blade stays armed.");
     const bright = !!sqlite.prepare("SELECT id FROM territory_workings WHERE owner_key = ? AND engine = 'engine' AND kind = 'ward'").get(ownerKey);
     const maxHp = (HOMELAND_DARK_HP[String(wanderer.kind ?? "fray")] ?? 3) + Math.max(0, (Number(wanderer.lvl) || 1) - 1);
     const cur = wanderer.hp == null ? maxHp : Number(wanderer.hp);
@@ -24318,8 +24319,8 @@ export const handlers = {
     const target = tiles.find((t: any) => Number(t.id) === tileId);
     if (!target) throw badRequest("That ground is not part of this land.");
     const standTile = tiles.find((t: any) => Number(t.id) === Number(placement.tileId));
-    if (!standTile || hexDistTiles(standTile, target) > PEAK_THROW_RANGE_TILES) {
-      throw badRequest(`The peak cannot be thrown that far — ${PEAK_THROW_RANGE_TILES} hexes is the reach of a throw.`);
+    if (!standTile || hexDistTiles(standTile, target) > columnRangeInTerritories(PEAK_THROW_RANGE_TILES)) {
+      throw badRequest(`The peak cannot be thrown that far — ${PEAK_THROW_RANGE_TILES} columns is the reach of a throw.`);
     }
     const now = Date.now();
     const reckoning = await resolvePeakLanding(ownerKey, { ...rock, holderTileId: Number(placement.tileId) }, target, now, "throw");
@@ -24416,12 +24417,12 @@ export const handlers = {
       const q = p.posQ == null ? (t?.q ?? 0) : Number(p.posQ);
       const r = p.posR == null ? (t?.r ?? 0) : Number(p.posR);
       const dist = axialDist({ q, r }, { q: darkQ, r: darkR });
-      if (dist > BRICK_RANGE) continue;
+      if (dist > columnRangeInTerritories(BRICK_RANGE)) continue;
       const aw = (await db.select().from(schema.awakened).where(eq(schema.awakened.id, row.awakenedId)))[0] as any;
       throwers.push({ awakenedId: row.awakenedId, tileId: Number(p.tileId), q, r, dist, level: Math.max(1, awokenLevelOf(Number(aw?.experience ?? 0))), bricks: row.hovering });
     }
     if (!throwers.length) {
-      if (bricksAloft > 0) badRequest("Your raised bricks hang too far away — bricks fly four tiles, no further. Bring the enemy within four tiles of an Awoken holding bricks.");
+      if (bricksAloft > 0) badRequest("Your raised bricks hang too far away — bricks fly four columns, no further. Bring the enemy within four columns of an Awoken holding bricks.");
       badRequest("No bricks hover ready — raise some first: an Awoken with two Rock or more, from its Abilities.");
     }
     throwers.sort((a, b) => a.dist - b.dist || a.awakenedId - b.awakenedId);
@@ -28304,7 +28305,7 @@ export const handlers = {
     const standTile = tenderRow?.tileId != null ? byId.get(Number(tenderRow.tileId)) : null;
     if (!standTile) badRequest("Your Tender has no stand on this land to pour from.");
     const withinReach = (t: any) => {
-      if (hexDistTiles(standTile, t) > POTION_REACH_HEXES) badRequest("That mark lies beyond the Tender's reach — six hexes from where he stands.");
+      if (hexDistTiles(standTile, t) > columnRangeInTerritories(POTION_REACH_HEXES)) badRequest("That mark lies beyond the Tender's reach — six columns from where he stands.");
     };
     if (family === "mending") {
       let placement: any = null;

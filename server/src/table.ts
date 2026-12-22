@@ -34,7 +34,7 @@ import { enemyACFor, enemyArmorBonus, strikeTargetAcFor, ENEMY_AC_BASE, ENEMY_AR
 import { rollFellDrops, drainDropNotices, rollFellTake, describeDrops, dropDisplayName, addToInventory, inventoryCanHold, type FellDrop } from "./drops.js";
 import { getTenderProgress, healTierForLevel, healAmountForLevel, tenderMaxHpForLevel, awardTenderExp } from "./tenderExp.js";
 import { refreshGrimoire, spellByKey, healSpell, hpForCast, spendAttunement, attunementPools, attunementLevel, pageSlotsCastFor, pageHueFor, castHuesFor, pourLaidFor } from "./grimoire.js";
-import { spellGraphChangesFor, behaviourIntentFor, blueprintActionReady, blueprintEventEnter, blueprintEventLeave, type BehaviourIntent, worldIntentFor, type WorldEventKind } from "./blueprints.js"; // BLUEPRINTS (Nigel, 2026-12-20): the same graphs drive both grounds — Discord is the same game
+import { COLUMNS_PER_TERRITORY, spellGraphChangesFor, behaviourIntentFor, blueprintActionReady, blueprintEventEnter, blueprintEventLeave, type BehaviourIntent, worldIntentFor, type WorldEventKind } from "./blueprints.js"; // BLUEPRINTS (Nigel, 2026-12-20): the same graphs drive both grounds — Discord is the same game
 import { parseCursedKind, CURSED_BOLDNESS, CURSED_GROUP_LINK } from "./cursedEnemies.js";
 import { reagentEmpowermentFor, consumeReagentSet, empoweredCastPrice, REAGENT_EMPOWERMENT_BONUS, type ReagentEmpowerment } from "./reagentSets.js";
 import { workingEffects, skillAttunementGrants, companyCapFor, heartEffects, summonersPowerFor, attuneReachFor, fxSum, companyAcBonusFor, companyAttackBonusFor, curseReliefFor, bindingHealBonusFor, bindingHealRangeFor, witchCastCostFor, witchMiscastRefundFor, witchCompanyScopeFor, quicknessSpeedFor } from "./skills.js";
@@ -897,6 +897,8 @@ function axialDist(a: string, b: string): number {
  *  storytender) is measured by no ring, as Attune and Heal
  *  at this Table have always held. */
 const HEX_PX = 69;
+/** Range values are columns (Nigel, 2026-12-22): one territory hex is 17 columns. */
+const columnPx = (columns: number): number => columns * HEX_PX / COLUMNS_PER_TERRITORY;
 function casterPointOf(player: Player): Pt | null {
   if (player.pos) return player.pos;
   if (player.hex) return tileCenter(player.hex) ?? null;
@@ -910,8 +912,8 @@ function rangeRefusal(player: Player, aim: Pt, reachHexes: number, spellName: st
   const from = casterPointOf(player);
   if (!from) return null; // a seat that stands nowhere is measured by no ring
   const d = distPx(from, aim);
-  if (d > reachHexes * HEX_PX + 1) {
-    return `Beyond reach — ${spellName} is gated by range alone, and that ground lies ${Math.max(1, Math.round(d / HEX_PX))} hexes from where you stand; its reach is ${reachHexes}. Step closer, and cast again.`;
+  if (d > columnPx(reachHexes) + 1) {
+    return `Beyond reach — ${spellName} is gated by range alone, and that ground lies ${Math.max(1, Math.round(d / HEX_PX * COLUMNS_PER_TERRITORY))} columns from where you stand; its reach is ${reachHexes} columns. Step closer, and cast again.`;
   }
   return null;
 }
@@ -3077,7 +3079,7 @@ function bpTableSummon(room: Room, e: EnemyUnit, sm: BehaviourIntent["summons"][
   tell(room, `The ${e.label} summons ${want} ${sm.ghost ? "ghost " : ""}${sm.kind}${want > 1 ? "s" : ""}!`);
 }
 function bpTableLaunch(room: Room, e: EnemyUnit, ln: BehaviourIntent["launches"][number], now: number): void {
-  const targets = standingUnits(room).filter(u => distPx(e.pos, u.pos) <= ln.range * HEX_PX)
+  const targets = standingUnits(room).filter(u => distPx(e.pos, u.pos) <= columnPx(ln.range))
     .sort((a, b) => distPx(e.pos, a.pos) - distPx(e.pos, b.pos));
   if (!targets.length) return;
   if (!blueprintActionReady(`table:${room.id}:${e.id}:${ln.nodeId}`, now, ln.cooldownSec)) return;
@@ -3110,7 +3112,7 @@ function bpTableEventRoad(room: Room, e: EnemyUnit, event: "hurt" | "dies", now:
     for (const ln of intent.launches) bpTableLaunch(room, e, ln, now);
     if (intent.attack) {
       const atk = intent.attack;
-      const victim = standing.filter(u => distPx(e.pos, u.pos) <= atk.reach * HEX_PX)
+      const victim = standing.filter(u => distPx(e.pos, u.pos) <= columnPx(atk.reach))
         .sort((a, b) => distPx(e.pos, a.pos) - distPx(e.pos, b.pos))[0];
       if (victim && blueprintActionReady(`table:${room.id}:${e.id}:${atk.nodeId}`, now, Math.max(atk.cooldownSec, 1))) {
         let wound = Math.max(1, Math.ceil(e.power * atk.mult));
@@ -3158,7 +3160,7 @@ function fireTableWorldEvent(room: Room, kind: WorldEventKind, tile: { id: strin
     for (const ln of intent.launches) bpTableLaunch(room, anchor, ln, now);
     if (intent.attack) {
       const atk = intent.attack;
-      const victim = standingUnits(room).filter(u => distPx(centre, u.pos) <= atk.reach * HEX_PX)
+      const victim = standingUnits(room).filter(u => distPx(centre, u.pos) <= columnPx(atk.reach))
         .sort((a, b) => distPx(centre, a.pos) - distPx(centre, b.pos))[0];
       if (victim && blueprintActionReady(`world:table:${room.id}:${atk.nodeId}`, now, Math.max(atk.cooldownSec, 1))) {
         let harm = Math.max(1, Math.ceil(2 * atk.mult));
@@ -5555,7 +5557,7 @@ function maintainDefenceWorks(room: Room, now: number): void {
     const el = unit.card.element;
     if (el !== "stone" && el !== "root") continue;
     if (room.workings.some(w => (w.engine === "bramble" || w.engine === "rockwall") && w.sustainer === unitKeyOf(unit))) continue;
-    const engagePx = ((ELEMENT_REACH[el] ?? 2) + DEFENCE_WORK_ENGAGE) * 69;
+    const engagePx = columnPx((ELEMENT_REACH[el] ?? 2) + DEFENCE_WORK_ENGAGE);
     let near: EnemyUnit | null = null;
     let nd = Infinity;
     for (const e of room.dark.values()) {
@@ -5628,7 +5630,7 @@ function maintainDefenceWorks(room: Room, now: number): void {
  *  it. No watchtower bonus rides — the Table keeps no
  *  watchtowers. */
 function waterMoteAtTable(room: Room, unit: FieldUnit, now: number): boolean {
-  const reachPx = (ELEMENT_REACH[unit.card.element] ?? 2) * 69;
+  const reachPx = columnPx(ELEMENT_REACH[unit.card.element] ?? 2);
   let work: Working | null = null;
   let mote: NonNullable<Working["nodes"]>[number] | null = null;
   let bd = Infinity;
@@ -6619,7 +6621,7 @@ async function runRound(room: Room): Promise<void> {
         // element's reach — beyond that, the dark is a shape
         // on the field, not yet a foe in hand.
         const d = distPx(unit.pos, e.pos);
-        if (d > (ELEMENT_REACH[unit.card.element] ?? 2) * 69) continue;
+        if (d > columnPx(ELEMENT_REACH[unit.card.element] ?? 2)) continue;
         const dd = d - e.hp * 0.01;
         if (dd < best) { best = dd; target = e; }
       }
@@ -6708,7 +6710,7 @@ async function runRound(room: Room): Promise<void> {
       if ((unit.pinnedUntil ?? 0) > now) continue; // pinned: the moments pass
       if (purifyingNow.has(unitKeyOf(unit))) continue; // purifying: it does not answer
       if (now < (unit.nextStrike ?? 0)) continue; // the cadence has not come round
-      const reachPx = (ELEMENT_REACH[unit.card.element] ?? 2) * 69;
+      const reachPx = columnPx(ELEMENT_REACH[unit.card.element] ?? 2);
       // THE ORDERS (the battle port — Twelve #1): a unit
       // under BINDING spends her cadence mending, not
       // striking — the most-wounded of her own company in
@@ -6761,7 +6763,7 @@ async function runRound(room: Room): Promise<void> {
     // the true weapon and its copies alike.
     const fireWeapon = (p: Player, wk: string, copy: boolean): boolean => {
       if (!p.pos) return false;
-      const rangePx = weaponRangeHexOf(p) * 69;
+      const rangePx = columnPx(weaponRangeHexOf(p));
       const inRange = [...room.dark.values()]
         .map(e => ({ e, d: distPx(p.pos!, e.pos) }))
         .filter(x => x.d <= rangePx)
@@ -6850,7 +6852,7 @@ async function runRound(room: Room): Promise<void> {
       const bpIntent2 = tableBehaviourIntent(room, enemy, standingUnits(room));
       const bpBite = bpIntent2?.powerMult ?? 1;
       const bpAttack = bpIntent2?.attack ?? null;
-      const bpReachPx = bpAttack ? bpAttack.reach * HEX_PX : 69;
+      const bpReachPx = bpAttack ? columnPx(bpAttack.reach) : columnPx(1.35);
       const bpInterval = bpAttack && bpAttack.cooldownSec > 0 ? bpAttack.cooldownSec * 1000 : darkIntervalMs(enemy);
       if (enemy.kind === "hollow") {
         // The Hollow drains the air itself, at a rate — the
@@ -7183,7 +7185,7 @@ async function runRound(room: Room): Promise<void> {
     if (room.campaign && !room.campaign.over && room.campaign.seeded && room.battle.active && room.dark.size > 0) {
       const c = room.campaign;
       const standing = standingUnits(room);
-      const exposed = [...room.dark.values()].filter(e => !isMoving(e) && ringOf(e.hex) <= 1 && !standing.some(u => distPx(u.pos, e.pos) <= (ELEMENT_REACH[u.card.element] ?? 2) * 69));
+      const exposed = [...room.dark.values()].filter(e => !isMoving(e) && ringOf(e.hex) <= 1 && !standing.some(u => distPx(u.pos, e.pos) <= columnPx(ELEMENT_REACH[u.card.element] ?? 2)));
       if (exposed.length) {
         const drain = exposed.reduce((s, e) => s + e.power, 0) * dtSec / (BEAT_MS / 1000);
         if (drain > 0) {
@@ -8648,7 +8650,7 @@ function handleConnection(ws: WebSocket, req?: { headers?: Record<string, string
         const from = casterPointOf(player);
         if (from) {
           const healRange = bindingHealRangeFor(player.classKey, HOMELAND_CAST_RING) + (bpHeal?.reachBonus ?? 0);
-          if (distPx(from, unit.pos) > healRange * HEX_PX + 1) { ws.send(JSON.stringify({ type: "error", message: `Heal reaches ${healRange} hexes from where you stand — ${unit.card.name} stands beyond it.` })); return; }
+          if (distPx(from, unit.pos) > columnPx(healRange) + 1) { ws.send(JSON.stringify({ type: "error", message: `Heal reaches ${healRange} columns from where you stand — ${unit.card.name} stands beyond it.` })); return; }
         }
       }
       if (unit.hp >= unit.maxHp && unit.shield >= unit.maxShield) { ws.send(JSON.stringify({ type: "error", message: `${unit.card.name} stands whole already — body and shield alike.` })); return; }
@@ -9159,8 +9161,8 @@ function handleConnection(ws: WebSocket, req?: { headers?: Record<string, string
       if (def.engine === "shatter") {
         const fromPt = casterPointOf(caster);
         const aimC = aimPoints[0] ?? tileCenter(hexes[0]);
-        if (fromPt && aimC && distPx(fromPt, aimC) > (2 + (bpSpell?.reachBonus ?? 0)) * HEX_PX + 1) {
-          ws.send(JSON.stringify({ type: "error", message: `Beyond reach — ${2 + (bpSpell?.reachBonus ?? 0)} tiles is Rune Shatter's edge.` })); return;
+        if (fromPt && aimC && distPx(fromPt, aimC) > columnPx(2 + (bpSpell?.reachBonus ?? 0)) + 1) {
+          ws.send(JSON.stringify({ type: "error", message: `Beyond reach — ${2 + (bpSpell?.reachBonus ?? 0)} columns is Rune Shatter's edge.` })); return;
         }
       }
       // Steady Attention (the Heart, 2026-10-18): the first
@@ -9458,10 +9460,10 @@ function handleConnection(ws: WebSocket, req?: { headers?: Record<string, string
       // door (actions.ts).
       const bladeAnswersClick = (w: Working): boolean => {
         const dist = w.pos ? distPx(w.pos, enemy.pos) / HEX_PX : axialDist(w.hex!, enemy.hex);
-        return dist <= 2;
+        return dist <= 2 / COLUMNS_PER_TERRITORY;
       };
       const answering = armed.filter(bladeAnswersClick);
-      if (!answering.length) { ws.send(JSON.stringify({ type: "error", message: "Beyond its reach — a Single Blade answers only a dark thing within two hexes of its writing, and no blade of yours stands within reach of this one. Every blade stays armed." })); return; }
+      if (!answering.length) { ws.send(JSON.stringify({ type: "error", message: "Beyond its reach — a Single Blade answers only a dark thing within two columns of its writing, and no blade of yours stands within reach of this one. Every blade stays armed." })); return; }
       const eff = workingEffects(caster.expKey);
       // The spring's own honours ride the loose, as they
       // rode the spring (springHex's preamble): Lore keeps

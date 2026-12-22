@@ -57,6 +57,7 @@ export interface CursedStats {
   scale: number;
 }
 
+/* ENEMY SIZE HALVED (Nigel, 2026-12-22): every scale below is half its former measure, Dougie included once (1 -> 0.5, never 0.25 on merge). */
 /* HP shape: medium ~x2 small, large ~x4 small (concepts
  * proposal AC+3 / HPx4 for large, medium interpolated +1 AC).
  * Worm HP is ruled: small 3, and the split law sets medium 9,
@@ -64,39 +65,39 @@ export interface CursedStats {
  * moth fragile. */
 export const CURSED_STATS: Record<CursedSpecies, [CursedStats, CursedStats, CursedStats]> = {
   walker: [
-    { acBonus: 2, hp: 8, power: 2, speed: 1, scale: 0.95 },
-    { acBonus: 3, hp: 16, power: 3, speed: 1, scale: 1.3 },
-    { acBonus: 5, hp: 32, power: 4, speed: 1, scale: 1.75 },
+    { acBonus: 2, hp: 8, power: 2, speed: 1, scale: 0.475 },
+    { acBonus: 3, hp: 16, power: 3, speed: 1, scale: 0.65 },
+    { acBonus: 5, hp: 32, power: 4, speed: 1, scale: 0.875 },
   ],
   mauler: [
-    { acBonus: 2, hp: 6, power: 2, speed: 3, scale: 0.9 },
-    { acBonus: 3, hp: 12, power: 3, speed: 3, scale: 1.2 },
-    { acBonus: 5, hp: 24, power: 4, speed: 3, scale: 1.6 },
+    { acBonus: 2, hp: 6, power: 2, speed: 3, scale: 0.45 },
+    { acBonus: 3, hp: 12, power: 3, speed: 3, scale: 0.6 },
+    { acBonus: 5, hp: 24, power: 4, speed: 3, scale: 0.8 },
   ],
   worm: [
-    { acBonus: 1, hp: 3, power: 1, speed: 1, scale: 0.85 },
-    { acBonus: 2, hp: 9, power: 2, speed: 1, scale: 1.2 },
-    { acBonus: 4, hp: 27, power: 3, speed: 1, scale: 1.65 },
+    { acBonus: 1, hp: 3, power: 1, speed: 1, scale: 0.425 },
+    { acBonus: 2, hp: 9, power: 2, speed: 1, scale: 0.6 },
+    { acBonus: 4, hp: 27, power: 3, speed: 1, scale: 0.825 },
   ],
   moth: [
-    { acBonus: 2, hp: 4, power: 1, speed: 3, scale: 0.85 },
-    { acBonus: 3, hp: 8, power: 2, speed: 3, scale: 1.15 },
-    { acBonus: 5, hp: 16, power: 3, speed: 3, scale: 1.55 },
+    { acBonus: 2, hp: 4, power: 1, speed: 3, scale: 0.425 },
+    { acBonus: 3, hp: 8, power: 2, speed: 3, scale: 0.575 },
+    { acBonus: 5, hp: 16, power: 3, speed: 3, scale: 0.775 },
   ],
   /* The Fray as itself: small keeps its standing body
    * exactly (3 hp / 1 power / AC 11 / speed 3 — the old
    * kind's own numbers), medium x2, large x4 +3 AC. */
   fray: [
-    { acBonus: 1, hp: 3, power: 1, speed: 3, scale: 0.55 },
-    { acBonus: 2, hp: 6, power: 2, speed: 3, scale: 0.75 },
-    { acBonus: 4, hp: 12, power: 3, speed: 3, scale: 1.0 },
+    { acBonus: 1, hp: 3, power: 1, speed: 3, scale: 0.275 },
+    { acBonus: 2, hp: 6, power: 2, speed: 3, scale: 0.375 },
+    { acBonus: 4, hp: 12, power: 3, speed: 3, scale: 0.5 },
   ],
   /* The Creeper (Keeper measures, Nigel to strike): the
    * kept beetle body, a step tougher than the Fray. */
   creeper: [
-    { acBonus: 2, hp: 4, power: 1, speed: 3, scale: 0.62 },
-    { acBonus: 3, hp: 8, power: 2, speed: 3, scale: 0.85 },
-    { acBonus: 5, hp: 16, power: 3, speed: 3, scale: 1.15 },
+    { acBonus: 2, hp: 4, power: 1, speed: 3, scale: 0.31 },
+    { acBonus: 3, hp: 8, power: 2, speed: 3, scale: 0.425 },
+    { acBonus: 5, hp: 16, power: 3, speed: 3, scale: 0.575 },
   ],
 };
 
@@ -111,7 +112,7 @@ export const CURSED_STATS: Record<CursedSpecies, [CursedStats, CursedStats, Curs
  * flight passes over. Matter becomes them; nothing is
  * conjured. Keeper measures (flagged, Nigel to strike):
  * flight cadence, pace, conversion rate and caps below. */
-export const DOUGIE_STATS: CursedStats = { acBonus: 4, hp: 60, power: 0, speed: 1, scale: 1 };
+export const DOUGIE_STATS: CursedStats = { acBonus: 4, hp: 60, power: 0, speed: 1, scale: 0.5 };
 /** First flight waits this long after first sight (online). */
 export const DOUGIE_FIRST_FLIGHT_MS = 4 * 60_000;
 /** Between flights, online only (anti-Duolingo: nothing
@@ -135,7 +136,7 @@ export const DOUGIE_RAISE_BUDGET_PER_STEP = 4;
 export const DOUGIE_GHOST_TTL_MS = 60_000;
 
 /** The ghost walker: same model, translucent ectoplasm. */
-export const GHOST_STATS: CursedStats = { acBonus: 1, hp: 3, power: 1, speed: 4, scale: 0.62 };
+export const GHOST_STATS: CursedStats = { acBonus: 1, hp: 3, power: 1, speed: 4, scale: 0.31 };
 
 /** Nigel's boldness: group size needed to attack, not wander. */
 export const CURSED_BOLDNESS: Record<CursedSpecies, number> = {

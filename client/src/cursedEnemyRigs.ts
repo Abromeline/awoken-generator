@@ -1218,16 +1218,16 @@ export function buildCursedRig(species: CursedSpeciesName): CursedRig {
 }
 
 /** Model scale per species/size (mirror of server CURSED_STATS
- *  scale; ghost fixed). Keeper measures. */
+ *  scale; ghost fixed). Keeper measures. Halved 2026-12-22 (Nigel), Dougie once to 0.5. */
 export const CURSED_MODEL_SCALE: Record<string, [number, number, number]> = {
-  walker: [0.95, 1.3, 1.75],
-  mauler: [0.9, 1.2, 1.6],
-  worm: [0.85, 1.2, 1.65],
-  moth: [0.85, 1.15, 1.55],
-  fray: [0.55, 0.75, 1.0],
-  creeper: [0.62, 0.85, 1.15],
-  ghost: [0.62, 0.62, 0.62],
-  dougie: [1, 1, 1],
+  walker: [0.475, 0.65, 0.875],
+  mauler: [0.45, 0.6, 0.8],
+  worm: [0.425, 0.6, 0.825],
+  moth: [0.425, 0.575, 0.775],
+  fray: [0.275, 0.375, 0.5],
+  creeper: [0.31, 0.425, 0.575],
+  ghost: [0.31, 0.31, 0.31],
+  dougie: [0.5, 0.5, 0.5],
 };
 
 /** Shadow pool disc (spawn warning) in land space: caller

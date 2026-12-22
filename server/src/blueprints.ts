@@ -51,6 +51,13 @@ export interface BlueprintNodeDef {
   hasIn: boolean;
   fields?: BlueprintField[];
 }
+/** RANGE UNITS (Nigel, 2026-12-22): range values are COLUMNS,
+ *  not territories. A territory is 17 columns across, while
+ *  homeland positions are territory units — so a value of 8
+ *  reaches 8/17 of a territory, never 8 territories. Values
+ *  themselves are unchanged; only the unit reading is fixed. */
+export const COLUMNS_PER_TERRITORY = 17;
+export const columnRangeInTerritories = (columns: number): number => columns / COLUMNS_PER_TERRITORY;
 const num = (key: string, label: string, def: number, min: number, max: number, step: number): BlueprintField =>
   ({ key, label, type: "number", def, min, max, step });
 
@@ -59,7 +66,7 @@ export const BLUEPRINT_NODES: BlueprintNodeDef[] = [
   { type: "start", kind: "behaviour", label: "When it acts", plain: "The road runs each time the creature takes its turn to move and bite, on both grounds — homeland and Discord Table. A graph may also begin from When it is hurt or When it dies.", outs: ["then"], hasIn: false },
   { type: "when_hurt", kind: "behaviour", label: "When it is hurt", plain: "The road runs the moment a blow lands on it, on both grounds — wire it to Summon, Launch, Attack, a movement, or Mend itself for a reaction. Action cooldowns still bind, and a hurt road cannot retrigger itself.", outs: ["then"], hasIn: false },
   { type: "when_dies", kind: "behaviour", label: "When it dies", plain: "The road runs once as it dies, on both grounds, beside the standing death law (matter falls, XP pays, worms split). Wire it to Summon for a death-spawn or Launch for a dying volley. Movement, pace and mending cannot ride a death road.", outs: ["then"], hasIn: false },
-  { type: "if_near", kind: "behaviour", label: "If an Awokin is near", plain: "Asks whether the nearest standing Awokin is within this many hexes. Then road if yes, Otherwise road if no.", outs: ["then", "otherwise"], hasIn: true, fields: [num("range", "within hexes", 4, 1, 12, 0.5)] },
+  { type: "if_near", kind: "behaviour", label: "If an Awokin is near", plain: "Asks whether the nearest standing Awokin is within this many columns. Then road if yes, Otherwise road if no.", outs: ["then", "otherwise"], hasIn: true, fields: [num("range", "within columns", 4, 1, 12, 0.5)] },
   { type: "if_hurt", kind: "behaviour", label: "If it is hurt below", plain: "Asks whether its health has fallen below this share of whole. Then road if yes, Otherwise road if no.", outs: ["then", "otherwise"], hasIn: true, fields: [num("pct", "percent of whole health", 40, 5, 95, 5)] },
   { type: "if_bold", kind: "behaviour", label: "If its kind stands bold", plain: "Boldness is Nigel's law: enough of its kind gathered near to dare an attack. Then road if bold, Otherwise if not.", outs: ["then", "otherwise"], hasIn: true },
   { type: "chase", kind: "behaviour", label: "Chase the nearest Awokin", plain: "It walks straight at the nearest standing Awokin and bites when it arrives, whatever its kind usually does.", outs: ["then"], hasIn: true },
@@ -68,7 +75,7 @@ export const BLUEPRINT_NODES: BlueprintNodeDef[] = [
   { type: "hold", kind: "behaviour", label: "Hold still and guard", plain: "It does not walk. It still bites anything that comes within reach.", outs: ["then"], hasIn: true },
   { type: "go_home", kind: "behaviour", label: "Return to its home ground", plain: "It walks back to the ground it rose from, on both grounds.", outs: ["then"], hasIn: true },
   { type: "pace", kind: "behaviour", label: "Move at this pace", plain: "Multiplies its walking pace from here on. 1 is its usual pace, 2 is twice as fast, 0.5 is half.", outs: ["then"], hasIn: true, fields: [num("mult", "times its usual pace", 1.5, 0.25, 3, 0.25)] },
-  { type: "attack", kind: "both", label: "Attack", plain: "It strikes the nearest Awokin within this reach, this hard, this often — on both grounds. Cooldown 0 keeps its usual strike timing. This replaced Bite this hard.", outs: ["then"], hasIn: true, fields: [num("mult", "times its usual harm", 1.5, 0.25, 3, 0.25), num("reach", "reach in hexes", 1.5, 0.5, 4, 0.5), num("cooldown", "seconds between strikes (0 = usual)", 0, 0, 30, 0.5), num("fxBurst", "effect burst shards on impact", 14, 0, 60, 1)] },
+  { type: "attack", kind: "both", label: "Attack", plain: "It strikes the nearest Awokin within this reach, this hard, this often — on both grounds. Cooldown 0 keeps its usual strike timing. This replaced Bite this hard.", outs: ["then"], hasIn: true, fields: [num("mult", "times its usual harm", 1.5, 0.25, 3, 0.25), num("reach", "reach in columns", 1.5, 0.5, 4, 0.5), num("cooldown", "seconds between strikes (0 = usual)", 0, 0, 30, 0.5), num("fxBurst", "effect burst shards on impact", 14, 0, 60, 1)] },
   { type: "summon", kind: "both", label: "Summon", plain: "It calls more of the dark beside it, on both grounds: pick which enemy, ghost or solid, its size, how many at once, how many of its summons may stand at once, and how often. Ghosts are translucent, frailer, and thin out after a while.", outs: ["then"], hasIn: true, fields: [
     { key: "kind", label: "which enemy", type: "choice", def: "walker", options: ["walker", "mauler", "worm", "moth", "fray", "creeper", "hollow", "unraveler", "tangle"].map(k => ({ value: k, label: k[0].toUpperCase() + k.slice(1) })) },
     { key: "ghost", label: "ghost (off = solid)", type: "toggle", def: true },
@@ -76,7 +83,7 @@ export const BLUEPRINT_NODES: BlueprintNodeDef[] = [
     num("count", "how many at once", 2, 1, 6, 1), num("cap", "most of its summons standing", 4, 1, 12, 1), num("cooldown", "seconds between summons", 6, 1, 60, 1)] },
     { type: "launch", kind: "both", label: "Launch", plain: "It hurls projectiles at the nearest Awokin within range, on both grounds. Pick the effect style — shard cluster, matter meteor, or plain — its trail shards and impact burst. Pick the type — dark shard (plain harm), web (half harm, holds them), stone (harm and a shove), fire (harm, then burns) — how many per volley, how often, and the damage each carries. Shots travel; harm lands on arrival, shield first.", outs: ["then"], hasIn: true, fields: [
     { key: "projectile", label: "projectile type", type: "choice", def: "shard", options: [{ value: "shard", label: "Dark shard" }, { value: "web", label: "Web" }, { value: "stone", label: "Stone" }, { value: "fire", label: "Fire" }] },
-    num("count", "projectiles per volley", 1, 1, 8, 1), num("range", "range in hexes", 5, 1, 10, 0.5), num("harm", "damage each", 3, 1, 20, 1), num("cooldown", "seconds between volleys", 5, 1, 60, 1),
+    num("count", "projectiles per volley", 1, 1, 8, 1), num("range", "range in columns", 5, 1, 10, 0.5), num("harm", "damage each", 3, 1, 20, 1), num("cooldown", "seconds between volleys", 5, 1, 60, 1),
     { key: "fxStyle", label: "effect style", type: "choice", def: "cluster", options: [{ value: "cluster", label: "Shard cluster" }, { value: "meteor", label: "Matter meteor" }, { value: "plain", label: "Plain" }] },
     num("fxTrail", "trail shards around it", 3, 0, 12, 1), num("fxBurst", "effect burst shards on impact", 14, 0, 60, 1)] },
   { type: "mend", kind: "behaviour", label: "Mend itself", plain: "It regains this much health each second, up to whole. It never mends past whole.", outs: ["then"], hasIn: true, fields: [num("perSec", "health each second", 0.5, 0, 5, 0.25)] },
@@ -94,7 +101,7 @@ export const BLUEPRINT_NODES: BlueprintNodeDef[] = [
   // Spell road
   { type: "cast_start", kind: "spell", label: "When it is cast", plain: "Every spell graph begins here. The road runs once, as the spell is cast, and its changes ride that cast.", outs: ["then"], hasIn: false },
   { type: "cost", kind: "spell", label: "Change its energy cost", plain: "Adds to the spell's energy price on both grounds, homeland and Table. Negative makes it cheaper; it never falls below free.", outs: ["then"], hasIn: true, fields: [num("delta", "energy added (negative = cheaper)", 1, -10, 20, 1)] },
-  { type: "reach", kind: "spell", label: "Cast it farther", plain: "Adds hexes to how far from the Tender the spell may land, on both grounds — homeland and Discord Table alike.", outs: ["then"], hasIn: true, fields: [num("bonus", "extra hexes of reach", 2, 0, 6, 1)] },
+  { type: "reach", kind: "spell", label: "Cast it farther", plain: "Adds columns to how far from the Tender the spell may land, on both grounds — homeland and Discord Table alike.", outs: ["then"], hasIn: true, fields: [num("bonus", "extra columns of reach", 2, 0, 6, 1)] },
   { type: "roll", kind: "spell", label: "Steady the casting roll", plain: "Adds to the casting roll on both grounds, homeland and Discord Table, so the spell fizzles less. Negative makes it wilder.", outs: ["then"], hasIn: true, fields: [num("bonus", "added to the roll", 2, -5, 10, 1)] },
   { type: "heal_more", kind: "spell", label: "Mend more health", plain: "Heal and the Springleaf's burst mend this much extra health, on both grounds. Other spells mend nothing, so there it changes nothing.", outs: ["then"], hasIn: true, fields: [num("bonus", "extra health mended", 3, 0, 20, 1)] },
 ];
@@ -316,7 +323,7 @@ export function behaviourIntentFor(species: string | null, ctx: { nearDist: numb
   for (let step = 0; cur && step < BLUEPRINT_LIMITS.steps; step++) {
     let port = "then";
     switch (cur.type) {
-      case "if_near": port = ctx.nearDist <= Number(cur.values.range ?? 4) ? "then" : "otherwise"; break;
+      case "if_near": port = ctx.nearDist <= columnRangeInTerritories(Number(cur.values.range ?? 4)) ? "then" : "otherwise"; break;
       case "if_hurt": port = ctx.hpFrac * 100 < Number(cur.values.pct ?? 40) ? "then" : "otherwise"; break;
       case "if_bold": port = ctx.bold ? "then" : "otherwise"; break;
       case "chase": case "flee": case "wander": case "hold": case "go_home":

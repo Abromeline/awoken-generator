@@ -1136,13 +1136,13 @@ export default function Battleground({ defenders, thornWallTiles = [], watchtowe
               <FrayFaceImg
                 art={enemyArtData?.art}
                 alt={e.name}
-                style={{ width: "100%", height: "auto", display: "block", filter: "hue-rotate(320deg) saturate(2)" }}
+                style={{ width: "50%", height: "auto", display: "block", margin: "0 auto", filter: "hue-rotate(320deg) saturate(2)" }}
               />
             ) : (
               <img
                 src={enemyImgFor("unraveler", enemyArtData?.art)}
                 alt={e.name}
-                style={{ width: "100%", height: "auto", display: "block", filter: "hue-rotate(320deg) saturate(2)" }}
+                style={{ width: "50%", height: "auto", display: "block", margin: "0 auto", filter: "hue-rotate(320deg) saturate(2)" }}
               />
             )}
             <div className="fighter-stats">❤{e.hp}/{e.maxHp}</div>
