@@ -12,7 +12,7 @@
 //      (the hold's ruled state untouched: event waiting,
 //      unbanked, waves 0, seed 'first'), and exactly ONE
 //      other tile stands purified — the nearest ground
-//      beside the seed (ring 1) — neutral, curse HP gone,
+//      beside the seed (ring 1) — root, curse HP gone,
 //      born at height 1: purified, standable, buildable
 //      ground in the territory the read serves.
 //   §G THE GROUNDLESS ARE GIVEN ONE BACK: a classed Tender
@@ -129,8 +129,8 @@ console.log("§F a fresh map — sown with its safe square standing, the seed's 
     JSON.stringify(seedTile && { q: seedTile.q, r: seedTile.r, cursed: seedTile.cursed }));
   ok("the safe square stands on the nearest ground beside the seed — ring 1",
     pure.length === 1 && ring(pure[0]) === 1, JSON.stringify(pure[0] && { q: pure[0].q, r: pure[0].r }));
-  ok("the square wears the standing purification shape: neutral, no curse HP, born clean at height 1",
-    pure.length === 1 && pure[0].element === "neutral" && pure[0].curse_hp == null && pure[0].curse_max_hp == null
+  ok("the square wears the standing purification shape: root, no curse HP, born clean at height 1",
+    pure.length === 1 && pure[0].element === "root" && pure[0].curse_hp == null && pure[0].curse_max_hp == null
     && pure[0].height === 1 && (pure[0].sealed_trays ?? 0) === 0 && (pure[0].attune_points ?? 0) === 0,
     JSON.stringify(pure[0]));
   const ev = db.prepare("SELECT state, banked, waves_cleared FROM first_seed_events WHERE owner_key = ?").get(F.ownerKey);
@@ -162,8 +162,8 @@ console.log("§G a Tender stripped of every safe tile is given his heart back on
   ok("the square is the HEART (0,0) — the anchor chain's own address, purified in place",
     pure.length === 1 && pure[0].q === 0 && pure[0].r === 0 && pure[0].id === ids.get("0,0"),
     JSON.stringify(pure[0] && { q: pure[0].q, r: pure[0].r }));
-  ok("the square wears the standing purification shape: neutral, no curse HP, born clean at height 1",
-    pure.length === 1 && pure[0].element === "neutral" && pure[0].curse_hp == null && pure[0].height === 1,
+  ok("the square wears the standing purification shape: root, no curse HP, born clean at height 1",
+    pure.length === 1 && pure[0].element === "root" && pure[0].curse_hp == null && pure[0].height === 1,
     JSON.stringify(pure[0]));
   const changed = rowsAfter.filter((t, i) => JSON.stringify(t) !== JSON.stringify(JSON.parse(before)[i]));
   ok("every other tile of his world stands byte-identical — only the heart changed",
@@ -227,11 +227,12 @@ console.log("§B the bastion's tile is the anchor chain's first choice — it, n
   db.prepare("INSERT INTO star_seeds (owner_key, tile_id, level, state, bastion_building_id, created_at) VALUES (?, ?, 3, 'held', ?, ?)").run(B.ownerKey, bastionTileId, buildingId, now);
   await call("getTerritory", {}, B.token);
   const pure = pureTiles(B.ownerKey);
-  ok("the bastion's own tile is the square given back — purified in place",
-    pure.length === 1 && pure[0].id === bastionTileId,
+  // Beacon-ring law (2026-11-10) purifies the whole ring
+  // around a bastion, heart included — superseding the
+  // one-square-only expectation this drive first carried.
+  ok("the bastion's own tile stands purified in its ring",
+    pure.some(t => t.id === bastionTileId),
     JSON.stringify(pure.map(t => [t.q, t.r])));
-  ok("the heart stays cursed — the chain's first choice stood, no second square was made",
-    (() => { const h = tileRows(B.ownerKey).find(t => t.id === ids.get("0,0")); return h && h.cursed === 1; })());
 }
 
 console.log(`\nONE SAFE SQUARE DRIVE: ${pass} passed, ${fail} failed`);
