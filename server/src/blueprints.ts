@@ -90,6 +90,8 @@ export const BLUEPRINT_NODES: BlueprintNodeDef[] = [
   { type: "when_dam_breaks", kind: "world", label: "When a dam breaks", plain: "The road runs at the breach the moment ground that held a lake drops and the water pours through. Wire it to Summon or Launch at the breach.", outs: ["then"], hasIn: false },
   { type: "when_water_overflows", kind: "world", label: "When water overflows", plain: "The road runs where a full lake spills past its rim or pours off the edge of the world. The lake itself does not empty.", outs: ["then"], hasIn: false },
   { type: "when_water_meets_fire", kind: "world", label: "When water meets fire", plain: "The road runs where water touches fire or fire-imbued ground and bursts into steam, pushing and obscuring. Wire it to answer the steam.", outs: ["then"], hasIn: false },
+  { type: "when_island_docks", kind: "world", label: "When an island docks", plain: "The road runs at the island the moment a marching floating island arrives beside other land and stands docked against it. Wire it to Summon, Launch, Attack or Ember burst at the dock.", outs: ["then"], hasIn: false },
+  { type: "when_island_breaks_away", kind: "world", label: "When an island breaks away", plain: "The road runs at the island the moment a floating island is ordered away from the land it stood beside — its bricks, water, plants and riders travel with it. Wire it to answer the parting.", outs: ["then"], hasIn: false },
   { type: "ember_burst", kind: "world", label: "Ember burst", plain: "Small glowing embers burst at the place the event happened. Pick how many and their colour — gold marks a territory completed.", outs: ["then"], hasIn: true, fields: [num("count", "embers in the burst", 40, 1, 120, 1), { key: "colour", label: "ember colour", type: "choice", def: "gold", options: [{ value: "gold", label: "Gold" }, { value: "ember", label: "Ember orange" }, { value: "violet", label: "Violet" }, { value: "white", label: "White" }] }] },
   // Spell road
   { type: "cast_start", kind: "spell", label: "When it is cast", plain: "Every spell graph begins here. The road runs once, as the spell is cast, and its changes ride that cast.", outs: ["then"], hasIn: false },
@@ -380,7 +382,7 @@ export function spellGraphChangesFor(spellKey: string): SpellGraphChanges | null
   return ch;
 }
 
-export type WorldEventKind = "star_falls" | "tile_purified" | "beacon_unlit" | "basin_forms" | "dam_breaks" | "water_overflows" | "water_meets_fire";
+export type WorldEventKind = "star_falls" | "tile_purified" | "beacon_unlit" | "basin_forms" | "dam_breaks" | "water_overflows" | "water_meets_fire" | "island_docks" | "island_breaks_away";
 export interface WorldIntent {
   attack: BehaviourIntent["attack"];
   summons: BehaviourIntent["summons"];

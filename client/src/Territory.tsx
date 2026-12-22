@@ -1518,7 +1518,11 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
     const cols = tfSelection.filter((k) => !k.startsWith("ghost:"));
     try {
       if (ghosts.length && mark === "raise") {
-        const f = await api.terraformFound({ coords: ghosts.map((k) => { const [, q, r] = k.split(":").map(Number); return { q, r }; }) });
+        const f = await api.terraformFound({ coords: ghosts.map((k) => { const [, q, r, z] = k.split(":").map(Number);
+          const near = tiles.filter((t: any) => !t.cursed && (t.z ?? 0) >= 2 &&
+            (Math.abs(t.q - q) + Math.abs(t.r - r) + Math.abs((t.q + t.r) - (q + r))) / 2 === 1)
+            .sort((a: any, b: any) => (b.z ?? 0) - (a.z ?? 0))[0] as any;
+          return { q, r, z: z || (near ? (near.z ?? 0) : 0) }; }) });
         if (!cols.length) {
           setTfSelection([]); await refreshTerritory();
           showHexNotice(`New territory founded on ${f.founded.length} empty hex${f.founded.length === 1 ? "" : "es"} — the Awokin will raise it column by column.`);
@@ -1545,6 +1549,26 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
         && !(t as any).founding && !t.baked;
     });
     const cursedCols = cols.filter((c) => tileOf(c.tileId)?.cursed);
+    // RIM OF A FLOATING ISLAND: painting an element on a
+    // ghost hex beside floating land founds rim territory
+    // at island height, built column by column.
+    const ghostCols = cols.filter((c) => c.tileId === 0);
+    if (ghostCols.length && !["mine","purify","sprig","tree","light","water","clear"].includes(tool)) {
+      const coords = ghostCols.map((c) => {
+        const near = tiles.filter((t: any) => !t.cursed && (t.z ?? 0) >= 2 &&
+          (Math.abs(t.q - c.i) + Math.abs(t.r - c.j) + Math.abs((t.q + t.r) - (c.i + c.j))) / 2 === 1)
+          .sort((a: any, b: any) => (b.z ?? 0) - (a.z ?? 0))[0] as any;
+        return { q: c.i, r: c.j, z: near ? (near.z ?? 0) : 0 };
+      });
+      try {
+        const f = await api.terraformFound({ coords });
+        await refreshTerritory();
+        showHexNotice(coords.some((c) => c.z >= 2)
+          ? `Rim territory founded beside the floating island on ${f.founded.length} hex${f.founded.length === 1 ? "" : "es"} — the Awokin will raise it column by column at island height, and it joins the island when complete.`
+          : `New territory founded on ${f.founded.length} empty hex${f.founded.length === 1 ? "" : "es"} — the Awokin will raise it column by column.`);
+      } catch (e) { showHexNotice(refusalText(e, "That rim would not take.")); }
+      return;
+    }
     try {
       if (tool === "water") {
         // CREATE WATER (Nigel, 2026-12-22): paint a tile and
@@ -6910,6 +6934,31 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
           {/* A FLOATING ISLE's shadow (the Building System,
               2026-10-19): the risen tile's shade lies on the
               ground it left — the newborn beneath wears it. */}
+          {/* MIST STAGES (Nigel, 2026-12-22), flat face: 2 motes
+              + 3 billows, cloud-transparent; stage 3 adds sheets. */}
+          {((t as any).z ?? 0) >= 1 && !t.cursed && (() => {
+            const tz = (t as any).z ?? 0;
+            const stage = tz >= 4 || islandMarches.some((m) => m.tileIds.includes(t.id)) ? 3 : tz >= 2 ? 2 : 1;
+            const seed = (t.id % 97) / 97;
+            return (
+              <g key={`mist-${t.id}`} pointerEvents="none" className="island-mist">
+                {stage >= 3 && [0, 1, 2].map((k) => (
+                  <ellipse key={`sheet-${k}`} cx={cx} cy={cy + size * (0.55 + k * 0.22)} rx={size * (1.05 + k * 0.25)} ry={size * 0.30}
+                    fill="rgba(223,244,255,0.10)" />
+                ))}
+                {stage >= 2 && [0, 1, 2].map((k) => {
+                  const a = seed * 6.28 + k * 2.09 + 0.7;
+                  return <ellipse key={`billow-${k}`} cx={cx + Math.cos(a) * size * 0.55} cy={cy + size * 0.5 + Math.sin(a) * size * 0.18}
+                    rx={size * 0.62} ry={size * 0.30} fill="rgba(223,244,255,0.13)" />;
+                })}
+                {[0, 1].map((k) => {
+                  const a = seed * 6.28 + k * 3.14;
+                  return <circle key={`mote-${k}`} cx={cx + Math.cos(a) * size * 0.45} cy={cy + size * 0.42 + Math.sin(a) * size * 0.15}
+                    r={size * 0.20} fill="rgba(235,248,255,0.16)" />;
+                })}
+              </g>
+            );
+          })()}
           {tileFloats(t as any) && (
             <ellipse cx={cx} cy={cy + floatRise(s, (t as any).z) + s * 0.12} rx={s * 1.05} ry={s * 0.5}
               fill="rgba(0,0,0,0.32)" pointerEvents="none" />
@@ -11177,6 +11226,7 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
           <Suspense fallback={null}>
             <VoxelLand3D
               tiles={tiles}
+              islandMarches={islandMarches}
               buildings={buildings}
               placements={placements}
               passiveLives={passiveLives}

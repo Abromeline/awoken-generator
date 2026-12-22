@@ -603,6 +603,7 @@ function seatBuildingArt(type: string, row: { status?: string; readyAt?: string 
 /* ══ THE COMPONENT ═══════════════════════════════════════ */
 export interface VoxelLand3DProps {
   tiles: TerritoryTile[];
+  islandMarches?: { id: number; tileIds: number[]; anchorQ: number; anchorR: number; destQ: number; destR: number }[];
   /** The land's building rows (the same getBuildings record
    *  the flat face draws from — buildings live there, not on
    *  the tile record). The stage fields ride along because
@@ -2874,6 +2875,134 @@ function syncSelectionRings(rt: Runtime) {
     mesh.position.set(g.spr.position.x, g.spr.position.y, g.spr.position.z + 0.18);
   }
   syncTerraformMarkers(rt);
+  syncIslandMist(rt);
+}
+
+let _mistSig = "";
+let _mistTex: THREE.Texture | null = null;
+const _mistTrail = new Map<number, { x: number; y: number; z: number; born: number }[]>();
+function mistTexture(): THREE.Texture {
+  if (_mistTex) return _mistTex;
+  const c = document.createElement("canvas"); c.width = c.height = 128;
+  const g = c.getContext("2d")!;
+  const grad = g.createRadialGradient(64, 64, 4, 64, 64, 62);
+  grad.addColorStop(0, "rgba(235,248,255,0.85)");
+  grad.addColorStop(0.55, "rgba(210,238,255,0.35)");
+  grad.addColorStop(1, "rgba(200,235,255,0)");
+  g.fillStyle = grad; g.fillRect(0, 0, 128, 128);
+  _mistTex = new THREE.CanvasTexture(c);
+  return _mistTex;
+}
+/** MIST UNDER FLOATING ISLANDS (Nigel, 2026-12-22): 2 air
+ *  motes mixed with 3 billows per tile; motes cloud-like and
+ *  transparent, rotating 30% slower than the first measure.
+ *  Stage 1 (z1, trying to float free): motes only. Stage 2
+ *  (z2-3, broken free as its own territory): motes + billows.
+ *  Stage 3 (z4+ or marching — risen out of the main
+ *  landmass's gravity, free to expand and link): billows +
+ *  motes + layered mist sheets. Moving islands leave a
+ *  short-lived billowing trail. The air gap is never filled. */
+function syncIslandMist(rt: Runtime) {
+  const p = _propsRef?.current;
+  if (!p || !rt.land) return;
+  const now = performance.now();
+  const marchingIds = new Set((p.islandMarches ?? []).flatMap(m => m.tileIds));
+  const lifted = rt.land.tiles.filter((g) => !g.tile.cursed && ((g.tile as any).z ?? 0) >= 1);
+  const sig = lifted.map((g) => `${g.tile.id}:${g.tile.q},${g.tile.r}:${(g.tile as any).z}:${marchingIds.has(g.tile.id) ? 1 : 0}`).join("|")
+    + "#" + (p.islandMarches ?? []).map(m => `${m.id}:${m.anchorQ.toFixed(2)},${m.anchorR.toFixed(2)}`).join("|");
+  const rebuild = sig !== _mistSig;
+  if (rebuild) {
+    _mistSig = sig;
+    for (const child of [...rt.ringGroup.children]) {
+      if ((child as THREE.Mesh).userData.islandMist) {
+        rt.ringGroup.remove(child);
+        const m = child as THREE.Mesh;
+        m.geometry?.dispose();
+        ((m.material) as THREE.Material)?.dispose();
+      }
+    }
+    const tex = mistTexture();
+    const puff = (x: number, y: number, z: number, scale: number, opacity: number, kind: string, seed: number) => {
+      const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, opacity, depthWrite: false, rotation: seed });
+      const spr = new THREE.Sprite(mat);
+      spr.scale.set(scale, scale * 0.55, 1);
+      spr.position.set(x, y, z);
+      spr.renderOrder = 3;
+      spr.userData.islandMist = true;
+      spr.userData.mistKind = kind;
+      spr.userData.mistSeed = seed;
+      spr.userData.mistBase = { x, y, z, opacity };
+      rt.ringGroup.add(spr);
+      return spr;
+    };
+    for (const g of lifted) {
+      const tz = (g.tile as any).z ?? 0;
+      const stage = tz >= 4 || marchingIds.has(g.tile.id) ? 3 : tz >= 2 ? 2 : 1;
+      const bottom = Math.min(...g.columns.map((c) => c.bottom), g.crown - 2);
+      const baseZ = hexZ(bottom);
+      const seed = (g.tile.id % 97) / 97;
+      // 2 motes, every stage
+      for (let k = 0; k < 2; k++) {
+        const a = seed * 6.28 + k * 3.14;
+        puff(g.cx + Math.cos(a) * TILE_PRISM_R * 0.45, g.cy + Math.sin(a) * TILE_PRISM_R * 0.45,
+          baseZ - 0.5 - k * 0.35, TILE_PRISM_R * 0.55, 0.16, "mote", a);
+      }
+      if (stage >= 2) {
+        // 3 billows mixed with the motes
+        for (let k = 0; k < 3; k++) {
+          const a = seed * 6.28 + k * 2.09 + 0.7;
+          puff(g.cx + Math.cos(a) * TILE_PRISM_R * 0.55, g.cy + Math.sin(a) * TILE_PRISM_R * 0.55,
+            baseZ - 0.7 - k * 0.3, TILE_PRISM_R * 1.15, 0.13, "billow", a);
+        }
+      }
+      if (stage >= 3) {
+        // layered mist sheets
+        for (const [lift, opacity, scale] of [[-0.4, 0.20, 1.05], [-1.1, 0.12, 1.3], [-1.8, 0.07, 1.55]] as const) {
+          const mesh = new THREE.Mesh(
+            new THREE.CircleGeometry(TILE_PRISM_R * scale, 24),
+            new THREE.MeshBasicMaterial({ color: 0xdff4ff, transparent: true, opacity, side: THREE.DoubleSide, depthWrite: false }),
+          );
+          mesh.renderOrder = 3;
+          mesh.userData.islandMist = true;
+          mesh.position.set(g.cx, g.cy, baseZ + lift);
+          rt.ringGroup.add(mesh);
+        }
+      }
+    }
+    // Billowing trail behind moving islands (short-lived).
+    for (const m of p.islandMarches ?? []) {
+      const wpt = axialWorld(m.anchorQ, m.anchorR);
+      const trail = _mistTrail.get(m.id) ?? [];
+      const last = trail[trail.length - 1];
+      if (!last || Math.hypot(last.x - wpt.x, last.y - wpt.y) > TILE_PRISM_R * 0.5) {
+        trail.push({ x: wpt.x, y: wpt.y, z: hexZ(2), born: now });
+        if (trail.length > 14) trail.shift();
+        _mistTrail.set(m.id, trail);
+      }
+      for (const t of trail) {
+        const age = (now - t.born) / 9000;
+        if (age >= 1) continue;
+        puff(t.x, t.y, t.z - 0.8, TILE_PRISM_R * (1.1 + age), 0.14 * (1 - age), "trail", t.born % 6.28);
+      }
+    }
+  }
+  // Animate: motes rotate 30% slower (0.7x), drift gently;
+  // billows breathe. Cloud-like, transparent throughout.
+  for (const child of rt.ringGroup.children) {
+    const spr = child as THREE.Sprite;
+    if (!spr.userData.islandMist || !spr.userData.mistKind) continue;
+    const base = spr.userData.mistBase; const seed = spr.userData.mistSeed ?? 0;
+    const mat = spr.material as THREE.SpriteMaterial;
+    if (spr.userData.mistKind === "mote") {
+      mat.rotation = seed + now * 0.00007; // 30% slower than 0.0001
+      spr.position.x = base.x + Math.sin(now * 0.00021 + seed * 9) * 0.35;
+      spr.position.y = base.y + Math.cos(now * 0.00017 + seed * 7) * 0.35;
+    } else {
+      mat.rotation = seed + now * 0.000035;
+      const breathe = 1 + Math.sin(now * 0.0004 + seed * 5) * 0.08;
+      spr.scale.x = TILE_PRISM_R * 1.15 * breathe;
+    }
+  }
 }
 
 /** Chosen columns gold, Raise ground green, Mine ground
@@ -2885,19 +3014,23 @@ function syncSelectionRings(rt: Runtime) {
  *  marks or the selection change; capped for the iPad. */
 /** GHOST RINGS (Nigel, 2026-12-11): empty territory hexes
  *  two rings out from owned clean land. */
-function ghostHexes(p: VoxelLand3DProps): { q: number; r: number }[] {
-  const occupied = new Set(p.tiles.map((t) => `${t.q},${t.r}`));
-  const out = new Map<string, { q: number; r: number }>();
-  const dirs = [[1,0],[1,-1],[0,-1],[-1,0],[-1,1],[0,1]];
+function ghostHexes(p: VoxelLand3DProps): { q: number; r: number; z: number }[] {
+  // Ground ghosts two rings out, plus RIM ghosts touching a
+  // floating island at its own height (Nigel, 2026-12-22) —
+  // ground far below never bars the rim.
+  const ground = new Set(p.tiles.filter((t) => ((t as any).z ?? 0) < 2).map((t) => `${t.q},${t.r}`));
+  const floating = new Set(p.tiles.filter((t) => !t.cursed && ((t as any).z ?? 0) >= 2).map((t) => `${t.q},${t.r}`));
+  const out = new Map<string, { q: number; r: number; z: number }>();
   for (const t of p.tiles) {
     if (t.cursed) continue;
+    const tz = (t as any).z ?? 0;
     for (let dq = -2; dq <= 2; dq++) for (let dr = -2; dr <= 2; dr++) {
       const dist = (Math.abs(dq)+Math.abs(dr)+Math.abs(dq+dr))/2;
       if (dist < 1 || dist > 2) continue;
       const q = t.q+dq, r = t.r+dr, key = `${q},${r}`;
-      if (!occupied.has(key)) out.set(key, { q, r });
+      if (tz >= 2 && dist === 1 && !floating.has(key)) out.set(`${key}:${tz}`, { q, r, z: tz });
+      else if (tz < 2 && !ground.has(key)) out.set(`${key}:0`, { q, r, z: 0 });
     }
-    void dirs;
   }
   return [...out.values()];
 }
@@ -2990,7 +3123,7 @@ function syncTerraformMarkers(rt: Runtime) {
   if (p.terraformMode) {
     for (const g of ghostHexes(p).slice(0, 1000)) {
       const wpt = axialWorld(g.q, g.r);
-      const chosen = sel.has(`ghost:${g.q}:${g.r}`);
+      const chosen = sel.has(`ghost:${g.q}:${g.r}:${g.z}`) || sel.has(`ghost:${g.q}:${g.r}`);
       const mesh = new THREE.Mesh(
         new THREE.RingGeometry(TILE_PRISM_R * 0.92, TILE_PRISM_R, 6),
         new THREE.MeshBasicMaterial({ color: chosen ? 0xffd700 : 0x9fe8b0, transparent: true,
@@ -2999,7 +3132,7 @@ function syncTerraformMarkers(rt: Runtime) {
       mesh.rotation.z = Math.PI / 6;
       mesh.renderOrder = 7;
       mesh.userData.terraform = true;
-      mesh.position.set(wpt.x, wpt.y, hexZ(0) + 0.3);
+      mesh.position.set(wpt.x, wpt.y, hexZ(g.z) + 0.3);
       rt.ringGroup.add(mesh);
     }
   }

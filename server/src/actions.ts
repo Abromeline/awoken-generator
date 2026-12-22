@@ -4558,8 +4558,81 @@ export function islandAnchorAt(row: IslandMarchRow, now: number): { q: number; r
 export function shiftIslandGroup(ownerKey: string, tileIds: number[], dq: number, dr: number): void {
   if (!tileIds.length || (dq === 0 && dr === 0)) return;
   const marks = tileIds.map(() => "?").join(",");
+  // THE ISLAND ENTITY (Nigel, 2026-12-22): everything that
+  // stands on the island travels with it — tiles, riders,
+  // every brick entity and shaped column (lattice shifts by
+  // 17 columns per tile hex), standing water, workings.
+  // Plants ride their tile rows (sprigs); build pieces ride
+  // by their footprint hexes. The cursed ground beneath is
+  // leftover and never moves.
+  const before = sqlite.prepare(`SELECT id, q, r FROM territory_tiles WHERE owner_key = ? AND id IN (${marks})`).all(ownerKey, ...tileIds) as any[];
+  const memberKeys = new Set(before.map(t => `${t.q},${t.r}`));
   sqlite.prepare(`UPDATE territory_tiles SET q = q + ?, r = r + ? WHERE owner_key = ? AND id IN (${marks})`).run(dq, dr, ownerKey, ...tileIds);
   sqlite.prepare(`UPDATE field_placements SET pos_q = pos_q + ?, pos_r = pos_r + ? WHERE owner_key = ? AND tile_id IN (${marks}) AND pos_q IS NOT NULL AND pos_r IS NOT NULL`).run(dq, dr, ownerKey, ...tileIds);
+  sqlite.prepare(`UPDATE territory_column_state SET col_i = col_i + ?, col_j = col_j + ? WHERE owner_key = ? AND tile_id IN (${marks})`).run(dq * 17, dr * 17, ownerKey, ...tileIds);
+  try { sqlite.prepare(`UPDATE brick_entities SET col_i = col_i + ?, col_j = col_j + ? WHERE owner_key = ? AND tile_id IN (${marks}) AND col_i IS NOT NULL`).run(dq * 17, dr * 17, ownerKey, ...tileIds); } catch { /* older stores */ }
+  try { sqlite.prepare(`UPDATE water_cells SET col_i = col_i + ?, col_j = col_j + ? WHERE owner_key = ? AND tile_id IN (${marks})`).run(dq * 17, dr * 17, ownerKey, ...tileIds); } catch { /* water tables stand after first rain */ }
+  try { sqlite.prepare(`UPDATE territory_workings SET q = q + ?, r = r + ? WHERE owner_key = ? AND tile_id IN (${marks}) AND q IS NOT NULL`).run(dq, dr, ownerKey, ...tileIds); } catch { /* older stores */ }
+  for (const piece of loadBuildPieces(ownerKey)) {
+    if (!footprintHexes(piece.footprint).some(h => memberKeys.has(`${h.q},${h.r}`))) continue;
+    const shift = (pts: any[]) => pts.map(pt => Array.isArray(pt) ? [pt[0] + dq, pt[1] + dr] : { ...pt, q: pt.q + dq, r: pt.r + dr });
+    sqlite.prepare("UPDATE build_pieces SET verts = ?, footprint = ? WHERE owner_key = ? AND id = ?")
+      .run(JSON.stringify(shift(piece.verts as any[])), JSON.stringify(shift(piece.footprint as any[])), ownerKey, piece.id);
+  }
+}
+
+/** THE ISLAND ENTITY (Nigel, 2026-12-22): every connected
+ *  landmass is an island — the main terrain is one island
+ *  resting at z<2, floating islands stand at z>=2 (Air
+ *  attunement raises land there; Fire imbued in the land
+ *  makes it float easier, never lifts itself). One view
+ *  for every face: members, height, rim hexes where new
+ *  territory can attach, and what rides aboard. */
+export function islandEntities(ownerKey: string, tiles: any[]) {
+  const clean = (tiles as any[]).filter(t => !t.cursed);
+  const byKey = new Map<string, any[]>();
+  for (const t of clean) {
+    const k = `${t.q},${t.r}`;
+    byKey.set(k, [...(byKey.get(k) ?? []), t]);
+  }
+  const seen = new Set<number>(); const out: any[] = [];
+  for (const seed of clean) {
+    if (seen.has(seed.id)) continue;
+    const floating = tileFloats(seed);
+    const members: any[] = []; const queue = [seed]; seen.add(seed.id);
+    while (queue.length) {
+      const cur = queue.shift()!; members.push(cur);
+      for (const [dq, dr] of DIRS6_AXIAL) {
+        for (const n of byKey.get(`${cur.q + dq},${cur.r + dr}`) ?? []) {
+          if (seen.has(n.id) || tileFloats(n) !== floating) continue;
+          seen.add(n.id); queue.push(n);
+        }
+      }
+    }
+    const memberKeys = new Set(members.map(t => `${t.q},${t.r}`));
+    const rim = new Map<string, { q: number; r: number; z: number }>();
+    for (const t of members) for (const [dq, dr] of DIRS6_AXIAL) {
+      const q = t.q + dq, r = t.r + dr, k = `${q},${r}`;
+      if (memberKeys.has(k)) continue;
+      const occupiedSameBand = (byKey.get(k) ?? []).some(n => tileFloats(n) === floating);
+      if (!occupiedSameBand) rim.set(k, { q, r, z: t.z ?? 0 });
+    }
+    const ids = members.map(t => t.id); const marks = ids.map(() => "?").join(",");
+    const count = (sql: string) => { try { return Number((sqlite.prepare(sql).get(ownerKey, ...ids) as any)?.n ?? 0); } catch { return 0; } };
+    out.push({
+      id: `island-${Math.min(...ids)}`, floating,
+      tileIds: ids, tiles: members.length,
+      z: Math.max(...members.map(t => t.z ?? 0)),
+      anchorQ: members[0].q, anchorR: members[0].r,
+      rim: [...rim.values()].slice(0, 256),
+      riders: count(`SELECT COUNT(*) AS n FROM field_placements WHERE owner_key = ? AND tile_id IN (${marks})`),
+      bricks: count(`SELECT COUNT(*) AS n FROM brick_entities WHERE owner_key = ? AND tile_id IN (${marks})`),
+      waterCells: count(`SELECT COUNT(*) AS n FROM water_cells WHERE owner_key = ? AND tile_id IN (${marks})`),
+      sprigs: members.reduce((a, t) => a + (Number(t.sprigs) || 0), 0),
+      marching: islandMarchRows(ownerKey).some(r => r.tileIds.some(id => ids.includes(id))),
+    });
+  }
+  return out.sort((a, b) => Number(b.floating) - Number(a.floating) || b.tiles - a.tiles);
 }
 
 /** The lift's whole price for one tile: the Air measure plus
@@ -21335,7 +21408,7 @@ export const handlers = {
     // changed rows when they unlock. Generation likewise
     // mints nothing beyond the rim (FRONTIER_DEPTH).
     const wireTiles = territoryTilesForWire(ownerKey, frontierVisibleTiles(tiles as any[]), tilesBaseVersion);
-    return { guestAwoken, tiles: wireTiles.tiles, tilesVersion: wireTiles.tilesVersion, tilesDelta: wireTiles.tilesDelta, removedTileIds: wireTiles.removedTileIds, ...(wireTiles.tileOrder ? { tileOrder: wireTiles.tileOrder } : {}), placements, buildings, mood, workings, islandMarches: this.islandMarchView(ownerKey), bricks: brickViews, levitations, peakFlight, tender: tenderView, wanderers: wandererViews, weaponStrike: weaponStrikeView, weaponStrikes: recentHomelandWeaponStrikes(ownerKey), strikes: recentHomelandStrikes(ownerKey), worldEvents: recentWorldEvents(ownerKey), starHexes: starHexView(ownerKey), water: waterView(ownerKey), rainFalls: recentHomelandRainFalls(ownerKey), terrainBank: await terrainBankFor(ownerKey), elsewhere, summoning, battle: await battleStateView(ownerKey),
+    return { guestAwoken, tiles: wireTiles.tiles, tilesVersion: wireTiles.tilesVersion, tilesDelta: wireTiles.tilesDelta, removedTileIds: wireTiles.removedTileIds, ...(wireTiles.tileOrder ? { tileOrder: wireTiles.tileOrder } : {}), placements, buildings, mood, workings, islandMarches: this.islandMarchView(ownerKey), islands: islandEntities(ownerKey, tiles as any[]), bricks: brickViews, levitations, peakFlight, tender: tenderView, wanderers: wandererViews, weaponStrike: weaponStrikeView, weaponStrikes: recentHomelandWeaponStrikes(ownerKey), strikes: recentHomelandStrikes(ownerKey), worldEvents: recentWorldEvents(ownerKey), starHexes: starHexView(ownerKey), water: waterView(ownerKey), rainFalls: recentHomelandRainFalls(ownerKey), terrainBank: await terrainBankFor(ownerKey), elsewhere, summoning, battle: await battleStateView(ownerKey),
       webPatches: (sqlite.prepare("SELECT id, q, r, radius, expires_at AS expiresAt FROM cursed_web_patches WHERE owner_key = ? AND expires_at > ?").all(ownerKey, Date.now()) as any[])
         .map(p => ({ id: Number(p.id), q: Number(p.q), r: Number(p.r), radius: Number(p.radius) || 1.2, expiresAt: Number(p.expiresAt) })), pack: inventoryView(ctx?.room ? actorKeyFor(ctx) : ownerKey), dropNotices: drainDropNotices(ctx?.room ? actorKeyFor(ctx) : ownerKey), loot: homelandPackView(ownerKey), dropEvents: drainDropEvents(ownerKey), buildPieces, moonShrooms, runes, shrubs, purifies, darkGrowth, warding: wardingView(ownerKey, ctx?.room ? actorKeyFor(ctx) : ownerKey, Date.now()), alchemy: alchemyView(ctx?.room ? actorKeyFor(ctx) : ownerKey), defenceWorks: [...(sqlite.prepare("SELECT id, placement_id AS placementId, kind, nodes FROM defence_works WHERE owner_key = ?").all(ownerKey) as any[]).map(w => { let nodes: { q: number; r: number; hp: number; maxHp: number; mote?: number; pq?: number; pr?: number; born?: number; bank?: number }[] = []; try { nodes = JSON.parse(w.nodes ?? "[]"); } catch { nodes = []; } return { id: Number(w.id), placementId: Number(w.placementId), kind: String(w.kind), nodes }; }), ...shrubWorks] };
   },
@@ -22154,28 +22227,39 @@ export const handlers = {
    *  work column by column (the founding machinery). */
   async terraformFound(args: unknown, ctx?: ActionContext) {
     const parsed = z.object({
-      coords: z.array(z.object({ q: z.number().int(), r: z.number().int() })).min(1).max(64),
+      coords: z.array(z.object({ q: z.number().int(), r: z.number().int(), z: z.number().int().min(0).max(12).optional() })).min(1).max(64),
     }).safeParse(args);
     if (!parsed.success) badRequest("Choose empty hexes to raise new territory on.");
     if (!ctx?.tender) throw Object.assign(new Error("Claim your secret code first."), { status: 403 });
     const ownerKey = landKeyFor(ctx);
     const tiles = (await db.select().from(schema.territoryTiles)
       .where(eq(schema.territoryTiles.ownerKey, ownerKey))) as any[];
-    const occupied = new Set(tiles.filter((t) => (t.z ?? 0) === 0).map((t) => `${t.q},${t.r}`));
     const cleanOwned = tiles.filter((t) => !t.cursed && !foundingIncomplete(t));
     const hexDist = (a: any, b: any) => (Math.abs(a.q-b.q)+Math.abs(a.r-b.r)+Math.abs((a.q+a.r)-(b.q+b.r)))/2;
     const now = Date.now(); const founded: any[] = [];
     for (const c of parsed.data.coords) {
-      if (occupied.has(`${c.q},${c.r}`)) badRequest("That hex already stands — choose empty ground.");
-      if (!cleanOwned.some((t) => hexDist(t, c) <= 2))
+      const cz = c.z ?? 0;
+      // RIM OF A FLOATING ISLAND (Nigel, 2026-12-22): founding
+      // at z>=2 attaches to the island beside it — the new
+      // territory is built column by column at island height
+      // and joins the island entity when it stands complete.
+      // Ground may stand far below; only the same band bars.
+      const occupied = tiles.some((t) => t.q === c.q && t.r === c.r && tileFloats(t) === (cz >= FLOAT_MIN_Z) && !t.cursed);
+      if (occupied) badRequest("That hex already stands — choose empty ground.");
+      if (cz >= FLOAT_MIN_Z) {
+        if (!cleanOwned.some((t) => tileFloats(t) && hexDist(t, c) === 1))
+          badRequest("Rim territory attaches beside a floating island — choose a hex touching its rim.");
+      } else if (!cleanOwned.some((t) => hexDist(t, c) <= 2)) {
         badRequest("New territory rises within two rings of your land — nothing was founded.");
+      }
     }
     for (const c of parsed.data.coords) {
+      const cz = c.z ?? 0;
       const info: any = sqlite.prepare(`INSERT INTO territory_tiles
-        (owner_key, q, r, element, cursed, spark, building, created_at, sealed_trays, height, founding, mix_points, sprigs)
-        VALUES (?,?,?, 'neutral', 0, 0, NULL, ?, 0, 1, 1, ?, 0)`)
-        .run(ownerKey, c.q, c.r, now, JSON.stringify({ sky: 0, stone: 0, tide: 0, root: 0 }));
-      founded.push({ id: Number(info.lastInsertRowid), q: c.q, r: c.r });
+        (owner_key, q, r, element, cursed, spark, building, created_at, sealed_trays, height, founding, mix_points, sprigs, z)
+        VALUES (?,?,?, 'neutral', 0, 0, NULL, ?, 0, 1, 1, ?, 0, ?)`)
+        .run(ownerKey, c.q, c.r, now, JSON.stringify({ sky: 0, stone: 0, tide: 0, root: 0 }), cz);
+      founded.push({ id: Number(info.lastInsertRowid), q: c.q, r: c.r, z: cz });
     }
     return { ok: true as const, founded };
   },
@@ -26120,6 +26204,14 @@ export const handlers = {
       if (now >= row.ends) {
         shiftIslandGroup(ownerKey, row.tileIds, row.destQ - row.anchorQ, row.destR - row.anchorR);
         sqlite.prepare("DELETE FROM island_marches WHERE id = ?").run(row.id);
+        // Docked: arrived beside other land (any band) — the
+        // world answers the docking through its graphs.
+        const landed = sqlite.prepare(`SELECT id, q, r FROM territory_tiles WHERE owner_key = ? AND id IN (${row.tileIds.map(() => "?").join(",")})`).all(ownerKey, ...row.tileIds) as any[];
+        const memberKeys = new Set(landed.map(t => `${t.q},${t.r}`));
+        const all = sqlite.prepare("SELECT q, r FROM territory_tiles WHERE owner_key = ? AND cursed = 0").all(ownerKey) as any[];
+        const otherKeys = new Set(all.map(t => `${t.q},${t.r}`).filter(k => !memberKeys.has(k)));
+        const docked = landed.some(t => DIRS6_AXIAL.some(([dq, dr]) => otherKeys.has(`${t.q + dq},${t.r + dr}`)));
+        if (docked && landed.length) await fireWorldEvent(ownerKey, "island_docks", { tileId: landed[0].id, q: landed[0].q, r: landed[0].r });
         continue;
       }
       const orderer = sqlite.prepare("SELECT id FROM field_placements WHERE owner_key = ? AND awakened_id = ?").get(ownerKey, row.awakenedId) as any;
@@ -26180,14 +26272,7 @@ export const handlers = {
     const group = islandGroupOf(tiles as any[], mine);
     if (!group.length) badRequest("That Awokin does not stand on floating land — an island march is ordered from the island itself.");
     if (active.some(r => group.some((g: any) => r.tileIds.includes(g.id)))) badRequest("That island is already on the march.");
-    // A building piece standing on the group bars the road:
-    // pieces are seated by hex, not by tile, and do not ride.
-    const pieces = loadBuildPieces(ownerKey);
-    const memberKeys = new Set(group.map((g: any) => `${g.q},${g.r}`));
-    const pieceAboard = pieces.some(p =>
-      group.some((g: any) => pieceTopZ(p, tiles as any[]) === (g.z ?? 0)) &&
-      footprintHexes(p.footprint).some(h => memberKeys.has(`${h.q},${h.r}`)));
-    if (pieceAboard) badRequest("A building stands on that land — the island cannot march until it is taken down.");
+    // Building pieces ride the island (2026-12-22): their footprint hexes shift with the group.
     const dest = (tiles as any[]).find(t => t.id === tileId);
     if (!dest) badRequest("That hex is not on your land.");
     const dq = dest.q - mine.q, dr = dest.r - mine.r;
@@ -26276,6 +26361,7 @@ export const handlers = {
     // ORDERS END PARTY MEMBERSHIP (Nigel, 2026-10-20), as a
     // march does: the ordering Awokin stands under orders.
     removePartyMember(ownerKey, awakenedId);
+    await fireWorldEvent(ownerKey, "island_breaks_away", { tileId: anchor.id, q: anchor.q, r: anchor.r });
     if (!ctx?.room) {
       recordRoadEvent(actorKeyFor(ctx), "order", String(awakenedId));
       await pokeEntranceRoad(actorKeyFor(ctx));
