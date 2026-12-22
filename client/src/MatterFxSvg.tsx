@@ -141,3 +141,50 @@ export function ImpactFx({ seed, elapsedMs, color, unit, felled, meteor, burst, 
     </g>
   );
 }
+
+import starfallMeteorSheet from "./assets/effects/starfall-meteor-sheet.png";
+export const BURST_COLOURS: Record<string, string> = { gold: "#ffd75e", ember: "#ff8a3c", violet: "#b07aff", white: "#ffffff" };
+/** WORLD EVENTS on the flat faces (Nigel, 2026-12-22):
+ *  starfall falls as HIS meteor artwork (the falling-star
+ *  sheet, 22 frames), territory completion bursts gold
+ *  embers, the glowing hex stands while a star hex
+ *  purifies its territory column by column. */
+export function WorldEventFx({ kind, elapsedMs, unit, burst, colour, seed }: {
+  kind: string; elapsedMs: number; unit: number; burst?: number; colour?: string; seed: number;
+}) {
+  if (kind === "star_falls") {
+    const fallMs = 1400;
+    if (elapsedMs < 0 || elapsedMs > fallMs + 1900) return null;
+    const t = Math.min(1, elapsedMs / fallMs);
+    const frame = Math.min(21, Math.floor(t * 22));
+    const w = unit * 1.1, h = w * (570 / 180);
+    const y = -unit * 7 * (1 - t * t);
+    return (
+      <g pointerEvents="none" data-world-event="star_falls">
+        {elapsedMs < fallMs && (
+          <svg x={-w / 2} y={y - h} width={w} height={h} viewBox={`${frame * 180} 0 180 570`}>
+            <image href={starfallMeteorSheet} width={22 * 180} height={570} />
+          </svg>)}
+        {elapsedMs >= fallMs && <ImpactFx seed={seed} elapsedMs={elapsedMs - fallMs} color="#b8ffb0" unit={unit} burst={34} meteor />}
+      </g>);
+  }
+  if (kind === "burst" || kind === "tile_purified") {
+    const count = Math.min(120, Math.max(1, Math.round(burst ?? 60)));
+    return (
+      <g pointerEvents="none" data-world-event={kind} data-burst-colour={colour ?? "gold"}>
+        <ImpactFx seed={seed} elapsedMs={elapsedMs} color={BURST_COLOURS[colour ?? "gold"] ?? BURST_COLOURS.gold}
+          unit={unit} burst={Math.min(60, count)} meteor={count > 40} />
+      </g>);
+  }
+  return null;
+}
+/** The glowing hex a starfall leaves on cursed ground. */
+export function GlowingHex({ r, tSec }: { r: number; tSec: number }) {
+  const pulse = 0.65 + 0.35 * Math.sin(tSec * 2.4);
+  return (
+    <g pointerEvents="none" data-star-hex="">
+      <polygon points={hexPoints(r, 0)} fill="#b8ffb0" opacity={0.14 * pulse} />
+      <polygon points={hexPoints(r, 0)} fill="none" stroke="#d8ffd0" strokeWidth={Math.max(1.5, r * 0.05)} opacity={0.9 * pulse} />
+      <polygon points={hexPoints(r * 0.72, 0)} fill="none" stroke="#8fe87a" strokeWidth={Math.max(1, r * 0.03)} opacity={0.7 * pulse} />
+    </g>);
+}

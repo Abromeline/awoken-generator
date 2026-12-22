@@ -97,6 +97,7 @@ import { buildCursedRig, makeShadowPool, makeWebPatch, CURSED_MODEL_SCALE, type 
 import { detailDistance, getDetailLevel, onDetailChange, setDetailLevel } from "./voxelDetail";
 import { weaponImg, shieldImg, type WeaponKey } from "./weaponArt";
 import { MATTER_SHARD_FRAMES } from "./matterShard";
+import starfallMeteorSheet from "./assets/effects/starfall-meteor-sheet.png";
 import { FX_POOL_3D, FX_BURST, FX_DISSOLVE, FX_METEOR, FX_ORBIT_SHARDS, ELEMENT_FX, burstSpecs, dissolveSpecs, purifySpecs, fxAt, orbitShardAt, ringAt, clampFx, faceForElement, type FxSpec, webNodeAt, webLinks, ARC_TRACE_BACK } from "./matterFx";
 import type { MovementBuffers } from "./movementStream";
 import shrubArt from "./assets/shrubs/shrub.png";
@@ -657,6 +658,8 @@ export interface VoxelLand3DProps {
   mood: { mood: string; description: string; endsAt: string } | null;
   /** The fresh served strikes — the projectile feed. */
   strikes: HomelandStrike[];
+  worldEvents?: { id: number; kind: string; tileId: number; q: number; r: number; at: number; burst?: number; colour?: string }[];
+  starHexes?: { tileId: number; q: number; r: number }[];
   weaponStrikes: { tileId: number; at: number; felled: boolean }[];
   /** A tap on a fielded Awokin's tile, with the tap's client
    *  point — Territory opens the Awokin's own orders wheel
@@ -2012,7 +2015,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     if (!rt || !rt.land) return;
     noteStrikes(rt, props);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [props.strikes, props.weaponStrikes]);
+  }, [props.strikes, props.weaponStrikes, props.worldEvents, props.starHexes]);
 
   /* ── CUT AND LEVITATE: the held rocks rebuilt on their
      record's change; a fresh landed flight flown once ── */
@@ -5268,7 +5271,7 @@ function webLineSegments(maxLinks: number): THREE.LineSegments {
   lines.frustumCulled = false; lines.renderOrder = 9;
   return lines;
 }
-function spawnFlight(rt: Runtime, fx: number, fy: number, fz: number, tx: number, ty: number, tz: number, tint: string, durScale = 1, opts: { seed?: number; felled?: boolean; hit?: boolean; meteor?: boolean; kind?: string; fx?: { style: string; trail: number; burst: number } | null } = {}) {
+function spawnFlight(rt: Runtime, fx: number, fy: number, fz: number, tx: number, ty: number, tz: number, tint: string, durScale = 1, opts: { seed?: number; felled?: boolean; hit?: boolean; meteor?: boolean; kind?: string; starfall?: boolean; fx?: { style: string; trail: number; burst: number } | null } = {}) {
   const pfx = clampFx(opts.fx);
   const kind = opts.kind ?? "";
   const isWeb = kind === "web";
@@ -5276,13 +5279,15 @@ function spawnFlight(rt: Runtime, fx: number, fy: number, fz: number, tx: number
   const trail = pfx ? pfx.trail : FX_ORBIT_SHARDS;
   // the core is Nigel's matter shard art, frames cycling,
   // tinted by element — the same face the flat faces fly
-  const mat = new THREE.SpriteMaterial({ map: rt.shardFrameTex[0],
-    color: new THREE.Color(tint), transparent: true, depthWrite: false, fog: false });
+  const starTex = opts.starfall ? new THREE.TextureLoader().load(starfallMeteorSheet) : null;
+  if (starTex) { starTex.colorSpace = THREE.SRGBColorSpace; starTex.repeat.set(1 / 22, 1); }
+  const mat = new THREE.SpriteMaterial({ map: starTex ?? rt.shardFrameTex[0],
+    color: new THREE.Color(opts.starfall ? "#ffffff" : tint), transparent: true, depthWrite: false, fog: false });
   const spr = new THREE.Sprite(mat);
   const dist = Math.hypot(tx - fx, ty - fy);
   const dur = Math.max(0.18, Math.min(0.95, dist * 0.028)) * durScale;
   const core = 2.9;
-  spr.scale.set(core, core * 0.53, 1);
+  spr.scale.set(opts.starfall ? 3.4 : core, opts.starfall ? 3.4 * (570 / 180) : core * 0.53, 1);
   spr.position.set(fx, fy, fz);
   if (!meteor && !isWeb) rt.flightGroup.add(spr);
   let hexMesh: THREE.Mesh | null = null;
@@ -5310,7 +5315,7 @@ function spawnFlight(rt: Runtime, fx: number, fy: number, fz: number, tx: number
   }
   rt.flights.push({ spr, fx, fy, fz, tx, ty, tz, t: 0, dur, tint,
     seed: opts.seed ?? Math.floor(fx * 31 + fy * 17 + tx), felled: !!opts.felled,
-    hit: opts.hit !== false, meteor, trail, burst: pfx ? pfx.burst : null, orbit, shedAcc: 0, kind, hexMesh, webLines, trace });
+    hit: opts.hit !== false, meteor, trail: opts.starfall ? 0 : trail, burst: pfx ? pfx.burst : null, orbit: opts.starfall ? [] : orbit, shedAcc: 0, kind: opts.starfall ? "starfall" : kind, hexMesh, webLines, trace: opts.starfall ? [] : trace });
 }
 function advanceFlights(rt: Runtime, dt: number) {
   const now = performance.now();
@@ -5340,7 +5345,10 @@ function advanceFlights(rt: Runtime, dt: number) {
     const pz = f.fz + (f.tz - f.fz) * t + Math.sin(Math.PI * t) * 2.4;
     f.spr.position.set(px, py, pz);
     if (f.hexMesh) { f.hexMesh.position.set(px, py, pz); f.hexMesh.rotation.set(t * 5.5, t * 3.7, t * 4.4); }
-    if (!f.meteor && f.kind !== "web") {
+    if (f.kind === "starfall") {
+      const m = (f.spr.material as THREE.SpriteMaterial).map;
+      if (m) m.offset.x = Math.min(21, Math.floor(t * 22)) / 22;
+    } else if (!f.meteor && f.kind !== "web") {
       const frame = Math.min(rt.shardFrameTex.length - 1, Math.floor(t * rt.shardFrameTex.length));
       (f.spr.material as THREE.SpriteMaterial).map = rt.shardFrameTex[frame];
       const dz = (f.tz - f.fz) + Math.PI * 2.4 * Math.cos(Math.PI * t);
@@ -5408,6 +5416,24 @@ function noteStrikes(rt: Runtime, p: VoxelLand3DProps) {
     // face's third speed, carried as a longer flight)
     spawnFlight(rt, from.x, from.y, seatTopAt(land, s.fromQ, s.fromR) + 1.8, to.x, to.y, seatTopAt(land, s.toQ, s.toR) + 1.2, tint, s.kind === "dark" ? 2.6 : 1,
       { seed: s.id, felled: s.felled, hit: s.hit, meteor: !!s.brick, kind: s.element ?? undefined, fx: (s as any).fx });
+  }
+  for (const e of p.worldEvents ?? []) {
+    if ((rt as any).lastWorldId == null) { (rt as any).lastWorldId = e.id; continue; }
+    if (e.id <= (rt as any).lastWorldId) continue;
+    (rt as any).lastWorldId = Math.max((rt as any).lastWorldId, e.id);
+    const at = axialWorld(e.q, e.r);
+    const z = seatTopAt(land, e.q, e.r) + 1.2;
+    if (e.kind === "star_falls") {
+      spawnFlight(rt, at.x, at.y, z + 30, at.x, at.y, z, "#b8ffb0", 7, { seed: e.id, starfall: true, fx: { style: "meteor", trail: 0, burst: 34 } });
+    } else if (e.kind === "burst" || e.kind === "tile_purified") {
+      const colour = ({ gold: "#ffd75e", ember: "#ff8a3c", violet: "#b07aff", white: "#ffffff" } as Record<string, string>)[e.colour ?? "gold"] ?? "#ffd75e";
+      spawnFx(rt, burstSpecs(e.id, Math.min(60, e.burst ?? 60), 1.7), at.x, at.y, z + 1, z - 1.2, colour, 4.2);
+      spawnRing(rt, at.x, at.y, z - 1.2, colour, 7.5, 0.8);
+    }
+  }
+  for (const h of p.starHexes ?? []) {
+    const at = axialWorld(h.q, h.r);
+    spawnRing(rt, at.x, at.y, seatTopAt(land, h.q, h.r), "#b8ffb0", 6.5, 1.6);
   }
   for (const s of p.weaponStrikes) {
     if (s.at <= rt.lastWeaponAt) continue;

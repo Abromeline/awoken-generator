@@ -9,23 +9,23 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "./api";
 
-type Kind = "behaviour" | "spell";
+type Kind = "behaviour" | "spell" | "world";
 interface FieldDef { key: string; label: string; type: "number" | "choice" | "toggle";
   def: number | string | boolean; min?: number; max?: number; step?: number;
   options?: { value: string; label: string }[] }
-interface NodeDef { type: string; kind: Kind; label: string; plain: string; outs: string[]; hasIn: boolean;
+interface NodeDef { type: string; kind: Kind | "both"; label: string; plain: string; outs: string[]; hasIn: boolean;
   fields?: FieldDef[] }
 interface GNode { id: string; type: string; x: number; y: number; values: Record<string, number | string | boolean> }
 interface GWire { id: string; fromNode: string; fromPort: string; toNode: string }
 interface Graph { id: number; name: string; kind: Kind; doc: { nodes: GNode[]; wires: GWire[] }; version: number;
   versions: { version: number; savedAt: number }[] }
 interface Shelf { graphs: Graph[]; attachments: { target: string; graphId: number }[]; nodes: NodeDef[];
-  targets: { behaviour: { target: string; label: string }[]; spell: { target: string; label: string }[] } }
+  targets: { behaviour: { target: string; label: string }[]; spell: { target: string; label: string }[]; world: { target: string; label: string }[] } }
 
 const NODE_W = 200;
 const portY = (i: number) => 44 + i * 24;
 const uid = () => Math.random().toString(36).slice(2, 9);
-const startType = (kind: Kind) => kind === "behaviour" ? "start" : "cast_start";
+const startType = (kind: Kind) => kind === "behaviour" ? "start" : kind === "world" ? "when_star_falls" : "cast_start";
 const freshDoc = (kind: Kind) => ({ nodes: [{ id: uid(), type: startType(kind), x: 60, y: 80, values: {} }], wires: [] as GWire[] });
 
 export default function BlueprintEditor() {
@@ -65,11 +65,13 @@ export default function BlueprintEditor() {
     setNote(`Opened “${g.name}” (saved version ${g.version}).`);
   };
   const newGraph = (k: Kind) => {
-    setKind(k); setGraphId(null); setName(k === "behaviour" ? "Untitled behaviour" : "Untitled spell");
+    setKind(k); setGraphId(null); setName(k === "behaviour" ? "Untitled behaviour" : k === "world" ? "Untitled world" : "Untitled spell");
     setDoc(freshDoc(k)); setDirty(false); history.current = [];
     setNote(k === "behaviour"
       ? "Drag nodes in from the left, wire them from “When it acts”, then give the graph to a kind of dark."
-      : "Drag nodes in from the left, wire them from “When it is cast”, then give the graph to a spell.");
+      : k === "world"
+        ? "Drag nodes in from the left, wire them from When a star falls, When a tile stands fully purified, or When the beacon goes unlit — each road runs at the place it happened. Then give the graph to the world."
+        : "Drag nodes in from the left, wire them from “When it is cast”, then give the graph to a spell.");
   };
 
   const save = async (): Promise<number | null> => {
@@ -179,11 +181,12 @@ export default function BlueprintEditor() {
       <p className="quiet" style={{ maxWidth: 900 }}>
         Drag nodes from the left onto the canvas. Drag a wire from a node's right-hand road point to the next
         node's left-hand point. A behaviour graph can begin from When it acts, When it is hurt, and When it dies — each road runs at its moment; a question node takes its Then or Otherwise road. Give the saved graph to a kind of dark or a spell and the game runs it — the same graph on both grounds, homeland and Discord Table alike.
-        World-event graphs come next, by your order.
+        A world graph begins when something happens — a star falls, a tile stands fully purified, the beacon goes unlit — and its road runs at that place.
       </p>
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", marginBottom: 8 }}>
         <button className={`abtn small ${kind === "behaviour" ? "active" : ""}`} onClick={() => newGraph("behaviour")}>Behaviour graphs</button>
         <button className={`abtn small ${kind === "spell" ? "active" : ""}`} onClick={() => newGraph("spell")}>Spell graphs</button>
+        <button className={`abtn small ${kind === "world" ? "active" : ""}`} onClick={() => newGraph("world")}>World graphs</button>
         <input aria-label="Graph name" value={name} onChange={e => { setName(e.target.value); setDirty(true); }}
           style={{ minWidth: 220, padding: "6px 8px", background: "rgba(24,19,40,.9)", color: "#eee7ff" }} />
         <button className="abtn small" data-bp-save onClick={() => void save()}>Save graph{dirty ? " ●" : ""}</button>
@@ -199,7 +202,7 @@ export default function BlueprintEditor() {
       {note && <p role="status" style={{ margin: "4px 0 8px" }}>{note}</p>}
       <div style={{ display: "flex", gap: 10, alignItems: "stretch" }} onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp}>
         <div style={{ width: 230, flex: "0 0 230px", display: "flex", flexDirection: "column", gap: 6, maxHeight: 560, overflowY: "auto" }}>
-          {(shelf?.nodes ?? []).filter(n => n.kind === kind).map(n => (
+          {(shelf?.nodes ?? []).filter(n => n.kind === kind || n.kind === "both").map(n => (
             <div key={n.type} data-bp="palette" data-type={n.type} title={n.plain}
               style={{ userSelect: "none", border: "1px solid #6b5a8a", borderRadius: 8, padding: "7px 9px", cursor: "grab", touchAction: "none", background: "rgba(40,32,64,.72)", color: "#eee7ff" }}>
               <strong style={{ fontSize: 13 }}>{n.label}</strong>
@@ -320,7 +323,7 @@ export default function BlueprintEditor() {
           ))}
         </div>
         <div>
-          <h4 style={{ margin: "0 0 6px" }}>{kind === "behaviour" ? "Give a graph to a kind of dark" : "Give a graph to a spell"}</h4>
+          <h4 style={{ margin: "0 0 6px" }}>{kind === "behaviour" ? "Give a graph to a kind of dark" : kind === "world" ? "Give a graph to the world" : "Give a graph to a spell"}</h4>
           {targets.map(t => {
             const wearing = attachedTo(t.target);
             return (

@@ -33,7 +33,7 @@
 
 import { sqlite } from "./store.js";
 
-export type BlueprintKind = "behaviour" | "spell";
+export type BlueprintKind = "behaviour" | "spell" | "world";
 
 export interface BlueprintField {
   key: string; label: string;
@@ -68,18 +68,25 @@ export const BLUEPRINT_NODES: BlueprintNodeDef[] = [
   { type: "hold", kind: "behaviour", label: "Hold still and guard", plain: "It does not walk. It still bites anything that comes within reach.", outs: ["then"], hasIn: true },
   { type: "go_home", kind: "behaviour", label: "Return to its home ground", plain: "It walks back to the ground it rose from, on both grounds.", outs: ["then"], hasIn: true },
   { type: "pace", kind: "behaviour", label: "Move at this pace", plain: "Multiplies its walking pace from here on. 1 is its usual pace, 2 is twice as fast, 0.5 is half.", outs: ["then"], hasIn: true, fields: [num("mult", "times its usual pace", 1.5, 0.25, 3, 0.25)] },
-  { type: "attack", kind: "behaviour", label: "Attack", plain: "It strikes the nearest Awokin within this reach, this hard, this often — on both grounds. Cooldown 0 keeps its usual strike timing. This replaced Bite this hard.", outs: ["then"], hasIn: true, fields: [num("mult", "times its usual harm", 1.5, 0.25, 3, 0.25), num("reach", "reach in hexes", 1.5, 0.5, 4, 0.5), num("cooldown", "seconds between strikes (0 = usual)", 0, 0, 30, 0.5), num("fxBurst", "effect burst shards on impact", 14, 0, 60, 1)] },
-  { type: "summon", kind: "behaviour", label: "Summon", plain: "It calls more of the dark beside it, on both grounds: pick which enemy, ghost or solid, its size, how many at once, how many of its summons may stand at once, and how often. Ghosts are translucent, frailer, and thin out after a while.", outs: ["then"], hasIn: true, fields: [
+  { type: "attack", kind: "both", label: "Attack", plain: "It strikes the nearest Awokin within this reach, this hard, this often — on both grounds. Cooldown 0 keeps its usual strike timing. This replaced Bite this hard.", outs: ["then"], hasIn: true, fields: [num("mult", "times its usual harm", 1.5, 0.25, 3, 0.25), num("reach", "reach in hexes", 1.5, 0.5, 4, 0.5), num("cooldown", "seconds between strikes (0 = usual)", 0, 0, 30, 0.5), num("fxBurst", "effect burst shards on impact", 14, 0, 60, 1)] },
+  { type: "summon", kind: "both", label: "Summon", plain: "It calls more of the dark beside it, on both grounds: pick which enemy, ghost or solid, its size, how many at once, how many of its summons may stand at once, and how often. Ghosts are translucent, frailer, and thin out after a while.", outs: ["then"], hasIn: true, fields: [
     { key: "kind", label: "which enemy", type: "choice", def: "walker", options: ["walker", "mauler", "worm", "moth", "fray", "creeper", "hollow", "unraveler", "tangle"].map(k => ({ value: k, label: k[0].toUpperCase() + k.slice(1) })) },
     { key: "ghost", label: "ghost (off = solid)", type: "toggle", def: true },
     { key: "size", label: "size", type: "choice", def: "small", options: [{ value: "small", label: "Small" }, { value: "medium", label: "Medium" }, { value: "large", label: "Large" }] },
     num("count", "how many at once", 2, 1, 6, 1), num("cap", "most of its summons standing", 4, 1, 12, 1), num("cooldown", "seconds between summons", 6, 1, 60, 1)] },
-    { type: "launch", kind: "behaviour", label: "Launch", plain: "It hurls projectiles at the nearest Awokin within range, on both grounds. Pick the effect style — shard cluster, matter meteor, or plain — its trail shards and impact burst. Pick the type — dark shard (plain harm), web (half harm, holds them), stone (harm and a shove), fire (harm, then burns) — how many per volley, how often, and the damage each carries. Shots travel; harm lands on arrival, shield first.", outs: ["then"], hasIn: true, fields: [
+    { type: "launch", kind: "both", label: "Launch", plain: "It hurls projectiles at the nearest Awokin within range, on both grounds. Pick the effect style — shard cluster, matter meteor, or plain — its trail shards and impact burst. Pick the type — dark shard (plain harm), web (half harm, holds them), stone (harm and a shove), fire (harm, then burns) — how many per volley, how often, and the damage each carries. Shots travel; harm lands on arrival, shield first.", outs: ["then"], hasIn: true, fields: [
     { key: "projectile", label: "projectile type", type: "choice", def: "shard", options: [{ value: "shard", label: "Dark shard" }, { value: "web", label: "Web" }, { value: "stone", label: "Stone" }, { value: "fire", label: "Fire" }] },
     num("count", "projectiles per volley", 1, 1, 8, 1), num("range", "range in hexes", 5, 1, 10, 0.5), num("harm", "damage each", 3, 1, 20, 1), num("cooldown", "seconds between volleys", 5, 1, 60, 1),
     { key: "fxStyle", label: "effect style", type: "choice", def: "cluster", options: [{ value: "cluster", label: "Shard cluster" }, { value: "meteor", label: "Matter meteor" }, { value: "plain", label: "Plain" }] },
     num("fxTrail", "trail shards around it", 3, 0, 12, 1), num("fxBurst", "effect burst shards on impact", 14, 0, 60, 1)] },
   { type: "mend", kind: "behaviour", label: "Mend itself", plain: "It regains this much health each second, up to whole. It never mends past whole.", outs: ["then"], hasIn: true, fields: [num("perSec", "health each second", 0.5, 0, 5, 0.25)] },
+  // World road (Nigel, 2026-12-22): beginnings are happenings
+  // in the world; the road runs at the place it happened,
+  // and Summon/Launch/Attack aim from that place.
+  { type: "when_star_falls", kind: "world", label: "When a star falls", plain: "The road runs where a star seed lands, on both grounds — Nigel's meteor falls there, and on cursed ground the glowing hex begins purifying the territory column by column. Wire it to Summon, Launch, Attack or Ember burst at the fall spot.", outs: ["then"], hasIn: false },
+  { type: "when_tile_purified", kind: "world", label: "When a tile stands fully purified", plain: "The road runs at the tile the moment its last column purifies and the territory is claimed — a gold ember burst already marks the completion; wire this to answer it, Summon if the dark should reply.", outs: ["then"], hasIn: false },
+  { type: "when_beacon_unlit", kind: "world", label: "When the beacon goes unlit", plain: "The road runs at the beacon the moment its light goes out and the curse can gain ground again. Wire it to Summon for ghost Walkers gathering at the rim.", outs: ["then"], hasIn: false },
+  { type: "ember_burst", kind: "world", label: "Ember burst", plain: "Small glowing embers burst at the place the event happened. Pick how many and their colour — gold marks a territory completed.", outs: ["then"], hasIn: true, fields: [num("count", "embers in the burst", 40, 1, 120, 1), { key: "colour", label: "ember colour", type: "choice", def: "gold", options: [{ value: "gold", label: "Gold" }, { value: "ember", label: "Ember orange" }, { value: "violet", label: "Violet" }, { value: "white", label: "White" }] }] },
   // Spell road
   { type: "cast_start", kind: "spell", label: "When it is cast", plain: "Every spell graph begins here. The road runs once, as the spell is cast, and its changes ride that cast.", outs: ["then"], hasIn: false },
   { type: "cost", kind: "spell", label: "Change its energy cost", plain: "Adds to the spell's energy price on both grounds, homeland and Table. Negative makes it cheaper; it never falls below free.", outs: ["then"], hasIn: true, fields: [num("delta", "energy added (negative = cheaper)", 1, -10, 20, 1)] },
@@ -129,7 +136,7 @@ export function migrateBlueprintDoc(doc: any): any {
 
 export function validateBlueprint(kind: string, rawDoc: any): string | null {
   const doc = migrateBlueprintDoc(rawDoc);
-  if (kind !== "behaviour" && kind !== "spell") return "A blueprint is a behaviour graph or a spell graph — nothing else yet.";
+  if (kind !== "behaviour" && kind !== "spell" && kind !== "world") return "A blueprint is a behaviour, spell or world graph — nothing else yet.";
   if (!doc || !Array.isArray(doc.nodes) || !Array.isArray(doc.wires)) return "The graph is missing its nodes or its wires.";
   if (doc.nodes.length > BLUEPRINT_LIMITS.nodes) return `Too many nodes — a graph holds at most ${BLUEPRINT_LIMITS.nodes}.`;
   if (doc.wires.length > BLUEPRINT_LIMITS.wires) return `Too many wires — a graph holds at most ${BLUEPRINT_LIMITS.wires}.`;
@@ -140,7 +147,7 @@ export function validateBlueprint(kind: string, rawDoc: any): string | null {
     ids.add(n.id);
     const def = NODE_BY_TYPE.get(String(n.type));
     if (!def) return `“${String(n.type)}” is not a node the workshop knows.`;
-    if (def.kind !== kind) return `“${def.label}” belongs in a ${def.kind} graph, not a ${kind} graph.`;
+    if (def.kind !== kind && def.kind !== "both") return `“${def.label}” belongs in a ${def.kind} graph, not a ${kind} graph.`;
     if (!def.hasIn) {
       if (startTypes.has(n.type)) return `A graph begins from one “${def.label}” — it cannot hold two.`;
       startTypes.add(n.type);
@@ -161,6 +168,8 @@ export function validateBlueprint(kind: string, rawDoc: any): string | null {
   }
   if (kind === "behaviour" && startTypes.size === 0)
     return "A behaviour graph needs a beginning — “When it acts”, “When it is hurt”, or “When it dies”.";
+  if (kind === "world" && startTypes.size === 0)
+    return "A world graph needs a beginning — “When a star falls”, “When a tile stands fully purified”, or “When the beacon goes unlit”.";
   if (kind === "spell" && !startTypes.has("cast_start"))
     return "A spell graph needs exactly one “When it is cast” node to begin from.";
   const outTaken = new Set<string>();
@@ -367,6 +376,59 @@ export function spellGraphChangesFor(spellKey: string): SpellGraphChanges | null
   return ch;
 }
 
+export type WorldEventKind = "star_falls" | "tile_purified" | "beacon_unlit";
+export interface WorldIntent {
+  attack: BehaviourIntent["attack"];
+  summons: BehaviourIntent["summons"];
+  launches: BehaviourIntent["launches"];
+  bursts: { nodeId: string; count: number; colour: string }[];
+}
+/** Run the world graph's road for one happening. Null when
+ *  no world graph stands or it has no such beginning —
+ *  standing law runs untouched. Actions aim at the event
+ *  place; the grounds' executors carry them out. */
+export function worldIntentFor(event: WorldEventKind): WorldIntent | null {
+  const found = attachedDoc("world");
+  if (!found || found.kind !== "world") return null;
+  const { doc } = found;
+  const byId = new Map(doc.nodes.map(n => [n.id, n]));
+  const wireFrom = new Map(doc.wires.map(w => [`${w.fromNode}:${w.fromPort}`, w.toNode]));
+  const startType = event === "star_falls" ? "when_star_falls" : event === "tile_purified" ? "when_tile_purified" : "when_beacon_unlit";
+  let cur = doc.nodes.find(n => n.type === startType);
+  if (!cur) return null;
+  const intent: WorldIntent = { attack: null, summons: [], launches: [], bursts: [] };
+  for (let step = 0; cur && step < BLUEPRINT_LIMITS.steps; step++) {
+    switch (cur.type) {
+      case "attack":
+        if (!intent.attack) intent.attack = { nodeId: cur.id, mult: Number(cur.values.mult ?? 1.5),
+          reach: Number(cur.values.reach ?? 1.5), cooldownSec: Number(cur.values.cooldown ?? 0),
+          fxBurst: Math.min(60, Math.max(0, Number(cur.values.fxBurst ?? 14))) };
+        break;
+      case "summon":
+        intent.summons.push({ nodeId: cur.id, kind: String(cur.values.kind ?? "walker"),
+          ghost: cur.values.ghost !== false, size: String(cur.values.size ?? "small"),
+          count: Number(cur.values.count ?? 2), cap: Number(cur.values.cap ?? 4),
+          cooldownSec: Number(cur.values.cooldown ?? 6) });
+        break;
+      case "launch":
+        intent.launches.push({ nodeId: cur.id, projectile: String(cur.values.projectile ?? "shard"),
+          count: Number(cur.values.count ?? 1), range: Number(cur.values.range ?? 5),
+          harm: Number(cur.values.harm ?? 3), cooldownSec: Number(cur.values.cooldown ?? 5),
+          fx: { style: ["cluster", "meteor", "plain"].includes(String(cur.values.fxStyle)) ? String(cur.values.fxStyle) : "cluster",
+            trail: Math.min(12, Math.max(0, Number(cur.values.fxTrail ?? 3))),
+            burst: Math.min(60, Math.max(0, Number(cur.values.fxBurst ?? 14))) } });
+        break;
+      case "ember_burst":
+        intent.bursts.push({ nodeId: cur.id, count: Math.min(120, Math.max(1, Number(cur.values.count ?? 40))),
+          colour: ["gold", "ember", "violet", "white"].includes(String(cur.values.colour)) ? String(cur.values.colour) : "gold" });
+        break;
+    }
+    const nextId = wireFrom.get(`${cur.id}:then`);
+    cur = nextId ? byId.get(nextId) : undefined;
+  }
+  return intent;
+}
+
 // ── The workshop doors' work ────────────────────────────
 export function blueprintShelf(spells: { key: string; name: string }[]) {
   const graphs = (sqlite.prepare("SELECT id, name, kind, doc, version, updated_at AS updatedAt FROM blueprint_graphs ORDER BY updated_at DESC").all() as any[])
@@ -375,7 +437,8 @@ export function blueprintShelf(spells: { key: string; name: string }[]) {
   const attachments = sqlite.prepare("SELECT target, graph_id AS graphId FROM blueprint_attachments").all() as any[];
   return { graphs, attachments, nodes: BLUEPRINT_NODES, limits: BLUEPRINT_LIMITS,
     targets: { behaviour: BEHAVIOUR_TARGETS.map(s => ({ target: `enemy:${s}`, label: s[0].toUpperCase() + s.slice(1) })),
-      spell: spells.map(s => ({ target: `spell:${s.key}`, label: s.name })) } };
+      spell: spells.map(s => ({ target: `spell:${s.key}`, label: s.name })),
+      world: [{ target: "world", label: "The world" }] } };
 }
 
 export function saveBlueprint(args: { id?: number; name: string; kind: string; doc: any }): { id: number; version: number } | { error: string } {
@@ -431,7 +494,7 @@ export function attachBlueprint(target: string, graphId: number | null): { error
   }
   const graph = sqlite.prepare("SELECT kind FROM blueprint_graphs WHERE id = ?").get(graphId) as any;
   if (!graph) return { error: "That graph is no longer on the shelf." };
-  const wantKind = target.startsWith("enemy:") ? "behaviour" : target.startsWith("spell:") ? "spell" : null;
+  const wantKind = target.startsWith("enemy:") ? "behaviour" : target.startsWith("spell:") ? "spell" : target === "world" ? "world" : null;
   if (!wantKind) return { error: "That is not a thing a graph can be given to yet." };
   if (graph.kind !== wantKind) return { error: `A ${graph.kind} graph cannot be given to that — it needs a ${wantKind} graph.` };
   if (wantKind === "behaviour" && !(BEHAVIOUR_TARGETS as readonly string[]).includes(target.slice(6)))

@@ -90,7 +90,7 @@ import AspectCelebration from "./AspectCelebration";
 import { ElementGlyph, type GlyphElement } from "./glyphs";
 import { AspectAttunement } from "./AspectAttunement";
 import { elementPalette } from "./palette";
-import { OrbitShards, ImpactFx, HexBrick, WebCluster } from "./MatterFxSvg";
+import { OrbitShards, ImpactFx, HexBrick, WebCluster, WorldEventFx, GlowingHex } from "./MatterFxSvg";
 import { ELEMENT_FX, clampFx, faceForElement, type ProjectileFx, ARC_TRACE_BACK } from "./matterFx";
 import { MATTER_SHARD_FRAMES, SHARD_DRAW_W, SHARD_DRAW_H, shardFlightMsFor, strikeStartsAt, shardTintFilterId, shardTintRamp, SHARD_TINT_ELEMENTS, LAUNCH_SHARD_TINTS, shardFrameViewBox } from "./matterShard";
 import { flightMsForPace, sizeScaleForLevel, arcPoint, shotGrowthScale } from "./flightLaw";
@@ -1002,6 +1002,20 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
   // The 3D seat's projectile feed: the fresh served strikes,
   // raw — the voxel view flies them in its own space.
   const [servedStrikes, setServedStrikes] = useState<import("./api").HomelandStrike[]>([]);
+  // WORLD EVENTS (Nigel, 2026-12-22): served happenings —
+  // starfall's meteor, gold completion bursts — and the
+  // glowing hexes standing on cursed ground.
+  const [worldFx, setWorldFx] = useState<{ id: number; kind: string; tileId: number; q: number; r: number; at: number; burst?: number; colour?: string }[]>([]);
+  const [starHexes, setStarHexes] = useState<{ tileId: number; q: number; r: number }[]>([]);
+  const worldSeenRef = useRef(0); const worldInitRef = useRef(false);
+  const noteWorldEvents = (evs: { id: number; kind: string; tileId: number; q: number; r: number; at: number; burst?: number; colour?: string }[] | null | undefined) => {
+    if (!evs?.length) return;
+    const maxId = Math.max(...evs.map(e => e.id));
+    if (!worldInitRef.current) { worldInitRef.current = true; worldSeenRef.current = maxId; return; }
+    const fresh = evs.filter(e => e.id > worldSeenRef.current);
+    worldSeenRef.current = Math.max(worldSeenRef.current, maxId);
+    if (fresh.length) setWorldFx(prev => [...prev.slice(-24), ...fresh]);
+  };
   const [servedWeaponStrikes, setServedWeaponStrikes] = useState<{ tileId: number; at: number; felled: boolean }[]>([]);
   const [strikeFlights, setStrikeFlights] = useState<{ id: string; fx: number; fy: number; tx: number; ty: number; hit: boolean; element: string; startsAt: number; flightMs: number; dark: boolean; level: number; brick?: boolean; variant?: number; felled?: boolean; seed?: number; pfx?: ProjectileFx | null }[]>([]);
   const strikeIdSeenRef = useRef(0);
@@ -2889,6 +2903,8 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
     setIfChanged("alchemy", refreshed.alchemy ?? { families: [] }, setAlchemy);
     noteWeaponStrikes(refreshed.weaponStrikes, refreshed.weaponStrike);
     notePlacementStrikes(refreshed.strikes, refreshed.tiles);
+    noteWorldEvents(refreshed.worldEvents);
+    setIfChanged("starHexes", refreshed.starHexes ?? [], setStarHexes);
     noteRainFalls(refreshed.rainFalls);
     if (typeof refreshed.terrainBank === "number") setTerrainBank(refreshed.terrainBank);
     noteFieldLosses(refreshed);
@@ -11134,7 +11150,7 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
               seeds={seedsQ.data?.seeds ?? []}
               lighthouseLit={beaconBattle?.lighthouseLit ?? false}
               mood={mood}
-              strikes={servedStrikes}
+              strikes={servedStrikes} worldEvents={worldFx} starHexes={starHexes}
               weaponStrikes={servedWeaponStrikes}
               onLandStanding={() => setSeatLandReady(true)}
               selectedIds={selectedAwoken !== null ? [selectedAwoken] : selectedGroup}
@@ -11480,6 +11496,19 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
               <feGaussianBlur stdDeviation="6" />
             </filter>
           </defs>
+          {starHexes.map((h) => {
+            const t = tiles.find(x => x.id === h.tileId); if (!t) return null;
+            const c = tileCenterScreen(t, pan, zoom);
+            return <g key={`starhex-${h.tileId}`} transform={`translate(${c.cx} ${c.cy}) scale(1 0.55)`}>
+              <GlowingHex r={HEX_BASE_SIZE * zoom * 0.95} tSec={marchNow / 1000} /></g>;
+          })}
+          {worldFx.filter(e => marchNow - e.at < 3600).map((e) => {
+            const t = tiles.find(x => x.id === e.tileId); if (!t) return null;
+            const c = tileCenterScreen(t, pan, zoom);
+            return <g key={`world-${e.id}`} transform={`translate(${c.cx} ${c.cy})`}>
+              <WorldEventFx kind={e.kind} elapsedMs={marchNow - e.at} unit={HEX_BASE_SIZE * zoom * 0.55}
+                burst={e.burst} colour={e.colour} seed={e.id} /></g>;
+          })}
           {strikeFlights.map((f) => {
             const tint = shardTintFilterId(f.element);
             // THE FLIGHT, DRAWN BY THE MAP'S CLOCK (the

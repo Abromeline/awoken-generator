@@ -54,7 +54,7 @@ import bulwarkShieldImg from "./assets/effects/bulwark-shield.png";
 import blackGateImg from "./assets/effects/black-gate.png";
 import { playSummonFx, playRecallPoof, playFigureRise, figureArtEls } from "./summonFx";
 import { elementPalette } from "./palette";
-import { OrbitShards, ImpactFx, HexBrick, WebCluster } from "./MatterFxSvg";
+import { OrbitShards, ImpactFx, HexBrick, WebCluster, WorldEventFx } from "./MatterFxSvg";
 import { ELEMENT_FX, clampFx, faceForElement, type ProjectileFx, ARC_TRACE_BACK } from "./matterFx";
 import StorytellerConsole, { type StTool, type StRadialState } from "./StorytellerConsole";
 import type { CampaignBoardApi, BoardTileView } from "./CampaignBoard3D";
@@ -4875,6 +4875,14 @@ export default function Table({ campaignDoor = false }: { campaignDoor?: boolean
                       style={{ mixBlendMode: "screen" }} />
                   </g>
                 );
+              })}
+              {/* WORLD EVENTS (Nigel, 2026-12-22): starfall's
+                  meteor and gold completion bursts, served
+                  happenings drawn at their place. */}
+              {((shared as any).worldEvents ?? []).filter((e: any) => nowMs - e.at < 3600).map((e: any) => {
+                const c = centerOf(e.tileId); if (!c) return null;
+                return <g key={`world-${e.id}-${e.at}`} transform={`translate(${c.cx} ${c.cy})`}>
+                  <WorldEventFx kind={e.kind} elapsedMs={nowMs - e.at} unit={34} burst={e.burst} colour={e.colour} seed={e.id} /></g>;
               })}
               {/* Everyone standing — and walking — back to front. */}
               {figures.map(f => f.node)}

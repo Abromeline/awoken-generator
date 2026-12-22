@@ -29,12 +29,12 @@ import { eq } from "drizzle-orm";
 import { db, schema, sqlite, withWriteContext } from "./store.js";
 import { DISCORD_CLIENT_ID, DISCORD_CLIENT_SECRET } from "./config.js";
 import { tenderOwnerKey, hashPassword, verifyPassword, tenderFromToken } from "./tenders.js";
-import { awakenedPayloadById, calculateMaxEnergy, resolveCurrentEnemyArt, handlers, incursionRoster, stagedIdsFor, payFellDrip, addAspectPoints, HOMELAND_CAST_RING, bulwarkShieldCountFor, rockWallHpForLevel, grantDividedXpPot, XP_PER_ATTACK, seedLevelForFed, seedStageForLevel, SEED_FED_FOR_LEVEL_2, SEED_FED_FOR_LEVEL_3, tenderStandingFeedRateFor, LIGHTHOUSE_SHADOW_UPKEEP_PER_MINUTE, PROTECTION_ONLINE_GAP_MS, shadowDropChanceFor, LIGHT_DARK, LIGHT_FAINT, LIGHT_FIGHTING, LIGHT_BEACON_RADIUS, LIGHT_BURN_DIE, LIGHT_BURN_TICK_S, type AttunementElement } from "./actions.js";
+import { awakenedPayloadById, calculateMaxEnergy, resolveCurrentEnemyArt, handlers, incursionRoster, stagedIdsFor, payFellDrip, addAspectPoints, HOMELAND_CAST_RING, bulwarkShieldCountFor, rockWallHpForLevel, grantDividedXpPot, XP_PER_ATTACK, seedLevelForFed, seedStageForLevel, SEED_FED_FOR_LEVEL_2, SEED_FED_FOR_LEVEL_3, tenderStandingFeedRateFor, LIGHTHOUSE_SHADOW_UPKEEP_PER_MINUTE, PROTECTION_ONLINE_GAP_MS, shadowDropChanceFor, LIGHT_DARK, LIGHT_FAINT, LIGHT_FIGHTING, LIGHT_BEACON_RADIUS, LIGHT_BURN_DIE, LIGHT_BURN_TICK_S, type AttunementElement, recentWorldEvents } from "./actions.js";
 import { enemyACFor, enemyArmorBonus, strikeTargetAcFor, ENEMY_AC_BASE, ENEMY_ARMOR_DEFAULTS } from "./enemyAC.js";
 import { rollFellDrops, drainDropNotices, rollFellTake, describeDrops, dropDisplayName, addToInventory, inventoryCanHold, type FellDrop } from "./drops.js";
 import { getTenderProgress, healTierForLevel, healAmountForLevel, tenderMaxHpForLevel, awardTenderExp } from "./tenderExp.js";
 import { refreshGrimoire, spellByKey, healSpell, hpForCast, spendAttunement, attunementPools, attunementLevel, pageSlotsCastFor, pageHueFor, castHuesFor, pourLaidFor } from "./grimoire.js";
-import { spellGraphChangesFor, behaviourIntentFor, blueprintActionReady, blueprintEventEnter, blueprintEventLeave, type BehaviourIntent } from "./blueprints.js"; // BLUEPRINTS (Nigel, 2026-12-20): the same graphs drive both grounds — Discord is the same game
+import { spellGraphChangesFor, behaviourIntentFor, blueprintActionReady, blueprintEventEnter, blueprintEventLeave, type BehaviourIntent, worldIntentFor, type WorldEventKind } from "./blueprints.js"; // BLUEPRINTS (Nigel, 2026-12-20): the same graphs drive both grounds — Discord is the same game
 import { parseCursedKind, CURSED_BOLDNESS, CURSED_GROUP_LINK } from "./cursedEnemies.js";
 import { reagentEmpowermentFor, consumeReagentSet, empoweredCastPrice, REAGENT_EMPOWERMENT_BONUS, type ReagentEmpowerment } from "./reagentSets.js";
 import { workingEffects, skillAttunementGrants, companyCapFor, heartEffects, summonersPowerFor, attuneReachFor, fxSum, companyAcBonusFor, companyAttackBonusFor, curseReliefFor, bindingHealBonusFor, bindingHealRangeFor, witchCastCostFor, witchMiscastRefundFor, witchCompanyScopeFor, quicknessSpeedFor } from "./skills.js";
@@ -1208,6 +1208,7 @@ interface Room {
   beacon?: { lit: boolean; standing: boolean; bankMs: number; shadow: number };
   strikes: Strike[];
   bpShots?: { at: number; unitKey: string; harm: number; projectile: string; from: Pt }[];
+  worldEvents?: { id: number; kind: string; tileId: string; q: number; r: number; at: number; burst?: number; colour?: string }[];
   players: Map<WebSocket, Player>;
   /** Seats held for Tenders who stepped away (connection
    *  dropped): keyed by the seat's own key, with the moment
@@ -2585,6 +2586,9 @@ function sharedState(room: Room) {
     })),
     enemies: room.enemies,
     strikes: room.strikes,
+    worldEvents: [...(room.worldEvents ?? []),
+      ...(room.hosted ? recentWorldEvents(room.hosted.ownerKey).map(e => ({ ...e, tileId: `${e.q},${e.r}` })) : [])]
+      .filter(x => x.at >= Date.now() - 120000),
     // THE SHARED PACK (the loot table fix, 2026-10-25):
     // the room's unclaimed drops, seen by every seat,
     // and each casual fell's visible spring for the
@@ -3121,6 +3125,49 @@ function bpTableEventRoad(room: Room, e: EnemyUnit, event: "hurt" | "dies", now:
       if (intent.action) { e.bpMoveAction = intent.action; e.bpMovePace = intent.paceMult; e.bpMoveUntil = now + 3000; }
     }
     e.bpHpSeen = e.hp;
+  } finally { blueprintEventLeave(key); }
+}
+
+/** WORLD-EVENT GRAPHS at the Table (Nigel, 2026-12-22):
+ *  the same world graph, its road running at the place
+ *  the happening happened — Summon/Launch/Attack aim
+ *  from that place through the standing machinery. */
+let tableWorldSeq = 0;
+function recordTableWorldEvent(room: Room, kind: string, tile: { id: string; q: number; r: number }, burst?: number, colour?: string): void {
+  room.worldEvents ??= [];
+  room.worldEvents.push({ id: ++tableWorldSeq, kind, tileId: tile.id, q: tile.q, r: tile.r, at: Date.now(), burst, colour });
+  room.worldEvents = room.worldEvents.filter(x => x.at >= Date.now() - 120000).slice(-256);
+}
+function fireTableWorldEvent(room: Room, kind: WorldEventKind, tile: { id: string; q: number; r: number }): void {
+  recordTableWorldEvent(room, kind, tile);
+  const intent = worldIntentFor(kind);
+  if (!intent) return;
+  const key = `world:table:${room.id}:${kind}`;
+  if (!blueprintEventEnter(key)) return;
+  try {
+    const now = Date.now();
+    for (const b of intent.bursts) recordTableWorldEvent(room, "burst", tile, b.count, b.colour);
+    const centre = tileCenter(tile.id) ?? { x: 0, y: 0 };
+    const anchor = { id: -1, hex: tile.id, kind: "walker", label: "The world", art: null, power: 2,
+      hp: 1, maxHp: 1, pinnedUntil: 0, pos: { ...centre }, target: null, lastTile: tile.id,
+      homePos: { ...centre }, armor: 0, lvl: 1, speedGauge: 0 } as unknown as EnemyUnit;
+    for (const sm of intent.summons) bpTableSummon(room, anchor, sm, now);
+    for (const ln of intent.launches) bpTableLaunch(room, anchor, ln, now);
+    if (intent.attack) {
+      const atk = intent.attack;
+      const victim = standingUnits(room).filter(u => distPx(centre, u.pos) <= atk.reach * HEX_PX)
+        .sort((a, b) => distPx(centre, a.pos) - distPx(centre, b.pos))[0];
+      if (victim && blueprintActionReady(`world:table:${room.id}:${atk.nodeId}`, now, Math.max(atk.cooldownSec, 1))) {
+        let harm = Math.max(1, Math.ceil(2 * atk.mult));
+        if (victim.shield > 0) { const absorbed = Math.min(victim.shield, harm); victim.shield -= absorbed; harm -= absorbed; }
+        victim.hp -= harm;
+        witnessStrike(room, { at: now, from: roundPos(centre), to: roundPos(victim.pos),
+          element: "dark", side: "dark", hit: true, killed: victim.hp <= 0,
+          fx: { style: "cluster", trail: 3, burst: atk.fxBurst } });
+        if (victim.hp <= 0) { noteDissipation(room, victim); removeUnit(room, victim);
+          tell(room, `${victim.card.name} dissipates to its Tender's roster.`); }
+      }
+    }
   } finally { blueprintEventLeave(key); }
 }
 /** A blow landed on this dark: fire its hurt road now,
@@ -3997,7 +4044,8 @@ function refreshHostedBeacon(room: Room): boolean {
           bankMs -= burnMs;
           shadow = Math.max(0, shadow - Math.floor((burnMs / 60000) * LIGHTHOUSE_SHADOW_UPKEEP_PER_MINUTE));
         }
-        if (bankMs <= 0 || shadow <= 0) lit = false; // dry: the light gutters out, as at home
+        if (bankMs <= 0 || shadow <= 0) { lit = false; // dry: the light gutters out, as at home
+          const seedTile = room.map.get(SEED_TILE); if (seedTile) fireTableWorldEvent(room, "beacon_unlit", seedTile); }
       }
       // The reckoning rides the homeland's own columns — bank,
       // fuel, the lit word and its stamp — and nothing else.
@@ -4192,6 +4240,10 @@ function purifyTile(room: Room, tile: MapTile, element: string): void {
   tile.attuneAcc = {};
   tile.curseHp = 0;
   tell(room, `🌿 The land turns — ${element} ground joins the light.`);
+  // Territory completed (Nigel, 2026-12-22): gold ember
+  // burst, and the world graph's road runs at the tile.
+  recordTableWorldEvent(room, "burst", tile, 60, "gold");
+  fireTableWorldEvent(room, "tile_purified", tile);
   // HOSTED LAND (Twelve #2): a turned tile is the land's own
   // change — written through to the host's record at once,
   // whoever's hand turned it. This is the choke point every

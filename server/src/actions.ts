@@ -42,7 +42,7 @@ import { castModFor, partyBattleSeatFor } from "./table.js";
 // bindings are only ever called at request time, long after
 // both modules stand).
 import { roomSeatsOnLand, moveRoomSeatStand, roomPackForLand, nextRoomPackSeat, roomPackSetMode, noteRoomTale, roomLandLastSeatSeenAt, type RoomPackMode } from "./rooms.js";
-import { behaviourIntentFor, blueprintActionReady, blueprintEventEnter, blueprintEventLeave, type BehaviourIntent, spellGraphChangesFor, blueprintShelf, saveBlueprint, restoreBlueprintVersion, deleteBlueprint, attachBlueprint } from "./blueprints.js";
+import { behaviourIntentFor, blueprintActionReady, blueprintEventEnter, blueprintEventLeave, type BehaviourIntent, worldIntentFor, type WorldEventKind, spellGraphChangesFor, blueprintShelf, saveBlueprint, restoreBlueprintVersion, deleteBlueprint, attachBlueprint } from "./blueprints.js";
 import { enemyACFor, enemyArmorBonus, strikeTargetAcFor, ENEMY_AC_BASE, ENEMY_ARMOR_DEFAULTS } from "./enemyAC.js";
 import {
   CURSED_SPECIES, CURSED_STATS, GHOST_STATS, CURSED_CAPS, CURSED_TOTAL_CAP,
@@ -3823,6 +3823,10 @@ async function claimIfAllColumnsPurified(
   sqlite.prepare("DELETE FROM purifies WHERE owner_key = ? AND tile_id = ?").run(ownerKey, tile.id);
   if (breaker) {
     await breakCurseForPurify(ownerKey, tile, breaker.awakenedId, breaker.placementId);
+    // Territory completed (Nigel, 2026-12-22): gold ember
+    // burst over the tile, and the world graph's road runs.
+    recordWorldEvent(ownerKey, { kind: "burst", tileId: tile.id, q: tile.q, r: tile.r, at: Date.now(), burst: 60, colour: "gold" });
+    await fireWorldEvent(ownerKey, "tile_purified", { tileId: tile.id, q: tile.q, r: tile.r });
     return true;
   }
   const sparked = Math.random() < 0.05;
@@ -3836,6 +3840,8 @@ async function claimIfAllColumnsPurified(
   (tile as any).wormScar = 0;
   await grantRootSprigBaseline(tile);
   await expandFrontier(ownerKey, tile.q, tile.r);
+  recordWorldEvent(ownerKey, { kind: "burst", tileId: tile.id, q: tile.q, r: tile.r, at: Date.now(), burst: 60, colour: "gold" });
+  await fireWorldEvent(ownerKey, "tile_purified", { tileId: tile.id, q: tile.q, r: tile.r });
   return true;
 }
 
@@ -13721,6 +13727,10 @@ async function settleProtection(ownerKey: string): Promise<void> {
   const writeLit = guttered ? 0 : (storedLitRow ? Number(storedLitRow.lit) || 0 : (lit ? 1 : 0));
   sqlite.prepare("UPDATE tender_progress SET shadow_matter = ?, protection_bank_ms = ?, lighthouse_lit = ?, lighthouse_settled_at = ?, wave_intensity = ?, intensity_reign_mark = ? WHERE owner_key = ?")
     .run(Math.max(0, shadow), Math.max(0, Math.round(bank)), writeLit, now, intensity, mark, ownerKey);
+  if (guttered) {
+    const home = sqlite.prepare("SELECT id, q, r FROM territory_tiles WHERE owner_key = ? AND q = 0 AND r = 0").get(ownerKey) as any;
+    if (home) await fireWorldEvent(ownerKey, "beacon_unlit", { tileId: home.id, q: 0, r: 0 });
+  }
 }
 
 /** THE STRIKE WITNESS (the Token Strip, Nigel 2026-10-23;
@@ -13813,6 +13823,142 @@ export function recentHomelandStrikes(ownerKey: string): HomelandStrike[] {
   const log = homelandStrikeLog.get(ownerKey) ?? [];
   const keep = Date.now() - 120000;
   return log.filter(x => x.at >= keep);
+}
+
+// ── WORLD-EVENT GRAPHS (Nigel, 2026-12-22) ─────────────
+// A world graph's road runs at the place the happening
+// happened: Summon calls the dark there, Launch hurls
+// from there at the nearest Awokin, Attack strikes the
+// nearest Awokin within reach of there, Ember burst
+// bursts there. Event-place aim, both grounds (the Table
+// executor stands in table.ts). Every happening is also
+// SERVED as a world event so every face can draw it —
+// starfall's meteor is Nigel's own falling-star artwork.
+export type WorldEventView = { id: number; kind: WorldEventKind | "burst"; tileId: number; q: number; r: number; at: number; burst?: number; colour?: string };
+const worldEventLog = new Map<string, WorldEventView[]>();
+let worldEventSeq = 0;
+export function recordWorldEvent(ownerKey: string, e: Omit<WorldEventView, "id">): void {
+  const log = worldEventLog.get(ownerKey) ?? [];
+  log.push({ ...e, id: ++worldEventSeq });
+  worldEventLog.set(ownerKey, log.filter(x => x.at >= e.at - 120000).slice(-256));
+}
+export function recentWorldEvents(ownerKey: string): WorldEventView[] {
+  return (worldEventLog.get(ownerKey) ?? []).filter(x => x.at >= Date.now() - 120000);
+}
+/** The glowing hex a starfall leaves on cursed ground
+ *  (Nigel, 2026-12-22): it purifies the territory over
+ *  time, column by column, centre-out. Keeper measure,
+ *  flagged for his play: one column every 20 seconds
+ *  (289 columns ≈ 96 minutes), only while the beacon is
+ *  unlit — no ground is gained under light. */
+export const STAR_HEX_MS_PER_COLUMN = 20000;
+function ensureStarHexTable(): void {
+  sqlite.exec(`CREATE TABLE IF NOT EXISTS star_hexes (
+    owner_key TEXT NOT NULL, tile_id INTEGER NOT NULL, settled_at INTEGER NOT NULL,
+    PRIMARY KEY (owner_key, tile_id))`);
+}
+export function starHexView(ownerKey: string): { tileId: number; q: number; r: number }[] {
+  try {
+    ensureStarHexTable();
+    return (sqlite.prepare(`SELECT h.tile_id AS tileId, t.q AS q, t.r AS r FROM star_hexes h
+      JOIN territory_tiles t ON t.id = h.tile_id WHERE h.owner_key = ? AND t.cursed = 1`).all(ownerKey) as any[])
+      .map(x => ({ tileId: Number(x.tileId), q: Number(x.q), r: Number(x.r) }));
+  } catch { return []; }
+}
+async function settleStarHexes(ownerKey: string, tiles?: any[]): Promise<void> {
+  ensureStarHexTable();
+  const rows = sqlite.prepare("SELECT tile_id AS tileId, settled_at AS settledAt FROM star_hexes WHERE owner_key = ?").all(ownerKey) as any[];
+  if (!rows.length) return;
+  const now = Date.now();
+  const tileRows = tiles ?? await db.select().from(schema.territoryTiles).where(eq(schema.territoryTiles.ownerKey, ownerKey));
+  const byId = new Map((tileRows as any[]).map(t => [t.id, t]));
+  for (const row of rows) {
+    const tile = byId.get(row.tileId);
+    if (!tile || !tile.cursed) {
+      sqlite.prepare("DELETE FROM star_hexes WHERE owner_key = ? AND tile_id = ?").run(ownerKey, row.tileId);
+      continue;
+    }
+    if (beaconHeld(ownerKey, now)) {
+      sqlite.prepare("UPDATE star_hexes SET settled_at = ? WHERE owner_key = ? AND tile_id = ?").run(now, ownerKey, row.tileId);
+      continue;
+    }
+    const cols = Math.floor((now - Number(row.settledAt)) / STAR_HEX_MS_PER_COLUMN);
+    if (cols <= 0) continue;
+    purifyColumnsUnderTender(ownerKey, tile, cols, { q: tile.q, r: tile.r });
+    sqlite.prepare("UPDATE star_hexes SET settled_at = ? WHERE owner_key = ? AND tile_id = ?")
+      .run(Number(row.settledAt) + cols * STAR_HEX_MS_PER_COLUMN, ownerKey, row.tileId);
+    if (await claimIfAllColumnsPurified(ownerKey, tile)) {
+      sqlite.prepare("DELETE FROM star_hexes WHERE owner_key = ? AND tile_id = ?").run(ownerKey, row.tileId);
+    }
+  }
+}
+/** Run the world graph for one happening at one place,
+ *  and serve the happening itself to every face. */
+export async function fireWorldEvent(ownerKey: string, kind: WorldEventKind,
+  place: { tileId: number; q: number; r: number }): Promise<void> {
+  const now = Date.now();
+  recordWorldEvent(ownerKey, { kind, tileId: place.tileId, q: place.q, r: place.r, at: now });
+  const intent = worldIntentFor(kind);
+  if (!intent) return;
+  const key = `world:${ownerKey}:${kind}`;
+  if (!blueprintEventEnter(key)) return;
+  try {
+    for (const b of intent.bursts)
+      recordWorldEvent(ownerKey, { kind: "burst", tileId: place.tileId, q: place.q, r: place.r, at: now, burst: b.count, colour: b.colour });
+    for (const sm of intent.summons) {
+      const standing = Number((sqlite.prepare(
+        "SELECT COUNT(*) AS n FROM homeland_wanderers WHERE owner_key = ? AND parent_id = -1 AND hp > 0").get(ownerKey) as any)?.n ?? 0);
+      const want = Math.min(sm.count, sm.cap - standing);
+      if (want <= 0) continue;
+      if (!blueprintActionReady(`world:${ownerKey}:${sm.nodeId}`, now, sm.cooldownSec)) continue;
+      const size = sm.size === "large" ? 2 : sm.size === "medium" ? 1 : 0;
+      const parsedKind = (CURSED_SPECIES as string[]).includes(sm.kind)
+        ? cursedKind(sm.kind as CursedSpecies, size as 0 | 1 | 2) : sm.kind;
+      const baseHp = HOMELAND_DARK_HP[parsedKind] ?? 3;
+      const hp = sm.ghost ? Math.max(1, Math.ceil(baseHp / 2)) : baseHp;
+      for (let i = 0; i < want; i++) {
+        const sq = place.q + (Math.random() - 0.5) * 0.8, sr = place.r + (Math.random() - 0.5) * 0.8;
+        sqlite.prepare(`INSERT INTO homeland_wanderers
+          (owner_key, tile_id, kind, spawned_at, hp, pos_q, pos_r, power, lvl, size_class, max_hp, mode, mode_until, parent_id, home_q, home_r)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, -1, ?, ?)`)
+          .run(ownerKey, place.tileId, parsedKind, now, hp, sq, sr, HOMELAND_DARK_POWER[parsedKind] ?? 1,
+            size, hp, sm.ghost ? "ghost" : "", sm.ghost ? now + GHOST_TTL_MS : 0, sq, sr);
+      }
+    }
+    const placements = (await db.select().from(schema.fieldPlacements)
+      .where(eq(schema.fieldPlacements.ownerKey, ownerKey)) as any[])
+      .filter(f => Number(f.hp ?? 1) > 0 && f.posQ != null)
+      .sort((a, b) => axialDist(place, { q: a.posQ, r: a.posR }) - axialDist(place, { q: b.posQ, r: b.posR }));
+    for (const ln of intent.launches) {
+      const targets = placements.filter(f => axialDist(place, { q: f.posQ, r: f.posR }) <= ln.range);
+      if (!targets.length) continue;
+      if (!blueprintActionReady(`world:${ownerKey}:${ln.nodeId}`, now, ln.cooldownSec)) continue;
+      const shots = blueprintShots.get(ownerKey) ?? [];
+      for (let i = 0; i < ln.count; i++) {
+        const victim = targets[i % targets.length];
+        const travel = Math.round(axialDist(place, { q: victim.posQ, r: victim.posR }) * 220) + i * 120;
+        shots.push({ at: now + travel, placementId: victim.id, harm: ln.harm,
+          projectile: ln.projectile, fromQ: place.q, fromR: place.r });
+        recordHomelandStrike(ownerKey, { kind: "dark", tileId: victim.tileId, wandererId: 0,
+          awakenedId: victim.awakenedId, fromTileId: place.tileId, fromQ: place.q, fromR: place.r,
+          toQ: victim.posQ, toR: victim.posR, at: now, hit: true, dmg: ln.harm, felled: false,
+          element: ln.projectile === "shard" ? "dark" : ln.projectile, fx: ln.fx });
+      }
+      blueprintShots.set(ownerKey, shots);
+    }
+    if (intent.attack) {
+      const atk = intent.attack;
+      const victim = placements.find(f => axialDist(place, { q: f.posQ, r: f.posR }) <= atk.reach);
+      if (victim && blueprintActionReady(`world:${ownerKey}:${atk.nodeId}`, now, Math.max(atk.cooldownSec, 1))) {
+        const harm = Math.max(1, Math.ceil(2 * atk.mult)); // Keeper measure: the world's own strike base
+        const res = await damagePlacementShielded(victim, harm);
+        recordHomelandStrike(ownerKey, { kind: "dark", tileId: victim.tileId, wandererId: 0,
+          awakenedId: victim.awakenedId, fromTileId: place.tileId, fromQ: place.q, fromR: place.r,
+          toQ: victim.posQ, toR: victim.posR, at: now, hit: true, dmg: harm, felled: res.dissipated,
+          element: "dark", fx: { style: "cluster", trail: 3, burst: atk.fxBurst } });
+      }
+    }
+  } finally { blueprintEventLeave(key); }
 }
 
 /** THE WEAPON'S OWN WITNESS (the projectile rendering fix,
@@ -20605,7 +20751,7 @@ export const handlers = {
     // changed rows when they unlock. Generation likewise
     // mints nothing beyond the rim (FRONTIER_DEPTH).
     const wireTiles = territoryTilesForWire(ownerKey, frontierVisibleTiles(tiles as any[]), tilesBaseVersion);
-    return { guestAwoken, tiles: wireTiles.tiles, tilesVersion: wireTiles.tilesVersion, tilesDelta: wireTiles.tilesDelta, removedTileIds: wireTiles.removedTileIds, ...(wireTiles.tileOrder ? { tileOrder: wireTiles.tileOrder } : {}), placements, buildings, mood, workings, islandMarches: this.islandMarchView(ownerKey), bricks: brickViews, levitations, peakFlight, tender: tenderView, wanderers: wandererViews, weaponStrike: weaponStrikeView, weaponStrikes: recentHomelandWeaponStrikes(ownerKey), strikes: recentHomelandStrikes(ownerKey), rainFalls: recentHomelandRainFalls(ownerKey), terrainBank: await terrainBankFor(ownerKey), elsewhere, summoning, battle: await battleStateView(ownerKey),
+    return { guestAwoken, tiles: wireTiles.tiles, tilesVersion: wireTiles.tilesVersion, tilesDelta: wireTiles.tilesDelta, removedTileIds: wireTiles.removedTileIds, ...(wireTiles.tileOrder ? { tileOrder: wireTiles.tileOrder } : {}), placements, buildings, mood, workings, islandMarches: this.islandMarchView(ownerKey), bricks: brickViews, levitations, peakFlight, tender: tenderView, wanderers: wandererViews, weaponStrike: weaponStrikeView, weaponStrikes: recentHomelandWeaponStrikes(ownerKey), strikes: recentHomelandStrikes(ownerKey), worldEvents: recentWorldEvents(ownerKey), starHexes: starHexView(ownerKey), rainFalls: recentHomelandRainFalls(ownerKey), terrainBank: await terrainBankFor(ownerKey), elsewhere, summoning, battle: await battleStateView(ownerKey),
       webPatches: (sqlite.prepare("SELECT id, q, r, radius, expires_at AS expiresAt FROM cursed_web_patches WHERE owner_key = ? AND expires_at > ?").all(ownerKey, Date.now()) as any[])
         .map(p => ({ id: Number(p.id), q: Number(p.q), r: Number(p.r), radius: Number(p.radius) || 1.2, expiresAt: Number(p.expiresAt) })), pack: inventoryView(ctx?.room ? actorKeyFor(ctx) : ownerKey), dropNotices: drainDropNotices(ctx?.room ? actorKeyFor(ctx) : ownerKey), loot: homelandPackView(ownerKey), dropEvents: drainDropEvents(ownerKey), buildPieces, moonShrooms, runes, shrubs, purifies, darkGrowth, warding: wardingView(ownerKey, ctx?.room ? actorKeyFor(ctx) : ownerKey, Date.now()), alchemy: alchemyView(ctx?.room ? actorKeyFor(ctx) : ownerKey), defenceWorks: [...(sqlite.prepare("SELECT id, placement_id AS placementId, kind, nodes FROM defence_works WHERE owner_key = ?").all(ownerKey) as any[]).map(w => { let nodes: { q: number; r: number; hp: number; maxHp: number; mote?: number; pq?: number; pr?: number; born?: number; bank?: number }[] = []; try { nodes = JSON.parse(w.nodes ?? "[]"); } catch { nodes = []; } return { id: Number(w.id), placementId: Number(w.placementId), kind: String(w.kind), nodes }; }), ...shrubWorks] };
   },
@@ -23984,21 +24130,26 @@ export const handlers = {
           // falls under a lit beacon, but its sanctuary
           // purifies nothing while the beacon is held —
           // no ground is gained under light.)
-          if ((spot as any).cursed && !beaconHeld(ownerKey, now)) {
-            await db.update(schema.territoryTiles)
-              .set({ cursed: 0, element: "root", curseHp: null, curseMaxHp: null, ...PURIFIED_TILE_FIELDS })
-              .where(eq(schema.territoryTiles.id, spot.id));
-            (spot as any).cursed = 0;
-            (spot as any).element = "root";
-            // THE SPRIGS FILL: the sanctuary's root ground
-            // is born grassed.
-            await grantRootSprigBaseline(spot as any);
+          // THE GLOWING HEX (Nigel, 2026-12-22): a star
+          // falling within cursed tiles creates the glowing
+          // hex and begins to purify the territory over
+          // time, column by column (settleStarHexes) — the
+          // instant sanctuary this replaces is retired by
+          // his word. The fall itself is served with his
+          // meteor artwork, and the world graph's road runs
+          // at the fall spot.
+          if ((spot as any).cursed) {
+            ensureStarHexTable();
+            sqlite.prepare("INSERT INTO star_hexes (owner_key, tile_id, settled_at) VALUES (?, ?, ?) ON CONFLICT(owner_key, tile_id) DO UPDATE SET settled_at = excluded.settled_at")
+              .run(ownerKey, spot.id, now);
           }
+          await fireWorldEvent(ownerKey, "star_falls", { tileId: spot.id, q: spot.q, r: spot.r });
         }
         anchor = anchor + hours * 3600000;
       }
       sqlite.prepare("UPDATE tender_attention SET starfall_anchor_at = ?, starfall_seen_at = ? WHERE owner_key = ?").run(anchor, now, ownerKey);
     }
+    await settleStarHexes(ownerKey);
     // Fetch parties land, gather, and ride home.
     await this.settleSeedMissions(ownerKey);
     // Arrivals — THE LANDING (the Token Strip, Nigel
@@ -26443,7 +26594,7 @@ export const handlers = {
   },
   async saveBlueprintGraph(args: unknown) {
     const parsed = z.object({ id: z.number().int().positive().optional(), name: z.string().min(1).max(80),
-      kind: z.enum(["behaviour", "spell"]), doc: z.unknown() }).safeParse(args);
+      kind: z.enum(["behaviour", "spell", "world"]), doc: z.unknown() }).safeParse(args);
     if (!parsed.success) badRequest("The graph needs a name, a kind, and its nodes and wires.");
     const out = saveBlueprint(parsed.data as any);
     if ("error" in out) badRequest(out.error);
@@ -27197,7 +27348,11 @@ export const handlers = {
     if (actorKeyFor(ctx) === ownerKey) {
       const wasLit = Number(row?.lit ?? 0) === 1;
       if (parsed.data.lit && !wasLit) recordRoadEvent(ownerKey, "lit");
-      if (!parsed.data.lit && wasLit) recordRoadEvent(ownerKey, "doused");
+      if (!parsed.data.lit && wasLit) {
+        recordRoadEvent(ownerKey, "doused");
+        const home = sqlite.prepare("SELECT id FROM territory_tiles WHERE owner_key = ? AND q = 0 AND r = 0").get(ownerKey) as any;
+        if (home) await fireWorldEvent(ownerKey, "beacon_unlit", { tileId: home.id, q: 0, r: 0 });
+      }
       await pokeEntranceRoad(ownerKey);
     }
     return z.object({ ok: z.literal(true), battle: z.object({ shadowMatter: z.number(), protectionBankMs: z.number(), lighthouseLit: z.boolean(), waveIntensity: z.number() }) }).parse({ ok: true, battle: await battleStateView(ownerKey) });
