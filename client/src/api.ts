@@ -1723,6 +1723,11 @@ export const api = {
    *  over time; painting again calls the rain off. */
   createWater: (args: { tileId: number; columns?: { i: number; j: number }[] }) =>
     post<{ ok: true; raining: boolean; tileId: number; tideHands?: number; notice: string }>("createWater", args),
+  /** WATER-EMITTING BRICKS (Nigel, 2026-12-23): spring /
+   *  waterlogged / outlet on exact hex columns — no Tide
+   *  attunement, no energy. Paint again lifts (outlet turns). */
+  placeWaterEmitter: (args: { kind: "spring" | "waterlogged" | "outlet" | "clear"; columns: { tileId: number; i: number; j: number }[] }) =>
+    post<{ ok: true; kind: string; placed: number; lifted: number; turned: number; notice: string }>("placeWaterEmitter", args),
   terraformFound: (args: { coords: { q: number; r: number; z?: number }[] }) =>
     post<{ ok: true; founded: { id: number; q: number; r: number; z: number }[] }>("terraformFound", args),
   /** TENDER TERRAFORM (Nigel, 2026-12-15): hold a point and

@@ -667,7 +667,7 @@ export interface VoxelLand3DProps {
   worldEvents?: { id: number; kind: string; tileId: number; q: number; r: number; at: number; burst?: number; colour?: string }[];
   starHexes?: { tileId: number; q: number; r: number }[];
   /** WATER (Nigel, 2026-12-22): served cells/rain/falls. */
-  water?: { cells: { i: number; j: number; tileId: number; level: number; source: boolean; lake: boolean; ground: number }[]; rain: { tileId: number; raining: boolean; q: number; r: number; columns?: { i: number; j: number }[] }[]; falls: { id: number; i: number; j: number; tileId: number; at: number; edge: boolean }[]; moisture?: { tileId: number; avg: number }[]; bending?: { id: number; kind: "orb" | "wave"; awakenedId: number; fromQ: number; fromR: number; poolQ: number; poolR: number; toQ: number; toR: number; volume: number; cells: number; size: number; at: number }[] };
+  water?: { cells: { i: number; j: number; tileId: number; level: number; source: boolean; lake: boolean; ground: number }[]; rain: { tileId: number; raining: boolean; q: number; r: number; columns?: { i: number; j: number }[] }[]; falls: { id: number; i: number; j: number; tileId: number; at: number; edge: boolean }[]; moisture?: { tileId: number; avg: number }[]; bending?: { id: number; kind: "orb" | "wave"; awakenedId: number; fromQ: number; fromR: number; poolQ: number; poolR: number; toQ: number; toR: number; volume: number; cells: number; size: number; at: number }[]; emitters?: { i: number; j: number; tileId: number; kind: "spring" | "waterlogged" | "outlet"; dir: number }[]; passiveTide?: { bodies: number; pointsPerHour: number } };
   weaponStrikes: { tileId: number; at: number; felled: boolean }[];
   /** A tap on a fielded Awokin's tile, with the tap's client
    *  point — Territory opens the Awokin's own orders wheel
@@ -6644,6 +6644,74 @@ function syncWater(rt: Runtime, p: VoxelLand3DProps) {
     spawnFx(rt, burstSpecs(f.id, 6, 0.8), at.x, at.y, top + 0.3, top, "#54c8ec", 1.2);
   }
   if (seenFalls.size > 512) { const keep = [...seenFalls].slice(-256); seenFalls.clear(); for (const id of keep) seenFalls.add(id); }
+
+  // WATER-EMITTING BRICKS (Nigel, 2026-12-23): exact hex
+  // prisms on their columns (corners 30+60k, radius
+  // PRISM_R = S/sqrt3, edge-to-edge — hex law). Spring =
+  // bright Tide cap standing proud of the brick;
+  // waterlogged = translucent water-glass wrapping the
+  // brick's top; outlet = cap with a spout wedge aimed
+  // out its face (dir), so the aim reads at a glance.
+  {
+    const emitters = p.water?.emitters ?? [];
+    const counts = { spring: 0, waterlogged: 0, outlet: 0 };
+    if (emitters.length) {
+      const capPos: number[] = []; const glassPos: number[] = []; const spoutPos: number[] = [];
+      const triInto = (arr: number[], a: number[], b: number[], c2: number[]) => arr.push(...a, ...b, ...c2);
+      const dirs: [number, number][] = [[1,0],[1,-1],[0,-1],[-1,0],[-1,1],[0,1]];
+      for (const e of emitters.slice(0, 2000)) {
+        counts[e.kind]++;
+        const at = axialWorld(e.i / 17, e.j / 17);
+        const top = waterColumnTopZ(land, e.i, e.j);
+        const ringAt = (z: number, rad: number) => CORNERS.map(([cx, cy]) => [at.x + cx * rad, at.y + cy * rad, z]);
+        if (e.kind === "waterlogged") {
+          const z0 = top - HEX_HEIGHT * 0.55, z1 = top + HEX_HEIGHT * 0.18;
+          const lo = ringAt(z0, PRISM_R * 1.02), hi = ringAt(z1, PRISM_R * 1.02);
+          for (let k = 0; k < 6; k++) {
+            const k2 = (k + 1) % 6;
+            triInto(glassPos, lo[k], lo[k2], hi[k2]); triInto(glassPos, lo[k], hi[k2], hi[k]);
+            triInto(glassPos, [at.x, at.y, z1], hi[k], hi[k2]);
+          }
+        } else {
+          const z0 = top + HEX_HEIGHT * 0.06, z1 = top + HEX_HEIGHT * 0.62;
+          const lo = ringAt(z0, PRISM_R * 0.82), hi = ringAt(z1, PRISM_R * 0.82);
+          for (let k = 0; k < 6; k++) {
+            const k2 = (k + 1) % 6;
+            triInto(capPos, lo[k], lo[k2], hi[k2]); triInto(capPos, lo[k], hi[k2], hi[k]);
+            triInto(capPos, [at.x, at.y, z1], hi[k], hi[k2]);
+          }
+          if (e.kind === "outlet") {
+            const [di, dj] = dirs[((e.dir % 6) + 6) % 6];
+            const nat = axialWorld((e.i + di) / 17, (e.j + dj) / 17);
+            const dx = nat.x - at.x, dy = nat.y - at.y, dl = Math.hypot(dx, dy) || 1;
+            const ux = dx / dl, uy = dy / dl, px = -uy, py = ux;
+            const tipZ = top + HEX_HEIGHT * 0.3, baseZ = top + HEX_HEIGHT * 0.62;
+            const tip = [at.x + ux * PRISM_R * 1.9, at.y + uy * PRISM_R * 1.9, tipZ];
+            const bl = [at.x + px * PRISM_R * 0.5, at.y + py * PRISM_R * 0.5, baseZ];
+            const br = [at.x - px * PRISM_R * 0.5, at.y - py * PRISM_R * 0.5, baseZ];
+            triInto(spoutPos, bl, br, tip);
+            triInto(spoutPos, [bl[0], bl[1], top], [br[0], br[1], top], tip);
+          }
+        }
+      }
+      const addMesh = (pos: number[], color: string, opacity: number, order: number) => {
+        if (!pos.length) return;
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+        const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color, transparent: true, opacity,
+          depthWrite: false, side: THREE.DoubleSide,
+          polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 }));
+        mesh.frustumCulled = false; mesh.renderOrder = order;
+        (mesh as any).userData.waterEmitters = true;
+        group.add(mesh);
+      };
+      addMesh(capPos, "#1f7fd0", 0.92, 4);
+      addMesh(glassPos, "#54c8ec", 0.4, 4);
+      addMesh(spoutPos, "#dff4fc", 0.95, 5);
+    }
+    (window as any).__v08WaterEmitters = { ...counts, total: emitters.length,
+      passiveTideBodies: p.water?.passiveTide?.bodies ?? 0, at: Date.now() };
+  }
 
   // TIDE BENDING (Nigel, 2026-12-23, all three examples):
   // served bending events draw the orb / wave wall; idle

@@ -4904,6 +4904,25 @@ export default function Table({ campaignDoor = false }: { campaignDoor?: boolean
                 return <polygon key={`water-${c.i}-${c.j}`} data-water-cell={c.source ? "source" : c.lake ? "lake" : "flow"}
                   points={hexCellPoints(origin.cx + px, origin.cy + py, TILE_SIZE / 17, 1.16)} fill="#2e9fd8" opacity={1} pointerEvents="none" />;
               })}
+              {/* WATER-EMITTING BRICKS (Nigel, 2026-12-23):
+                  exact hex marks on their columns — spring
+                  bright, waterlogged glassy, outlet with a
+                  spout tick aimed out its face. */}
+              {(((shared as any).water?.emitters ?? []) as any[]).map((e: any) => {
+                const origin = centerOf("0,0"); if (!origin) return null;
+                const { px, py } = isoOffset(e.i / 17, e.j / 17, TILE_SIZE);
+                const cx = origin.cx + px, cy = origin.cy + py;
+                const dirs: [number, number][] = [[1,0],[1,-1],[0,-1],[-1,0],[-1,1],[0,1]];
+                const [di, dj] = dirs[((e.dir % 6) + 6) % 6];
+                const step = isoOffset(di / 17, dj / 17, TILE_SIZE);
+                return <g key={`emitter-${e.i}-${e.j}`} data-water-emitter={e.kind} pointerEvents="none">
+                  <polygon points={hexCellPoints(cx, cy, TILE_SIZE / 17, 0.92)}
+                    fill={e.kind === "waterlogged" ? "#54c8ec" : "#1f7fd0"}
+                    opacity={e.kind === "waterlogged" ? 0.45 : 0.95} />
+                  {e.kind === "outlet" && <line x1={cx} y1={cy} x2={cx + step.px * 1.6} y2={cy + step.py * 1.6}
+                    stroke="#dff4fc" strokeWidth={2} />}
+                </g>;
+              })}
               {(((shared as any).water?.cells ?? []) as any[])
                 .filter((c: any) => sky.mood === "storm" || (((shared as any).water?.rain ?? []) as any[]).some((rn: any) => rn.raining && rn.tileId === c.tileId))
                 .slice(0, 300).map((c: any) => {
