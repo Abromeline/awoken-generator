@@ -105,7 +105,7 @@ import shrubArt from "./assets/shrubs/shrub.png";
 import { grassFrameAt, GRASS_SEQS } from "./grassFx";
 import { BRAMBLE_FRAMES } from "./brambleFx";
 import { windLeanDeg, bendDeg, grassThickness, seedMote } from "./rootGrowthFx";
-import { bendMode, bendOrbitAt, bendOrbitCount, bendSpecs, BEND_MAX_AWOKIN, type BendElement, type BendMode } from "./elementalBendingFx";
+import { bendMode, bendOrbitAt, bendOrbitCount, bendSpecs, bendOrbitRadius, tideOrbRadius, tideWaveDims, BEND_BODY_SIZE, BEND_MAX_AWOKIN, type BendElement, type BendMode } from "./elementalBendingFx";
 import seedBeaconArt from "./assets/starseed/beacon.png";
 import rockColor from "./assets/voxel/rock-color.jpg";
 import rockNormal from "./assets/voxel/rock-normalgl.jpg";
@@ -5718,18 +5718,27 @@ function advanceBending(rt: Runtime, now: number) {
       for (let i = 0; i < w.count; i++) {
         let body: THREE.Object3D;
         if (w.el === "stone") {
-          body = new THREE.Mesh(hexBrickGeometry(), new THREE.MeshStandardMaterial({
-            color: new THREE.Color("#9a7d5a"), roughness: 0.85, flatShading: true,
-            emissive: new THREE.Color("#3a2c1a"), emissiveIntensity: 0.35 }));
-          body.scale.setScalar(0.52);
+          // SCALE TRUTH (Nigel's photo): a guard brick is
+          // ONE map brick — exact lattice radius, one edge
+          // tall, rock skin, the carried-brick road. The
+          // old scaled meteor geometry read as a conjured
+          // cluster 2.85x too large.
+          const topB = new Bucket();
+          addPrism(topB, topB, 0, 0, 1, PRISM_R, MATTER.rock.span);
+          body = topB.build(rt.mats.rock) ?? new THREE.Group();
+        } else if (w.el === "sky") {
+          // Sky has no body art of Nigel's to wear: the
+          // vortex is its tangential air particles alone,
+          // never tinted shard art standing in for wind.
+          body = new THREE.Group();
         } else {
           const tex = w.el === "root"
             ? brambleTexture(BRAMBLE_FRAMES[Math.floor(BRAMBLE_FRAMES.length * 0.7)])
-            : w.el === "fire" ? rt.shardFrameTex[i % rt.shardFrameTex.length] : rt.shardTex;
+            : rt.shardFrameTex[i % rt.shardFrameTex.length];
           const spr = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex,
             color: new THREE.Color(w.el === "root" ? "#ffffff" : ELEMENT_FX[w.el]),
             transparent: true, depthWrite: false, fog: false }));
-          const sc = w.el === "root" ? 2.0 : w.el === "fire" ? 1.5 : 1.15;
+          const sc = BEND_BODY_SIZE[w.el];
           spr.scale.set(sc, sc * (w.el === "fire" ? 0.53 : 0.8), 1);
           body = spr;
         }
@@ -5740,19 +5749,23 @@ function advanceBending(rt: Runtime, now: number) {
       rt.bendBodies.set(id, rec);
     }
     const cx = g.spr.position.x, cy = g.spr.position.y, cz = g.spr.position.z;
-    const radius = w.mode === "defend" ? 3.1 : 2.5;
+    const radius = bendOrbitRadius(w.mode);
     rec.bodies.forEach((body, i) => {
       const at = bendOrbitAt(w.el, i, w.count, t + id * 0.37, w.mode);
-      body.position.set(cx + at.x * radius, cy + at.y * radius, cz + 0.7 + at.z * 1.7);
-      if (body instanceof THREE.Mesh) body.rotation.set(0, 0, at.rot);
+      body.position.set(cx + at.x * radius, cy + at.y * radius, cz - 0.6 + at.z * 1.1);
+      // no spin: a real brick held by mind does not tumble
+      if (body instanceof THREE.Mesh) body.rotation.set(0, 0, 0);
       const m = (body as THREE.Sprite).material as THREE.SpriteMaterial | undefined;
       if (m && "opacity" in m) m.opacity = Math.max(0.08, at.alpha);
     });
+    (window as any).__v08Bending = { awokin: rt.bendBodies.size,
+      stoneBrickR: Math.round(PRISM_R * 1000) / 1000, hexH: Math.round(HEX_HEIGHT * 1000) / 1000,
+      orbitRadius: radius, bodySize: BEND_BODY_SIZE[w.el], at: Date.now() };
     const cadence = w.mode === "defend" ? 130 : w.mode === "work" ? 190 : 280;
     if (now - rec.lastEmit > cadence) {
       rec.lastEmit = now;
       spawnFx(rt, bendSpecs(w.el, id * 31 + Math.floor(now / cadence), w.mode === "idle" ? 2 : 3, w.mode),
-        cx, cy, cz + 0.9, cz - 0.4, ELEMENT_FX[w.el], 2.6);
+        cx, cy, cz + 0.4, cz - 1.2, ELEMENT_FX[w.el], 1.4);
     }
   }
 }
@@ -6611,7 +6624,7 @@ function syncTideBending(rt: Runtime, p: VoxelLand3DProps) {
     const toZ = seatTopAt(land, b.toQ, b.toR) + 1.6;
     const group = new THREE.Group(); group.renderOrder = 9; rt.scene.add(group);
     if (b.kind === "orb") {
-      const r = 1.5 * b.size;
+      const r = tideOrbRadius(b.volume);
       const orb = new THREE.Mesh(new THREE.SphereGeometry(r, 28, 20),
         new THREE.MeshBasicMaterial({ color: "#37b6dd", transparent: true, opacity: 0.55, depthWrite: false }));
       orb.position.set(pool.x, pool.y, poolZ + r); orb.renderOrder = 9; group.add(orb);
@@ -6635,11 +6648,11 @@ function syncTideBending(rt: Runtime, p: VoxelLand3DProps) {
       // width/height by body size, crest spray at spawn.
       const dx = to.x - pool.x, dy = to.y - pool.y, dl = Math.hypot(dx, dy) || 1;
       const ux = dx / dl, uy = dy / dl, px = -uy, py = ux;
-      const W = 7 * b.size, H = 6.5 * b.size;
+      const dims = tideWaveDims(b.size); const W = dims.halfW, H = dims.h;
       const seg = 24, rows = 10, pos: number[] = [], idx: number[] = [];
       for (let j = 0; j <= rows; j++) { const v = j / rows;
         for (let i = 0; i <= seg; i++) { const u = i / seg * 2 - 1;
-          const curl = Math.sin(v * Math.PI * 0.72) * 2.6 * b.size;
+          const curl = Math.sin(v * Math.PI * 0.72) * dims.curl;
           const x = pool.x + px * u * W + ux * curl;
           const y = pool.y + py * u * W + uy * curl;
           const z = poolZ - 1 + Math.sin(Math.min(1, v * 1.15) * Math.PI / 2) * H * (1 - Math.abs(u) * 0.22);
@@ -6653,7 +6666,7 @@ function syncTideBending(rt: Runtime, p: VoxelLand3DProps) {
       // crest lines following the curl (the example's bands)
       for (let band = 1; band <= 4; band++) { const v = band / 5, lp: number[] = [];
         for (let i = 0; i <= seg; i++) { const u = i / seg * 2 - 1;
-          const curl = Math.sin(v * Math.PI * 0.72) * 2.6 * b.size;
+          const curl = Math.sin(v * Math.PI * 0.72) * dims.curl;
           lp.push(pool.x + px * u * W + ux * curl, pool.y + py * u * W + uy * curl,
             poolZ - 1 + Math.sin(Math.min(1, v * 1.15) * Math.PI / 2) * H * (1 - Math.abs(u) * 0.22) + 0.06); }
         const lg = new THREE.BufferGeometry();
@@ -6693,7 +6706,7 @@ function syncTideIdle(rt: Runtime, p: VoxelLand3DProps) {
     const z = waterColumnTopZ(land, near.i, near.j, near.ground) + 1.1;
     const ribbons: THREE.Mesh[] = [];
     for (let k = 0; k < 2; k++) {
-      const ring = new THREE.Mesh(new THREE.TorusGeometry(2.6 - k * 0.8, 0.09, 8, 48),
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(1.5 - k * 0.55, 0.06, 8, 48),
         new THREE.MeshBasicMaterial({ color: "#54c8ec", transparent: true, opacity: 0.65 - k * 0.2, depthWrite: false }));
       ring.position.set(at.x, at.y, z + k * 0.55); ring.rotation.x = 0.35 + k * 0.22; ring.renderOrder = 8;
       group.add(ring); ribbons.push(ring);
@@ -6718,14 +6731,14 @@ function advanceTideBending(rt: Runtime, dt: number) {
       bends.splice(i, 1); continue; }
     if (b.kind === "orb") {
       // lift (0-.35), throw on a gravity arc (.35-.8), burst
-      if (t < 0.35) { const k = t / 0.35; b.orb.position.z = b.fz + k * 2.2; b.orb.scale.setScalar(0.55 + k * 0.45); }
+      if (t < 0.35) { const k = t / 0.35; b.orb.position.z = b.fz + k * 1.2; b.orb.scale.setScalar(0.55 + k * 0.45); }
       else { const k = (t - 0.35) / 0.45;
         if (k <= 1) { b.streams.visible = false;
           b.orb.position.set(b.fx + (b.tx - b.fx) * k, b.fy + (b.ty - b.fy) * k,
-            b.fz + 2.2 + (b.tz - b.fz - 2.2) * k + Math.sin(Math.PI * k) * 3.2); }
+            b.fz + 1.2 + (b.tz - b.fz - 1.2) * k + Math.sin(Math.PI * k) * 1.8); }
         else if (!b.burst) { b.burst = true; b.orb.visible = false;
           tideDroplets(rt, b.tx, b.ty, b.tz, b.tz - 1.6, 52, b.seed);
-          spawnRing(rt, b.tx, b.ty, b.tz - 1.6, "#54c8ec", 5.5, 0.8); } }
+          spawnRing(rt, b.tx, b.ty, b.tz - 1.6, "#54c8ec", 3, 0.8); } }
     } else {
       // rise, crash toward the foe, settle back to basin
       const crash = t < 0.45 ? t / 0.45 * 0.35 : t < 0.7 ? 0.35 + (t - 0.45) / 0.25 * 0.65 : 1 - (t - 0.7) / 0.3;
@@ -6744,7 +6757,7 @@ function advanceTideBending(rt: Runtime, dt: number) {
       ring.position.z = idle.cz + k * 0.55 + Math.sin(idle.phase * 1.7 + k) * 0.22; });
     const pos = idle.drops.geometry.getAttribute("position") as THREE.BufferAttribute;
     for (let n = 0; n < pos.count; n++) { const a = idle.phase * 1.4 + n / pos.count * Math.PI * 2;
-      const rad = 1.4 + (n % 5) * 0.42, fall = ((now / 1400 + n * 0.37) % 1);
+      const rad = 0.8 + (n % 5) * 0.28, fall = ((now / 1400 + n * 0.37) % 1);
       pos.setXYZ(n, idle.cx + Math.cos(a) * rad, idle.cy + Math.sin(a) * rad, idle.cz + 1.5 - fall * 1.7); }
     pos.needsUpdate = true;
   }

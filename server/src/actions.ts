@@ -14542,6 +14542,55 @@ export type TideBendingEvent = { id: number; kind: "orb" | "wave"; awakenedId: n
 const tideBendingLog = new Map<string, TideBendingEvent[]>();
 const tideBendingCooldown = new Map<string, number>();
 let tideBendingSeq = 0;
+
+/* ELEMENTAL DEFEND BENDING (Nigel's facade audit,
+ * 2026-12-23): defend mode was drawn but effected
+ * nothing — the strike's standing riders (Stone cracked,
+ * Sky shove, Tide wet + water bending) were the whole
+ * effect, and Root/Fire had none. A landed strike now
+ * bends the element into the world on a cooldown, the
+ * same stores the whims write: Stone/Sky lay attunement
+ * into the defender's column bank (the rise law reads
+ * it), Root thickens sprigs and its vine holds the foe
+ * briefly, Fire lays imbued fire into the ground
+ * (warmth/baking/float read it). No new damage is
+ * invented; the bending changes the land and the foe's
+ * standing, never a visual over unchanged state.
+ * Keeper measures: 8s cooldown, +1 bank, +2 sprigs,
+ * 1.5s vine hold, +1 imbued fire — flagged for Nigel. */
+export const BEND_DEFEND_COOLDOWN_MS = 8000;
+const bendDefendCooldown = new Map<string, number>();
+export function bendElementDefend(ownerKey: string, f: any, target: any, now: number):
+    { element: string; laid: number } | null {
+  const el = f?.dominant as "stone" | "sky" | "root" | "fire" | undefined;
+  if (el !== "stone" && el !== "sky" && el !== "root" && el !== "fire") return null;
+  const cdKey = `${ownerKey}:${f.awakenedId}:${el}`;
+  if (now < (bendDefendCooldown.get(cdKey) ?? 0)) return null;
+  const tile = sqlite.prepare("SELECT id, cursed, sprigs, imbued_fire AS imbuedFire FROM territory_tiles WHERE id = ? AND owner_key = ?")
+    .get(f.tileId, ownerKey) as any;
+  if (!tile || tile.cursed) return null;
+  bendDefendCooldown.set(cdKey, now + BEND_DEFEND_COOLDOWN_MS);
+  let laid = 0;
+  if (el === "stone" || el === "sky") {
+    const ci = Math.round((f.q ?? 0) * COLUMN_LATTICE_STEP);
+    const cj = Math.round((f.r ?? 0) * COLUMN_LATTICE_STEP);
+    const c = columnStateOf(ownerKey, tile.id, ci, cj);
+    const before = c.bank[el];
+    c.bank[el] = Math.min(RISE_PER_ELEMENT_POINTS, before + 1);
+    if (c.bank[el] > before) { persistColumnState(ownerKey, tile.id, c); laid = c.bank[el] - before; }
+  } else if (el === "root") {
+    const sprigs = Math.min(60, (Number(tile.sprigs) || 0) + 2);
+    laid = sprigs - (Number(tile.sprigs) || 0);
+    if (laid > 0) sqlite.prepare("UPDATE territory_tiles SET sprigs = ? WHERE id = ?").run(sprigs, tile.id);
+    if (target && !target.dead)
+      target.heldUntil = Math.max(Number(target.heldUntil) || 0, now + 1500);
+  } else {
+    const imbued = Math.min(40, (Number(tile.imbuedFire) || 0) + 1);
+    laid = imbued - (Number(tile.imbuedFire) || 0);
+    if (laid > 0) sqlite.prepare("UPDATE territory_tiles SET imbued_fire = ? WHERE id = ?").run(imbued, tile.id);
+  }
+  return { element: el, laid };
+}
 function ensureWaterTables(): void {
   sqlite.exec(`CREATE TABLE IF NOT EXISTS water_cells (
     owner_key TEXT NOT NULL, col_i INTEGER NOT NULL, col_j INTEGER NOT NULL,
@@ -17331,6 +17380,11 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
       // water bends that water — orb or wave wall by the
       // body's size (volume drawn from the pool itself).
       if (f.dominant === "tide") bendTideWater(ownerKey, f, target, tNow);
+      // ELEMENTAL DEFEND BENDING: a landed Stone/Root/
+      // Fire/Sky strike bends its element into the world
+      // (bank / sprigs+vine hold / imbued fire), so the
+      // drawn defend form is never a facade.
+      else bendElementDefend(ownerKey, f, target, tNow);
       // THE STRIKE WITNESS (the Token Strip, above): the blow
       // is recorded where the referee struck it — the point
       // the dark stood on at the striking, before any shove
