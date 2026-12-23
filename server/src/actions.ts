@@ -408,6 +408,58 @@ function findRoad(tiles: { id: number; q: number; r: number; cursed: number; z?:
   }
   return null;
 }
+/** The march road (Nigel, 2026-12-23: orders to purified
+ *  ground kept saying the road crosses cursed ground). The
+ *  old road was curse-blind breadth-first — the shortest
+ *  road in steps, even when it clipped cursed tiles a
+ *  purified road ran beside — and the warding refusal then
+ *  judged THAT road, so a click on purified territory was
+ *  refused for a crossing the company never needed to make.
+ *  This road is chosen by the price it will be charged:
+ *  a cursed step costs twice a clean one (the march's own
+ *  weighting), and unkept cursed ground the warding does
+ *  not shelter costs so much that any purified or kept
+ *  road, however long, is taken first. Only when no such
+ *  road exists does the road truly cross the curse, and
+ *  only then does the refusal speak. Dijkstra over the
+ *  same ground graph findAnyRoad walks. */
+function findMarchRoad(tiles: { id: number; q: number; r: number; cursed: number; z?: number; buildStage?: number }[], fromId: number, toId: number, stepBlocked: ((fx: number, fy: number, tx: number, ty: number) => boolean) | undefined, sheltered: (tileId: number) => boolean): number[] | null {
+  const byId = new Map(tiles.map(t => [t.id, t]));
+  const byCoord = new Map(tiles.filter(t => (t.z ?? 0) === 0 && (t.buildStage ?? 0) !== 1).map(t => [`${t.q},${t.r}`, t]));
+  const from = byId.get(fromId), to = byId.get(toId);
+  if (!from || !to || (to.z ?? 0) !== 0 || (to.buildStage ?? 0) === 1) return null;
+  if (fromId === toId) return [fromId];
+  const DIRS = [[1, 0], [1, -1], [0, -1], [-1, 0], [-1, 1], [0, 1]];
+  const UNSHELTERED_CURSE = 1_000_000;
+  const dist = new Map<number, number>([[fromId, 0]]);
+  const prev = new Map<number, number>();
+  const open: { id: number; d: number }[] = [{ id: fromId, d: 0 }];
+  while (open.length) {
+    let bi = 0;
+    for (let i = 1; i < open.length; i++) if (open[i].d < open[bi].d) bi = i;
+    const cur = open.splice(bi, 1)[0];
+    if (cur.d > (dist.get(cur.id) ?? Infinity)) continue;
+    if (cur.id === toId) break;
+    const ct = byId.get(cur.id)!;
+    for (const [dq, dr] of DIRS) {
+      const n = byCoord.get(`${ct.q + dq},${ct.r + dr}`);
+      if (!n) continue;
+      if (stepBlocked && stepBlocked(ct.q, ct.r, n.q, n.r)) continue;
+      const step = n.cursed ? (sheltered(n.id) ? 2 : UNSHELTERED_CURSE) : 1;
+      const nd = cur.d + step;
+      if (nd < (dist.get(n.id) ?? Infinity)) {
+        dist.set(n.id, nd);
+        prev.set(n.id, cur.id);
+        open.push({ id: n.id, d: nd });
+      }
+    }
+  }
+  if (!prev.has(toId)) return null;
+  const road = [toId];
+  let walk = toId;
+  while (walk !== fromId) { walk = prev.get(walk)!; road.unshift(walk); }
+  return road;
+}
 // ── THE HEX BUILDING SYSTEM (Nigel, 2026-10-25 — "IMPLEMENT") ──
 // Slice 1, the ground floor: build mode's pieces on the homeland.
 // A piece's record holds its own FOOTPRINT — a polygon in map
@@ -26301,7 +26353,13 @@ export const handlers = {
       if (!groundRow) badRequest("No road runs there — the ground itself bars the way.");
       roadDestId = groundRow.id;
     }
-    const groundRoad = findAnyRoad(tiles as any, marchOriginId, roadDestId, buildStepBlocked(ownerKey));
+    // The road is chosen sheltered-aware (findMarchRoad):
+    // purified and kept ground first, so the refusal below
+    // only speaks when every road truly crosses the curse.
+    const keptForRoad = keptTileIds(ownerKey, Date.now());
+    const wardedForRoad = wardingRaised(ownerKey);
+    const groundRoad = findMarchRoad(tiles as any, marchOriginId, roadDestId, buildStepBlocked(ownerKey),
+      (id) => !!opts?.blessedRoad || wardedForRoad || keptForRoad.has(id));
     if (!groundRoad) badRequest("No road runs there — the ground itself bars the way.");
     const road = roadDestId === tileId ? groundRoad : [...groundRoad, tileId];
     // THE ROAD RULE (Dark Builds, Build 2, 2026-11-20 —
