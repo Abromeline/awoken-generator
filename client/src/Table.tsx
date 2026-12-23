@@ -4902,7 +4902,7 @@ export default function Table({ campaignDoor = false }: { campaignDoor?: boolean
                 const origin = centerOf("0,0"); if (!origin) return null;
                 const { px, py } = isoOffset(c.i / 17, c.j / 17, TILE_SIZE);
                 return <polygon key={`water-${c.i}-${c.j}`} data-water-cell={c.source ? "source" : c.lake ? "lake" : "flow"}
-                  points={hexCellPoints(origin.cx + px, origin.cy + py, TILE_SIZE / 17, 1.16)} fill="#2e9fd8" opacity={0.72} pointerEvents="none" />;
+                  points={hexCellPoints(origin.cx + px, origin.cy + py, TILE_SIZE / 17, 1.16)} fill="#2e9fd8" opacity={1} pointerEvents="none" />;
               })}
               {(((shared as any).water?.cells ?? []) as any[])
                 .filter((c: any) => sky.mood === "storm" || (((shared as any).water?.rain ?? []) as any[]).some((rn: any) => rn.raining && rn.tileId === c.tileId))

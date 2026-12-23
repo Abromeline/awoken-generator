@@ -5928,39 +5928,69 @@ function syncWater(rt: Runtime, p: VoxelLand3DProps) {
   (rt as any).waterRain = undefined;
   const cells = p.water?.cells ?? [];
   if (cells.length) {
-    // SEAMLESS WATER (Nigel, 2026-12-22): full-radius hex
-    // prisms edge-to-edge (corners 30+60k, hex law), one
-    // flat unlit colour, and one surface height per
-    // connected body - no visible edges between water
-    // hexes; the only edge is the shoreline.
-    const geo = new THREE.CylinderGeometry(PRISM_R, PRISM_R, 1, 6);
-    geo.rotateX(Math.PI / 2);
-    const mat = new THREE.MeshBasicMaterial({ color: "#2e9fd8", transparent: true, opacity: 0.72, depthWrite: false });
+    // SEAMLESS HEIGHTFIELD WATER (Nigel, 2026-12-22/23):
+    // one merged surface, not a prism per hex. Each cell
+    // contributes its top hex at its own surface height
+    // (ground seat + depth), and a side face ONLY where
+    // the neighbour is absent or its surface stands
+    // lower — the shoreline, and the waterfall face at a
+    // cliff. Internal edges draw nothing, so no hex
+    // edges show inside a body; different bodies stand
+    // at their own heights. Corners 30+60k, radius
+    // PRISM_R = S/sqrt3, edge-to-edge (hex law).
     const byKey = new Map(cells.map(c => [`${c.i},${c.j}`, c]));
-    const surfH = new Map<string, number>();
-    const seenC = new Set<string>();
+    const dirs: [number, number][] = [[1,0],[1,-1],[0,-1],[-1,0],[-1,1],[0,1]];
+    const edgeK = [5, 4, 3, 2, 1, 0]; // dir -> shared edge's first corner
+    const topZ = new Map<string, number>();
+    const baseZ = new Map<string, number>();
+    // One surface height per body segment: cells whose
+    // surfaces stand within half a hex of each other are
+    // one body and draw at its highest surface — a pool
+    // is one flat sheet, never stepped hex tops with
+    // side faces and transparency overlaps between them
+    // (the checkerboard Nigel saw). A cliff drop over
+    // half a hex starts a new segment below, joined by
+    // the waterfall face at the shoreline edge.
+    const surfOf = (c: typeof cells[number]) => c.ground + Math.min(c.level, 32) / 8;
+    const seenSeg = new Set<string>();
     for (const c of cells) {
-      const k0 = `${c.i},${c.j}`; if (seenC.has(k0)) continue;
-      const comp: typeof cells = []; const queue = [c]; seenC.add(k0);
+      baseZ.set(`${c.i},${c.j}`, hexZ(c.ground));
+      const k0 = `${c.i},${c.j}`; if (seenSeg.has(k0)) continue;
+      const comp: typeof cells = []; const queue = [c]; seenSeg.add(k0);
       while (queue.length) { const cur = queue.pop()!; comp.push(cur);
-        for (const [di, dj] of [[1,0],[1,-1],[0,-1],[-1,0],[-1,1],[0,1]]) {
-          const nk = `${cur.i + di},${cur.j + dj}`; const n = byKey.get(nk);
-          if (n && !seenC.has(nk) && n.ground === c.ground) { seenC.add(nk); queue.push(n); } } }
-      const h = 0.12 + (Math.max(...comp.map(x => x.level)) / 8) * 0.5;
-      for (const x of comp) surfH.set(`${x.i},${x.j}`, h);
+        for (const [di, dj] of dirs) {
+          const n = byKey.get(`${cur.i + di},${cur.j + dj}`);
+          if (n && !seenSeg.has(`${n.i},${n.j}`) && Math.abs(surfOf(n) - surfOf(cur)) <= 0.5) {
+            seenSeg.add(`${n.i},${n.j}`); queue.push(n); } } }
+      const z = hexZ(Math.max(...comp.map(surfOf))) + 0.05;
+      for (const x of comp) topZ.set(`${x.i},${x.j}`, z);
     }
-    const im = new THREE.InstancedMesh(geo, mat, Math.min(cells.length, 6000));
-    const m = new THREE.Matrix4(), q = new THREE.Quaternion(), v = new THREE.Vector3(), sc = new THREE.Vector3();
-    cells.slice(0, 6000).forEach((c, idx) => {
+    const pos: number[] = [];
+    const tri = (a: number[], b: number[], c2: number[]) => pos.push(...a, ...b, ...c2);
+    for (const c of cells.slice(0, 6000)) {
       const at = axialWorld(c.i / 17, c.j / 17);
-      const top = seatTopAt(land, c.i / 17, c.j / 17);
-      const h = surfH.get(`${c.i},${c.j}`) ?? 0.3;
-      v.set(at.x, at.y, top + h / 2); sc.set(1, 1, h);
-      m.compose(v, q, sc); im.setMatrixAt(idx, m);
-    });
-    im.instanceMatrix.needsUpdate = true; im.frustumCulled = false; im.renderOrder = 3;
-    (im as any).userData.waterCells = cells.length;
-    group.add(im);
+      const z = topZ.get(`${c.i},${c.j}`)!;
+      const ring = CORNERS.map(([cx, cy]) => [at.x + cx * PRISM_R, at.y + cy * PRISM_R, z]);
+      for (let k = 0; k < 6; k++) tri([at.x, at.y, z], ring[k], ring[(k + 1) % 6]);
+      dirs.forEach(([di, dj], d) => {
+        const nk = `${c.i + di},${c.j + dj}`;
+        const nz = topZ.get(nk);
+        if (nz !== undefined && nz >= z - 0.001) return; // internal edge: nothing drawn
+        const k = edgeK[d];
+        const a = ring[k], b = ring[(k + 1) % 6];
+        const zb = nz !== undefined ? nz : Math.min(baseZ.get(`${c.i},${c.j}`)!, z - HEX_HEIGHT);
+        tri(a, b, [b[0], b[1], zb]);
+        tri(a, [b[0], b[1], zb], [a[0], a[1], zb]);
+      });
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+    const mat = new THREE.MeshBasicMaterial({ color: "#2e9fd8", transparent: true, opacity: 0.72, depthWrite: false, side: THREE.DoubleSide });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.frustumCulled = false; mesh.renderOrder = 3;
+    (mesh as any).userData.waterCells = cells.length;
+    (mesh as any).userData.mergedWaterSurface = true;
+    group.add(mesh);
   }
   (rt as any).lastWaterCells = cells;
   const raining = (p.water?.rain ?? []).filter(r => r.raining);

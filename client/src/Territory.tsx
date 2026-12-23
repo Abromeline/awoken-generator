@@ -11650,7 +11650,7 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
             // cells, one flat colour, no stroke - neighbours
             // merge into one body, edge only at shoreline.
             return <polygon key={`water-${c.i}-${c.j}`} data-water-cell={c.source ? "source" : c.lake ? "lake" : "flow"}
-              points={hexCellPoints(cx, cy, size / 17, 1.16)} fill="#2e9fd8" opacity={0.72} pointerEvents="none" />;
+              points={hexCellPoints(cx, cy, size / 17, 1.16)} fill="#2e9fd8" opacity={1} pointerEvents="none" />;
           })}
           {/* Ripples where rain meets standing water:
               every pool/lake cell under Create Water rain

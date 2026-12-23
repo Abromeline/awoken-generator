@@ -14237,6 +14237,23 @@ export const WATER_MAX_LEVEL = 8;
 export const WATER_BASIN_SOURCES = 7;
 export const WATER_LARGE_BODY = 19;
 export const WATER_RAIN_TIDE_PER_10S = 1;
+/* HEIGHTFIELD WATER (Nigel, 2026-12-23): every column's
+ * water surface is ground + depth (level/8 of a hex).
+ * Water flows only to a neighbour whose surface is
+ * lower, in proportion to the difference, volume
+ * conserved — so it runs downhill, pools only where
+ * the surface truly cannot fall, fills a basin to its
+ * lowest spill point and spills there, and pours off
+ * cliffs as waterfalls. Different bodies stand at
+ * different heights; connected water equalizes. No
+ * basin flag decides pooling. Sources/lakes still
+ * emit (infinity earned by the basin), rain/soil/
+ * evaporation/steam/events stand as before.
+ * Keeper measures: flow time-constant 4s, depth cap
+ * 4 hexes (level 32), smallest standing level 0.01. */
+export const WATER_FLOW_TAU_SEC = 4;
+export const WATER_MAX_DEPTH_LEVEL = 32;
+export const WATER_MIN_LEVEL = 0.01;
 /* RAIN POOLING / SOAK (Nigel, 2026-12-22): rain over a
  * tile is reckoned per column against soil moisture
  * 0–100. Rain arrives at a rate (moisture points/min);
@@ -14458,7 +14475,7 @@ async function settleWater(ownerKey: string, tilesIn?: any[]): Promise<void> {
       if (cells.size >= 6000) return; // budget guard, Keeper measure
       cell = { i, j, tileId: g.tile.id, level: 0, source: false, lake: false, ground: g.ground }; cells.set(key, cell);
     }
-    cell.level = Math.min(WATER_MAX_LEVEL, cell.level + levelDelta);
+    cell.level = Math.min(WATER_MAX_DEPTH_LEVEL, cell.level + levelDelta);
     cell.tileId = g.tile.id; cell.ground = g.ground;
     if (promote && cell.level >= WATER_MAX_LEVEL && !cell.source) {
       const sourcesHere = [...cells.values()].filter(c => c.source && c.tileId === g.tile.id).length;
@@ -14490,23 +14507,9 @@ async function settleWater(ownerKey: string, tilesIn?: any[]): Promise<void> {
       cols[idx] = Math.min(100, mRaw);
       if (excess <= 0) return;
       const levelDelta = excess / 10;
-      // Slope runoff: the excess seeks the low neighbour.
-      let low: { i: number; j: number; ground: number } | null = null;
-      let edgeLow = false;
-      for (const [di, dj] of COLUMN_AXIAL_DIRS) {
-        const ng = ground.get(`${i + di},${j + dj}`);
-        if (!ng) { edgeLow = true; continue; }
-        if (ng.ground < g.ground && (!low || ng.ground < low.ground)) low = { i: i + di, j: j + dj, ground: ng.ground };
-      }
-      if (low) {
-        const frac = Math.min(0.85, 0.4 + 0.15 * (g.ground - low.ground));
-        addSurfaceWater(i, j, levelDelta * (1 - frac), promote);
-        addSurfaceWater(low.i, low.j, levelDelta * frac, promote);
-      } else if (edgeLow && excess > 0) {
-        // Flat at the world's edge: half pools, half pours off.
-        addSurfaceWater(i, j, levelDelta * 0.5, promote);
-        falls.push({ i, j, tileId: tile.id, edge: true });
-      } else addSurfaceWater(i, j, levelDelta, promote);
+      // Heightfield: rain lands where it falls; the flow
+      // below carries it downhill by surface difference.
+      addSurfaceWater(i, j, levelDelta, promote);
     });
   };
 
@@ -14617,78 +14620,93 @@ async function settleWater(ownerKey: string, tilesIn?: any[]): Promise<void> {
     }
   }
 
-  // Sources on uncontained ground (laid before the
-  // containment law, or rim mined away) demote and drain.
-  for (const c of cells.values())
-    if ((c.source || c.lake) && !isContained(c.i, c.j)) { c.source = false; c.lake = false; }
-  // ── Flow steps ──
-  const steps = Math.min(3, Math.max(cells.size ? 1 : 0, Math.floor(elapsedMs / 2000))); // flow settles a few steps; evaporation reckons the capped absence
-  for (let step = 0; step < steps; step++) {
-    const next = new Map<string, WaterCell>();
-    for (const [k, c] of cells) next.set(k, { ...c });
-    const ensure = (i: number, j: number, level: number): WaterCell | null => {
-      const g = ground.get(`${i},${j}`); if (!g) return null;
-      const key = `${i},${j}`;
-      let cell = next.get(key);
-      if (!cell) { cell = { i, j, tileId: g.tile.id, level: 0, source: false, lake: false, ground: g.ground }; next.set(key, cell); }
-      if (level > cell.level) cell.level = Math.min(WATER_MAX_LEVEL, level);
-      cell.tileId = g.tile.id; cell.ground = g.ground;
-      return cell;
-    };
+  // ── HEIGHTFIELD FLOW (Nigel, 2026-12-23) ──
+  // Surface = ground + level/8. Each sub-step, a cell
+  // gives water only to neighbours with a lower surface
+  // (dry neighbour surface = its ground; higher ground
+  // is a dam), proportional to the difference, total
+  // outflow capped so volume is conserved and nothing
+  // goes negative. The world edge is a neighbour with
+  // no floor: water pours over and is gone. A cliff is
+  // a large difference: the lower column receives and
+  // a fall is witnessed — a waterfall, never a sheet
+  // floating on the cliff face. Sources/lakes refill
+  // to full before flowing: emission, the earned
+  // infinity; every other cell only moves what it has.
+  const surfOf = (groundZ: number, level: number) => groundZ + level / WATER_MAX_LEVEL;
+  const flowSec = Math.min(600, Math.max(2, elapsedMs / 1000));
+  const flowSteps = cells.size ? Math.min(30, Math.max(1, Math.ceil(flowSec / 2))) : 0;
+  const flowAlpha = 1 - Math.exp(-(flowSec / Math.max(1, flowSteps)) / WATER_FLOW_TAU_SEC);
+  for (let step = 0; step < flowSteps; step++) {
     for (const c of cells.values()) {
       const gHere = ground.get(`${c.i},${c.j}`);
-      if (!gHere) continue; // ground gone: the water is gone with it
+      if (!gHere) { c.level = 0; continue; } // ground gone: water gone with it
       c.ground = gHere.ground; c.tileId = gHere.tile.id;
-      const self = next.get(`${c.i},${c.j}`)!;
-      self.ground = c.ground; self.tileId = c.tileId;
-      if (c.source || c.lake) self.level = WATER_MAX_LEVEL;
-      let fed = c.source || c.lake;
+      if (c.source || c.lake) c.level = Math.max(c.level, WATER_MAX_LEVEL);
+    }
+    const delta = new Map<string, number>();
+    const addDelta = (key: string, v: number) => delta.set(key, (delta.get(key) ?? 0) + v);
+    for (const c of [...cells.values()]) {
+      if (c.level <= WATER_MIN_LEVEL) continue;
+      const surf = surfOf(c.ground, c.level);
+      const outs: { i: number; j: number; diff: number; edge: boolean; cliff: boolean }[] = [];
       for (const [di, dj] of COLUMN_AXIAL_DIRS) {
         const ni = c.i + di, nj = c.j + dj;
         const g = ground.get(`${ni},${nj}`);
-        const nCell = cells.get(`${ni},${nj}`);
-        // Fed only by a source/lake or water on higher ground.
-        // Same-level neighbours feeding each other was the
-        // rimless pool that never died (Nigel, 2026-12-22).
-        if (nCell && (nCell.source || nCell.lake || (g && g.ground > c.ground && nCell.level > 0))) fed = true;
-        if (!g) {
-          // The edge of the terrain world: it pours over
-          // and is gone (Nigel). A lake/spring keeps pouring.
-          falls.push({ i: c.i, j: c.j, tileId: c.tileId, edge: true });
-          if ((c.lake || c.source) && throttle("water_overflows", `tile:${c.tileId}`, 60000))
-            events.push({ kind: "water_overflows", tile: gHere.tile });
-          continue;
-        }
-        if (g.ground < c.ground) {
-          // Downhill: a waterfall into the lower column.
-          ensure(ni, nj, (c.source || c.lake) ? 7 : Math.max(1, c.level - 1));
-          falls.push({ i: ni, j: nj, tileId: g.tile.id, edge: false });
-          if ((c.lake || c.source) && throttle("water_overflows", `tile:${c.tileId}`, 60000))
-            events.push({ kind: "water_overflows", tile: gHere.tile });
-        } else if (g.ground === c.ground && c.level > 1 && (nCell?.level ?? 0) < c.level - 1) {
-          ensure(ni, nj, c.level - 1);
-        }
-        // Higher ground is a dam: no flow, water is held.
+        if (!g) { outs.push({ i: ni, j: nj, diff: c.level / WATER_MAX_LEVEL, edge: true, cliff: true }); continue; }
+        const nLevel = cells.get(`${ni},${nj}`)?.level ?? 0;
+        const diff = surf - surfOf(g.ground, nLevel);
+        if (diff > 0.001) outs.push({ i: ni, j: nj, diff, edge: false, cliff: c.ground - g.ground >= 1 });
       }
-      if (!fed && !c.source && !c.lake) self.level = c.level - 1; // unfed flow dies
-    }
-    // Two sources make a source (Minecraft's rule, on hexes).
-    for (const [key, g] of ground) {
-      if (cells.get(key)?.source) continue;
-      const [i, j] = key.split(",").map(Number);
-      let touching = 0;
-      for (const [di, dj] of COLUMN_AXIAL_DIRS) {
-        const n = cells.get(`${i + di},${j + dj}`);
-        if (n?.source && n.ground === g.ground) touching++;
-      }
-      if (touching >= 2 && isContained(i, j)) {
-        const cell = ensure(i, j, WATER_MAX_LEVEL);
-        if (cell) cell.source = true;
+      if (!outs.length) continue; // surface cannot fall: it pools, truly contained by shape
+      const totalDiff = outs.reduce((a, o) => a + o.diff, 0);
+      // 4*diff levels would fully equalize one neighbour;
+      // alpha paces it over the flow time-constant.
+      const totalOut = Math.min(c.level * 0.95, flowAlpha * 4 * totalDiff);
+      if (totalOut <= 0) continue;
+      addDelta(`${c.i},${c.j}`, -totalOut);
+      for (const o of outs) {
+        const give = totalOut * (o.diff / totalDiff);
+        if (give <= 0) continue;
+        if (o.edge) {
+          if (give > 0.01) falls.push({ i: c.i, j: c.j, tileId: c.tileId, edge: true });
+        } else {
+          const key = `${o.i},${o.j}`;
+          if (!cells.has(key) && !delta.has(key)) {
+            if (cells.size + delta.size >= 6000) continue; // budget guard, Keeper measure
+            const g = ground.get(key)!;
+            cells.set(key, { i: o.i, j: o.j, tileId: g.tile.id, level: 0, source: false, lake: false, ground: g.ground });
+          }
+          addDelta(key, give);
+          if (o.cliff && give > 0.01) falls.push({ i: o.i, j: o.j, tileId: ground.get(key)!.tile.id, edge: false });
+        }
+        if ((c.lake || c.source) && (o.edge || o.cliff) && throttle("water_overflows", `tile:${c.tileId}`, 60000))
+          events.push({ kind: "water_overflows", tile: tileById.get(c.tileId) });
       }
     }
-    cells.clear();
-    for (const [k, c] of next) if (c.level > 0.05 && ground.has(k)) cells.set(k, c);
-    if (cells.size > 6000) break; // budget guard, Keeper measure
+    for (const [key, v] of delta) {
+      const c = cells.get(key); if (!c) continue;
+      c.level = Math.min(WATER_MAX_DEPTH_LEVEL, Math.max(0, c.level + v));
+    }
+    for (const [k, c] of [...cells])
+      if (c.level <= WATER_MIN_LEVEL && !c.source && !c.lake) cells.delete(k);
+    if (cells.size > 6000) break;
+  }
+  // Two sources make a source (Minecraft's rule, on hexes),
+  // where the ground can hold it — infinity is earned.
+  for (const [key, g] of ground) {
+    if (cells.get(key)?.source) continue;
+    const [i, j] = key.split(",").map(Number);
+    let touching = 0;
+    for (const [di, dj] of COLUMN_AXIAL_DIRS) {
+      const n = cells.get(`${i + di},${j + dj}`);
+      if (n?.source && n.ground === g.ground) touching++;
+    }
+    if (touching >= 2 && isContained(i, j)) {
+      let cell = cells.get(key);
+      if (!cell) { cell = { i, j, tileId: g.tile.id, level: 0, source: false, lake: false, ground: g.ground }; cells.set(key, cell); }
+      cell.source = true; cell.level = Math.max(cell.level, WATER_MAX_LEVEL);
+    }
   }
 
   // ── Basins: contained source bodies become lakes ──
@@ -14709,16 +14727,23 @@ async function settleWater(ownerKey: string, tilesIn?: any[]): Promise<void> {
     }
     const sources = comp.filter(x => x.source);
     const sameLevel = sources.length > 0 && sources.every(x => x.ground === sources[0].ground);
+    // Contained by shape: no cell's surface stands above
+    // a dry neighbour's ground or the world edge — the
+    // basin holds up to its lowest spill point, and a
+    // surface past it is spilling there (heightfield).
     let contained = true, breach: WaterCell | null = null;
+    const compKeys = new Set(comp.map(x => `${x.i},${x.j}`));
     for (const x of comp) for (const [di, dj] of COLUMN_AXIAL_DIRS) {
-      const g = ground.get(`${x.i + di},${x.j + dj}`);
-      if (g && g.ground < x.ground) { contained = false; breach = x; }
-      if (!g) contained = false;
+      const nk = `${x.i + di},${x.j + dj}`;
+      if (compKeys.has(nk)) continue;
+      const g = ground.get(nk);
+      if (!g) { contained = false; breach = x; }
+      else if (surfOf(x.ground, x.level) > g.ground + 0.001 && !cells.has(nk)) { contained = false; breach = x; }
     }
     const compKey = comp.map(x => `${x.i},${x.j}`).sort()[0];
     if (sameLevel && sources.length >= WATER_BASIN_SOURCES && contained && isContained(sources[0].i, sources[0].j)) {
       const wasLake = comp.some(x => x.lake);
-      for (const x of comp) { x.lake = true; x.level = WATER_MAX_LEVEL; }
+      for (const x of comp) x.lake = true; // lake cells refill in flow; depth itself is the heightfield's
       lakeKeysNow.push(compKey);
       if (!wasLake) events.push({ kind: "basin_forms", tile: tileById.get(comp[0].tileId) });
     } else if (comp.some(x => x.lake) && !contained && breach) {
@@ -14744,7 +14769,7 @@ async function settleWater(ownerKey: string, tilesIn?: any[]): Promise<void> {
       const mitigation = Math.min(0.95, sprigCover(tile) * 0.9 + (moistureAt(x.i, x.j) / 100) * 0.5);
       const rate = (1 / 30) * (1 - mitigation) * (hindered ? 3 : 1); // levels per minute
       x.level -= rate * (elapsedMs / 60000);
-      if (x.level <= 0.05) { x.level = 0; x.source = false; x.lake = false; }
+      if (x.level <= WATER_MIN_LEVEL) { x.level = 0; x.source = false; x.lake = false; }
     }
     // ── Steam: water meets fire ──
     for (const x of comp) {
@@ -14752,7 +14777,7 @@ async function settleWater(ownerKey: string, tilesIn?: any[]): Promise<void> {
       if (!tile || !(tile.element === "fire" || Number(tile.imbuedFire ?? 0) >= 10)) continue;
       if (!throttle("water_meets_fire", `tile:${x.tileId}`, 30000)) continue;
       x.level = Math.max(0, x.level - 2);
-      if (x.level <= 0.05) { x.source = false; x.lake = false; }
+      if (x.level <= WATER_MIN_LEVEL) { x.source = false; x.lake = false; }
       events.push({ kind: "water_meets_fire", tile });
       // The burst pushes figures standing in it away.
       const cx = x.i / COLUMN_LATTICE_STEP, cy = x.j / COLUMN_LATTICE_STEP;
@@ -14767,7 +14792,7 @@ async function settleWater(ownerKey: string, tilesIn?: any[]): Promise<void> {
       break;
     }
   }
-  for (const [k, c] of [...cells]) if (c.level <= 0.05) cells.delete(k);
+  for (const [k, c] of [...cells]) if (c.level <= WATER_MIN_LEVEL && !c.source && !c.lake) cells.delete(k);
 
   // Standing water saturates its column.
   for (const c of cells.values()) {
@@ -14785,10 +14810,11 @@ async function settleWater(ownerKey: string, tilesIn?: any[]): Promise<void> {
     }
   }
   // Persist only the cells that changed (levels rounded
-  // to quarters): map reads poll, and rewriting thousands
-  // of standing cells per read is write load the world
-  // does not need.
-  const roundLevel = (v: number) => Math.round(v * 4) / 4;
+  // to hundredths, so shallow accumulation is not eaten
+  // by the rounding): map reads poll, and rewriting
+  // thousands of standing cells per read is write load
+  // the world does not need.
+  const roundLevel = (v: number) => Math.round(v * 100) / 100;
   const loadedSig = new Map<string, string>();
   for (const c of cellRows) loadedSig.set(`${c.i},${c.j}`,
     `${c.tileId},${roundLevel(Number(c.level))},${c.source ? 1 : 0},${c.lake ? 1 : 0},${c.ground}`);
