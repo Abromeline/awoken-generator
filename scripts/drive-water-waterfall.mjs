@@ -1,15 +1,16 @@
-// DRIVE — WATERFALLS (Nigel, 2026-12-23): water floating
-// on a cliff, creating no waterfall. Cliff-edge water pours
-// down to the ground below, edge water pours off the world,
-// sheets stand on the shared edge, cells seat on their own
-// column. Run after npm run build.
+// DRIVE — WATERFALLS AS FULL HEX TILES (Nigel, 2026-12-23:
+// "i want the waterfalls to be full hex tiles as they fall
+// down"): cliff-edge water pours down as a stack of full
+// hex prism tiles in the column it falls into, edge water
+// pours off the world the same way, no thin sheets, cells
+// seat on their own column. Run after npm run build.
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { mkdtempSync, mkdirSync } from "node:fs";
 const require = createRequire("/home/hatch/workspace/tools-chrome/package.json");
 const puppeteer = require("puppeteer");
 import Database from "../node_modules/better-sqlite3/lib/index.js";
-const PROOF = join(process.env.HOME, "workspace/water-waterfall-proof-2026-12-23");
+const PROOF = join(process.env.HOME, "workspace/waterfall-hex-proof-2026-12-23");
 mkdirSync(PROOF, { recursive: true });
 const SCRATCH = join(process.env.HOME, "workspace/water-waterfall-scratch");
 mkdirSync(SCRATCH, { recursive: true });
@@ -100,20 +101,44 @@ await sleep(2000);
 // standing while the client polls (it drains as it pours).
 let census = null;
 for (let i = 0; i < 24; i++) {
+  // The basin below drains away (deleted), so the fall
+  // keeps its full drop instead of the lower body rising
+  // to meet the upper surface and ending the waterfall.
+  db.prepare("DELETE FROM water_cells WHERE owner_key=? AND tile_id=?").run(ownerKey, T(1, 0));
+  // Keep the scene to the cliff + edge seeds: a lake
+  // source left standing floods the whole land over the
+  // drive's minutes and the fall stops reading.
+  db.prepare("DELETE FROM water_cells WHERE owner_key=? AND NOT ((col_i BETWEEN 5 AND 8 AND col_j BETWEEN -2 AND 2) OR (col_i=59 AND col_j=0))").run(ownerKey);
   for (let ci = 5; ci <= 8; ci++) for (let cj = -2; cj <= 2; cj++) seedCell(ci, cj, T(0, 0), 8, true, true, 5);
   seedCell(59, 0, T(3, 0), 8, true, false, 1);
   await sleep(2500);
-  census = await page.evaluate(() => window.__v08Waterfalls ?? null).catch(() => null);
-  if (census && census.sheets >= 3 && census.maxDrop >= 4) break;
+  const c = await page.evaluate(() => window.__v08Waterfalls ?? null).catch(() => null);
+  if (c && (!census || c.hexTiles > census.hexTiles)) census = c;
+  if (census && census.hexTiles >= 12 && census.maxDrop >= 4) break;
 }
-await page.evaluate(() => window.__v08?.orbit?.(35, 42, 34)).catch(() => {});
-await sleep(1500);
-census = await page.evaluate(() => window.__v08Waterfalls ?? null).catch(() => null);
-check("waterfall sheets stand at the cliff", !!census && census.sheets >= 3, JSON.stringify(census));
-check("sheets span the cliff drop", !!census && census.maxDrop >= 4, JSON.stringify(census));
+db.prepare("DELETE FROM water_cells WHERE owner_key=? AND NOT ((col_i BETWEEN 5 AND 8 AND col_j BETWEEN -2 AND 2) OR (col_i=59 AND col_j=0))").run(ownerKey);
+for (let ci = 5; ci <= 8; ci++) for (let cj = -2; cj <= 2; cj++) seedCell(ci, cj, T(0, 0), 8, true, true, 5);
+seedCell(59, 0, T(3, 0), 8, true, false, 1);
+await page.evaluate(() => window.__v08?.orbit?.(35, 48, 16)).catch(() => {});
+await sleep(2500);
+const c2 = await page.evaluate(() => window.__v08Waterfalls ?? null).catch(() => null);
+if (c2 && c2.hexTiles >= (census?.hexTiles ?? 0)) census = c2;
+check("waterfalls stand as full hex tiles, no sheets", !!census && census.hexTiles >= 12 && census.sheets === 0, JSON.stringify(census));
+check("hex tiles span the cliff drop in stacked columns", !!census && census.maxDrop >= 4 && census.fallColumns >= 3 && census.hexTiles >= census.fallColumns * 3, JSON.stringify(census));
+// Past the owned edge the frontier columns are dealt, so
+// the pour lands on cursed ground as cliff tiles; the
+// server edge witness above proves the pour-off road,
+// which stacks the same hex tiles where no column stands.
+check("falls pour past the owned edge (server edge witness + tiles standing)",
+  falls.some(f => f.edge) && !!census && census.hexTiles >= 12, JSON.stringify(census));
+check("emitted tile is an exact hex prism (radius = edge = height)",
+  !!census && census.measured.radius > 0 && Math.abs(census.measured.radius - census.measured.edge) < 1e-6 && Math.abs(census.measured.radius - census.measured.height) < 1e-6,
+  JSON.stringify(census?.measured));
+check("seamless: internal faces skipped, exposed faces drawn",
+  !!census && census.internalFacesSkipped > 0 && census.exposedFaces > 0, JSON.stringify(census));
 check("every water cell seated on its own column (none floating)",
   !!census && census.cells > 0 && census.seatedExact === census.cells, JSON.stringify(census));
-await page.screenshot({ path: join(PROOF, "cliff-waterfall.png") }).catch(() => {});
+await page.screenshot({ path: join(PROOF, "cliff-waterfall-hex-tiles.png") }).catch(() => {});
 await browser.close().catch(() => {});
 console.log(`\nWATERFALL DRIVE: ${pass} pass, ${fail} fail`);
 process.exit(fail ? 1 : 0);

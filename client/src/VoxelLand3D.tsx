@@ -6458,69 +6458,132 @@ function syncWater(rt: Runtime, p: VoxelLand3DProps) {
     (mesh as any).userData.mergedWaterSurface = true;
     group.add(mesh);
 
-    // WATERFALLS (Nigel, 2026-12-23): merged surface above;
-    // cliff/edge sheets with streaks + foam join upper
-    // surface to lower ground, no floating sheets.
-    const sheetPos: number[] = []; const sheetIdx: number[] = [];
-    const streakPos: number[] = []; const streakMeta: { top: number; bottom: number; len: number }[] = [];
-    const foamPos: number[] = [];
-    let fallSheets = 0, edgeSheets = 0, maxDrop = 0, seatedExact = 0;
+    // WATERFALLS AS FULL HEX TILES (Nigel, 2026-12-23:
+    // "i want the waterfalls to be full hex tiles as they
+    // fall down"): no thin sheets. Where water pours over
+    // a cliff or the world edge, the falling water stands
+    // in the column it falls into as a stack of FULL hex
+    // prism tiles — exact footprint, corners 30+60k,
+    // radius PRISM_R = S/√3, one HEX_HEIGHT each, top tile
+    // flush with the upper surface, stacked down to the
+    // lower ground (or the lower body's surface, or six
+    // hexes past the edge). One merged seamless mesh: a
+    // side face draws only where the neighbouring column
+    // holds no fall tile at that height, no bank at/above
+    // the tile top, and no water surface at/above it — so
+    // adjacent falls share full edges with no internal
+    // faces, exactly as a body does. Streaks run down the
+    // exposed faces; foam rings the foot.
+    const fallCols = new Map<string, { i: number; j: number; top: number; bottom: number; edge: boolean }>();
+    let maxDrop = 0, seatedExact = 0;
     for (const c of cells.slice(0, 6000)) {
       const colHere = land.columns.get(`${c.i},${c.j}`);
       if (colHere) seatedExact++;
       const groundHere = colHere ? colHere.top : c.ground;
-      const at = axialWorld(c.i / 17, c.j / 17);
       const surfZ = topZ.get(`${c.i},${c.j}`)!;
       for (const [di, dj] of dirs) {
-        const nCol = land.columns.get(`${c.i + di},${c.j + dj}`);
+        const ni = c.i + di, nj = c.j + dj, nk = `${ni},${nj}`;
+        const nCol = land.columns.get(nk);
         const edge = !nCol;
         const drop = edge ? 6 : groundHere - nCol.top;
         if (!edge && drop < 1) continue;
-        if (fallSheets >= 900) break;
-        const nat = axialWorld((c.i + di) / 17, (c.j + dj) / 17);
-        const dx = nat.x - at.x, dy = nat.y - at.y;
-        const dl = Math.hypot(dx, dy) || 1;
-        const ux = dx / dl, uy = dy / dl;
-        const px = -uy, py = ux;
-        const mx = (at.x + nat.x) / 2 + ux * 0.012, my = (at.y + nat.y) / 2 + uy * 0.012;
-        const halfW = PRISM_R / 2;
-        const botZ = edge ? hexZ(groundHere - 6) : hexZ(nCol.top) + 0.08;
-        const base = sheetPos.length / 3;
-        sheetPos.push(mx-px*halfW,my-py*halfW,surfZ, mx+px*halfW,my+py*halfW,surfZ, mx+px*halfW,my+py*halfW,botZ, mx-px*halfW,my-py*halfW,botZ);
-        sheetIdx.push(base,base+1,base+2,base,base+2,base+3);
-        for (let k=-1;k<=1;k++) {
-          const sx=mx+px*halfW*0.62*k+ux*0.012, sy=my+py*halfW*0.62*k+uy*0.012;
-          const len=Math.max(0.16,(surfZ-botZ)*0.34);
-          const z0=botZ+((c.i*31+c.j*17+(k+1)*7)%10)/10*Math.max(0.01,surfZ-botZ-len);
-          streakPos.push(sx,sy,z0+len,sx,sy,z0);
-          streakMeta.push({top:surfZ,bottom:botZ,len});
-        }
-        if (!edge) foamPos.push(mx-px*halfW,my-py*halfW,botZ+0.03,mx+px*halfW,my+py*halfW,botZ+0.03);
-        fallSheets++; if(edge)edgeSheets++; if(drop>maxDrop)maxDrop=drop;
+        let botZ = edge ? hexZ(groundHere - 6) : hexZ(nCol.top) + 0.08;
+        const nz = topZ.get(nk);
+        if (nz !== undefined) botZ = Math.max(botZ, nz); // fall ends on the lower body
+        if (surfZ - botZ < HEX_HEIGHT * 0.5) continue;
+        const prev = fallCols.get(nk);
+        if (prev) { prev.top = Math.max(prev.top, surfZ); prev.bottom = Math.min(prev.bottom, botZ); prev.edge = prev.edge || edge; }
+        else fallCols.set(nk, { i: ni, j: nj, top: surfZ, bottom: botZ, edge });
+        if (drop > maxDrop) maxDrop = drop;
       }
     }
-    if (fallSheets) {
-      const sgeo=new THREE.BufferGeometry();
-      sgeo.setAttribute("position",new THREE.Float32BufferAttribute(sheetPos,3)); sgeo.setIndex(sheetIdx);
-      const sheetsMesh=new THREE.Mesh(sgeo,new THREE.MeshBasicMaterial({color:"#54c8ec",transparent:true,opacity:0.5,depthWrite:false,side:THREE.DoubleSide,polygonOffset:true,polygonOffsetFactor:-2,polygonOffsetUnits:-4}));
-      sheetsMesh.frustumCulled=false; sheetsMesh.renderOrder=4;
-      (sheetsMesh as any).userData.waterfallSheets=fallSheets; group.add(sheetsMesh);
-      const lgeo=new THREE.BufferGeometry();
-      lgeo.setAttribute("position",new THREE.Float32BufferAttribute(streakPos,3));
-      const streaks=new THREE.LineSegments(lgeo,new THREE.LineBasicMaterial({color:"#dff4fc",transparent:true,opacity:0.85,depthWrite:false}));
-      streaks.frustumCulled=false; streaks.renderOrder=5; group.add(streaks);
-      (rt as any).waterfallStreaks={lines:streaks,meta:streakMeta};
-      if (foamPos.length) {
-        const fgeo=new THREE.BufferGeometry();
-        fgeo.setAttribute("position",new THREE.Float32BufferAttribute(foamPos,3));
-        const foam=new THREE.LineSegments(fgeo,new THREE.LineBasicMaterial({color:"#ffffff",transparent:true,opacity:0.9,depthWrite:false}));
-        foam.frustumCulled=false; foam.renderOrder=5; group.add(foam);
+    // Tile stacks: full hex tiles from the top down.
+    type FallTile = { i: number; j: number; top: number; bottom: number; foot: number; edge: boolean; first: boolean; last: boolean };
+    const tiles: FallTile[] = [];
+    for (const col of fallCols.values()) {
+      const n = Math.max(1, Math.ceil((col.top - col.bottom) / HEX_HEIGHT - 1e-6));
+      for (let t = 0; t < n && tiles.length < 3600; t++) { // Keeper cap
+        const top = col.top - t * HEX_HEIGHT;
+        tiles.push({ i: col.i, j: col.j, top, bottom: top - HEX_HEIGHT, foot: col.bottom, edge: col.edge, first: t === 0, last: t === n - 1 });
       }
-    } else (rt as any).waterfallStreaks=undefined;
-    (window as any).__v08Waterfalls={sheets:fallSheets,edgeSheets,maxDrop,cells:cells.length,seatedExact,at:Date.now()};
+    }
+    const fallPos: number[] = [];
+    const ftri = (a: number[], b: number[], c2: number[]) => fallPos.push(...a, ...b, ...c2);
+    const streakPos: number[] = []; const streakMeta: { top: number; bottom: number; len: number }[] = [];
+    const foamPos: number[] = [];
+    let exposedFaces = 0, internalFacesSkipped = 0, edgeTiles = 0;
+    for (const t of tiles) {
+      if (t.edge) edgeTiles++;
+      const at = axialWorld(t.i / 17, t.j / 17);
+      const ringTop = CORNERS.map(([cx, cy]) => [at.x + cx * PRISM_R, at.y + cy * PRISM_R, t.top]);
+      const ringBot = ringTop.map(([x, y]) => [x, y, t.bottom]);
+      if (t.first) for (let k = 0; k < 6; k++) ftri([at.x, at.y, t.top], ringTop[k], ringTop[(k + 1) % 6]);
+      if (t.last && t.edge) for (let k = 0; k < 6; k++) ftri([at.x, at.y, t.bottom], ringBot[(k + 1) % 6], ringBot[k]);
+      dirs.forEach(([di, dj], d) => {
+        const nk = `${t.i + di},${t.j + dj}`;
+        // seamless: no face against a neighbouring fall
+        // tile standing at this height, a bank at/above
+        // this tile's top, or a water surface at/above it
+        const nFall = fallCols.get(nk);
+        if (nFall && Math.min(t.top, nFall.top) - Math.max(t.bottom, nFall.bottom) > HEX_HEIGHT * 0.5) { internalFacesSkipped++; return; }
+        const nCol = land.columns.get(nk);
+        if (nCol && hexZ(nCol.top) >= t.top - 0.001) { internalFacesSkipped++; return; }
+        const nz = topZ.get(nk);
+        if (nz !== undefined && nz >= t.top - 0.001) { internalFacesSkipped++; return; }
+        const k = edgeK[d];
+        const a = ringTop[k], b = ringTop[(k + 1) % 6];
+        ftri(a, b, ringBot[(k + 1) % 6]);
+        ftri(a, ringBot[(k + 1) % 6], ringBot[k]);
+        exposedFaces++;
+        // streaks run down this exposed full edge
+        if (streakMeta.length < 2400) {
+          const mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2;
+          const ox = mx - at.x, oy = my - at.y, ol = Math.hypot(ox, oy) || 1;
+          for (const f of [0.3, 0.7]) {
+            const sx = a[0] + (b[0] - a[0]) * f + ox / ol * 0.012;
+            const sy = a[1] + (b[1] - a[1]) * f + oy / ol * 0.012;
+            const len = HEX_HEIGHT * 0.55;
+            const z0 = t.bottom + ((t.i * 31 + t.j * 17 + d * 7 + (f > 0.5 ? 3 : 0)) % 10) / 10 * (HEX_HEIGHT - len);
+            streakPos.push(sx, sy, z0 + len, sx, sy, z0);
+            streakMeta.push({ top: t.top, bottom: t.bottom, len });
+          }
+        }
+      });
+      if (t.last && !t.edge) for (let k = 0; k < 6; k++)
+        foamPos.push(...ringBot[k].slice(0, 2), t.foot + 0.03, ...ringBot[(k + 1) % 6].slice(0, 2), t.foot + 0.03);
+    }
+    // Measured from the emitted geometry, not the
+    // constants: first top face's corner radius and edge.
+    let measured = { radius: 0, edge: 0, height: 0 };
+    if (tiles.length) {
+      const t0 = tiles[0], at0 = axialWorld(t0.i / 17, t0.j / 17);
+      const v = fallPos.slice(0, 27); // centre + ring corners of top fan
+      const r1 = Math.hypot(v[3] - at0.x, v[4] - at0.y);
+      const e1 = Math.hypot(v[3] - v[6], v[4] - v[7]);
+      measured = { radius: r1, edge: e1, height: t0.top - t0.bottom };
+    }
+    if (tiles.length) {
+      const fgeo = new THREE.BufferGeometry();
+      fgeo.setAttribute("position", new THREE.Float32BufferAttribute(fallPos, 3));
+      const fallsMesh = new THREE.Mesh(fgeo, new THREE.MeshBasicMaterial({ color: "#54c8ec", transparent: true, opacity: 0.5, depthWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 }));
+      fallsMesh.frustumCulled = false; fallsMesh.renderOrder = 4;
+      (fallsMesh as any).userData.waterfallHexTiles = tiles.length; group.add(fallsMesh);
+      const lgeo = new THREE.BufferGeometry();
+      lgeo.setAttribute("position", new THREE.Float32BufferAttribute(streakPos, 3));
+      const streaks = new THREE.LineSegments(lgeo, new THREE.LineBasicMaterial({ color: "#dff4fc", transparent: true, opacity: 0.85, depthWrite: false }));
+      streaks.frustumCulled = false; streaks.renderOrder = 5; group.add(streaks);
+      (rt as any).waterfallStreaks = { lines: streaks, meta: streakMeta };
+      if (foamPos.length) {
+        const foamGeo = new THREE.BufferGeometry();
+        foamGeo.setAttribute("position", new THREE.Float32BufferAttribute(foamPos, 3));
+        const foam = new THREE.LineSegments(foamGeo, new THREE.LineBasicMaterial({ color: "#ffffff", transparent: true, opacity: 0.35, depthWrite: false }));
+        foam.frustumCulled = false; foam.renderOrder = 5; group.add(foam);
+      }
+    } else (rt as any).waterfallStreaks = undefined;
+    (window as any).__v08Waterfalls = { sheets: 0, hexTiles: tiles.length, fallColumns: fallCols.size, edgeTiles, exposedFaces, internalFacesSkipped, measured, maxDrop, cells: cells.length, seatedExact, at: Date.now() };
   } else {
     (rt as any).waterfallStreaks=undefined;
-    (window as any).__v08Waterfalls={sheets:0,edgeSheets:0,maxDrop:0,cells:0,seatedExact:0,at:Date.now()};
+    (window as any).__v08Waterfalls={sheets:0,hexTiles:0,fallColumns:0,edgeTiles:0,exposedFaces:0,internalFacesSkipped:0,measured:{radius:0,edge:0,height:0},maxDrop:0,cells:0,seatedExact:0,at:Date.now()};
 
   }
   (rt as any).lastWaterCells = cells;
@@ -6757,7 +6820,7 @@ function advanceRain(rt: Runtime, dt: number) {
     const pos = wf.lines.geometry.getAttribute("position") as THREE.BufferAttribute;
     for (let sIdx = 0; sIdx < wf.meta.length; sIdx++) {
       const meta = wf.meta[sIdx];
-      let zBot = pos.getZ(sIdx * 2 + 1) - dt * 2.6;
+      let zBot = pos.getZ(sIdx * 2 + 1) - dt * 1.4;
       if (zBot < meta.bottom) zBot = meta.top - meta.len;
       pos.setZ(sIdx * 2, zBot + meta.len);
       pos.setZ(sIdx * 2 + 1, zBot);
