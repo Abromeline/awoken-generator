@@ -666,7 +666,7 @@ export interface VoxelLand3DProps {
   worldEvents?: { id: number; kind: string; tileId: number; q: number; r: number; at: number; burst?: number; colour?: string }[];
   starHexes?: { tileId: number; q: number; r: number }[];
   /** WATER (Nigel, 2026-12-22): served cells/rain/falls. */
-  water?: { cells: { i: number; j: number; tileId: number; level: number; source: boolean; lake: boolean; ground: number }[]; rain: { tileId: number; raining: boolean; q: number; r: number; columns?: { i: number; j: number }[] }[]; falls: { id: number; i: number; j: number; tileId: number; at: number; edge: boolean }[]; moisture?: { tileId: number; avg: number }[] };
+  water?: { cells: { i: number; j: number; tileId: number; level: number; source: boolean; lake: boolean; ground: number }[]; rain: { tileId: number; raining: boolean; q: number; r: number; columns?: { i: number; j: number }[] }[]; falls: { id: number; i: number; j: number; tileId: number; at: number; edge: boolean }[]; moisture?: { tileId: number; avg: number }[]; bending?: { id: number; kind: "orb" | "wave"; awakenedId: number; fromQ: number; fromR: number; poolQ: number; poolR: number; toQ: number; toR: number; volume: number; cells: number; size: number; at: number }[] };
   weaponStrikes: { tileId: number; at: number; felled: boolean }[];
   /** A tap on a fielded Awokin's tile, with the tap's client
    *  point — Territory opens the Awokin's own orders wheel
@@ -1725,6 +1725,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
       advancePeaks(rt, dt);
       advanceFx(rt, now);
       advanceRain(rt, dt);
+      advanceTideBending(rt, dt);
       // the sky lives: each layer turns at its own rate, so
       // the field swirls slowly against itself, and the
       // made sky's own clock advances its inner drift
@@ -6244,7 +6245,175 @@ function syncWater(rt: Runtime, p: VoxelLand3DProps) {
     spawnFx(rt, burstSpecs(f.id, 6, 0.8), at.x, at.y, top + 0.3, top, "#54c8ec", 1.2);
   }
   if (seenFalls.size > 512) { const keep = [...seenFalls].slice(-256); seenFalls.clear(); for (const id of keep) seenFalls.add(id); }
+
+  // TIDE BENDING (Nigel, 2026-12-23, all three examples):
+  // served bending events draw the orb / wave wall; idle
+  // ribbons stand over pools near resting Tide Awokin.
+  syncTideBending(rt, p);
+  syncTideIdle(rt, p);
 }
+
+/* TIDE BENDING in 3D — exact form of the approved
+ * examples: (1) orbs lifted from the pool on rising
+ * streams, sized by drawn volume, thrown and bursting
+ * as gravity droplets; (2) the pool standing as a
+ * curling wave wall, crest shedding spray, crashing
+ * toward the foe and settling back; (3) idle ribbons
+ * orbiting above the pool with droplets raining in.
+ * Particle droplets obey gravity arcs (fxAt/burstSpecs). */
+function tideDroplets(rt: Runtime, x: number, y: number, z: number, floor: number, n: number, seed: number) {
+  spawnFx(rt, burstSpecs(seed, n, 1.5), x, y, z, floor, "#54c8ec", 3.4);
+}
+function syncTideBending(rt: Runtime, p: VoxelLand3DProps) {
+  const land = rt.land; if (!land) return;
+  const seen = ((rt as any).seenTideBends ??= new Set<number>()) as Set<number>;
+  const bends = ((rt as any).tideBends ??= []) as any[];
+  for (const b of p.water?.bending ?? []) {
+    if (seen.has(b.id)) continue; seen.add(b.id);
+    const pool = axialWorld(b.poolQ, b.poolR), from = axialWorld(b.fromQ, b.fromR), to = axialWorld(b.toQ, b.toR);
+    const poolZ = seatTopAt(land, b.poolQ, b.poolR) + 1.4;
+    const toZ = seatTopAt(land, b.toQ, b.toR) + 1.6;
+    const group = new THREE.Group(); group.renderOrder = 9; rt.scene.add(group);
+    if (b.kind === "orb") {
+      const r = 1.5 * b.size;
+      const orb = new THREE.Mesh(new THREE.SphereGeometry(r, 28, 20),
+        new THREE.MeshBasicMaterial({ color: "#37b6dd", transparent: true, opacity: 0.55, depthWrite: false }));
+      orb.position.set(pool.x, pool.y, poolZ + r); orb.renderOrder = 9; group.add(orb);
+      const hi = new THREE.Mesh(new THREE.SphereGeometry(r * 0.32, 16, 12),
+        new THREE.MeshBasicMaterial({ color: "#eaf7fd", transparent: true, opacity: 0.85, depthWrite: false }));
+      hi.position.set(-r * 0.35, -r * 0.2, r * 0.55); orb.add(hi);
+      // rising streams pool -> orb (lines of droplets)
+      const pts: number[] = [];
+      for (let k = 0; k < 5; k++) { const a = k / 5 * Math.PI * 2;
+        pts.push(pool.x + Math.cos(a) * r * 0.8, pool.y + Math.sin(a) * r * 0.8, poolZ - 1,
+                 pool.x + Math.cos(a) * r * 0.4, pool.y + Math.sin(a) * r * 0.4, poolZ + r * 0.6); }
+      const lg = new THREE.BufferGeometry();
+      lg.setAttribute("position", new THREE.Float32BufferAttribute(pts, 3));
+      const streams = new THREE.LineSegments(lg, new THREE.LineBasicMaterial({ color: "#8fdcf5", transparent: true, opacity: 0.9, depthWrite: false }));
+      streams.frustumCulled = false; streams.renderOrder = 9; group.add(streams);
+      bends.push({ kind: "orb", group, orb, streams, t0: performance.now(), dur: 1500,
+        fx: pool.x, fy: pool.y, fz: poolZ + r, tx: to.x, ty: to.y, tz: toZ, seed: b.id, burst: false });
+      tideDroplets(rt, pool.x, pool.y, poolZ, poolZ - 1.4, 26, b.id);
+    } else {
+      // Wave wall: a curling sheet between pool and foe,
+      // width/height by body size, crest spray at spawn.
+      const dx = to.x - pool.x, dy = to.y - pool.y, dl = Math.hypot(dx, dy) || 1;
+      const ux = dx / dl, uy = dy / dl, px = -uy, py = ux;
+      const W = 7 * b.size, H = 6.5 * b.size;
+      const seg = 24, rows = 10, pos: number[] = [], idx: number[] = [];
+      for (let j = 0; j <= rows; j++) { const v = j / rows;
+        for (let i = 0; i <= seg; i++) { const u = i / seg * 2 - 1;
+          const curl = Math.sin(v * Math.PI * 0.72) * 2.6 * b.size;
+          const x = pool.x + px * u * W + ux * curl;
+          const y = pool.y + py * u * W + uy * curl;
+          const z = poolZ - 1 + Math.sin(Math.min(1, v * 1.15) * Math.PI / 2) * H * (1 - Math.abs(u) * 0.22);
+          pos.push(x, y, z); } }
+      for (let j = 0; j < rows; j++) for (let i = 0; i < seg; i++) {
+        const a = j * (seg + 1) + i; idx.push(a, a + 1, a + seg + 1, a + 1, a + seg + 2, a + seg + 1); }
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3)); geo.setIndex(idx);
+      const wall = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: "#2ea8d8", transparent: true, opacity: 0.62, depthWrite: false, side: THREE.DoubleSide }));
+      wall.frustumCulled = false; wall.renderOrder = 9; group.add(wall);
+      // crest lines following the curl (the example's bands)
+      for (let band = 1; band <= 4; band++) { const v = band / 5, lp: number[] = [];
+        for (let i = 0; i <= seg; i++) { const u = i / seg * 2 - 1;
+          const curl = Math.sin(v * Math.PI * 0.72) * 2.6 * b.size;
+          lp.push(pool.x + px * u * W + ux * curl, pool.y + py * u * W + uy * curl,
+            poolZ - 1 + Math.sin(Math.min(1, v * 1.15) * Math.PI / 2) * H * (1 - Math.abs(u) * 0.22) + 0.06); }
+        const lg = new THREE.BufferGeometry();
+        lg.setAttribute("position", new THREE.Float32BufferAttribute(lp, 3));
+        const line = new THREE.Line(lg, new THREE.LineBasicMaterial({ color: "#c9eefb", transparent: true, opacity: 0.75, depthWrite: false }));
+        line.frustumCulled = false; line.renderOrder = 10; group.add(line); }
+      bends.push({ kind: "wave", group, wall, t0: performance.now(), dur: 2600,
+        fx: pool.x, fy: pool.y, tx: to.x, ty: to.y, tz: toZ, ux, uy, seed: b.id, burst: false });
+      tideDroplets(rt, pool.x + ux * 3, pool.y + uy * 3, poolZ + H * 0.8, poolZ - 1.4, 44, b.id);
+    }
+    (window as any).__v08TideBending = { lastKind: b.kind, volume: b.volume, cells: b.cells, at: Date.now() };
+  }
+  if (seen.size > 256) { const keep = [...seen].slice(-128); seen.clear(); for (const id of keep) seen.add(id); }
+}
+function syncTideIdle(rt: Runtime, p: VoxelLand3DProps) {
+  const land = rt.land; if (!land) return;
+  const old = (rt as any).tideIdleGroup as THREE.Group | undefined;
+  if (old) { rt.scene.remove(old); old.traverse(o => { const m = o as THREE.Mesh; if (m.geometry) m.geometry.dispose(); }); }
+  (rt as any).tideIdle = [];
+  const cells = p.water?.cells ?? []; if (!cells.length) return;
+  const group = new THREE.Group(); (rt as any).tideIdleGroup = group; rt.scene.add(group);
+  const idles: any[] = [];
+  for (const pl of p.placements.slice(0, 80)) {
+    // matched to whims: ribbons only while this Awokin's
+    // own whim is bending/rain/wandering by the pool
+    const life = (p.passiveLives ?? []).find(l => l.awakenedId === pl.awakenedId);
+    if (life && !["bend", "rain", "wander"].includes(life.intent)) continue;
+    const el = pl.elements; if (!el || !(el.tide > 0 && el.tide >= Math.max(el.root ?? 0, el.sky ?? 0, el.stone ?? 0, el.fire ?? 0))) continue;
+    const q = pl.posQ ?? land.byTileId.get(pl.tileId)?.tile.q, r = pl.posR ?? land.byTileId.get(pl.tileId)?.tile.r;
+    if (q == null || r == null) continue;
+    // nearest standing water within a territory
+    let near: typeof cells[number] | null = null, nd = Infinity;
+    for (const c of cells) { const d = Math.hypot(c.i / 17 - q, c.j / 17 - r); if (d < nd) { nd = d; near = c; } }
+    if (!near || nd > 1) continue;
+    if (idles.length >= 12) break; // iPad budget, Keeper measure
+    const at = axialWorld(near.i / 17, near.j / 17);
+    const z = waterColumnTopZ(land, near.i, near.j, near.ground) + 1.1;
+    const ribbons: THREE.Mesh[] = [];
+    for (let k = 0; k < 2; k++) {
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(2.6 - k * 0.8, 0.09, 8, 48),
+        new THREE.MeshBasicMaterial({ color: "#54c8ec", transparent: true, opacity: 0.65 - k * 0.2, depthWrite: false }));
+      ring.position.set(at.x, at.y, z + k * 0.55); ring.rotation.x = 0.35 + k * 0.22; ring.renderOrder = 8;
+      group.add(ring); ribbons.push(ring);
+    }
+    // droplets orbiting and raining back into the pool
+    const n = 42, pos = new Float32Array(n * 3);
+    const pg = new THREE.BufferGeometry(); pg.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+    const drops = new THREE.Points(pg, new THREE.PointsMaterial({ color: "#bdeafb", size: 0.32, transparent: true, opacity: 0.9, depthWrite: false }));
+    drops.frustumCulled = false; drops.renderOrder = 8; group.add(drops);
+    idles.push({ ribbons, drops, cx: at.x, cy: at.y, cz: z, phase: (pl.awakenedId % 17) / 17 * Math.PI * 2 });
+  }
+  (rt as any).tideIdle = idles;
+  (window as any).__v08TideIdle = { ribbons: idles.length, at: Date.now() };
+}
+function advanceTideBending(rt: Runtime, dt: number) {
+  const now = performance.now();
+  const bends = ((rt as any).tideBends ?? []) as any[];
+  for (let i = bends.length - 1; i >= 0; i--) { const b = bends[i];
+    const t = (now - b.t0) / b.dur;
+    if (t >= 1) { rt.scene.remove(b.group);
+      b.group.traverse((o: any) => { if (o.geometry) o.geometry.dispose(); if (o.material) o.material.dispose(); });
+      bends.splice(i, 1); continue; }
+    if (b.kind === "orb") {
+      // lift (0-.35), throw on a gravity arc (.35-.8), burst
+      if (t < 0.35) { const k = t / 0.35; b.orb.position.z = b.fz + k * 2.2; b.orb.scale.setScalar(0.55 + k * 0.45); }
+      else { const k = (t - 0.35) / 0.45;
+        if (k <= 1) { b.streams.visible = false;
+          b.orb.position.set(b.fx + (b.tx - b.fx) * k, b.fy + (b.ty - b.fy) * k,
+            b.fz + 2.2 + (b.tz - b.fz - 2.2) * k + Math.sin(Math.PI * k) * 3.2); }
+        else if (!b.burst) { b.burst = true; b.orb.visible = false;
+          tideDroplets(rt, b.tx, b.ty, b.tz, b.tz - 1.6, 52, b.seed);
+          spawnRing(rt, b.tx, b.ty, b.tz - 1.6, "#54c8ec", 5.5, 0.8); } }
+    } else {
+      // rise, crash toward the foe, settle back to basin
+      const crash = t < 0.45 ? t / 0.45 * 0.35 : t < 0.7 ? 0.35 + (t - 0.45) / 0.25 * 0.65 : 1 - (t - 0.7) / 0.3;
+      const d = crash * Math.min(9, Math.hypot(b.tx - b.fx, b.ty - b.fy) * 0.55);
+      b.group.position.set(b.ux * d, b.uy * d, 0);
+      b.wall.material.opacity = 0.62 * (t < 0.15 ? t / 0.15 : t > 0.8 ? 1 - (t - 0.8) / 0.2 : 1);
+      if (t > 0.62 && !b.burst) { b.burst = true;
+        tideDroplets(rt, b.fx + b.ux * d, b.fy + b.uy * d, b.tz + 2.5, b.tz - 1.6, 60, b.seed); }
+    }
+  }
+  // idle ribbons slowly orbit; droplets circle and fall in
+  for (const idle of ((rt as any).tideIdle ?? []) as any[]) {
+    idle.phase += dt * 0.55;
+    idle.ribbons.forEach((ring: THREE.Mesh, k: number) => {
+      ring.rotation.z = idle.phase * (k ? -0.8 : 1);
+      ring.position.z = idle.cz + k * 0.55 + Math.sin(idle.phase * 1.7 + k) * 0.22; });
+    const pos = idle.drops.geometry.getAttribute("position") as THREE.BufferAttribute;
+    for (let n = 0; n < pos.count; n++) { const a = idle.phase * 1.4 + n / pos.count * Math.PI * 2;
+      const rad = 1.4 + (n % 5) * 0.42, fall = ((now / 1400 + n * 0.37) % 1);
+      pos.setXYZ(n, idle.cx + Math.cos(a) * rad, idle.cy + Math.sin(a) * rad, idle.cz + 1.5 - fall * 1.7); }
+    pos.needsUpdate = true;
+  }
+}
+
 function advanceRain(rt: Runtime, dt: number) {
   // Waterfall streaks run down their sheets and wrap.
   const wf = (rt as any).waterfallStreaks as { lines: THREE.LineSegments; meta: { top: number; bottom: number; len: number }[] } | undefined;

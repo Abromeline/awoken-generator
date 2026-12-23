@@ -8319,6 +8319,30 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
         }
       }
     }
+    // Tide bending whim (Nigel, 2026-12-23): where real
+    // standing water stands near, a Tide Awokin's whim is
+    // as often to bend it — ribbons, orbs, a small wave —
+    // as to rain. The water drawn is the world's own and
+    // returns to its body (bendTideWater, whim measure).
+    if (w.element === "tide" && Math.random() < 0.5) {
+      try {
+        ensureWaterTables();
+        const pool = sqlite.prepare(`SELECT tile_id AS tileId, COUNT(*) AS n, SUM(level) AS vol
+          FROM water_cells WHERE owner_key = ? AND level > ? GROUP BY tile_id
+          HAVING vol >= 4 ORDER BY vol DESC LIMIT 1`).get(ownerKey, WATER_MIN_LEVEL) as any;
+        const poolTile = pool ? clean.find((t) => t.id === Number(pool.tileId)) : null;
+        if (poolTile && await spendEnergy(purse, PASSIVE.whimEnergy)) {
+          w.life.intent = "bend"; w.life.carried = 0; w.life.job_ref = null;
+          w.life.source_tile_id = null; w.life.target_tile_id = poolTile.id;
+          w.life.target_i = COLUMN_LATTICE_STEP * poolTile.q;
+          w.life.target_j = COLUMN_LATTICE_STEP * poolTile.r;
+          w.life.note = `${w.aw.name} of Tide bends the standing water at whim — ribbons and orbs over the pool.`;
+          events.push(w.life.note);
+          leg(w, "toWhim", { q: poolTile.q, r: poolTile.r, z: crownHexesOf(poolTile) + 3 });
+          return;
+        }
+      } catch { /* no standing water: the rain whim stands */ }
+    }
     // Tide lakes: rain where a rim contains the water.
     if (w.element === "tide") {
       const basinTile = clean.find((t) => {
@@ -8728,6 +8752,14 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
             sqlite.prepare(`UPDATE territory_tiles SET sprigs=? WHERE id=?`).run(sprigs, tgtTile.id);
             tgtTile.sprigs = sprigs; changed = true;
             events.push(`Sprigs thicken where ${w.aw.name} tended.`);
+          } else if (l.intent === "bend") {
+            const bent = bendTideWater(ownerKey, { awakenedId: w.aw.id, q: tgtTile.q, r: tgtTile.r,
+              elSum: { tide: Math.max(1, w.power ?? 1) } },
+              { q: tgtTile.q, r: tgtTile.r, tileId: tgtTile.id }, now, true);
+            if (bent) { changed = true;
+              events.push(bent.kind === "wave"
+                ? `${w.aw.name} stands the pool up as a wave and lets it settle home.`
+                : `${w.aw.name} lifts an orb from the pool and lets it rain back in.`); }
           } else if (l.intent === "rain") {
             const basin = basinOf(tgtTile);
             const water = Number(tgtTile.waterLevel) || 0;
@@ -14351,6 +14383,29 @@ function soilInfiltrationCap(tile: any): number {
 type WaterCell = { i: number; j: number; tileId: number; level: number; source: boolean; lake: boolean; ground: number };
 const waterFallsLog = new Map<string, { id: number; i: number; j: number; tileId: number; at: number; edge: boolean }[]>();
 let waterFallSeq = 0;
+/* TIDE BENDING (Nigel, 2026-12-23 — all three examples):
+ * a Tide Awokin defending beside real water bends that
+ * water itself. Orbs draw volume out of the body (the
+ * pool visibly lowers), fly, and burst as droplets that
+ * splash down where the foe stands. A large body stands
+ * up as a wave wall, crashes, and most of its volume
+ * returns to the basin. At rest the client keeps idle
+ * ribbons over the pool. Keeper measures: bending reach
+ * 1.6 territories to the nearest body, orb draws up to
+ * 35% of the body (cap by Tide strength), wave needs a
+ * body of 80+ cells and draws 45%, orb cooldown 6s,
+ * wave cooldown 20s, wave returns 90% after 2.4s, orb
+ * splashes 60% down at the foe after 1.1s. */
+export const TIDE_BEND_REACH_TERRITORIES = 1.6;
+export const TIDE_BEND_WAVE_MIN_CELLS = 80;
+export const TIDE_BEND_ORB_COOLDOWN_MS = 6000;
+export const TIDE_BEND_WAVE_COOLDOWN_MS = 20000;
+export type TideBendingEvent = { id: number; kind: "orb" | "wave"; awakenedId: number;
+  fromQ: number; fromR: number; poolQ: number; poolR: number; toQ: number; toR: number;
+  volume: number; cells: number; size: number; at: number };
+const tideBendingLog = new Map<string, TideBendingEvent[]>();
+const tideBendingCooldown = new Map<string, number>();
+let tideBendingSeq = 0;
 function ensureWaterTables(): void {
   sqlite.exec(`CREATE TABLE IF NOT EXISTS water_cells (
     owner_key TEXT NOT NULL, col_i INTEGER NOT NULL, col_j INTEGER NOT NULL,
@@ -14368,12 +14423,15 @@ function ensureWaterTables(): void {
     owner_key TEXT NOT NULL, tile_id INTEGER NOT NULL,
     moisture_json TEXT NOT NULL, updated_at INTEGER NOT NULL,
     PRIMARY KEY (owner_key, tile_id))`);
+  sqlite.exec(`CREATE TABLE IF NOT EXISTS tide_bending_returns (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, owner_key TEXT NOT NULL,
+    cells_json TEXT NOT NULL, return_at INTEGER NOT NULL)`);
   sqlite.exec(`CREATE TABLE IF NOT EXISTS water_event_state (
     owner_key TEXT NOT NULL, kind TEXT NOT NULL, place_key TEXT NOT NULL,
     last_at INTEGER NOT NULL DEFAULT 0, note TEXT,
     PRIMARY KEY (owner_key, kind, place_key))`);
 }
-export function waterView(ownerKey: string): { cells: WaterCell[]; rain: { tileId: number; raining: boolean; q: number; r: number; columns?: { i: number; j: number }[] }[]; falls: { id: number; i: number; j: number; tileId: number; at: number; edge: boolean }[]; moisture: { tileId: number; avg: number }[] } {
+export function waterView(ownerKey: string): { cells: WaterCell[]; rain: { tileId: number; raining: boolean; q: number; r: number; columns?: { i: number; j: number }[] }[]; falls: { id: number; i: number; j: number; tileId: number; at: number; edge: boolean }[]; moisture: { tileId: number; avg: number }[]; bending: TideBendingEvent[] } {
   try {
     ensureWaterTables();
     const cells = (sqlite.prepare("SELECT col_i AS i, col_j AS j, tile_id AS tileId, level, source, lake, ground FROM water_cells WHERE owner_key = ?").all(ownerKey) as any[])
@@ -14387,8 +14445,9 @@ export function waterView(ownerKey: string): { cells: WaterCell[]; rain: { tileI
     const moisture = (sqlite.prepare("SELECT tile_id AS tileId, moisture_json AS mj FROM soil_moisture_tiles WHERE owner_key = ?").all(ownerKey) as any[])
       .map(r => { try { const a = JSON.parse(r.mj) as number[]; return { tileId: Number(r.tileId), avg: a.length ? Math.round(a.reduce((x, y) => x + y, 0) / a.length) : 0 }; } catch { return { tileId: Number(r.tileId), avg: 0 }; } })
       .filter(m => m.avg > 0);
-    return { cells, rain, falls, moisture };
-  } catch { return { cells: [], rain: [], falls: [], moisture: [] }; }
+    const bending = (tideBendingLog.get(ownerKey) ?? []).filter(b => b.at >= Date.now() - 30000);
+    return { cells, rain, falls, moisture, bending };
+  } catch { return { cells: [], rain: [], falls: [], moisture: [], bending: [] }; }
 }
 function waterGroundMap(ownerKey: string, tiles: any[]): Map<string, { tile: any; ground: number }> {
   const colsByTile = columnStatesByTile(ownerKey);
@@ -14404,6 +14463,74 @@ function waterGroundMap(ownerKey: string, tiles: any[]): Map<string, { tile: any
   return map;
 }
 const waterHindered = (tile: any) => !!tile && (tile.cursed || tile.baked || tile.element === "fire" || Number(tile.imbuedFire ?? 0) >= 10);
+
+/** Bend the nearest real body of water (see constants
+ *  above). Draws volume out of water_cells at once so
+ *  the served pool lowers on the same read; the return
+ *  (wave) or splash (orb) is a persisted row settleWater
+ *  pays when due, so a restart cannot eat the water. */
+export function bendTideWater(ownerKey: string, f: any, target: any, now: number, whim = false): TideBendingEvent | null {
+  try {
+    ensureWaterTables();
+    const rows = sqlite.prepare("SELECT col_i AS i, col_j AS j, tile_id AS tileId, level, source, lake, ground FROM water_cells WHERE owner_key = ? AND level > ?").all(ownerKey, WATER_MIN_LEVEL) as any[];
+    if (!rows.length) return null;
+    const byKey = new Map(rows.map(c => [`${c.i},${c.j}`, c]));
+    const seen = new Set<string>(); let best: any[] | null = null; let bestDist = Infinity;
+    for (const c of rows) {
+      const k0 = `${c.i},${c.j}`; if (seen.has(k0)) continue;
+      const comp: any[] = []; const queue = [c]; seen.add(k0);
+      while (queue.length) { const cur = queue.pop()!; comp.push(cur);
+        for (const [di, dj] of COLUMN_AXIAL_DIRS) { const n = byKey.get(`${cur.i + di},${cur.j + dj}`);
+          if (n && !seen.has(`${n.i},${n.j}`)) { seen.add(`${n.i},${n.j}`); queue.push(n); } } }
+      const d = Math.min(...comp.map(x => Math.hypot(x.i / COLUMN_LATTICE_STEP - f.q, x.j / COLUMN_LATTICE_STEP - f.r)));
+      if (d < bestDist) { bestDist = d; best = comp; }
+    }
+    if (!best || bestDist > TIDE_BEND_REACH_TERRITORIES) return null;
+    const available = best.reduce((a, c) => a + Number(c.level), 0);
+    if (available < 2) return null;
+    const wave = best.length >= TIDE_BEND_WAVE_MIN_CELLS;
+    const cdKey = `${ownerKey}:${f.awakenedId}:${wave ? "wave" : "orb"}`;
+    if (now < (tideBendingCooldown.get(cdKey) ?? 0)) return null;
+    tideBendingCooldown.set(cdKey, now + (wave ? TIDE_BEND_WAVE_COOLDOWN_MS : TIDE_BEND_ORB_COOLDOWN_MS));
+    const tideStrength = Math.max(1, Number(f.elSum?.tide ?? 1));
+    const volume = whim ? Math.min(available * 0.18, 3 + tideStrength) : wave ? available * 0.45 : Math.min(available * 0.35, 4 + tideStrength * 2);
+    if (volume < 0.5) return null;
+    const frac = volume / available;
+    const drawn: { i: number; j: number; tileId: number; ground: number; level: number }[] = [];
+    sqlite.transaction(() => {
+      const up = sqlite.prepare("UPDATE water_cells SET level = ?, updated_at = ? WHERE owner_key = ? AND col_i = ? AND col_j = ?");
+      const del = sqlite.prepare("DELETE FROM water_cells WHERE owner_key = ? AND col_i = ? AND col_j = ? AND source = 0 AND lake = 0");
+      for (const c of best!) {
+        const take = Number(c.level) * frac;
+        drawn.push({ i: c.i, j: c.j, tileId: c.tileId, ground: c.ground, level: take });
+        const left = Math.round((Number(c.level) - take) * 100) / 100;
+        if (left <= WATER_MIN_LEVEL && !c.source && !c.lake) del.run(ownerKey, c.i, c.j);
+        else up.run(Math.max(left, c.source || c.lake ? 0.02 : left), now, ownerKey, c.i, c.j);
+      }
+      // Wave: 90% returns to the basin. Orb: 60% splashes
+      // down around the foe (the rest is spray lost to air/soil).
+      const back = whim
+        ? drawn.map(d => ({ ...d, level: d.level * 0.95 }))
+        : wave
+        ? drawn.map(d => ({ ...d, level: d.level * 0.9 }))
+        : (() => { const ci = Math.round(target.q * COLUMN_LATTICE_STEP), cj = Math.round(target.r * COLUMN_LATTICE_STEP);
+            const spots = [[0,0],[1,0],[1,-1],[0,-1],[-1,0],[-1,1],[0,1]];
+            return spots.map(([di, dj]) => ({ i: ci + di, j: cj + dj, tileId: target.tileId, ground: 0, level: volume * 0.6 / spots.length })); })();
+      sqlite.prepare("INSERT INTO tide_bending_returns (owner_key, cells_json, return_at) VALUES (?, ?, ?)")
+        .run(ownerKey, JSON.stringify(back), now + (whim ? 1800 : wave ? 2400 : 1100));
+    })();
+    const poolQ = best.reduce((a, c) => a + c.i / COLUMN_LATTICE_STEP, 0) / best.length;
+    const poolR = best.reduce((a, c) => a + c.j / COLUMN_LATTICE_STEP, 0) / best.length;
+    const ev: TideBendingEvent = { id: ++tideBendingSeq, kind: wave ? "wave" : "orb", awakenedId: f.awakenedId,
+      fromQ: f.q, fromR: f.r, poolQ, poolR, toQ: target.q, toR: target.r,
+      volume: Math.round(volume * 100) / 100, cells: best.length,
+      size: wave ? Math.min(3, 1 + best.length / 160) : Math.min(2.6, 0.7 + Math.cbrt(volume) / 2.2), at: now };
+    const log = tideBendingLog.get(ownerKey) ?? []; log.push(ev);
+    tideBendingLog.set(ownerKey, log.filter(b => b.at >= now - 30000).slice(-64));
+    return ev;
+  } catch { return null; }
+}
+
 async function settleWater(ownerKey: string, tilesIn?: any[]): Promise<void> {
   ensureWaterTables();
   const now = Date.now();
@@ -14412,7 +14539,8 @@ async function settleWater(ownerKey: string, tilesIn?: any[]): Promise<void> {
   const moistureRows = sqlite.prepare("SELECT tile_id AS tileId, moisture_json AS mj FROM soil_moisture_tiles WHERE owner_key = ?").all(ownerKey) as any[];
   const moodNow = (await getWorldMood()).mood;
   const storming = moodNow === "storm";
-  if (!cellRows.length && !rainRows.length && !moistureRows.length && !storming) return;
+  const dueReturns = sqlite.prepare("SELECT id, cells_json AS cellsJson FROM tide_bending_returns WHERE owner_key = ? AND return_at <= ?").all(ownerKey, now) as any[];
+  if (!cellRows.length && !rainRows.length && !moistureRows.length && !storming && !dueReturns.length) return;
   const meta = sqlite.prepare("SELECT last_at AS lastAt, note FROM water_event_state WHERE owner_key = ? AND kind = 'settle' AND place_key = 'land'").get(ownerKey) as any;
   const lastAt = meta ? Number(meta.lastAt) : now;
   const elapsedMs = Math.min(10 * 60000, Math.max(0, now - lastAt));
@@ -14420,12 +14548,27 @@ async function settleWater(ownerKey: string, tilesIn?: any[]): Promise<void> {
   // a Create Water order is live (its rain is witnessed
   // at once). Moisture/storm time accumulates in its own
   // watermark, so nothing is lost by waiting.
-  if (meta && now - lastAt < 2000 && !rainRows.length) return;
+  if (meta && now - lastAt < 2000 && !rainRows.length && !dueReturns.length) return;
   const tiles = tilesIn ?? await db.select().from(schema.territoryTiles).where(eq(schema.territoryTiles.ownerKey, ownerKey));
   const tileById = new Map((tiles as any[]).map(t => [t.id, t]));
   const ground = waterGroundMap(ownerKey, tiles as any[]);
   const cells = new Map<string, WaterCell>();
   for (const c of cellRows) cells.set(`${c.i},${c.j}`, { i: Number(c.i), j: Number(c.j), tileId: Number(c.tileId), level: Number(c.level), source: !!c.source, lake: !!c.lake, ground: Number(c.ground) });
+  // Tide-bending returns/splashes land back in the
+  // heightfield (wave to its basin, orb around the foe).
+  if (dueReturns.length) {
+    const ground0 = waterGroundMap(ownerKey, tiles as any[]);
+    for (const row of dueReturns) {
+      try { for (const d of JSON.parse(row.cellsJson) as any[]) {
+        const g = ground0.get(`${d.i},${d.j}`); if (!g) continue;
+        const key = `${d.i},${d.j}`; let cell = cells.get(key);
+        if (!cell) { cell = { i: d.i, j: d.j, tileId: g.tile.id, level: 0, source: false, lake: false, ground: g.ground }; cells.set(key, cell); }
+        cell.level = Math.min(WATER_MAX_DEPTH_LEVEL, cell.level + Number(d.level) || 0);
+        cell.tileId = g.tile.id; cell.ground = g.ground;
+      } } catch { /* a malformed return simply stays spray */ }
+      sqlite.prepare("DELETE FROM tide_bending_returns WHERE id = ?").run(row.id);
+    }
+  }
   const events: { kind: WorldEventKind; tile: any }[] = [];
   const falls: { i: number; j: number; tileId: number; edge: boolean }[] = [];
   const throttle = (kind: string, place: string, ms: number): boolean => {
@@ -17048,6 +17191,10 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
       if (f.towerGuard) raw += towerPowerBonus;
       const dmg = homelandFateMitigate(raw, targetAC, f.level);
       await hurtDark(target, dmg, f.awakenedId);
+      // TIDE BENDING: a landed Tide strike beside real
+      // water bends that water — orb or wave wall by the
+      // body's size (volume drawn from the pool itself).
+      if (f.dominant === "tide") bendTideWater(ownerKey, f, target, tNow);
       // THE STRIKE WITNESS (the Token Strip, above): the blow
       // is recorded where the referee struck it — the point
       // the dark stood on at the striking, before any shove
