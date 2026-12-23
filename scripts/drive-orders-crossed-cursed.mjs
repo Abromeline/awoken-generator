@@ -11,8 +11,10 @@
 //      longer purified road: order accepted, road walked
 //      is the purified one, no cursed tile on it.
 //   §2 purified destination ringed wholly by cursed
-//      ground: still refused — the crossing is real.
-//   §3 cursed destination, warding down: still refused.
+//      ground: accepted — Awokin never refuse cursed
+//      land (Nigel, 2026-12-23).
+//   §3 cursed destination, warding down: accepted.
+//   §4 single step onto cursed ground: accepted.
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -141,20 +143,29 @@ check("order to purified territory is accepted, no false cursed warning",
     `road=${JSON.stringify(road)}`);
 }
 
-console.log("§2 purified destination ringed by curse — real crossing still warns");
+console.log("§2 purified destination ringed by curse — never refused");
 placeAwoken(walker, heart);
 heartbeat();
 const ringed = await callRaw("setMarch", { awakenedId: walker, tileId: island.id });
-check("a road that truly must cross cursed ground is still refused unwarded",
-  ringed.status !== 200 && JSON.stringify(ringed.body).includes("crosses cursed ground"),
+check("a road that must cross cursed ground is accepted unwarded",
+  ringed.status === 200,
   `status=${ringed.status} body=${JSON.stringify(ringed.body).slice(0, 200)}`);
 
 console.log("§3 cursed destination, warding down");
+placeAwoken(walker, heart);
 heartbeat();
 const intoCurse = await callRaw("setMarch", { awakenedId: walker, tileId: cursedDest.id });
-check("marching into cursed ground is still refused unwarded",
-  intoCurse.status !== 200 && JSON.stringify(intoCurse.body).includes("Warding"),
-  `status=${intoCurse.status}`);
+check("marching into cursed ground is accepted unwarded",
+  intoCurse.status === 200,
+  `status=${intoCurse.status} body=${JSON.stringify(intoCurse.body).slice(0, 200)}`);
+
+console.log("§4 single step onto cursed ground, warding down");
+placeAwoken(walker, heart);
+heartbeat();
+const step = await callRaw("moveAwoken", { awakenedId: walker, tileId: shortcut.id });
+check("a step onto cursed ground is accepted unwarded",
+  step.status === 200,
+  `status=${step.status} body=${JSON.stringify(step.body).slice(0, 200)}`);
 
 console.log(`\n${checks - failures}/${checks} checks passed`);
 process.exit(failures ? 1 : 0);

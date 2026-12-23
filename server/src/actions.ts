@@ -420,8 +420,9 @@ function findRoad(tiles: { id: number; q: number; r: number; cursed: number; z?:
  *  weighting), and unkept cursed ground the warding does
  *  not shelter costs so much that any purified or kept
  *  road, however long, is taken first. Only when no such
- *  road exists does the road truly cross the curse, and
- *  only then does the refusal speak. Dijkstra over the
+ *  road exists does the road truly cross the curse —
+ *  and then it crosses: Awokin never refuse cursed land
+ *  (Nigel, 2026-12-23). Dijkstra over the
  *  same ground graph findAnyRoad walks. */
 function findMarchRoad(tiles: { id: number; q: number; r: number; cursed: number; z?: number; buildStage?: number }[], fromId: number, toId: number, stepBlocked: ((fx: number, fy: number, tx: number, ty: number) => boolean) | undefined, sheltered: (tileId: number) => boolean): number[] | null {
   const byId = new Map(tiles.map(t => [t.id, t]));
@@ -23161,17 +23162,12 @@ export const handlers = {
         eq(schema.territoryTiles.ownerKey, ownerKey)
       )).limit(1);
     if (!tile.length) badRequest("That tile is not yours.");
-    // THE ROAD RULE (Dark Builds, Build 2, 2026-11-20 —
-    // this supersedes the 2026-10-23 priced-never-barred
-    // reading for the single step): cursed ground is
-    // entered under the warding or not at all. A step onto
-    // a cursed tile that is not KEPT is refused while the
-    // warding is down; kept ground and warded ground take
-    // the step as any ground does, and the curse's
-    // attrition for standing in it settles as ever.
-    if ((tile[0] as any).cursed && !keptTileIds(ownerKey, Date.now()).has(tile[0].id) && !wardingRaised(ownerKey)) {
-      badRequest("Cursed ground is entered under the Warding or not at all — raise the Warding before the step.");
-    }
+    // AWOKIN NEVER REFUSE CURSED LAND (Nigel, 2026-12-23:
+    // "awokin shouldnt refuse orders into cursed land"):
+    // a step onto cursed ground is never refused for want
+    // of the Warding. The curse's attrition for standing
+    // in it settles as ever; the raised Warding / a KEPT
+    // tile / a veil are protection, not permission.
     // Must be adjacent.
     const fromTile = await db.select().from(schema.territoryTiles)
       .where(eq(schema.territoryTiles.id, placement[0].tileId)).limit(1);
@@ -26354,36 +26350,20 @@ export const handlers = {
       roadDestId = groundRow.id;
     }
     // The road is chosen sheltered-aware (findMarchRoad):
-    // purified and kept ground first, so the refusal below
-    // only speaks when every road truly crosses the curse.
+    // purified and kept ground first, curse only as needed.
     const keptForRoad = keptTileIds(ownerKey, Date.now());
     const wardedForRoad = wardingRaised(ownerKey);
     const groundRoad = findMarchRoad(tiles as any, marchOriginId, roadDestId, buildStepBlocked(ownerKey),
       (id) => !!opts?.blessedRoad || wardedForRoad || keptForRoad.has(id));
     if (!groundRoad) badRequest("No road runs there — the ground itself bars the way.");
     const road = roadDestId === tileId ? groundRoad : [...groundRoad, tileId];
-    // THE ROAD RULE (Dark Builds, Build 2, 2026-11-20 —
-    // this supersedes the 2026-10-23 reading in the
-    // comment above for the tender's own march orders):
-    // cursed ground is entered under the warding or not
-    // at all. A road that steps onto cursed ground which
-    // is not KEPT is refused while the warding is down —
-    // the refusal speaks plainly and nothing is written
-    // or charged. The purify order's own march is exempt
-    // (it calls with its errand named, blessedRoad):
-    // Purify is the standing road INTO the curse, and its
-    // walkers are sheltered by the purify's own law, not
-    // this one. The cursed weighting of the road's price
-    // stands as it stood — the warding opens the road; it
-    // does not discount it.
-    if (!opts?.blessedRoad) {
-      const kept = keptTileIds(ownerKey, Date.now());
-      const byIdM = new Map((tiles as any[]).map(t => [t.id, t]));
-      const entersCurse = road.slice(1).some(id => { const t = byIdM.get(id); return t && t.cursed && !kept.has(t.id); });
-      if (entersCurse && !wardingRaised(ownerKey)) {
-        badRequest("The road crosses cursed ground — raise the Warding before the company marches into the curse.");
-      }
-    }
+    // AWOKIN NEVER REFUSE CURSED LAND (Nigel, 2026-12-23):
+    // no warding refusal stands in a march order — into or
+    // across cursed ground, warding up or down. The road
+    // still prefers purified/kept ground (findMarchRoad),
+    // cursed steps still cost double time, and the curse's
+    // attrition settles as ever. Warding is protection,
+    // not permission.
     const steps = road.length - 1;
     // A free point must belong to the ground it names:
     // within the destination hex or hard beside it, never
@@ -30735,17 +30715,11 @@ async function strikeDarkStructure(
    record, at Lesser / Strong / Grand).
 
    THE LAW, as commissioned:
-   - Cursed ground is entered under the warding or not at
-     all: the march door (setMarch), the single step
-     (moveAwoken) and the Tender's own travel (setTenderTile)
-     refuse a road onto cursed ground that is not KEPT while
-     the warding is down. The purify order's own march is
-     exempt — Purify is the standing road INTO the curse,
-     given by Nigel's own law of 2026-11-15, and it routes
-     through setMarch with its errand named (blessedRoad).
-     Patrols (the seed missions' standing road) and the
-     muster's internal follower marches are likewise not
-     gated: they are not the tender's march orders.
+   - SUPERSEDED for permission (Nigel, 2026-12-23: "awokin
+     shouldnt refuse orders into cursed land"): no order —
+     march, single step, or Tender travel — is refused for
+     cursed ground. The warding stands as protection only:
+     harm shelter, kept roads, purse drain, as below.
    - While the warding stands, the warded take no curse
      harm, and the purse drains per second while any warded
      walker stands on cursed ground, at the rate of the

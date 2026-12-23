@@ -185,14 +185,19 @@ console.log("§1 the warding and the road");
 const walker = makeAwoken("Road Walker", "root", 5);
 placeAwoken(walker, T10);
 {
+  // Nigel, 2026-12-23: Awokin never refuse orders into
+  // cursed land — warding is protection, not permission.
   const marchTry = await callRaw("setMarch", { awakenedId: walker, tileId: T30.id });
-  check("a march into the curse is refused while the warding is down",
-    marchTry.status !== 200 && JSON.stringify(marchTry.body).includes("Warding"), `status=${marchTry.status} body=${JSON.stringify(marchTry.body).slice(0, 140)}`);
+  check("a march into the curse is accepted while the warding is down",
+    marchTry.status === 200, `status=${marchTry.status} body=${JSON.stringify(marchTry.body).slice(0, 140)}`);
+  placeAwoken(walker, T10);
   const stepTry = await callRaw("moveAwoken", { awakenedId: walker, tileId: T20.id });
-  check("a single step into the curse is refused while the warding is down", stepTry.status !== 200, `status=${stepTry.status}`);
+  check("a single step into the curse is accepted while the warding is down", stepTry.status === 200, `status=${stepTry.status}`);
+  placeAwoken(walker, T10);
   const travelTry = await callRaw("setTenderTile", { tileId: T20.id });
-  check("the Tender's own travel into the curse is refused while the warding is down",
-    travelTry.status !== 200 && JSON.stringify(travelTry.body).includes("Warding"), `status=${travelTry.status}`);
+  check("the Tender's own travel into the curse is accepted while the warding is down",
+    travelTry.status === 200, `status=${travelTry.status}`);
+  await callOk("setTenderTile", { tileId: heart.id }, "the Tender returns before the raise");
 }
 const raised = await callOk("setWarding", { raised: true }, "raise the warding");
 check("one tap raises the warding", raised.ok === true && raised.raised === true && raised.warding.raised === true);
@@ -225,7 +230,7 @@ db.prepare("UPDATE warding_state SET settled_at = ? WHERE owner_key = ?").run(Da
 heartbeat();
 await callOk("getTerritory", {}, "the drain read");
 check("the drain is exact: ten seconds on thick ground at 3/s", energy() === 470, `energy=${energy()}`);
-await callOk("setTenderTile", { tileId: heart.id }, "the Tender returns");
+await callOk("setTenderTile", { tileId: heart.id, posQ: heart.q, posR: heart.r }, "the Tender returns");
 
 // ── §2 A kept road crossed free, and its expiry.
 console.log("§2 kept roads");
@@ -248,7 +253,11 @@ check("expired keeping lapses — no kept tiles are served", (afterExpiry.wardin
   `kept=${JSON.stringify(afterExpiry.warding?.keptTileIds)}`);
 {
   const backTry = await callRaw("setMarch", { awakenedId: second, tileId: T10.id });
-  check("the lapsed road is ordinary cursed ground — the return march is refused unwarded", backTry.status !== 200, `status=${backTry.status}`);
+  check("the lapsed road is ordinary cursed ground — the return march is still accepted unwarded (never refuse cursed land)", backTry.status === 200, `status=${backTry.status}`);
+  // Stand the company back down: a standing march road
+  // under a later-raised warding would keep its tiles
+  // (§4 needs T30 ordinary cursed ground).
+  placeAwoken(second, T30);
 }
 
 // ── §3 The road-keeper.
@@ -507,7 +516,7 @@ db.prepare("UPDATE warding_state SET settled_at = ? WHERE owner_key = ?").run(Da
 heartbeat();
 await callOk("getTerritory", {}, "halved drain read");
 check("under a Grand Veil the warding drains at half rate — ten thick seconds cost 15", energy() === 485, `energy=${energy()}`);
-await callOk("setTenderTile", { tileId: heart.id }, "the Tender returns");
+await callOk("setTenderTile", { tileId: heart.id, posQ: heart.q, posR: heart.r }, "the Tender returns");
 await callOk("setWarding", { raised: false }, "drop the warding");
 // Sprig: counts on the tile and, at Grand, its purified
 // neighbours.
