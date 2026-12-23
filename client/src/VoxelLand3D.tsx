@@ -2897,10 +2897,13 @@ function mistTexture(): THREE.Texture {
   const g = c.getContext("2d")!;
   // Cloud-like, not a lens flare: several soft lobes, so a
   // puff reads as vapour with a body, transparent at the rim.
-  for (const [lx, ly, lr, la] of [[64, 70, 52, 0.55], [42, 62, 34, 0.5], [86, 60, 36, 0.5], [64, 46, 30, 0.45], [30, 78, 24, 0.35], [98, 80, 24, 0.35]] as const) {
+  // The lobes stay faint (Nigel's photo, 2026-12-23): at the
+  // old strength a whole raised landmass stacked them into
+  // opaque white sheets lying over the land.
+  for (const [lx, ly, lr, la] of [[64, 70, 56, 0.50], [42, 62, 38, 0.44], [86, 60, 40, 0.44], [64, 46, 34, 0.38], [30, 78, 28, 0.30], [98, 80, 28, 0.30]] as const) {
     const grad = g.createRadialGradient(lx, ly, 2, lx, ly, lr);
     grad.addColorStop(0, `rgba(240,250,255,${la})`);
-    grad.addColorStop(0.6, `rgba(214,240,255,${la * 0.45})`);
+    grad.addColorStop(0.55, `rgba(214,240,255,${la * 0.38})`);
     grad.addColorStop(1, "rgba(205,238,255,0)");
     g.fillStyle = grad; g.fillRect(0, 0, 128, 128);
   }
@@ -2927,7 +2930,17 @@ function mistTexture(): THREE.Texture {
  *  player could see. The mist now stands AROUND the
  *  underside's rim and spills past the footprint, at a
  *  strength the eye catches, swirling — it cannot be
- *  mistaken for a ring: no hex outline anywhere in it. */
+ *  mistaken for a ring: no hex outline anywhere in it.
+ *  WHY IT THEN READ AS SNOW (Nigel's photo, 2026-12-23):
+ *  that strength was dealt PER TILE, so a whole raised
+ *  landmass stacked dozens of big billboards and bright
+ *  motes until they merged into opaque white sheets lying
+ *  over the land, hard round motes scattered like snow.
+ *  The mist belongs to the island's RIM, not to every tile
+ *  in it: interior tiles of a lifted landmass deal none,
+ *  every puff's centre and top stay below the slab's
+ *  underside, and the whole effect is translucent vapour
+ *  spilling past the rim — never a white mass on top. */
 /* The mist measures against the TILE, not the old prism:
    TILE_PRISM_R is barely half a tile's radius, so mist
    scaled from it stood wholly inside the slab's footprint
@@ -2956,66 +2969,84 @@ function syncIslandMist(rt: Runtime) {
     _mistPoints = null;
     _mistMotes = [];
     const tex = mistTexture();
+    /* Measured on what is dealt, for the drive: the highest
+       any puff's top reaches against its slab's underside
+       (must stay below it), and the strongest opacity dealt. */
+    let highestTopAboveBottom = -Infinity, maxOpacity = 0;
     const puff = (x: number, y: number, z: number, scale: number, opacity: number, kind: string, seed: number,
-        orbit?: { cx: number; cy: number; radius: number; angle: number; speed: number }) => {
-      const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, opacity, depthWrite: false, rotation: seed });
+        orbit?: { cx: number; cy: number; radius: number; angle: number; speed: number }, slabBottomZ?: number, squash = 0.42) => {
+      const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, opacity, depthWrite: false, depthTest: true, rotation: seed });
       const spr = new THREE.Sprite(mat);
-      spr.scale.set(scale, scale * 0.52, 1);
+      spr.scale.set(scale, scale * squash, 1);
+      if (slabBottomZ !== undefined) {
+        highestTopAboveBottom = Math.max(highestTopAboveBottom, z + scale * squash / 2 - slabBottomZ);
+        maxOpacity = Math.max(maxOpacity, opacity);
+      }
       spr.position.set(x, y, z);
       spr.renderOrder = 3;
       spr.userData.islandMist = true;
       spr.userData.mistKind = kind;
       spr.userData.mistSeed = seed;
-      spr.userData.mistBase = { x, y, z, opacity, scale };
+      spr.userData.mistBase = { x, y, z, opacity, scale, squash };
       spr.userData.mistOrbit = orbit ?? null;
       rt.ringGroup.add(spr);
       return spr;
     };
-    let billows = 0, sheets = 0;
+    let billows = 0, sheets = 0, rimTiles = 0, interiorTiles = 0;
     const stages = [0, 0, 0, 0];
+    /* RIM ONLY: a lifted tile deals mist only where the
+       island ends — a neighbour missing, cursed, or standing
+       lower. Interior tiles of a raised landmass deal none,
+       so mist can never stack up over the middle of the land
+       the way Nigel's photo showed. */
+    const liftedAt = new Map(lifted.map((g) => [`${g.tile.q},${g.tile.r}`, (g.tile as any).z ?? 0]));
+    const DIRS = [[1, 0], [1, -1], [0, -1], [-1, 0], [-1, 1], [0, 1]] as const;
     for (const g of lifted) {
       const tz = (g.tile as any).z ?? 0;
       const stage = tz >= 4 || marchingIds.has(g.tile.id) ? 3 : tz >= 2 ? 2 : 1;
       stages[stage]++;
+      const onRim = DIRS.some(([dq, dr]) => (liftedAt.get(`${g.tile.q + dq},${g.tile.r + dr}`) ?? -1) < tz);
+      if (!onRim) { interiorTiles++; continue; }
+      rimTiles++;
       const bottom = Math.min(...g.columns.map((c) => c.bottom), g.crown - 2);
       const baseZ = hexZ(bottom);
       const seed = (g.tile.id % 97) / 97;
-      /* Swirling motes, every stage — a ring of them working
-         around the underside, some inside the footprint's
-         shadow, some spilling past the rim where the camera
-         can see them against the ground below. Rotation 30%
-         slower than the first measure (0.7x), Nigel's ruling. */
-      const moteCount = stage === 1 ? 16 : 12;
+      /* Swirling motes, every stage — a sparse ring working
+         around the underside's rim, spilling past it where
+         the camera sees vapour against the ground below.
+         Small, faint and slow: soft motes trying to break
+         free, never hard snowballs over the land. */
+      const moteCount = stage === 1 ? 7 : 6;
       for (let k = 0; k < moteCount; k++) {
         const a = seed * 6.28 + (k / moteCount) * Math.PI * 2;
-        const radius = MIST_R * (0.45 + 0.55 * ((k * 37 % 10) / 10));
+        const radius = MIST_R * (0.80 + 0.36 * ((k * 37 % 10) / 10));
         _mistMotes.push({
           cx: g.cx, cy: g.cy, radius, angle: a,
-          z: baseZ - 0.15 - ((k * 53 % 10) / 10) * 0.6,
-          speed: 0.00021, // 0.7 x the first measure 0.0003 rad/ms
+          z: baseZ - 0.42 - ((k * 53 % 10) / 10) * 0.45,
+          speed: 0.00013, // slower still than the 0.7x measure
           bob: seed * 9 + k,
         });
       }
       if (stage >= 2) {
         // Billows mixed with the motes, standing around the
-        // rim and spilling past it, slowly circling.
-        for (let k = 0; k < 7; k++) {
-          const a = seed * 6.28 + (k / 7) * Math.PI * 2 + 0.4;
-          const radius = MIST_R * (0.62 + 0.3 * ((k * 29 % 10) / 10));
+        // rim and spilling past it, slowly circling. Centres
+        // sit a full half-height below the underside, so no
+        // billow's top ever rises over the slab.
+        for (let k = 0; k < 4; k++) {
+          const a = seed * 6.28 + (k / 4) * Math.PI * 2 + 0.4;
+          const radius = MIST_R * (0.85 + 0.28 * ((k * 29 % 10) / 10));
           puff(g.cx + Math.cos(a) * radius, g.cy + Math.sin(a) * radius,
-            baseZ - 0.25 - (k % 3) * 0.28, MIST_R * 1.7, 0.34, "billow", a,
-            { cx: g.cx, cy: g.cy, radius, angle: a, speed: 0.00007 });
+            baseZ - 1.35 - (k % 2) * 0.32, MIST_R * 1.5, 0.38, "billow", a,
+            { cx: g.cx, cy: g.cy, radius, angle: a, speed: 0.000045 }, baseZ);
           billows++;
         }
-        // One deep billow under the heart of the underside.
-        puff(g.cx, g.cy, baseZ - 0.7, MIST_R * 2.3, 0.32, "billow", seed * 6.28);
-        billows++;
       }
       if (stage >= 3) {
-        // Layered mist sheets: wide flat vapour layers under
-        // the island, wider than the footprint, descending.
-        for (const [lift, opacity, scale] of [[-0.35, 0.30, 3.0], [-0.8, 0.22, 3.7], [-1.3, 0.15, 4.4]] as const) {
-          puff(g.cx, g.cy, baseZ + lift, MIST_R * scale, opacity, "sheet", seed * 6.28 + lift);
+        // Layered mist sheets: two wide, faint vapour layers
+        // under the rim, descending and thinning — the stage
+        // reads by its layers, not by white mass.
+        for (const [lift, opacity, scale] of [[-1.3, 0.22, 2.5], [-1.9, 0.15, 3.1]] as const) {
+          puff(g.cx, g.cy, baseZ + lift, MIST_R * scale, opacity, "sheet", seed * 6.28 + lift, undefined, baseZ, 0.2);
           sheets++;
         }
       }
@@ -3024,8 +3055,8 @@ function syncIslandMist(rt: Runtime) {
       const geo = new THREE.BufferGeometry();
       geo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(_mistMotes.length * 3), 3));
       const mat = new THREE.PointsMaterial({
-        map: tex, transparent: true, opacity: 0.9, depthWrite: false,
-        size: MIST_R * 0.46, sizeAttenuation: true, color: 0xeaf7ff,
+        map: tex, transparent: true, opacity: 0.65, depthWrite: false, depthTest: true,
+        size: MIST_R * 0.36, sizeAttenuation: true, color: 0xeaf7ff,
       });
       _mistPoints = new THREE.Points(geo, mat);
       _mistPoints.renderOrder = 3;
@@ -3046,12 +3077,16 @@ function syncIslandMist(rt: Runtime) {
       for (const t of trail) {
         const age = (now - t.born) / 9000;
         if (age >= 1) continue;
-        puff(t.x, t.y, t.z - 0.8, MIST_R * (1.6 + age * 1.4), 0.32 * (1 - age), "trail", t.born % 6.28);
+        puff(t.x, t.y, t.z - 1.1, MIST_R * (1.2 + age * 1.0), 0.22 * (1 - age), "trail", t.born % 6.28);
       }
     }
     (window as unknown as Record<string, unknown>).__v08Mist = {
       liftedTiles: lifted.length, stages: stages.slice(1),
-      motes: _mistMotes.length, billows, sheets, at: Date.now(),
+      rimTiles, interiorTiles,
+      motes: _mistMotes.length, billows, sheets,
+      maxOpacity, moteOpacity: 0.65, moteSize: MIST_R * 0.36,
+      highestTopAboveBottom: highestTopAboveBottom === -Infinity ? null : highestTopAboveBottom,
+      at: Date.now(),
     };
   }
   // Animate: motes swirl around the underside at the slowed
@@ -3065,7 +3100,7 @@ function syncIslandMist(rt: Runtime) {
       attr.setXYZ(i,
         m.cx + Math.cos(a) * m.radius,
         m.cy + Math.sin(a) * m.radius,
-        m.z + Math.sin(now * 0.0006 + m.bob) * 0.14);
+        m.z + Math.sin(now * 0.00035 + m.bob) * 0.08);
     }
     attr.needsUpdate = true;
   }
@@ -3081,13 +3116,13 @@ function syncIslandMist(rt: Runtime) {
       spr.position.y = orbit.cy + Math.sin(a) * orbit.radius;
     }
     if (spr.userData.mistKind === "sheet") {
-      mat.rotation = seed + now * 0.00002;
-      spr.position.x = base.x + Math.sin(now * 0.00011 + seed * 5) * 0.3;
+      mat.rotation = seed + now * 0.000012;
+      spr.position.x = base.x + Math.sin(now * 0.00007 + seed * 5) * 0.3;
     } else {
-      mat.rotation = seed + now * 0.000035;
-      const breathe = 1 + Math.sin(now * 0.0004 + seed * 5) * 0.09;
+      mat.rotation = seed + now * 0.00002;
+      const breathe = 1 + Math.sin(now * 0.00025 + seed * 5) * 0.07;
       spr.scale.x = base.scale * breathe;
-      spr.scale.y = base.scale * 0.52 * breathe;
+      spr.scale.y = base.scale * (base.squash ?? 0.42) * breathe;
     }
   }
 }

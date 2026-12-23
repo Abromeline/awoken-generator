@@ -23,7 +23,7 @@ const PORT = process.argv[2] ?? "3987";
 const require = createRequire(join(ROOT, "package.json"));
 const Database = require("better-sqlite3");
 const puppeteer = createRequire("/home/hatch/workspace/tools-chrome/package.json")("puppeteer");
-const OUT = "/home/hatch/workspace/island-mist-proof-2026-12-23";
+const OUT = "/home/hatch/workspace/mist-improve-proof-2026-12-23";
 mkdirSync(OUT, { recursive: true });
 process.env.PUPPETEER_CACHE_DIR = process.env.PUPPETEER_CACHE_DIR ?? "/home/hatch/workspace/tools-chrome/.cache";
 process.env.DATA_DIR = mkdtempSync(join(tmpdir(), "awoken-mist-proof-"));
@@ -70,10 +70,15 @@ const ok = (name, cond, extra = "") => {
   ok("ghost rings: no hex appears twice anywhere", new Set(keys).size === keys.length);
   ok("ghost rings: no ground ghost under a floating tile",
     !ghosts.some((g) => g.z === 0 && tiles.some((t) => t.z >= 2 && t.q === g.q && t.r === g.r)));
-  // Source pins: mist strength and swirl stand in the seat.
-  ok("mist: motes swirl at 30% slower rotation", src.includes("speed: 0.00021"));
-  ok("mist: billows and sheets at visible strength",
-    src.includes('0.34, "billow"') && src.includes('[-0.35, 0.30, 3.0]'));
+  // Source pins (Nigel's photo, 2026-12-23): rim-only,
+  // translucent, slower — never per-tile white mass or snow.
+  ok("mist: motes swirl slower still", src.includes("speed: 0.00013"));
+  ok("mist: billows and sheets translucent",
+    src.includes('0.38, "billow"') && src.includes('[-1.3, 0.22, 2.5]'));
+  ok("mist: rim-only dealing stands in the seat",
+    src.includes("RIM ONLY") && src.includes("interiorTiles++"));
+  ok("mist: motes faint and small, not snow",
+    src.includes("opacity: 0.65") && src.includes("size: MIST_R * 0.36"));
   const flat = readFileSync(join(ROOT, "client/src/Territory.tsx"), "utf8");
   ok("mist: flat face one staged mist, no faint duplicate",
     !flat.includes('className="island-mist"') && flat.includes("float-mist-stage-"));
@@ -134,6 +139,13 @@ const floater = (q, r, z, element = "root") => {
 addRow(0, 3, 1);           // stage 1: motes trying to float free
 floater(3, -1, 2);         // stage 2: motes + billows, broken free
 floater(-3, 1, 4, "sky");  // stage 3: + layered sheets, risen clear
+// Nigel's photo case: a whole contiguous raised landmass.
+// Its interior tiles must deal NO mist — only the rim does —
+// or the puffs stack into white sheets over the land.
+for (let q = 5; q <= 9; q++) for (let r = -2; r <= 2; r++) {
+  if (hexDist({ q, r }, { q: 7, r: 0 }) > 2) continue;
+  addRow(q, r, 2);
+}
 const stand = db.prepare("SELECT id FROM territory_tiles WHERE owner_key = ? AND q = 0 AND r = 0 AND z = 0").get(me);
 db.prepare("UPDATE tender_progress SET tender_tile_id = ? WHERE owner_key = ?").run(stand.id, me);
 const land = await call("getTerritory", {}, token);
@@ -146,7 +158,7 @@ const browser = await puppeteer.launch({ headless: true,
   protocolTimeout: 300000,
   args: ["--no-sandbox", "--disable-dev-shm-usage", "--mute-audio", "--enable-unsafe-swiftshader", "--use-angle=swiftshader"] });
 const page = await browser.newPage();
-await page.setViewport({ width: 1400, height: 900, deviceScaleFactor: 1 });
+await page.setViewport({ width: 1100, height: 700, deviceScaleFactor: 1 });
 page.on("pageerror", (e) => console.log("[pageerror]", String(e).slice(0, 160)));
 const unlockRes = await fetch(`${BASE}/api/workshop/unlock`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ password: process.env.WORKSHOP_PASSWORD }) });
 const unlock = await unlockRes.json().catch(() => ({}));
@@ -159,27 +171,48 @@ for (let i = 0; i < 90; i++) {
   await sleep(1000);
 }
 await sleep(3000);
+// Pictures must show land standing, not the seat mid-deal:
+// wait until the renderer is actually drawing the land.
+for (let i = 0; i < 240; i++) {
+  const st = await page.evaluate(() => window.__v08?.stats?.() ?? null).catch(() => null);
+  if (st && st.tiles >= 20 && st.triangles > 20000) { console.log("land standing", JSON.stringify({ tiles: st.tiles, triangles: st.triangles })); break; }
+  await sleep(1000);
+}
 const census = await page.evaluate(() => window.__v08Mist ?? null);
 console.log("mist census", JSON.stringify(census));
 ok("mist census: lifted tiles stand in the scene", !!census && census.liftedTiles >= 3, JSON.stringify(census));
 ok("mist census: all three stages present",
   !!census && census.stages[0] >= 1 && census.stages[1] >= 1 && census.stages[2] >= 1, JSON.stringify(census?.stages));
-ok("mist census: swirling motes by the dozen", !!census && census.motes >= 36, String(census?.motes));
-ok("mist census: billows stand (stage 2+)", !!census && census.billows >= 16, String(census?.billows));
-ok("mist census: layered sheets stand (stage 3)", !!census && census.sheets >= 3, String(census?.sheets));
+ok("mist census: swirling motes stand", !!census && census.motes >= 18, String(census?.motes));
+ok("mist census: billows stand (stage 2+)", !!census && census.billows >= 8, String(census?.billows));
+ok("mist census: layered sheets stand (stage 3)", !!census && census.sheets >= 2, String(census?.sheets));
+ok("mist census: interior landmass tiles deal no mist",
+  !!census && census.interiorTiles >= 1 && census.rimTiles < census.liftedTiles,
+  JSON.stringify({ rim: census?.rimTiles, interior: census?.interiorTiles, lifted: census?.liftedTiles }));
+ok("mist census: no puff top rises above its slab underside",
+  !!census && census.highestTopAboveBottom !== null && census.highestTopAboveBottom <= 0,
+  String(census?.highestTopAboveBottom));
+ok("mist census: strongest puff stays translucent",
+  !!census && census.maxOpacity <= 0.38 && census.moteOpacity <= 0.65,
+  JSON.stringify({ max: census?.maxOpacity, mote: census?.moteOpacity }));
 // Side view: low elevation so the undersides and mist read.
-await page.evaluate(() => window.__v08?.orbit?.(35, 16, 38)).catch(() => {});
+await page.evaluate(() => window.__v08?.orbit?.(35, 16, 26)).catch(() => {});
 for (let i = 0; i < 60; i++) {
   const ready = await page.evaluate(() => !document.querySelector(".terrain-curtain:not(.lifting)")).catch(() => false);
   if (ready) break;
   await sleep(1000);
 }
 await sleep(4000);
-await page.screenshot({ path: join(OUT, "island-mist-side-view.png") });
-await page.evaluate(() => window.__v08?.orbit?.(-20, 30, 36)).catch(() => {});
+await page.screenshot({ path: join(OUT, "mist-improve-side-view.png") });
+await page.evaluate(() => window.__v08?.orbit?.(-20, 30, 26)).catch(() => {});
 await sleep(5000);
-await page.screenshot({ path: join(OUT, "island-mist-three-quarter.png") });
-ok("side-view pictures taken", existsSync(join(OUT, "island-mist-side-view.png")));
+await page.screenshot({ path: join(OUT, "mist-improve-three-quarter.png") });
+// Nigel's own view: high oblique, zoomed out over the land.
+await page.evaluate(() => window.__v08?.orbit?.(35, 42, 48)).catch(() => {});
+await sleep(5000);
+await page.screenshot({ path: join(OUT, "mist-improve-ordinary-camera.png") });
+ok("pictures taken", existsSync(join(OUT, "mist-improve-side-view.png"))
+  && existsSync(join(OUT, "mist-improve-ordinary-camera.png")));
 await browser.close().catch(() => {});
 console.log(`\nISLAND MIST DRIVE: ${pass} pass, ${fail} fail`);
 process.exit(fail ? 1 : 0);
