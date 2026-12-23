@@ -6005,12 +6005,21 @@ function buildRain(rt: Runtime): THREE.Group {
  *  2026-12-22): expanding rings on every pool/lake
  *  surface while rain falls on it — Create Water rain
  *  over its tile, ambient storm over everything. */
+/** Exact column seat for served water (Nigel, 2026-12-23):
+ *  seatTopAt rounds to a tile and takes its nearest column,
+ *  so a cell at a tile boundary beside a cliff was seated
+ *  on the cliff top and floated beside it. Water stands on
+ *  its own column, or on its served ground. */
+function waterColumnTopZ(land: NonNullable<Runtime["land"]>, i: number, j: number, ground?: number): number {
+  const col = land.columns.get(`${i},${j}`);
+  return hexZ(col ? col.top : (ground ?? 0));
+}
 function syncWaterRipples(rt: Runtime) {
   const old = (rt as any).rippleGroup as THREE.Group | undefined;
   if (old) { rt.scene.remove(old); old.traverse(o => { const m = o as THREE.Mesh; if (m.geometry) m.geometry.dispose(); }); }
   (rt as any).rippleGroup = undefined; (rt as any).ripples = [];
   const land = rt.land; if (!land) return;
-  const cells = ((rt as any).lastWaterCells ?? []) as { i: number; j: number; tileId: number; level: number }[];
+  const cells = ((rt as any).lastWaterCells ?? []) as { i: number; j: number; tileId: number; level: number; ground: number }[];
   const rainingTiles = new Set<number>(((rt as any).lastRainingTiles ?? []) as number[]);
   const storming = !!(rt as any).storming;
   const rainCols = new Set<string>(((rt as any).lastRainColumns ?? []) as string[]);
@@ -6020,7 +6029,7 @@ function syncWaterRipples(rt: Runtime) {
   const ripples: { mesh: THREE.Mesh; phase: number }[] = [];
   wet.forEach((c, idx) => {
     const at = axialWorld(c.i / 17, c.j / 17);
-    const top = seatTopAt(land, c.i / 17, c.j / 17);
+    const top = waterColumnTopZ(land, c.i, c.j, c.ground);
     const h = 0.12 + (c.level / 8) * 0.5;
     for (let k = 0; k < 2; k++) {
       const geo = new THREE.RingGeometry(0.15, 0.2, 24);
@@ -6111,6 +6120,71 @@ function syncWater(rt: Runtime, p: VoxelLand3DProps) {
     (mesh as any).userData.waterCells = cells.length;
     (mesh as any).userData.mergedWaterSurface = true;
     group.add(mesh);
+
+    // WATERFALLS (Nigel, 2026-12-23): merged surface above;
+    // cliff/edge sheets with streaks + foam join upper
+    // surface to lower ground, no floating sheets.
+    const sheetPos: number[] = []; const sheetIdx: number[] = [];
+    const streakPos: number[] = []; const streakMeta: { top: number; bottom: number; len: number }[] = [];
+    const foamPos: number[] = [];
+    let fallSheets = 0, edgeSheets = 0, maxDrop = 0, seatedExact = 0;
+    for (const c of cells.slice(0, 6000)) {
+      const colHere = land.columns.get(`${c.i},${c.j}`);
+      if (colHere) seatedExact++;
+      const groundHere = colHere ? colHere.top : c.ground;
+      const at = axialWorld(c.i / 17, c.j / 17);
+      const surfZ = topZ.get(`${c.i},${c.j}`)!;
+      for (const [di, dj] of dirs) {
+        const nCol = land.columns.get(`${c.i + di},${c.j + dj}`);
+        const edge = !nCol;
+        const drop = edge ? 6 : groundHere - nCol.top;
+        if (!edge && drop < 1) continue;
+        if (fallSheets >= 900) break;
+        const nat = axialWorld((c.i + di) / 17, (c.j + dj) / 17);
+        const dx = nat.x - at.x, dy = nat.y - at.y;
+        const dl = Math.hypot(dx, dy) || 1;
+        const ux = dx / dl, uy = dy / dl;
+        const px = -uy, py = ux;
+        const mx = (at.x + nat.x) / 2 + ux * 0.012, my = (at.y + nat.y) / 2 + uy * 0.012;
+        const halfW = PRISM_R / 2;
+        const botZ = edge ? hexZ(groundHere - 6) : hexZ(nCol.top) + 0.08;
+        const base = sheetPos.length / 3;
+        sheetPos.push(mx-px*halfW,my-py*halfW,surfZ, mx+px*halfW,my+py*halfW,surfZ, mx+px*halfW,my+py*halfW,botZ, mx-px*halfW,my-py*halfW,botZ);
+        sheetIdx.push(base,base+1,base+2,base,base+2,base+3);
+        for (let k=-1;k<=1;k++) {
+          const sx=mx+px*halfW*0.62*k+ux*0.012, sy=my+py*halfW*0.62*k+uy*0.012;
+          const len=Math.max(0.16,(surfZ-botZ)*0.34);
+          const z0=botZ+((c.i*31+c.j*17+(k+1)*7)%10)/10*Math.max(0.01,surfZ-botZ-len);
+          streakPos.push(sx,sy,z0+len,sx,sy,z0);
+          streakMeta.push({top:surfZ,bottom:botZ,len});
+        }
+        if (!edge) foamPos.push(mx-px*halfW,my-py*halfW,botZ+0.03,mx+px*halfW,my+py*halfW,botZ+0.03);
+        fallSheets++; if(edge)edgeSheets++; if(drop>maxDrop)maxDrop=drop;
+      }
+    }
+    if (fallSheets) {
+      const sgeo=new THREE.BufferGeometry();
+      sgeo.setAttribute("position",new THREE.Float32BufferAttribute(sheetPos,3)); sgeo.setIndex(sheetIdx);
+      const sheetsMesh=new THREE.Mesh(sgeo,new THREE.MeshBasicMaterial({color:"#54c8ec",transparent:true,opacity:0.5,depthWrite:false,side:THREE.DoubleSide}));
+      sheetsMesh.frustumCulled=false; sheetsMesh.renderOrder=4;
+      (sheetsMesh as any).userData.waterfallSheets=fallSheets; group.add(sheetsMesh);
+      const lgeo=new THREE.BufferGeometry();
+      lgeo.setAttribute("position",new THREE.Float32BufferAttribute(streakPos,3));
+      const streaks=new THREE.LineSegments(lgeo,new THREE.LineBasicMaterial({color:"#dff4fc",transparent:true,opacity:0.85,depthWrite:false}));
+      streaks.frustumCulled=false; streaks.renderOrder=5; group.add(streaks);
+      (rt as any).waterfallStreaks={lines:streaks,meta:streakMeta};
+      if (foamPos.length) {
+        const fgeo=new THREE.BufferGeometry();
+        fgeo.setAttribute("position",new THREE.Float32BufferAttribute(foamPos,3));
+        const foam=new THREE.LineSegments(fgeo,new THREE.LineBasicMaterial({color:"#ffffff",transparent:true,opacity:0.9,depthWrite:false}));
+        foam.frustumCulled=false; foam.renderOrder=5; group.add(foam);
+      }
+    } else (rt as any).waterfallStreaks=undefined;
+    (window as any).__v08Waterfalls={sheets:fallSheets,edgeSheets,maxDrop,cells:cells.length,seatedExact,at:Date.now()};
+  } else {
+    (rt as any).waterfallStreaks=undefined;
+    (window as any).__v08Waterfalls={sheets:0,edgeSheets:0,maxDrop:0,cells:0,seatedExact:0,at:Date.now()};
+
   }
   (rt as any).lastWaterCells = cells;
   const raining = (p.water?.rain ?? []).filter(r => r.raining);
@@ -6130,7 +6204,7 @@ function syncWater(rt: Runtime, p: VoxelLand3DProps) {
         const per = Math.max(2, Math.round(265 / rn.columns.length));
         for (const col of rn.columns.slice(0, 600)) {
           const at = axialWorld(col.i / 17, col.j / 17);
-          const top = seatTopAt(land, col.i / 17, col.j / 17);
+          const top = waterColumnTopZ(land, col.i, col.j);
           for (let i = 0; i < per; i++) {
             const sh = sheets[i % sheets.length];
             const x = at.x + (rnd() * 2 - 1) * 0.22, y = at.y + (rnd() * 2 - 1) * 0.22;
@@ -6158,13 +6232,33 @@ function syncWater(rt: Runtime, p: VoxelLand3DProps) {
     }
   }
   syncWaterRipples(rt);
+  // Fresh falls foam where they land — once per fall, at
+  // the exact column they land on (the standing sheet
+  // above is the waterfall itself).
+  const seenFalls = ((rt as any).seenWaterFalls ??= new Set<number>()) as Set<number>;
   for (const f of p.water?.falls ?? []) {
+    if (seenFalls.has(f.id)) continue;
+    seenFalls.add(f.id);
     const at = axialWorld(f.i / 17, f.j / 17);
-    const top = seatTopAt(land, f.i / 17, f.j / 17);
-    spawnFx(rt, burstSpecs(f.id, 6, 0.8), at.x, at.y, top, top - 6, "#54c8ec", 2.4);
+    const top = waterColumnTopZ(land, f.i, f.j);
+    spawnFx(rt, burstSpecs(f.id, 6, 0.8), at.x, at.y, top + 0.3, top, "#54c8ec", 1.2);
   }
+  if (seenFalls.size > 512) { const keep = [...seenFalls].slice(-256); seenFalls.clear(); for (const id of keep) seenFalls.add(id); }
 }
 function advanceRain(rt: Runtime, dt: number) {
+  // Waterfall streaks run down their sheets and wrap.
+  const wf = (rt as any).waterfallStreaks as { lines: THREE.LineSegments; meta: { top: number; bottom: number; len: number }[] } | undefined;
+  if (wf) {
+    const pos = wf.lines.geometry.getAttribute("position") as THREE.BufferAttribute;
+    for (let sIdx = 0; sIdx < wf.meta.length; sIdx++) {
+      const meta = wf.meta[sIdx];
+      let zBot = pos.getZ(sIdx * 2 + 1) - dt * 2.6;
+      if (zBot < meta.bottom) zBot = meta.top - meta.len;
+      pos.setZ(sIdx * 2, zBot + meta.len);
+      pos.setZ(sIdx * 2 + 1, zBot);
+    }
+    pos.needsUpdate = true;
+  }
   const wr = (rt as any).waterRain as THREE.LineSegments | undefined;
   if (wr) {
     const pos = wr.geometry.getAttribute("position") as THREE.BufferAttribute;
