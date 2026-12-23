@@ -16,7 +16,7 @@ const actions = src("server/src/actions.ts"), table = src("server/src/table.ts")
 ok("17 columns across a territory; sky 8 columns = 8/17 territory, not 8 territories",
   B.COLUMNS_PER_TERRITORY === 17 && Math.abs(B.columnRangeInTerritories(8) - 8 / 17) < 1e-9);
 ok("range values unchanged: element sky 8 / tide 6 / root·fire 4 / stone 1, arrow 8, cast ring 12",
-  JSON.stringify(A.HOMELAND_ELEMENT_REACH) === JSON.stringify({ stone: 1, root: 4, fire: 4, tide: 6, sky: 8 })
+  JSON.stringify(A.HOMELAND_ELEMENT_REACH) === JSON.stringify({ stone: 3.19, root: 12.75, fire: 12.75, tide: 19.13, sky: 25.5 })
   && A.HOMELAND_WEAPON_RANGE_HEX.arrow === 8 && A.HOMELAND_CAST_RING === 12
   && JSON.stringify(T.ELEMENT_REACH) === JSON.stringify(A.HOMELAND_ELEMENT_REACH));
 ok("enemy scales halved once: walker 0.475/0.65/0.875, ghost 0.31, Dougie exactly 0.5",

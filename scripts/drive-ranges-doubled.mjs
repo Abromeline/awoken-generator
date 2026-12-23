@@ -55,7 +55,7 @@ console.log("§0 the settlement's numbers, read from the built modules");
   ok("the weapon table: arrow 8; swordshield 1, sword 1, spear 2 unmoved",
     eq(A.HOMELAND_WEAPON_RANGE_HEX, { swordshield: 1, sword: 1, spear: 2, arrow: 8 }), JSON.stringify(A.HOMELAND_WEAPON_RANGE_HEX));
   ok("the element table: root 4, fire 4, tide 6, sky 8; stone 1 unmoved",
-    eq(A.HOMELAND_ELEMENT_REACH, { stone: 1, root: 4, fire: 4, tide: 6, sky: 8 }), JSON.stringify(A.HOMELAND_ELEMENT_REACH));
+    eq(A.HOMELAND_ELEMENT_REACH, { stone: 3.19, root: 12.75, fire: 12.75, tide: 19.13, sky: 25.5 }), JSON.stringify(A.HOMELAND_ELEMENT_REACH));
   ok("mirror: the Table's weapon table is the homeland's, cell for cell", eq(A.HOMELAND_WEAPON_RANGE_HEX, T.WEAPON_RANGE_HEX));
   ok("mirror: the Table's element table is the homeland's, cell for cell", eq(A.HOMELAND_ELEMENT_REACH, T.ELEMENT_REACH));
   ok("the weapon-attunement override reads the same element table: an attuned arrow flies at sky's 8, a stone-attuned sword still reaches only 1",

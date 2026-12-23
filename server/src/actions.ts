@@ -8156,7 +8156,15 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     || marks("raise").some((m) => m.c.markElement &&
       clean.some((t) => t.element === m.c.markElement));
 
+  const invaderNear = (w: Worker) => {
+    const pos = lifePosAt(w.life, now);
+    const rows = sqlite.prepare(`SELECT hw.id, hw.pos_q AS posQ, hw.pos_r AS posR, t.q AS tq, t.r AS tr, t.id AS tileId FROM homeland_wanderers hw JOIN territory_tiles t ON t.id=hw.tile_id WHERE hw.owner_key=? AND hw.hp>0 AND t.cursed=0 AND COALESCE(hw.mode,'') NOT IN ('pooling','queued')`).all(ownerKey) as any[];
+    let best:any=null,bd=Infinity;
+    for(const r of rows){const q=r.posQ??r.tq,rr=r.posR??r.tr;const d=Math.hypot(q-pos.q,rr-pos.r)*17;if(d<bd){bd=d;best={...r,q,r:rr,distCols:d};}}
+    return best && bd<=AWOKIN_AWARENESS_COLUMNS ? best : null;
+  };
   const chooseNext = async (w: Worker, prepaid = 0): Promise<void> => {
+    { const inv=invaderNear(w); if(inv){ const pos=lifePosAt(w.life,now); const reachCols=(HOMELAND_ELEMENT_REACH[w.element]??2)*0.8; const d=Math.hypot(inv.q-pos.q,inv.r-pos.r)||1; const stop=Math.max(0,d-reachCols/17); const to={q:pos.q+(inv.q-pos.q)/d*stop,r:pos.r+(inv.r-pos.r)/d*stop,z:pos.z}; w.life.intent="defend"; w.life.carried=0; w.life.job_ref=inv.id; w.life.target_tile_id=inv.tileId; w.life.note=`${w.aw.name} moves to attack the invader on purified land.`; events.push(w.life.note); leg(w,"toDefend",to); if(stop<0.01) w.life.ends_at=now+1500; changed=true; return; } }
     // prepaid: one pair/piece a legacy carrier life already
     // paid for before conversion (2026-12-15).
     const raiseMarks = marks("raise").filter((m) => !claimed("target", m.tile.id, m.c.i, m.c.j, w));
@@ -8818,7 +8826,7 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     // re-chooses — a one-at-a-time leg never completes.
     if (!(await convertLegacyCarrier(w)) && now >= w.life.ends_at)
       await completeLeg(w);
-    else if (now < w.life.ends_at && ordersWorkable() &&
+    else if (now < w.life.ends_at && (ordersWorkable() || invaderNear(w)) &&
         !["raise", "mine", "purify", "sprig"].includes(w.life.intent) &&
         w.life.phase !== "telekinetic" &&
         // A wandering hand breaks off only when it can
@@ -12397,7 +12405,11 @@ export const HOMELAND_WEAPON_DIE: Record<string, number> = { swordshield: 6, swo
  *  test60, as ever. */
 export const HOMELAND_WEAPON_RANGE_HEX: Record<string, number> = { swordshield: 1, sword: 1, spear: 2, arrow: 8 };
 export const HOMELAND_WEAPON_COOLDOWN_MS: Record<string, number> = { swordshield: 1000, sword: 1100, spear: 1050, arrow: 1400 };
-export const HOMELAND_ELEMENT_REACH: Record<string, number> = { stone: 1, root: 4, fire: 4, tide: 6, sky: 8 };
+export const HOMELAND_ELEMENT_REACH: Record<string, number> = { stone: 3.19, root: 12.75, fire: 12.75, tide: 19.13, sky: 25.5 };
+/** AWARENESS (Nigel, 2026-12-23): invader on purified land within
+ * 34 columns (two territories, Keeper measure) outranks whim work;
+ * Awokin moves to attack. Sky 25.5 columns (1.5 territories, Nigel), others proportional. Floating island +17 columns. */
+export const AWOKIN_AWARENESS_COLUMNS = 34;
 /** The Blind Fray's wound track: the Table's Fray stands at
  *  hp 3 behind AC 11 (base 10 + its +1 bonus — DARK_ARMOR
  *  there); the homeland's wanderers carry the same body
@@ -16914,7 +16926,7 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
       if (tNow < f.nextAt) continue;
       f.nextAt += interval * Math.max(1, Math.floor((tNow - f.nextAt) / interval) + 1);
       f.row.battleNextAt = f.nextAt;
-      const reach = columnRangeInTerritories((HOMELAND_ELEMENT_REACH[f.dominant] ?? 1) + 0.35);
+      const reach = columnRangeInTerritories((HOMELAND_ELEMENT_REACH[f.dominant] ?? 1) + ((byId.get(f.tileId)?.z ?? 0) >= 2 ? 17 : 0) + 0.35); // floating island +1 territory
       if (f.stance === "binding") {
         // Binders do their heal: the most-wounded ally in
         // her reach mends by her own element's die (the
@@ -21792,8 +21804,8 @@ export const handlers = {
     // tile (z ≥ 2) bars the walking road — Z 1 is grounded,
     // stacked land, and the Tender walks onto it as onto any
     // ground. The leap's law stands for the isles above.
-    if (tileFloats(next) && !airborne) {
-      badRequest("No road climbs to the floating isle — leap, and land at its height.");
+    if (tileFloats(next)) {
+      badRequest("The Tender cannot walk onto a floating island — Awokin fly up to it.");
     }
     const prev = bodyRow?.prevId != null ? (tiles.find((t: any) => t.id === bodyRow.prevId) as any) : null;
     if (prev && prev.id !== next.id) {

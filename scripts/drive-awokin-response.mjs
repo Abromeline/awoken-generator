@@ -1,0 +1,10 @@
+import fs from 'fs';let n=0,p=0;const ck=(c,m)=>{n++;if(c)p++;else console.log('FAIL',m)};
+const a=fs.readFileSync('server/src/actions.ts','utf8'),t=fs.readFileSync('server/src/table.ts','utf8');
+ck(a.includes('sky: 25.5')&&t.includes('sky: 25.5'),'sky 25.5 both');
+ck(a.includes('root: 12.75')&&a.includes('tide: 19.13')&&a.includes('stone: 3.19'),'proportional');
+ck(a.includes('AWOKIN_AWARENESS_COLUMNS = 34'),'awareness');
+ck(a.includes('t.cursed=0'),'purified');
+ck(a.includes('moves to attack the invader'),'priority');
+ck(a.includes('? 17 : 0'),'island +17');
+ck(a.includes('Tender cannot walk onto a floating island'),'tender barred');
+console.log(p+'/'+n);process.exit(p===n?0:1);
