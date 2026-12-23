@@ -1012,7 +1012,7 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
   const [starHexes, setStarHexes] = useState<{ tileId: number; q: number; r: number }[]>([]);
   // WATER (Nigel, 2026-12-22): served water cells, rain
   // orders and falls — one reckoning, every face.
-  const [water, setWater] = useState<{ cells: { i: number; j: number; tileId: number; level: number; source: boolean; lake: boolean; ground: number }[]; rain: { tileId: number; raining: boolean; q: number; r: number }[]; falls: { id: number; i: number; j: number; tileId: number; at: number; edge: boolean }[]; moisture?: { tileId: number; avg: number }[] }>({ cells: [], rain: [], falls: [], moisture: [] });
+  const [water, setWater] = useState<{ cells: { i: number; j: number; tileId: number; level: number; source: boolean; lake: boolean; ground: number }[]; rain: { tileId: number; raining: boolean; q: number; r: number; columns?: { i: number; j: number }[] }[]; falls: { id: number; i: number; j: number; tileId: number; at: number; edge: boolean }[]; moisture?: { tileId: number; avg: number }[] }>({ cells: [], rain: [], falls: [], moisture: [] });
   const worldSeenRef = useRef(0); const worldInitRef = useRef(false);
   const noteWorldEvents = (evs: { id: number; kind: string; tileId: number; q: number; r: number; at: number; burst?: number; colour?: string }[] | null | undefined) => {
     if (!evs?.length) return;
@@ -1488,10 +1488,10 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
   // the building road for tree and light); Awokin hands do
   // the work, nearest first, orders top priority. Brush
   // radius in columns is a Keeper measure.
-  type PaletteTool = "root" | "sky" | "tide" | "stone" | "fire"
+  type PaletteTool = "lasso" | "root" | "sky" | "tide" | "stone" | "fire"
     | "mine" | "purify" | "sprig" | "tree" | "light" | "water" | "clear";
   const [paletteOpen, setPaletteOpen] = useState(false);
-  const [paletteTool, setPaletteTool] = useState<PaletteTool>("root");
+  const [paletteTool, setPaletteTool] = useState<PaletteTool>("lasso");
   const [paletteBrush, setPaletteBrush] = useState(1);
   // TENDER TERRAFORM (Nigel, 2026-12-15): the Tender's own
   // telekinesis, armed from the zodiac wheel's Ability
@@ -1542,6 +1542,7 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
   };
   const palettePaint = async (cols: { tileId: number; i: number; j: number }[]) => {
     const tool = paletteTool;
+    if (tool === "lasso") return;
     const tileOf = (id: number) => tiles.find((x) => x.id === id);
     const cleanCols = cols.filter((c) => {
       const t = tileOf(c.tileId);
@@ -1575,11 +1576,12 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
         // Tide Awokin converge over it and rain, costing
         // Tide attunement points over time; paint again to
         // call the rain off.
-        const tileIds = [...new Set(cols.map((c) => c.tileId))].filter(id => id > 0);
-        if (!tileIds.length) { showHexNotice("Paint a tile to create water — Tide Awokin will converge and rain over it."); return; }
+        const byTile = new Map<number, { i: number; j: number }[]>();
+        for (const c of cols) if (c.tileId > 0) byTile.set(c.tileId, [...(byTile.get(c.tileId) ?? []), { i: c.i, j: c.j }]);
+        if (!byTile.size) { showHexNotice("Paint the ground to create water — Tide Awokin will converge and rain exactly where you drew."); return; }
         let notice = "";
-        for (const tileId of tileIds) {
-          try { const r = await api.createWater({ tileId }); notice = r.notice; }
+        for (const [tileId, columns] of byTile) {
+          try { const r = await api.createWater({ tileId, columns }); notice = r.notice; }
           catch (e) { notice = refusalText(e, "The rain would not take."); }
         }
         await refreshTerritory();
@@ -11315,7 +11317,7 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
                   return r.fallingBricks ?? [];
                 } catch (e) { showHexNotice(refusalText(e, "The line would not take the bricks.")); return []; }
               }}
-              paletteArmed={paletteOpen}
+              paletteArmed={terraformMode && paletteTool !== "lasso"}
               paletteBrush={paletteBrush}
               onPalettePaint={(cols) => { void palettePaint(cols); }}
               onTerraformTap={(t, tap, mods) => { void tfTap(t, tap, mods); }}
@@ -11644,15 +11646,19 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
             const size = HEX_BASE_SIZE * zoom;
             const { px, py } = isoOffset(c.i / 17, c.j / 17, size);
             const cx = 250 + px + pan.x, cy = 170 + py + pan.y - tileLiftPx(t, zoom);
-            const r = Math.max(2, size / 17 * 1.25);
-            return <ellipse key={`water-${c.i}-${c.j}`} data-water-cell={c.source ? "source" : c.lake ? "lake" : "flow"}
-              cx={cx} cy={cy} rx={r} ry={r * 0.55} fill={c.lake ? "#2e9fd8" : "#3fa8d8"}
-              opacity={0.25 + 0.6 * (c.level / 8)} stroke="#bfe2f2" strokeWidth={0.6} pointerEvents="none" />;
+            // SEAMLESS WATER (Nigel, 2026-12-22): full hex
+            // cells, one flat colour, no stroke - neighbours
+            // merge into one body, edge only at shoreline.
+            const r = size / 17 * 1.16;
+            const pts = [0,1,2,3,4,5].map(k => { const a = Math.PI / 6 + k * Math.PI / 3;
+              return `${cx + r * Math.cos(a)},${cy + r * 0.55 * Math.sin(a)}`; }).join(" ");
+            return <polygon key={`water-${c.i}-${c.j}`} data-water-cell={c.source ? "source" : c.lake ? "lake" : "flow"}
+              points={pts} fill="#2e9fd8" opacity={0.72} pointerEvents="none" />;
           })}
           {/* Ripples where rain meets standing water:
               every pool/lake cell under Create Water rain
               or the ambient storm (Nigel, 2026-12-22). */}
-          {water.cells.filter(c => mood?.mood === "storm" || water.rain.some(rn => rn.raining && rn.tileId === c.tileId)).slice(0, 300).map((c) => {
+          {water.cells.filter(c => mood?.mood === "storm" || water.rain.some(rn => rn.raining && rn.tileId === c.tileId && (!rn.columns?.length || rn.columns.some(col => col.i === c.i && col.j === c.j)))).slice(0, 300).map((c) => {
             const t = tiles.find(x => x.id === c.tileId); if (!t) return null;
             const size = HEX_BASE_SIZE * zoom;
             const { px, py } = isoOffset(c.i / 17, c.j / 17, size);
@@ -11668,11 +11674,18 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
             return <g key={`storm-rain-${t.id}`} transform={`translate(${c.cx} ${c.cy})`} data-storm-rain="">
               <LayeredRain tSec={marchNow / 1000} unit={HEX_BASE_SIZE * zoom * 0.8} seed={t.id * 7} sparse /></g>;
           })}
-          {water.rain.filter(rn => rn.raining).map((rn) => {
-            const t = tiles.find(x => x.id === rn.tileId); if (!t) return null;
-            const c = tileCenterScreen(t, pan, zoom);
-            return <g key={`rain-${rn.tileId}`} transform={`translate(${c.cx} ${c.cy})`}>
-              <LayeredRain tSec={marchNow / 1000} unit={HEX_BASE_SIZE * zoom * 0.8} seed={rn.tileId} /></g>;
+          {water.rain.filter(rn => rn.raining).flatMap((rn) => {
+            const t = tiles.find(x => x.id === rn.tileId); if (!t) return [];
+            if (!rn.columns?.length) { const c = tileCenterScreen(t, pan, zoom);
+              return [<g key={`rain-${rn.tileId}`} transform={`translate(${c.cx} ${c.cy})`}>
+                <LayeredRain tSec={marchNow / 1000} unit={HEX_BASE_SIZE * zoom * 0.8} seed={rn.tileId} /></g>]; }
+            const size = HEX_BASE_SIZE * zoom;
+            return rn.columns.slice(0, 300).map((col) => {
+              const { px, py } = isoOffset(col.i / 17, col.j / 17, size);
+              const cx = 250 + px + pan.x, cy = 170 + py + pan.y - tileLiftPx(t, zoom);
+              return <g key={`rain-${rn.tileId}-${col.i}-${col.j}`} data-rain-column="" transform={`translate(${cx} ${cy})`}>
+                <LayeredRain tSec={marchNow / 1000} unit={Math.max(4, size / 17 * 1.7)} seed={col.i * 31 + col.j} sparse /></g>;
+            });
           })}
           {starHexes.map((h) => {
             const t = tiles.find(x => x.id === h.tileId); if (!t) return null;
@@ -12452,22 +12465,19 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
       </div>
       {face3d && (
         <div style={{ position: "absolute", left: 12, top: 64, zIndex: 95, display: "flex", flexDirection: "column", gap: 6, alignItems: "flex-start" }}>
-          <button className="abtn small" aria-pressed={terraformMode}
+          {/* ONE MODE (Nigel, 2026-12-22): terraform and the
+              build palette are the same mode. Selections and
+              order indicators show only inside it; outside,
+              the land is clear of them. */}
+          <button className="abtn small" aria-pressed={terraformMode} data-palette-open={terraformMode ? "1" : "0"}
             style={terraformMode ? { background: "#6b5410", color: "#ffeebb" } : undefined}
-            onClick={() => { setTerraformMode((v) => !v); setPaletteOpen(false); setTenderTerraformArmed(false); setTfHeld(null); if (terraformMode) setTfSelection([]); }}>
-            ⛏ Terraform
-          </button>
-          <button className="abtn small" aria-pressed={paletteOpen} data-palette-open={paletteOpen ? "1" : "0"}
-            style={paletteOpen ? { background: "#6b5410", color: "#ffeebb" } : undefined}
             onClick={() => {
-              const next = !paletteOpen;
-              setPaletteOpen(next);
-              if (next) {
-                setTerraformMode(false); setTfSelection([]); setTfHeld(null); setTenderTerraformArmed(false);
-                showHexNotice("Build palette in hand — pick a brick, a sprig, a tree or a light, then paint the columns. Awokin hands do the work.");
-              }
+              const next = !terraformMode;
+              setTerraformMode(next); setPaletteOpen(next); setTenderTerraformArmed(false); setTfHeld(null);
+              if (!next) setTfSelection([]);
+              else showHexNotice("Terraform — lasso columns to choose them, or pick a palette tool and paint. Order marks show only in this mode.");
             }}>
-            🎨 Build palette
+            ⛏ Terraform
           </button>
           {terraformMode && (
             <div style={{ background: "rgba(12,10,24,0.88)", border: "1px solid #b89b5e", borderRadius: 10, padding: 8, color: "#ffeebb", maxWidth: 240 }}>
@@ -12493,7 +12503,7 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
           )}
         </div>
       )}
-      {face3d && paletteOpen && (
+      {face3d && terraformMode && (
         <div data-build-palette="1" style={{
           position: "absolute", left: "50%", transform: "translateX(-50%)", bottom: 150, zIndex: 96,
           display: "flex", alignItems: "flex-end", gap: 4, padding: "8px 10px",
@@ -12501,6 +12511,7 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
           maxWidth: "96vw", overflowX: "auto",
         }}>
           {([
+            { tool: "lasso", label: "Lasso", glyph: "◌" },
             { tool: "root", label: "Root", img: rootImg },
             { tool: "sky", label: "Air", img: skyImg },
             { tool: "tide", label: "Tide", img: tideImg },
@@ -12546,7 +12557,7 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
           </div>
           <button aria-label="Put the palette down" title="Put the palette down"
             style={{ background: "rgba(255,238,187,0.12)", color: "#ffeebb", border: "1px solid rgba(184,155,94,0.6)", borderRadius: 8, minWidth: 34, height: 34, cursor: "pointer", fontSize: 15, alignSelf: "center" }}
-            onClick={() => setPaletteOpen(false)}>✕</button>
+            onClick={() => { setTerraformMode(false); setPaletteOpen(false); setTfSelection([]); }}>✕</button>
         </div>
       )}
       <div className="nav-compass">

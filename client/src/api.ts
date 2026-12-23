@@ -1655,7 +1655,7 @@ export const api = {
   /** CREATE WATER (Nigel, 2026-12-22): Tide Awokin converge
    *  over the tile and rain, costing Tide attunement points
    *  over time; painting again calls the rain off. */
-  createWater: (args: { tileId: number }) =>
+  createWater: (args: { tileId: number; columns?: { i: number; j: number }[] }) =>
     post<{ ok: true; raining: boolean; tileId: number; tideHands?: number; notice: string }>("createWater", args),
   terraformFound: (args: { coords: { q: number; r: number; z?: number }[] }) =>
     post<{ ok: true; founded: { id: number; q: number; r: number; z: number }[] }>("terraformFound", args),

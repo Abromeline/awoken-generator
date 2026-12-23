@@ -4901,10 +4901,12 @@ export default function Table({ campaignDoor = false }: { campaignDoor?: boolean
               {(((shared as any).water?.cells ?? []) as any[]).map((c: any) => {
                 const origin = centerOf("0,0"); if (!origin) return null;
                 const { px, py } = isoOffset(c.i / 17, c.j / 17, TILE_SIZE);
-                const r = Math.max(1.5, TILE_SIZE / 17 * 1.25);
-                return <ellipse key={`water-${c.i}-${c.j}`} data-water-cell={c.source ? "source" : c.lake ? "lake" : "flow"}
-                  cx={origin.cx + px} cy={origin.cy + py} rx={r} ry={r * 0.55} fill="#3fa8d8"
-                  opacity={0.25 + 0.6 * (c.level / 8)} pointerEvents="none" />;
+                const r = TILE_SIZE / 17 * 1.16;
+                const cx = origin.cx + px, cy = origin.cy + py;
+                const pts = [0,1,2,3,4,5].map(k => { const a = Math.PI / 6 + k * Math.PI / 3;
+                  return `${cx + r * Math.cos(a)},${cy + r * 0.55 * Math.sin(a)}`; }).join(" ");
+                return <polygon key={`water-${c.i}-${c.j}`} data-water-cell={c.source ? "source" : c.lake ? "lake" : "flow"}
+                  points={pts} fill="#2e9fd8" opacity={0.72} pointerEvents="none" />;
               })}
               {(((shared as any).water?.cells ?? []) as any[])
                 .filter((c: any) => sky.mood === "storm" || (((shared as any).water?.rain ?? []) as any[]).some((rn: any) => rn.raining && rn.tileId === c.tileId))
@@ -4919,10 +4921,16 @@ export default function Table({ campaignDoor = false }: { campaignDoor?: boolean
                 return <g key={`storm-rain-${t.id ?? `${t.q},${t.r}`}`} transform={`translate(${c.cx} ${c.cy})`} data-storm-rain="">
                   <LayeredRain tSec={nowMs / 1000} unit={TILE_SIZE * 0.8} seed={(t.q ?? 0) * 31 + (t.r ?? 0)} sparse /></g>;
               })}
-              {(((shared as any).water?.rain ?? []) as any[]).filter((rn: any) => rn.raining).map((rn: any) => {
-                const c = centerOf(`${rn.q},${rn.r}`); if (!c) return null;
-                return <g key={`rain-${rn.tileId}`} transform={`translate(${c.cx} ${c.cy})`}>
-                  <LayeredRain tSec={nowMs / 1000} unit={TILE_SIZE * 0.8} seed={rn.tileId} /></g>;
+              {(((shared as any).water?.rain ?? []) as any[]).filter((rn: any) => rn.raining).flatMap((rn: any) => {
+                if (!rn.columns?.length) { const c = centerOf(`${rn.q},${rn.r}`); if (!c) return [];
+                  return [<g key={`rain-${rn.tileId}`} transform={`translate(${c.cx} ${c.cy})`}>
+                    <LayeredRain tSec={nowMs / 1000} unit={TILE_SIZE * 0.8} seed={rn.tileId} /></g>]; }
+                const origin = centerOf("0,0"); if (!origin) return [];
+                return rn.columns.slice(0, 300).map((col: any) => {
+                  const { px, py } = isoOffset(col.i / 17, col.j / 17, TILE_SIZE);
+                  return <g key={`rain-${rn.tileId}-${col.i}-${col.j}`} data-rain-column="" transform={`translate(${origin.cx + px} ${origin.cy + py})`}>
+                    <LayeredRain tSec={nowMs / 1000} unit={Math.max(4, TILE_SIZE / 17 * 1.7)} seed={col.i * 31 + col.j} sparse /></g>;
+                });
               })}
               {((shared as any).worldEvents ?? []).filter((e: any) => nowMs - e.at < 3600).map((e: any) => {
                 const c = centerOf(e.tileId); if (!c) return null;

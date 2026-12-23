@@ -14318,6 +14318,9 @@ function ensureWaterTables(): void {
     owner_key TEXT NOT NULL, tile_id INTEGER NOT NULL, active INTEGER NOT NULL DEFAULT 1,
     raining INTEGER NOT NULL DEFAULT 0, settled_at INTEGER NOT NULL, cost_bank REAL NOT NULL DEFAULT 0,
     PRIMARY KEY (owner_key, tile_id))`);
+  const rainCols = sqlite.prepare("PRAGMA table_info(rain_orders)").all() as any[];
+  if (!rainCols.some(c => c.name === "columns_json"))
+    sqlite.exec("ALTER TABLE rain_orders ADD COLUMN columns_json TEXT");
   sqlite.exec(`CREATE TABLE IF NOT EXISTS soil_moisture_tiles (
     owner_key TEXT NOT NULL, tile_id INTEGER NOT NULL,
     moisture_json TEXT NOT NULL, updated_at INTEGER NOT NULL,
@@ -14327,14 +14330,16 @@ function ensureWaterTables(): void {
     last_at INTEGER NOT NULL DEFAULT 0, note TEXT,
     PRIMARY KEY (owner_key, kind, place_key))`);
 }
-export function waterView(ownerKey: string): { cells: WaterCell[]; rain: { tileId: number; raining: boolean; q: number; r: number }[]; falls: { id: number; i: number; j: number; tileId: number; at: number; edge: boolean }[]; moisture: { tileId: number; avg: number }[] } {
+export function waterView(ownerKey: string): { cells: WaterCell[]; rain: { tileId: number; raining: boolean; q: number; r: number; columns?: { i: number; j: number }[] }[]; falls: { id: number; i: number; j: number; tileId: number; at: number; edge: boolean }[]; moisture: { tileId: number; avg: number }[] } {
   try {
     ensureWaterTables();
     const cells = (sqlite.prepare("SELECT col_i AS i, col_j AS j, tile_id AS tileId, level, source, lake, ground FROM water_cells WHERE owner_key = ?").all(ownerKey) as any[])
       .map(c => ({ i: Number(c.i), j: Number(c.j), tileId: Number(c.tileId), level: Number(c.level), source: !!c.source, lake: !!c.lake, ground: Number(c.ground) }));
-    const rain = (sqlite.prepare(`SELECT o.tile_id AS tileId, o.raining, t.q AS q, t.r AS r FROM rain_orders o
+    const rain = (sqlite.prepare(`SELECT o.tile_id AS tileId, o.raining, o.columns_json AS columnsJson, t.q AS q, t.r AS r FROM rain_orders o
       JOIN territory_tiles t ON t.id = o.tile_id WHERE o.owner_key = ? AND o.active = 1`).all(ownerKey) as any[])
-      .map(r => ({ tileId: Number(r.tileId), raining: !!r.raining, q: Number(r.q), r: Number(r.r) }));
+      .map(r => ({ tileId: Number(r.tileId), raining: !!r.raining, q: Number(r.q), r: Number(r.r),
+        columns: (() => { try { const a = r.columnsJson ? JSON.parse(r.columnsJson) : null;
+          return Array.isArray(a) ? a.map((c: any) => ({ i: Number(c.i), j: Number(c.j) })) : undefined; } catch { return undefined; } })() }));
     const falls = (waterFallsLog.get(ownerKey) ?? []).filter(f => f.at >= Date.now() - 30000);
     const moisture = (sqlite.prepare("SELECT tile_id AS tileId, moisture_json AS mj FROM soil_moisture_tiles WHERE owner_key = ?").all(ownerKey) as any[])
       .map(r => { try { const a = JSON.parse(r.mj) as number[]; return { tileId: Number(r.tileId), avg: a.length ? Math.round(a.reduce((x, y) => x + y, 0) / a.length) : 0 }; } catch { return { tileId: Number(r.tileId), avg: 0 }; } })
@@ -14360,7 +14365,7 @@ async function settleWater(ownerKey: string, tilesIn?: any[]): Promise<void> {
   ensureWaterTables();
   const now = Date.now();
   const cellRows = sqlite.prepare("SELECT col_i AS i, col_j AS j, tile_id AS tileId, level, source, lake, ground FROM water_cells WHERE owner_key = ?").all(ownerKey) as any[];
-  const rainRows = sqlite.prepare("SELECT tile_id AS tileId, raining, settled_at AS settledAt, cost_bank AS costBank FROM rain_orders WHERE owner_key = ? AND active = 1").all(ownerKey) as any[];
+  const rainRows = sqlite.prepare("SELECT tile_id AS tileId, raining, settled_at AS settledAt, cost_bank AS costBank, columns_json AS columnsJson FROM rain_orders WHERE owner_key = ? AND active = 1").all(ownerKey) as any[];
   const moistureRows = sqlite.prepare("SELECT tile_id AS tileId, moisture_json AS mj FROM soil_moisture_tiles WHERE owner_key = ?").all(ownerKey) as any[];
   const moodNow = (await getWorldMood()).mood;
   const storming = moodNow === "storm";
@@ -14412,6 +14417,37 @@ async function settleWater(ownerKey: string, tilesIn?: any[]): Promise<void> {
     return idx < 0 ? 0 : (moisture.get(g.tile.id)?.[idx] ?? SOIL_START_MOISTURE);
   };
   const rainedTiles = new Set<number>();
+  // CONTAINMENT (Nigel, 2026-12-22 - pools collected where
+  // no edge held them): a column is contained only when
+  // the equal-ground region around it is a true basin -
+  // bounded on every side by higher ground, no lower
+  // outlet, no road to the world's edge. Open flat ground
+  // fails: rain there soaks, runs off and dies; it never
+  // earns a source or a lake.
+  const containedCache = new Map<string, boolean>();
+  const isContained = (i: number, j: number): boolean => {
+    const key = `${i},${j}`;
+    const hit = containedCache.get(key); if (hit !== undefined) return hit;
+    const start = ground.get(key);
+    let result = false;
+    if (start) {
+      const seen = new Set<string>([key]); const queue: [number, number][] = [[i, j]]; let bounded = true;
+      while (queue.length && bounded) {
+        const [ci, cj] = queue.pop()!;
+        for (const [di, dj] of COLUMN_AXIAL_DIRS) {
+          const nk = `${ci + di},${cj + dj}`; if (seen.has(nk)) continue;
+          const ng = ground.get(nk);
+          if (!ng) { bounded = false; break; }
+          if (ng.ground < start.ground) { bounded = false; break; }
+          if (ng.ground === start.ground) { seen.add(nk); queue.push([ci + di, cj + dj]); }
+        }
+        if (seen.size > 4000) bounded = false;
+      }
+      result = bounded;
+    }
+    containedCache.set(key, result);
+    return result;
+  };
   const addSurfaceWater = (i: number, j: number, levelDelta: number, promote: boolean): void => {
     if (levelDelta <= 0) return;
     const g = ground.get(`${i},${j}`);
@@ -14428,13 +14464,13 @@ async function settleWater(ownerKey: string, tilesIn?: any[]): Promise<void> {
       const sourcesHere = [...cells.values()].filter(c => c.source && c.tileId === g.tile.id).length;
       // Sources promote slowly: one new source per tile
       // per minute (Nigel, 2026-12-22 — no instant lake).
-      if (sourcesHere < 19 && throttle("source_promote", `tile:${g.tile.id}`, 60000)) cell.source = true;
+      if (sourcesHere < 19 && isContained(i, j) && throttle("source_promote", `tile:${g.tile.id}`, 60000)) cell.source = true;
     }
   };
   // Rain over one tile for dtMin at rateAt(column distance
   // from tile centre) pts/min: soak what the soil can
   // drink, pool/run off the excess.
-  const applyRain = (tile: any, dtMin: number, rateAt: (d: number) => number, promote: boolean): void => {
+  const applyRain = (tile: any, dtMin: number, rateAt: (d: number) => number, promote: boolean, onlyCols?: Set<string>): void => {
     if (dtMin <= 0) return;
     rainedTiles.add(tile.id);
     const cols = moistureOf(tile);
@@ -14442,6 +14478,7 @@ async function settleWater(ownerKey: string, tilesIn?: any[]): Promise<void> {
     const ci = COLUMN_LATTICE_STEP * tile.q, cj = COLUMN_LATTICE_STEP * tile.r;
     COLUMN_OWNED_OFFSETS.forEach((o, idx) => {
       const i = ci + o.di, j = cj + o.dj;
+      if (onlyCols && !onlyCols.has(`${i},${j}`)) return; // rain exactly where drawn
       const g = ground.get(`${i},${j}`); if (!g) return;
       const input = rateAt(columnHexDist(o.di, o.dj)) * dtMin;
       if (input <= 0) return;
@@ -14525,7 +14562,11 @@ async function settleWater(ownerKey: string, tilesIn?: any[]): Promise<void> {
         // time it has actually fallen — no witnessed-pool
         // minimum (struck 2026-12-22, it drowned the map).
         const rainMin = Math.min(2, dtSec / 60);
-        applyRain(tile, rainMin, d => d <= 1 ? 9 : d <= 3 ? 5.5 : 2.5, true);
+        const drawn: { i: number; j: number }[] | null = (() => { try {
+          const a = order.columnsJson ? JSON.parse(order.columnsJson) : null;
+          return Array.isArray(a) && a.length ? a : null; } catch { return null; } })();
+        if (drawn) applyRain(tile, rainMin, () => 9, true, new Set(drawn.map(c => `${c.i},${c.j}`)));
+        else applyRain(tile, rainMin, d => d <= 1 ? 9 : d <= 3 ? 5.5 : 2.5, true);
       }
       sqlite.prepare("UPDATE rain_orders SET raining = ?, settled_at = ?, cost_bank = ? WHERE owner_key = ? AND tile_id = ?")
         .run(raining ? 1 : 0, now, costBank, ownerKey, order.tileId);
@@ -14576,6 +14617,10 @@ async function settleWater(ownerKey: string, tilesIn?: any[]): Promise<void> {
     }
   }
 
+  // Sources on uncontained ground (laid before the
+  // containment law, or rim mined away) demote and drain.
+  for (const c of cells.values())
+    if ((c.source || c.lake) && !isContained(c.i, c.j)) { c.source = false; c.lake = false; }
   // ── Flow steps ──
   const steps = Math.min(3, Math.max(cells.size ? 1 : 0, Math.floor(elapsedMs / 2000))); // flow settles a few steps; evaporation reckons the capped absence
   for (let step = 0; step < steps; step++) {
@@ -14602,7 +14647,10 @@ async function settleWater(ownerKey: string, tilesIn?: any[]): Promise<void> {
         const ni = c.i + di, nj = c.j + dj;
         const g = ground.get(`${ni},${nj}`);
         const nCell = cells.get(`${ni},${nj}`);
-        if (nCell && (nCell.source || nCell.lake || (g && g.ground === c.ground && nCell.level >= c.level - 1) || (g && g.ground > c.ground && nCell.level > 0))) fed = true;
+        // Fed only by a source/lake or water on higher ground.
+        // Same-level neighbours feeding each other was the
+        // rimless pool that never died (Nigel, 2026-12-22).
+        if (nCell && (nCell.source || nCell.lake || (g && g.ground > c.ground && nCell.level > 0))) fed = true;
         if (!g) {
           // The edge of the terrain world: it pours over
           // and is gone (Nigel). A lake/spring keeps pouring.
@@ -14633,7 +14681,7 @@ async function settleWater(ownerKey: string, tilesIn?: any[]): Promise<void> {
         const n = cells.get(`${i + di},${j + dj}`);
         if (n?.source && n.ground === g.ground) touching++;
       }
-      if (touching >= 2) {
+      if (touching >= 2 && isContained(i, j)) {
         const cell = ensure(i, j, WATER_MAX_LEVEL);
         if (cell) cell.source = true;
       }
@@ -14668,7 +14716,7 @@ async function settleWater(ownerKey: string, tilesIn?: any[]): Promise<void> {
       if (!g) contained = false;
     }
     const compKey = comp.map(x => `${x.i},${x.j}`).sort()[0];
-    if (sameLevel && sources.length >= WATER_BASIN_SOURCES && contained) {
+    if (sameLevel && sources.length >= WATER_BASIN_SOURCES && contained && isContained(sources[0].i, sources[0].j)) {
       const wasLake = comp.some(x => x.lake);
       for (const x of comp) { x.lake = true; x.level = WATER_MAX_LEVEL; }
       lakeKeysNow.push(compKey);
@@ -22368,7 +22416,8 @@ export const handlers = {
    *  rain stops when the pool runs dry). Painting the
    *  tool again on a raining tile calls the rain off. */
   async createWater(args: unknown, ctx?: ActionContext) {
-    const parsed = z.object({ tileId: z.number().int().positive() }).safeParse(args);
+    const parsed = z.object({ tileId: z.number().int().positive(),
+      columns: z.array(z.object({ i: z.number().int(), j: z.number().int() })).max(600).optional() }).safeParse(args);
     if (!parsed.success) badRequest("Choose a tile for the rain.");
     if (!ctx?.tender) throw Object.assign(new Error("Claim your secret code first."), { status: 403 });
     const ownerKey = landKeyFor(ctx);
@@ -22378,10 +22427,39 @@ export const handlers = {
     if (!tile) badRequest("That tile is not yours to rain on.");
     if ((tile as any).baked) badRequest("That ground is baked sealed — rain will not take there.");
     ensureWaterTables();
-    const standing = sqlite.prepare("SELECT active FROM rain_orders WHERE owner_key = ? AND tile_id = ?").get(ownerKey, tile.id) as any;
-    if (standing?.active) {
+    // Rain falls exactly where drawn (Nigel, 2026-12-22):
+    // drawn columns ride the order. Painting columns that
+    // already rain calls rain off there; painting new
+    // columns adds them. No columns = whole tile (legacy).
+    const drawnCols: { i: number; j: number }[] = ((parsed.data as any).columns ?? []).filter((c: any) =>
+      COLUMN_OWNED_KEYS.has(`${c.i - COLUMN_LATTICE_STEP * tile.q},${c.j - COLUMN_LATTICE_STEP * tile.r}`));
+    const standing = sqlite.prepare("SELECT active, columns_json AS columnsJson FROM rain_orders WHERE owner_key = ? AND tile_id = ?").get(ownerKey, tile.id) as any;
+    if (standing?.active && !drawnCols.length) {
       sqlite.prepare("UPDATE rain_orders SET active = 0, raining = 0 WHERE owner_key = ? AND tile_id = ?").run(ownerKey, tile.id);
       return { ok: true as const, raining: false, tileId: tile.id, notice: "The rain is called off — the Tide Awokin stand down." };
+    }
+    let nextColumnsJson: string | null = drawnCols.length ? JSON.stringify(drawnCols) : null;
+    if (standing?.active && drawnCols.length) {
+      let cur: { i: number; j: number }[] = [];
+      try { const a = standing.columnsJson ? JSON.parse(standing.columnsJson) : null; if (Array.isArray(a)) cur = a; } catch { cur = []; }
+      const curKeys = new Set(cur.map(c => `${c.i},${c.j}`));
+      const allAlready = drawnCols.every(c => curKeys.has(`${c.i},${c.j}`));
+      const next = allAlready
+        ? cur.filter(c => !drawnCols.some(d => d.i === c.i && d.j === c.j))
+        : [...cur, ...drawnCols.filter(c => !curKeys.has(`${c.i},${c.j}`))];
+      if (!next.length) {
+        sqlite.prepare("UPDATE rain_orders SET active = 0, raining = 0, columns_json = NULL WHERE owner_key = ? AND tile_id = ?").run(ownerKey, tile.id);
+        return { ok: true as const, raining: false, tileId: tile.id, notice: "The rain is called off — the Tide Awokin stand down." };
+      }
+      nextColumnsJson = JSON.stringify(next);
+      sqlite.prepare("UPDATE rain_orders SET columns_json = ?, settled_at = ? WHERE owner_key = ? AND tile_id = ?")
+        .run(nextColumnsJson, Date.now(), ownerKey, tile.id);
+      await settleWater(ownerKey, tiles);
+      const v2 = waterView(ownerKey);
+      return { ok: true as const, raining: v2.rain.some(r => r.tileId === tile.id && r.raining),
+        tileId: tile.id, columns: next.length,
+        notice: allAlready ? "Rain called off where you painted; it falls on the rest of the drawn ground."
+          : "Rain falls exactly where drawn — Tide attunement points pay for it over time." };
     }
     const placements = sqlite.prepare(`SELECT a.composition_json AS compositionJson FROM field_placements p
       JOIN awakened a ON a.id = p.awakened_id WHERE p.owner_key = ? AND COALESCE(p.hp, 1) > 0`).all(ownerKey) as any[];
@@ -22393,14 +22471,14 @@ export const handlers = {
     if (!tideHands) badRequest("No Tide Awokin stand on the field to make rain — field one first.");
     const pools = await attunementPools(actorKeyFor(ctx));
     if ((pools.tide ?? 0) < 1) badRequest("Creating rain costs Tide attunement points over time — the Tide pool is empty.");
-    sqlite.prepare(`INSERT INTO rain_orders (owner_key, tile_id, active, raining, settled_at, cost_bank)
-      VALUES (?, ?, 1, 0, ?, 0) ON CONFLICT(owner_key, tile_id) DO UPDATE SET active = 1, raining = 0, settled_at = excluded.settled_at, cost_bank = 0`)
-      .run(ownerKey, tile.id, Date.now());
+    sqlite.prepare(`INSERT INTO rain_orders (owner_key, tile_id, active, raining, settled_at, cost_bank, columns_json)
+      VALUES (?, ?, 1, 0, ?, 0, ?) ON CONFLICT(owner_key, tile_id) DO UPDATE SET active = 1, raining = 0, settled_at = excluded.settled_at, cost_bank = 0, columns_json = excluded.columns_json`)
+      .run(ownerKey, tile.id, Date.now(), nextColumnsJson);
     await settleWater(ownerKey, tiles);
     const view = waterView(ownerKey);
     const raining = view.rain.some(r => r.tileId === tile.id && r.raining);
     return { ok: true as const, raining, tileId: tile.id, tideHands,
-      notice: raining ? "Rain falls — Tide attunement points pay for it over time."
+      notice: raining ? "Rain falls exactly where drawn — Tide attunement points pay for it over time."
         : "Tide Awokin converge over the tile — rain begins when they arrive, paid in Tide attunement points over time." };
   },
 

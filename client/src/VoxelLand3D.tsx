@@ -665,7 +665,7 @@ export interface VoxelLand3DProps {
   worldEvents?: { id: number; kind: string; tileId: number; q: number; r: number; at: number; burst?: number; colour?: string }[];
   starHexes?: { tileId: number; q: number; r: number }[];
   /** WATER (Nigel, 2026-12-22): served cells/rain/falls. */
-  water?: { cells: { i: number; j: number; tileId: number; level: number; source: boolean; lake: boolean; ground: number }[]; rain: { tileId: number; raining: boolean; q: number; r: number }[]; falls: { id: number; i: number; j: number; tileId: number; at: number; edge: boolean }[]; moisture?: { tileId: number; avg: number }[] };
+  water?: { cells: { i: number; j: number; tileId: number; level: number; source: boolean; lake: boolean; ground: number }[]; rain: { tileId: number; raining: boolean; q: number; r: number; columns?: { i: number; j: number }[] }[]; falls: { id: number; i: number; j: number; tileId: number; at: number; edge: boolean }[]; moisture?: { tileId: number; avg: number }[] };
   weaponStrikes: { tileId: number; at: number; felled: boolean }[];
   /** A tap on a fielded Awokin's tile, with the tap's client
    *  point — Territory opens the Awokin's own orders wheel
@@ -3067,9 +3067,12 @@ function syncTerraformMarkers(rt: Runtime) {
     rt, tiles: p.tiles, selection: p.terraformSelection,
     mode: p.terraformMode, land: rt.land,
   };
-  const sel = new Set(p.terraformSelection ?? []);
+  // ORDER INDICATORS ONLY IN TERRAFORM MODE (Nigel,
+  // 2026-12-22): outside the mode the land is clear of
+  // selections and order marks.
+  const sel = new Set(p.terraformMode ? (p.terraformSelection ?? []) : []);
   const marks: { key: string; kind: string; order: number | null; element?: string }[] = [];
-  for (const t of p.tiles) for (const c of t.columns ?? [])
+  if (p.terraformMode) for (const t of p.tiles) for (const c of t.columns ?? [])
     if (c.mark) marks.push({ key: `${t.id}:${c.i}:${c.j}`, kind: c.mark, order: c.markOrder ?? null, element: c.markElement });
   const topOfKey = (key: string) => {
     const [tid, i, j] = key.split(":").map(Number);
@@ -5890,7 +5893,8 @@ function syncWaterRipples(rt: Runtime) {
   const cells = ((rt as any).lastWaterCells ?? []) as { i: number; j: number; tileId: number; level: number }[];
   const rainingTiles = new Set<number>(((rt as any).lastRainingTiles ?? []) as number[]);
   const storming = !!(rt as any).storming;
-  const wet = cells.filter(c => storming || rainingTiles.has(c.tileId)).slice(0, 240);
+  const rainCols = new Set<string>(((rt as any).lastRainColumns ?? []) as string[]);
+  const wet = cells.filter(c => storming || (rainingTiles.has(c.tileId) && (!rainCols.size || rainCols.has(`${c.i},${c.j}`)))).slice(0, 240);
   if (!wet.length) return;
   const group = new THREE.Group(); (rt as any).rippleGroup = group; rt.scene.add(group);
   const ripples: { mesh: THREE.Mesh; phase: number }[] = [];
@@ -5924,16 +5928,33 @@ function syncWater(rt: Runtime, p: VoxelLand3DProps) {
   (rt as any).waterRain = undefined;
   const cells = p.water?.cells ?? [];
   if (cells.length) {
-    const geo = new THREE.CylinderGeometry(PRISM_R * 0.98, PRISM_R * 0.98, 1, 6);
-    geo.rotateX(Math.PI / 2); geo.rotateZ(Math.PI / 6);
-    const mat = new THREE.MeshStandardMaterial({ color: "#2e9fd8", transparent: true, opacity: 0.62,
-      roughness: 0.15, metalness: 0.05, emissive: new THREE.Color("#0d2c44"), emissiveIntensity: 0.5, depthWrite: false });
+    // SEAMLESS WATER (Nigel, 2026-12-22): full-radius hex
+    // prisms edge-to-edge (corners 30+60k, hex law), one
+    // flat unlit colour, and one surface height per
+    // connected body - no visible edges between water
+    // hexes; the only edge is the shoreline.
+    const geo = new THREE.CylinderGeometry(PRISM_R, PRISM_R, 1, 6);
+    geo.rotateX(Math.PI / 2);
+    const mat = new THREE.MeshBasicMaterial({ color: "#2e9fd8", transparent: true, opacity: 0.72, depthWrite: false });
+    const byKey = new Map(cells.map(c => [`${c.i},${c.j}`, c]));
+    const surfH = new Map<string, number>();
+    const seenC = new Set<string>();
+    for (const c of cells) {
+      const k0 = `${c.i},${c.j}`; if (seenC.has(k0)) continue;
+      const comp: typeof cells = []; const queue = [c]; seenC.add(k0);
+      while (queue.length) { const cur = queue.pop()!; comp.push(cur);
+        for (const [di, dj] of [[1,0],[1,-1],[0,-1],[-1,0],[-1,1],[0,1]]) {
+          const nk = `${cur.i + di},${cur.j + dj}`; const n = byKey.get(nk);
+          if (n && !seenC.has(nk) && n.ground === c.ground) { seenC.add(nk); queue.push(n); } } }
+      const h = 0.12 + (Math.max(...comp.map(x => x.level)) / 8) * 0.5;
+      for (const x of comp) surfH.set(`${x.i},${x.j}`, h);
+    }
     const im = new THREE.InstancedMesh(geo, mat, Math.min(cells.length, 6000));
     const m = new THREE.Matrix4(), q = new THREE.Quaternion(), v = new THREE.Vector3(), sc = new THREE.Vector3();
     cells.slice(0, 6000).forEach((c, idx) => {
       const at = axialWorld(c.i / 17, c.j / 17);
       const top = seatTopAt(land, c.i / 17, c.j / 17);
-      const h = 0.12 + (c.level / 8) * 0.5;
+      const h = surfH.get(`${c.i},${c.j}`) ?? 0.3;
       v.set(at.x, at.y, top + h / 2); sc.set(1, 1, h);
       m.compose(v, q, sc); im.setMatrixAt(idx, m);
     });
@@ -5944,6 +5965,7 @@ function syncWater(rt: Runtime, p: VoxelLand3DProps) {
   (rt as any).lastWaterCells = cells;
   const raining = (p.water?.rain ?? []).filter(r => r.raining);
   (rt as any).lastRainingTiles = raining.map(r => r.tileId);
+  (rt as any).lastRainColumns = raining.flatMap(r => (r.columns ?? []).map(c => `${c.i},${c.j}`));
   if (raining.length) {
     // Layered depth: far fine, mid, near bright streaks.
     const sheets = [{ n: 130, len: 1.6, alpha: 0.3 }, { n: 90, len: 2.4, alpha: 0.5 }, { n: 45, len: 3.8, alpha: 0.75 }];
@@ -5952,6 +5974,22 @@ function syncWater(rt: Runtime, p: VoxelLand3DProps) {
     const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
     for (const rn of raining) {
       const gt = land.byTileId.get(rn.tileId); if (!gt) continue;
+      if (rn.columns?.length) {
+        // Rain exactly where drawn: streaks stand over the
+        // drawn columns only, never the whole tile.
+        const per = Math.max(2, Math.round(265 / rn.columns.length));
+        for (const col of rn.columns.slice(0, 600)) {
+          const at = axialWorld(col.i / 17, col.j / 17);
+          const top = seatTopAt(land, col.i / 17, col.j / 17);
+          for (let i = 0; i < per; i++) {
+            const sh = sheets[i % sheets.length];
+            const x = at.x + (rnd() * 2 - 1) * 0.22, y = at.y + (rnd() * 2 - 1) * 0.22;
+            const z = top + rnd() * 34;
+            pos.push(x, y, z, x + 0.35, y, z - sh.len);
+          }
+        }
+        continue;
+      }
       const top = seatTopAt(land, gt.tile.q, gt.tile.r);
       for (const sh of sheets) for (let i = 0; i < sh.n; i++) {
         const x = gt.cx + (rnd() * 2 - 1) * 7, y = gt.cy + (rnd() * 2 - 1) * 7;
