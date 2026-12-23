@@ -51,6 +51,16 @@ export default function VoxelSeat({ tenderItems, assets, tenderName, hasTender, 
     if (unlocked) return;
     api.workshopStatus().then((r: any) => { if (!r.locked || r.remembered) setUnlocked(true); }).catch(() => {});
   }, [unlocked]);
+  // DIMENSION GATE (Nigel, 2026-12-22): 2D is where a Tender
+  // starts; the 3D land opens at Tender Lv 3. The workshop
+  // key still opens it (Nigel's own ground); a Tender at
+  // Lv 3+ walks in on their standing alone.
+  const [tenderLevel, setTenderLevel] = useState<number | null>(null);
+  useEffect(() => {
+    if (!hasTender) return;
+    api.getTenderExp().then((r: any) => setTenderLevel(r.level ?? null)).catch(() => {});
+  }, [hasTender]);
+  const dimensionOpen = unlocked || (tenderLevel !== null && tenderLevel >= 3);
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
@@ -131,7 +141,7 @@ export default function VoxelSeat({ tenderItems, assets, tenderName, hasTender, 
     }
   };
 
-  if (!unlocked) {
+  if (!dimensionOpen) {
     return (
       <div className="voxel-seat voxel-seat-gate">
         <header className="voxel-seat-head">
@@ -139,7 +149,9 @@ export default function VoxelSeat({ tenderItems, assets, tenderName, hasTender, 
           <ReturnToTenderPageButton />
         </header>
         <div className="voxel-seat-gatebox">
-          <p>This is the workshop's own ground for now — the 3D land is being built, and it opens to the workshop key first.</p>
+          <p>The land gains its depth at Tender level 3{tenderLevel !== null ? ` — you stand at level ${tenderLevel}` : ""}. Wake, battle, and purify on the flat land, and the next dimension opens when you reach it. It will be here whenever you arrive.</p>
+          <a className="voxel-seat-back" href="/">Return to the flat land</a>
+          <p>Workshop key:</p>
           <label>
             Workshop password
             <input

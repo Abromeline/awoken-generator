@@ -13,7 +13,7 @@ import { z } from "zod";
 import { db, blobs, schema, sqlite, batchWrites, withWriteContext } from "./store.js";
 import { mysticalPieceName, birthFlavorText } from "./naming.js";
 import { creditBalance, grantCredits, spendWakeCredit, SINGLE_OWNER } from "./credits.js";
-import { awardWakeExp, getTenderProgress, levelForExp } from "./tenderExp.js";
+import { awardWakeExp, awardTenderExp, getTenderProgress, levelForExp } from "./tenderExp.js";
 import { CREDITS_PER_PACK, PACK_PRICE_CENTS, PRICE_PER_WAKE_CENTS, formatUsd, DISCORD_STORIES_WEBHOOK_URL } from "./config.js";
 import { stripeReady } from "./stripe.js";
 import {
@@ -3778,6 +3778,9 @@ async function breakCurseForPurify(ownerKey: string, tile: any, breakerAwakenedI
   // HEX TAKEN: this purifier's drain broke the curse — +50 XP.
   const xpById = new Map<number, XpGainReport>();
   await grantEventXp(xpById, breakerAwakenedId, XP_PER_HEX_TAKEN);
+  // Dimension-gate time road: purifying a territory pays
+  // the Tender +10 EXP toward Lv 3 (Keeper measure).
+  await awardTenderExp(ownerKey, 10).catch(() => null);
 }
 
 /* ── PURIFY COLUMN BY COLUMN (Nigel, 2026-12-17) ──────

@@ -2461,8 +2461,7 @@ body.defeat-flash {
 .celebration-tap-hint{margin-top:20px;color:#b8b8b8;font-size:14px;animation:blink 1.5s infinite}
 @keyframes blink{0%,100%{opacity:1}50%{opacity:0.4}}
 
-/* ============ MOBILE LEGIBILITY PASS (max-width: 768px) ============
-   Testers report mobile is hard to read and hard to navigate.
+/* ============ MOBILE LEGIBILITY PASS (max-width: 768px) =====   Testers report mobile is hard to read and hard to navigate.
    This block sets a readable floor for tiny text, enlarges tap
    targets to 44px, and fixes contrast/overlap on small screens. */
 @media (max-width: 768px) {
@@ -3813,3 +3812,8 @@ body.defeat-flash {
   .bottom-dock{padding-left:calc(150px + env(safe-area-inset-left));}
   .dock-hand{justify-content:center;}
 }
+/* 2D float indicator: staged mist breathes under floating land */
+.float-mist{animation:float-mist-breathe 4.5s ease-in-out infinite}
+.float-mist-stage-1{opacity:.55}
+.float-mist-stage-3{animation-duration:6s}
+@keyframes float-mist-breathe{0%,100%{opacity:.75}50%{opacity:1}}
