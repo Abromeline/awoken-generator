@@ -1626,6 +1626,16 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     const waterMat = new THREE.MeshStandardMaterial({
       color: new THREE.Color("#bcd9ee"), side: THREE.DoubleSide, transparent: true, opacity: 0.84,
       roughness: 0.16, metalness: 0.05, emissive: new THREE.Color("#16283a"), emissiveIntensity: 0.285, depthWrite: false,
+      // SHORELINE FLICKER (Nigel, 2026-12-23): water side
+      // faces stand exactly on the terrain prism's shared
+      // hex edge — coplanar with the bank, so the depth
+      // buffer could not choose and the shoreline flickered
+      // (z-fighting). Minecraft's road: translucent water
+      // renders after opaque terrain and its depth is biased
+      // toward the eye (polygon offset), so the water wins
+      // the shared plane deterministically without moving
+      // the hex — corners stay 30+60k, radius S/sqrt3.
+      polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4,
     });
 
     const worldGroup = new THREE.Group(); scene.add(worldGroup);
@@ -6105,6 +6115,14 @@ function syncWater(rt: Runtime, p: VoxelLand3DProps) {
         const nk = `${c.i + di},${c.j + dj}`;
         const nz = topZ.get(nk);
         if (nz !== undefined && nz >= z - 0.001) return; // internal edge: nothing drawn
+        // SHORELINE FLICKER: no water face against a bank
+        // that stands at/above the surface — that face lies
+        // exactly in the bank prism's side plane and
+        // z-fights it. Minecraft likewise draws no water
+        // face against a solid block. The face stands only
+        // where ground truly falls away (shore drop/cliff).
+        const nCol = land.columns.get(nk);
+        if (nz === undefined && nCol && hexZ(nCol.top) >= z - 0.001) return;
         const k = edgeK[d];
         const a = ring[k], b = ring[(k + 1) % 6];
         const zb = nz !== undefined ? nz : Math.min(baseZ.get(`${c.i},${c.j}`)!, z - HEX_HEIGHT);
@@ -6114,7 +6132,10 @@ function syncWater(rt: Runtime, p: VoxelLand3DProps) {
     }
     const geo = new THREE.BufferGeometry();
     geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
-    const mat = new THREE.MeshBasicMaterial({ color: "#2e9fd8", transparent: true, opacity: 0.72, depthWrite: false, side: THREE.DoubleSide });
+    const mat = new THREE.MeshBasicMaterial({ color: "#2e9fd8", transparent: true, opacity: 0.72, depthWrite: false, side: THREE.DoubleSide,
+      // shoreline depth bias — see waterMat: coplanar bank
+      // faces must not z-fight the water's shoreline face.
+      polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 });
     const mesh = new THREE.Mesh(geo, mat);
     mesh.frustumCulled = false; mesh.renderOrder = 3;
     (mesh as any).userData.waterCells = cells.length;
@@ -6165,7 +6186,7 @@ function syncWater(rt: Runtime, p: VoxelLand3DProps) {
     if (fallSheets) {
       const sgeo=new THREE.BufferGeometry();
       sgeo.setAttribute("position",new THREE.Float32BufferAttribute(sheetPos,3)); sgeo.setIndex(sheetIdx);
-      const sheetsMesh=new THREE.Mesh(sgeo,new THREE.MeshBasicMaterial({color:"#54c8ec",transparent:true,opacity:0.5,depthWrite:false,side:THREE.DoubleSide}));
+      const sheetsMesh=new THREE.Mesh(sgeo,new THREE.MeshBasicMaterial({color:"#54c8ec",transparent:true,opacity:0.5,depthWrite:false,side:THREE.DoubleSide,polygonOffset:true,polygonOffsetFactor:-2,polygonOffsetUnits:-4}));
       sheetsMesh.frustumCulled=false; sheetsMesh.renderOrder=4;
       (sheetsMesh as any).userData.waterfallSheets=fallSheets; group.add(sheetsMesh);
       const lgeo=new THREE.BufferGeometry();
