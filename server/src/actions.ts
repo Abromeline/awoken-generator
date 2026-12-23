@@ -14549,19 +14549,158 @@ let tideBendingSeq = 0;
  * Sky shove, Tide wet + water bending) were the whole
  * effect, and Root/Fire had none. A landed strike now
  * bends the element into the world on a cooldown, the
- * same stores the whims write: Stone/Sky lay attunement
- * into the defender's column bank (the rise law reads
- * it), Root thickens sprigs and its vine holds the foe
+ * same stores the whims write: Sky lays attunement into
+ * the defender's column bank (the rise law reads it),
+ * Root thickens sprigs and its vine holds the foe
  * briefly, Fire lays imbued fire into the ground
- * (warmth/baking/float read it). No new damage is
- * invented; the bending changes the land and the foe's
- * standing, never a visual over unchanged state.
- * Keeper measures: 8s cooldown, +1 bank, +2 sprigs,
- * 1.5s vine hold, +1 imbued fire — flagged for Nigel. */
+ * (warmth/baking/float read it). Stone raises the WALL
+ * (Nigel, 2026-12-23): full columns between the Awokin
+ * and its foe shift up one level — every hex in each
+ * column, the same real brick entities, none conjured —
+ * and the wall's width in columns is determined by the
+ * Awokin's rock attunement and its aspect level. No new
+ * damage is invented; the bending changes the land and
+ * the foe's standing, never a visual over unchanged
+ * state. Keeper measures: 8s cooldown (stone wall 30s,
+ * it moves land), wall width = rock attunement + aspect
+ * level columns clamped 3–17, wall centre at most 3
+ * columns toward the foe, +1 bank, +2 sprigs, 1.5s vine
+ * hold, +1 imbued fire — flagged for Nigel. */
 export const BEND_DEFEND_COOLDOWN_MS = 8000;
+export const STONE_WALL_COOLDOWN_MS = 30000;
+export const stoneWallWidth = (rockAttunement: number, aspectLevel: number): number =>
+  Math.max(3, Math.min(17,
+    Math.round(Number(rockAttunement) || 0) + Math.round(Number(aspectLevel) || 0)));
 const bendDefendCooldown = new Map<string, number>();
+export type StoneBendingWall = {
+  width: number; raised: number; rockAttunement: number; aspectLevel: number;
+  columns: { i: number; j: number; tileId: number; fromOffset: number; toOffset: number; bricksShifted: number }[];
+};
+/** The Awokin's rock attunement and aspect level, from
+ *  the fighter when it carries them, else read off the
+ *  composition itself (a part a point, an aspect part
+ *  its level — elementSumsOf's reckoning). */
+function stoneStandingOf(f: any): { rockAttunement: number; aspectLevel: number } {
+  let rock = Number(f?.brickStone ?? f?.rockAttunement);
+  let aspect = Number(f?.aspectLevel);
+  if (!Number.isFinite(rock) || !Number.isFinite(aspect)) {
+    const row = sqlite.prepare("SELECT composition_json AS comp FROM awakened WHERE id = ?")
+      .get(f?.awakenedId) as any;
+    let layers: any[] = [];
+    try { layers = JSON.parse(row?.comp ?? "[]"); } catch { layers = []; }
+    if (!Number.isFinite(rock))
+      rock = layers.reduce((a: number, l: any) => a + (l?.element === "stone"
+        ? (l.category === "aspect" ? Math.max(1, Number(l.aspectLevel) || 1) : 1) : 0), 0);
+    if (!Number.isFinite(aspect))
+      aspect = aspectLevelOf({ compositionJson: row?.comp ?? "[]" });
+  }
+  return { rockAttunement: Math.max(0, rock || 0),
+    aspectLevel: Math.max(0, Math.min(4, aspect || 0)) };
+}
+/** STONE BENDING WALL (Nigel, 2026-12-23): "wall to raise
+ *  the full column all hexs shift up one lvl per column,
+ *  width of the wall of columns is determined by rock
+ *  attunement of the awokin and their aspect level." A
+ *  line of real columns stands between the Awokin and
+ *  its foe, turned across the foe's bearing; each column
+ *  that can stand it shifts up exactly one level — its
+ *  stored offset rises one and every placed brick entity
+ *  in it moves up one level as itself, count conserved,
+ *  no brick conjured and none left behind. The support
+ *  law binds the wall as every raising road: a column
+ *  already three above its lowest neighbour does not
+ *  rise, and cursed, founding or missing ground leaves a
+ *  gap in the line rather than a faked column. The foe's
+ *  own column never rises under it. */
+export function raiseStoneBendingWall(ownerKey: string, f: any, target: any, now: number):
+    StoneBendingWall | null {
+  const { rockAttunement, aspectLevel } = stoneStandingOf(f);
+  const width = stoneWallWidth(rockAttunement, aspectLevel);
+  const ci = Math.round((Number(f?.q) || 0) * COLUMN_LATTICE_STEP);
+  const cj = Math.round((Number(f?.r) || 0) * COLUMN_LATTICE_STEP);
+  const tq = Number.isFinite(Number(target?.q)) ? Number(target.q) : (Number(f?.q) || 0) + 0.2;
+  const tr = Number.isFinite(Number(target?.r)) ? Number(target.r) : (Number(f?.r) || 0);
+  const ti = Math.round(tq * COLUMN_LATTICE_STEP), tj = Math.round(tr * COLUMN_LATTICE_STEP);
+  // Axial columns to world, the seat's own reckoning.
+  const world = (i: number, j: number) => ({ x: i + j / 2, y: (Math.sqrt(3) / 2) * j });
+  const from = world(ci, cj), to = world(ti, tj);
+  const dx = to.x - from.x, dy = to.y - from.y;
+  const dist = Math.hypot(dx, dy);
+  const ux = dist > 0.01 ? dx / dist : 1, uy = dist > 0.01 ? dy / dist : 0;
+  // Centre between Awokin and foe, at most 3 columns out
+  // (Keeper measure, inside Stone's reach), snapped to
+  // the nearest true lattice column.
+  const step = Math.max(1, Math.min(3, Math.round(dist / 2)));
+  const ideal = { x: from.x + ux * step, y: from.y + uy * step };
+  let centre = { i: ci, j: cj }, centreD = Infinity;
+  for (let i = ci - 4; i <= ci + 4; i++) for (let j = cj - 4; j <= cj + 4; j++) {
+    if (i === ci && j === cj) continue;
+    const w = world(i, j), d = (w.x - ideal.x) ** 2 + (w.y - ideal.y) ** 2;
+    if (d < centreD) { centreD = d; centre = { i, j }; }
+  }
+  // The line runs across the foe's bearing: the axial
+  // direction nearest perpendicular to it.
+  let perp = COLUMN_AXIAL_DIRS[0], perpDot = Infinity;
+  for (const dir of COLUMN_AXIAL_DIRS) {
+    const w = world(dir[0], dir[1]);
+    const dot = Math.abs(w.x * ux + w.y * uy);
+    if (dot < perpDot) { perpDot = dot; perp = dir; }
+  }
+  const support = supportMapOf(ownerKey);
+  const tiles = new Map((sqlite.prepare(
+    `SELECT id, q, r, cursed, founding, sealed_trays AS sealedTrays, element
+     FROM territory_tiles WHERE owner_key = ?`).all(ownerKey) as any[])
+    .map(t => [Number(t.id), t]));
+  const columns: StoneBendingWall["columns"] = [];
+  const start = -Math.floor((width - 1) / 2);
+  sqlite.transaction(() => {
+    for (let k = start; k < start + width; k++) {
+      const i = centre.i + perp[0] * k, j = centre.j + perp[1] * k;
+      if (i === ti && j === tj) continue; // never under the foe
+      const tileId = support.ownerAt(i, j);
+      if (tileId == null) continue;
+      const tile = tiles.get(tileId);
+      if (!tile || tile.cursed || tile.founding) continue;
+      if (!columnOwnedByTile(tile, i, j)) continue;
+      if (!support.canRaise(i, j)) continue;
+      const c = columnStateOf(ownerKey, tileId, i, j);
+      const fromOffset = c.offset;
+      // Census repair, as digBrick keeps it: a drawn column
+      // with no entities standing in it has its shell
+      // restored before the shift, so the hexes that move
+      // are real bricks, never a drawn stand-in.
+      const standing = (sqlite.prepare(`SELECT COUNT(*) AS n FROM brick_entities
+        WHERE owner_key = ? AND tile_id = ? AND col_i = ? AND col_j = ?
+        AND state IN ('placed', 'founding')`).get(ownerKey, tileId, i, j) as any).n as number;
+      if (standing === 0) {
+        const top = crownHexesOf(tile) + c.offset;
+        insertBrick(ownerKey, tileId, i, j, top, "top", tile.element ?? "neutral",
+          "placed", f?.power ?? null, f?.awakenedId ?? null);
+        insertBrick(ownerKey, tileId, i, j, top - 1, "side", tile.element ?? "neutral");
+        insertBrick(ownerKey, tileId, i, j, top - 2, "side", tile.element ?? "neutral");
+        for (let b = 1; b <= (c.bottom ?? 0); b++)
+          insertBrick(ownerKey, tileId, i, j, -b, "bottom", tile.element ?? "neutral",
+            "placed", f?.power ?? null, f?.awakenedId ?? null);
+      }
+      // ALL HEXES SHIFT UP ONE LEVEL: every placed brick
+      // entity in the column moves up one as itself.
+      const shifted = sqlite.prepare(`UPDATE brick_entities
+        SET level = level + 1, updated_at = ?
+        WHERE owner_key = ? AND tile_id = ? AND col_i = ? AND col_j = ?
+        AND state IN ('placed', 'founding')`).run(now, ownerKey, tileId, i, j);
+      c.offset += 1;
+      if (f?.power != null) { c.placerPower = f.power; c.placerAwakenedId = f.awakenedId ?? null; }
+      persistColumnState(ownerKey, tileId, c);
+      support.noteRaise(i, j);
+      columns.push({ i, j, tileId, fromOffset, toOffset: c.offset,
+        bricksShifted: Number(shifted.changes) || 0 });
+    }
+  })();
+  if (!columns.length) return null;
+  return { width, raised: columns.length, rockAttunement, aspectLevel, columns };
+}
 export function bendElementDefend(ownerKey: string, f: any, target: any, now: number):
-    { element: string; laid: number } | null {
+    { element: string; laid: number; wall?: StoneBendingWall } | null {
   const el = f?.dominant as "stone" | "sky" | "root" | "fire" | undefined;
   if (el !== "stone" && el !== "sky" && el !== "root" && el !== "fire") return null;
   const cdKey = `${ownerKey}:${f.awakenedId}:${el}`;
@@ -14569,9 +14708,27 @@ export function bendElementDefend(ownerKey: string, f: any, target: any, now: nu
   const tile = sqlite.prepare("SELECT id, cursed, sprigs, imbued_fire AS imbuedFire FROM territory_tiles WHERE id = ? AND owner_key = ?")
     .get(f.tileId, ownerKey) as any;
   if (!tile || tile.cursed) return null;
-  bendDefendCooldown.set(cdKey, now + BEND_DEFEND_COOLDOWN_MS);
   let laid = 0;
-  if (el === "stone" || el === "sky") {
+  if (el === "stone") {
+    const wall = raiseStoneBendingWall(ownerKey, f, target, now);
+    if (wall) {
+      bendDefendCooldown.set(cdKey, now + STONE_WALL_COOLDOWN_MS);
+      return { element: el, laid: wall.raised, wall };
+    }
+    // No column could stand the rise (support law, cursed
+    // or missing ground): the earth gathers in the bank
+    // instead, as the whim gathers it — never nothing.
+    bendDefendCooldown.set(cdKey, now + BEND_DEFEND_COOLDOWN_MS);
+    const ci = Math.round((f.q ?? 0) * COLUMN_LATTICE_STEP);
+    const cj = Math.round((f.r ?? 0) * COLUMN_LATTICE_STEP);
+    const c = columnStateOf(ownerKey, tile.id, ci, cj);
+    const before = c.bank.stone;
+    c.bank.stone = Math.min(RISE_PER_ELEMENT_POINTS, before + 1);
+    if (c.bank.stone > before) { persistColumnState(ownerKey, tile.id, c); laid = c.bank.stone - before; }
+    return { element: el, laid };
+  }
+  bendDefendCooldown.set(cdKey, now + BEND_DEFEND_COOLDOWN_MS);
+  if (el === "sky") {
     const ci = Math.round((f.q ?? 0) * COLUMN_LATTICE_STEP);
     const cj = Math.round((f.r ?? 0) * COLUMN_LATTICE_STEP);
     const c = columnStateOf(ownerKey, tile.id, ci, cj);
@@ -15418,6 +15575,10 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
      *  stand. Two or more, and a raised brick is her default
      *  answer in the loop below. */
     brickStone: number;
+    /** The aspect level she wears (I–IV, 0 for none) —
+     *  with her rock attunement it sets the stone bending
+     *  wall's width in columns (Nigel, 2026-12-23). */
+    aspectLevel: number;
   };
   const placementRows = await db.select().from(schema.fieldPlacements).where(eq(schema.fieldPlacements.ownerKey, ownerKey)) as any[];
   const fighters: Fighter[] = [];
@@ -15446,6 +15607,10 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
     for (const l of layers) { const el = l.element ?? "neutral"; elSum[el] = (elSum[el] ?? 0) + (l.power ?? 0); }
     let rootAspects = 0;
     let brickStone = 0;
+    let aspectLevel = 0;
+    for (const l of layers as any[])
+      if (l?.category === "aspect")
+        aspectLevel = Math.max(aspectLevel, Math.min(4, Number(l.aspectLevel) || 1));
     const awRow = sqlite.prepare("SELECT composition_json AS comp, experience FROM awakened WHERE id = ?").get(p.awakenedId) as any;
     if (awRow?.comp) {
       try {
@@ -15456,6 +15621,8 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
           // BRICK's Rock, in the registry's reckoning (the
           // parts' way — elementSumsOf's own count).
           if (els[i] === "stone") brickStone += layer?.category === "aspect" ? (Number((layer as any).aspectLevel ?? 1) || 1) : 1;
+          if (layer?.category === "aspect")
+            aspectLevel = Math.max(aspectLevel, Math.min(4, Number((layer as any).aspectLevel) || 1));
         });
       } catch { /* a garbled composition counts no aspects */ }
     }
@@ -15475,7 +15642,7 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
       towerGuard: false, // stamped once the towers are loaded, below
       power: payload.power ?? 0, toughness: payload.toughness ?? 1,
       level: Math.max(1, awokenLevelOf(Number(awRow?.experience ?? 0))),
-      dominant: homelandPlacementElement(layers as any[]), elSum, rootAspects, brickStone, partCount: Math.max(1, layers.length),
+      dominant: homelandPlacementElement(layers as any[]), elSum, rootAspects, brickStone, aspectLevel, partCount: Math.max(1, layers.length),
       hp: p.hp == null ? Math.max(1, payload.toughness ?? 1) : Number(p.hp), maxHp: Math.max(1, payload.toughness ?? 1),
       shield: p.shield == null ? null : Number(p.shield), shieldMax: p.shieldMax == null ? null : Number(p.shieldMax),
       nextAt: p.battleNextAt == null ? 0 : Number(p.battleNextAt),
@@ -17382,8 +17549,9 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
       if (f.dominant === "tide") bendTideWater(ownerKey, f, target, tNow);
       // ELEMENTAL DEFEND BENDING: a landed Stone/Root/
       // Fire/Sky strike bends its element into the world
-      // (bank / sprigs+vine hold / imbued fire), so the
-      // drawn defend form is never a facade.
+      // (stone wall columns / bank / sprigs+vine hold /
+      // imbued fire), so the drawn defend form is never a
+      // facade.
       else bendElementDefend(ownerKey, f, target, tNow);
       // THE STRIKE WITNESS (the Token Strip, above): the blow
       // is recorded where the referee struck it — the point
