@@ -1573,7 +1573,7 @@ const ELEMENT_HIT_BONUS: Record<string, number> = { stone: 1, root: 2, tide: 3, 
  *  sword and spear among the weapons, stone among the
  *  elements. test60 holds this copy to the homeland's, cell
  *  for cell. */
-export const ELEMENT_REACH: Record<string, number> = { stone: 1, root: 4, fire: 4, tide: 6, sky: 8 };
+export const ELEMENT_REACH: Record<string, number> = { stone: 3.19, root: 12.75, fire: 12.75, tide: 19.13, sky: 25.5 };
 /** THE RUNIC WEAPON (Phase A2, striking from Phase B): its die,
  *  its reach in hexes, its cadence, and the AC it lends a bare
  *  Tender, by wielded key. The key is read LIVE at strike time.
