@@ -1775,6 +1775,8 @@ export const api = {
    *  seat while an opening stands; the workshop reads and flips
    *  the event (workshop-gated server-side). */
   betaFreeClaim: () => postPath<{ owned: boolean; seatsLeft: number }>("/api/beta/free-claim", {}),
+  donateStatus: () => postPath<{ granted: boolean }>("/api/donate/status"),
+  createDonationCheckout: (amountCents: number) => postPath<{ url: string }>("/api/donate/checkout", { amountCents }),
   betaFreeAccess: () => postPath<BetaFreeAccessState>("/api/beta/free-access"),
   betaSetFreeAccess: (on: boolean) => postPath<BetaFreeAccessState>("/api/beta/free-access", { on }),
   getWelcome: () => postPath<WelcomeStatus>("/api/welcome"),

@@ -52,15 +52,18 @@ export default function VoxelSeat({ tenderItems, assets, tenderName, hasTender, 
     api.workshopStatus().then((r: any) => { if (!r.locked || r.remembered) setUnlocked(true); }).catch(() => {});
   }, [unlocked]);
   // DIMENSION GATE (Nigel, 2026-12-22): 2D is where a Tender
-  // starts; the 3D land opens at Tender Lv 3. The workshop
-  // key still opens it (Nigel's own ground); a Tender at
-  // Lv 3+ walks in on their standing alone.
+  // starts; the 3D land opens at Tender Lv 3, and so does a
+  // donation to the gamemaker at any amount, even $0.00 —
+  // the server's dimensionUnlocked carries both roads
+  // (level >= 3 OR donation stands). The workshop key still
+  // opens it (Nigel's own ground).
   const [tenderLevel, setTenderLevel] = useState<number | null>(null);
+  const [dimensionUnlocked, setDimensionUnlocked] = useState(false);
   useEffect(() => {
     if (!hasTender) return;
-    api.getTenderExp().then((r: any) => setTenderLevel(r.level ?? null)).catch(() => {});
+    api.getTenderExp().then((r: any) => { setTenderLevel(r.level ?? null); setDimensionUnlocked(!!r.dimensionUnlocked); }).catch(() => {});
   }, [hasTender]);
-  const dimensionOpen = unlocked || (tenderLevel !== null && tenderLevel >= 3);
+  const dimensionOpen = unlocked || dimensionUnlocked;
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");

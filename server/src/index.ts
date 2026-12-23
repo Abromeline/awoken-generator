@@ -5,7 +5,8 @@ import { blobs, DATA_DIR, journalMode, synchronousMode, withWriteContext, writeR
 import { handlers, landKeyFor, noteLandChanged, reconcileXpRecurve, reconcileStatEvery3, type ActionContext, type ActionName } from "./actions.js";
 import { ORDER_ID_RE, orderBodyHash, orderReceiptStats, orderStatus, runOrderOnce } from "./orderReceipts.js";
 import { convertInventedStacks } from "./drops.js";
-import { stripeConfig, createCheckoutSession, createBetaCheckoutSession, createPortalSession, stripeWebhookHandler } from "./stripe.js";
+import { stripeConfig, createCheckoutSession, createBetaCheckoutSession, createDonationCheckoutSession, createPortalSession, stripeWebhookHandler } from "./stripe.js";
+import { donationAccessGranted } from "./donate.js";
 import { betaFreeState, betaOwned, claimBetaFreeSeat, redeemBetaCode, setBetaFreeAccess, tenderFromPlayCookie, PLAY_COOKIE } from "./beta.js";
 import { listMpTenders, reportMpMatch, startMpMatch, startUnrankedMpMatch } from "./mp.js";
 import { BETA_PRICE_CENTS, BETA_PLAY_DIR, formatUsd } from "./config.js";
@@ -479,6 +480,30 @@ app.post("/api/beta/checkout", async (req, res) => {
     const result = await createBetaCheckoutSession({
       headers: req.headers as Record<string, string | string[] | undefined>,
       tenderId: tender.id,
+    });
+    res.json(result);
+  } catch (error) {
+    const status = typeof (error as { status?: number }).status === "number" ? (error as { status: number }).status : 500;
+    res.status(status).json({ error: error instanceof Error ? error.message : "Checkout could not begin." });
+  }
+});
+// DONATE TO THE GAMEMAKER (Nigel, 2026-12-22): any amount,
+// even $0.00, grants dimension access on the Tender's own
+// account, recorded by the Stripe webhook.
+app.get("/api/donate/status", async (req, res) => {
+  const tender = await tenderFromToken(tenderTokenFromHeader(req.headers["x-tender-token"]));
+  if (!tender) { res.status(403).json({ error: "Become a Tender first — the gift hangs on your account." }); return; }
+  res.json({ granted: donationAccessGranted(tender.id) });
+});
+app.post("/api/donate/checkout", async (req, res) => {
+  try {
+    const tender = await tenderFromToken(tenderTokenFromHeader(req.headers["x-tender-token"]));
+    if (!tender) throw Object.assign(new Error("Become a Tender first — the gift hangs on your account."), { status: 403 });
+    const amountCents = Number((req.body as { amountCents?: unknown })?.amountCents);
+    const result = await createDonationCheckoutSession({
+      headers: req.headers as Record<string, string | string[] | undefined>,
+      tenderId: tender.id,
+      amountCents,
     });
     res.json(result);
   } catch (error) {

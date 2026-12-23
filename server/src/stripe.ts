@@ -16,6 +16,7 @@ import {
 } from "./config.js";
 import { alreadyCredited, grantCredits, SINGLE_OWNER } from "./credits.js";
 import { grantBeta } from "./beta.js";
+import { grantDonation } from "./donate.js";
 import { groveAccrue } from "./grove.js";
 import { GROVE_PER_PACK_CENTS } from "./config.js";
 import { db, eq, schema } from "./store.js";
@@ -124,6 +125,48 @@ export async function createBetaCheckoutSession(req: {
     metadata: { kind: "awokin_beta", tender_id: String(req.tenderId) },
     success_url: `${baseUrl(req)}/?beta=welcome`,
     cancel_url: `${baseUrl(req)}/?beta=cancelled`,
+  });
+  if (!session.url) throw new Error("Stripe did not return a checkout page.");
+  return { url: session.url };
+}
+
+/** Donate to the gamemaker (Nigel, 2026-12-22): the Tender
+ *  names any amount, even $0.00, and it grants access to
+ *  the next dimension. $0.00 rides a no-cost Checkout
+ *  session (unit_amount 0 — Stripe collects no payment
+ *  method and completes it); a positive gift is an
+ *  ordinary charge, so it must clear Stripe's minimum
+ *  charge (50 cents USD), refused plainly below that. */
+export async function createDonationCheckoutSession(req: {
+  headers: Record<string, string | string[] | undefined>;
+  tenderId: number;
+  amountCents: number;
+}): Promise<{ url: string }> {
+  const s = client();
+  if (!s) throw Object.assign(new Error("Payments are not configured yet — add your Stripe keys to .env."), { status: 503 });
+  const amount = Math.floor(req.amountCents);
+  if (!Number.isFinite(amount) || amount < 0 || (amount > 0 && amount < 50) || amount > 10000000) {
+    throw Object.assign(new Error("Give $0.00, or $0.50 and up — Stripe cannot carry a charge smaller than that."), { status: 400 });
+  }
+  const session = await s.checkout.sessions.create({
+    mode: "payment",
+    client_reference_id: `tender:${req.tenderId}`,
+    line_items: [
+      {
+        price_data: {
+          currency: "usd",
+          unit_amount: amount,
+          product_data: {
+            name: "Donation to the gamemaker — Awokin",
+            description: "A gift toward building these worlds. Any amount, even $0.00, opens the next dimension.",
+          },
+        },
+        quantity: 1,
+      },
+    ],
+    metadata: { kind: "gamemaker_donation", tender_id: String(req.tenderId), amount_cents: String(amount) },
+    success_url: `${baseUrl(req)}/?donate=welcome`,
+    cancel_url: `${baseUrl(req)}/?donate=cancelled`,
   });
   if (!session.url) throw new Error("Stripe did not return a checkout page.");
   return { url: session.url };
@@ -241,7 +284,15 @@ export async function stripeWebhookHandler(req: { body: Buffer; headers: Record<
     }
   }
   if (session) {
-    if (session.metadata?.kind === "awokin_beta") {
+    if (session.metadata?.kind === "gamemaker_donation") {
+      // Any amount grants dimension access, even $0.00 — the
+      // no-cost session completes as "no_payment_required",
+      // a positive gift as "paid". Both are the gift landing.
+      const tenderId = Number(session.metadata.tender_id);
+      if ((session.payment_status === "paid" || session.payment_status === "no_payment_required") && Number.isInteger(tenderId) && tenderId > 0) {
+        grantDonation(tenderId, session.id, session.amount_total ?? Number(session.metadata.amount_cents) ?? 0);
+      }
+    } else if (session.metadata?.kind === "awokin_beta") {
       // The beta buy-in grants no credits — it opens the play door
       // for the Tender named in the metadata, once, on payment.
       const tenderId = Number(session.metadata.tender_id);
