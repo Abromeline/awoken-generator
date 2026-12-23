@@ -7011,22 +7011,24 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
                     vapour layers wider than the tile. */}
                 {stage >= 3 && [0, 1, 2].map((i) => (
                   <ellipse key={`sheet-${i}`} cx={cx + (i - 1) * s * 0.3} cy={baseY + i * s * 0.22} rx={s * (1.5 - i * 0.2)} ry={s * 0.26}
-                    fill={`rgba(223,244,255,${0.34 - i * 0.09})`} />
+                    fill={`rgba(223,244,255,${0.16 - i * 0.045})`} />
                 ))}
                 {/* Billows, broken free (stage 2+): cloud puffs
                     spilling past the tile's edge. */}
                 {stage >= 2 && [-0.85, -0.45, 0, 0.45, 0.85].map((dx, i) => (
                   <ellipse key={`billow-${i}`} cx={cx + dx * s} cy={baseY + (i % 2) * s * 0.16} rx={s * 0.52} ry={s * 0.26}
-                    fill="rgba(230,247,255,0.42)" />
+                    fill="rgba(230,247,255,0.20)" />
                 ))}
-                {/* Swirling motes, every stage: a working ring
-                    of bright vapour motes under the tile. */}
-                {Array.from({ length: 12 }, (_, i) => {
-                  const a = seed * 6.28 + (i / 12) * Math.PI * 2;
+                {/* Swirling motes, every stage: a sparse ring of
+                    soft vapour motes under the tile — faint and
+                    small, never snow over the land (Nigel's
+                    photo, 2026-12-23). */}
+                {Array.from({ length: 8 }, (_, i) => {
+                  const a = seed * 6.28 + (i / 8) * Math.PI * 2;
                   return <circle key={`mote-${i}`}
-                    cx={cx + Math.cos(a) * s * (0.55 + 0.4 * ((i * 37 % 10) / 10))}
+                    cx={cx + Math.cos(a) * s * (0.65 + 0.35 * ((i * 37 % 10) / 10))}
                     cy={baseY + Math.sin(a) * s * 0.22 + (i % 3) * s * 0.07}
-                    r={s * 0.09} fill="rgba(240,250,255,0.85)" />;
+                    r={s * 0.055} fill="rgba(240,250,255,0.45)" />;
                 })}
               </g>
             );
