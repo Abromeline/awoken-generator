@@ -105,6 +105,7 @@ import shrubArt from "./assets/shrubs/shrub.png";
 import { grassFrameAt, GRASS_SEQS } from "./grassFx";
 import { BRAMBLE_FRAMES } from "./brambleFx";
 import { windLeanDeg, bendDeg, grassThickness, seedMote } from "./rootGrowthFx";
+import { bendMode, bendOrbitAt, bendOrbitCount, bendSpecs, BEND_MAX_AWOKIN, type BendElement, type BendMode } from "./elementalBendingFx";
 import seedBeaconArt from "./assets/starseed/beacon.png";
 import rockColor from "./assets/voxel/rock-color.jpg";
 import rockNormal from "./assets/voxel/rock-normalgl.jpg";
@@ -931,6 +932,11 @@ interface Runtime {
   /** MATTER EFFECTS: one instanced hex-shard pool + ring
    *  pool for every effect on this face (matterFx.ts). */
   fxMesh: THREE.InstancedMesh;
+  /** ELEMENTAL BENDING bodies per Awokin (stone guard
+   * bricks / root bramble / fire embers / sky vortex),
+   * keyed awakenedId; rebuilt when element/mode/count
+   * changes, disposed when bending ends. */
+  bendBodies: Map<number, { key: string; group: THREE.Group; bodies: THREE.Object3D[]; lastEmit: number }>;
   webFx: { lines: THREE.LineSegments; t0: number; x: number; y: number; z: number; seed: number }[];
   fxParts: FxParticle[];
   fxRings: FxRing[];
@@ -1698,7 +1704,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
       shardTex: shardTexture(), hemi, shadowProxies: new Map(), shadowSyncAt: 0, shadowRefreshAt: 0, rain: null,
       tileKeys: null, strikesInit: false, lastStrikeId: 0, lastWeaponAt: 0,
       hitMesh: null, hitTileIndex: new Map(), lastLandUpdate: null,
-      fxMesh, fxParts: [], fxRings: [], webFx: [], shardFrameTex, purifyPoints: [], lastPurifyFx: 0,
+      fxMesh, fxParts: [], fxRings: [], webFx: [], shardFrameTex, purifyPoints: [], lastPurifyFx: 0, bendBodies: new Map(),
       mats, barkMat, leafMat, tuftMat, tuftGeo: tuftGeometry(), waterMat,
       skyGroup, skySpin, skyMats, detailDist: detailDistance(),
       cam: { az: Math.PI / 4, el: 0.62, radius: 190, tx: 0, ty: 0, tz: 0 },
@@ -1743,6 +1749,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
       advanceFlights(rt, dt);
       advancePeaks(rt, dt);
       advanceFx(rt, now);
+      advanceBending(rt, now);
       advanceRain(rt, dt);
       // the sky lives: each layer turns at its own rate, so
       // the field swirls slowly against itself, and the
@@ -5589,6 +5596,95 @@ function advanceFx(rt: Runtime, now: number) {
     w.lines.geometry.setDrawRange(0, Math.min(links.length, 160) * 2);
     attr.needsUpdate = true;
     (w.lines.material as THREE.LineBasicMaterial).opacity = Math.max(0, 0.95 - t * 0.6);
+  }
+}
+
+/** ELEMENTAL BENDING in 3D (Nigel, 2026-12-23): Stone
+ * guard bricks (true hex prisms, corners 30+60k) orbit
+ * level; Root wears his bramble flipbook spiralling up;
+ * Fire embers (his matter-shard frames, ember-tinted)
+ * orbit and cool; Sky air turns in a vortex funnel.
+ * Mode from the served life + foe nearness (bendMode):
+ * defend first, the element's whim is work, rest is
+ * idle. Particles shed into the shared fx pool with
+ * each element's physics (bendSpecs). Capped bodies. */
+const _brambleTexCache = new Map<string, THREE.Texture>();
+function brambleTexture(src: string): THREE.Texture {
+  let t = _brambleTexCache.get(src);
+  if (!t) { t = new THREE.TextureLoader().load(src); t.colorSpace = THREE.SRGBColorSpace; _brambleTexCache.set(src, t); }
+  return t;
+}
+function advanceBending(rt: Runtime, now: number) {
+  const p = _propsRef?.current; if (!p) return;
+  const t = now / 1000;
+  const want = new Map<number, { el: BendElement; mode: BendMode; count: number; power: number }>();
+  for (const life of p.passiveLives ?? []) {
+    const g = rt.glides.get(`aw:${life.awakenedId}`); if (!g) continue;
+    const foeNear = (p.wanderers ?? []).some((wd: any) =>
+      Math.hypot(wd.posQ - g.curQ, wd.posR - g.curR) <= 2.2);
+    const mode = bendMode(life.element, life.intent, foeNear);
+    if (!mode) continue;
+    want.set(life.awakenedId, { el: life.element as BendElement, mode,
+      count: bendOrbitCount(life.element as BendElement, mode, life.power ?? 2),
+      power: life.power ?? 2 });
+  }
+  // defend first, then work, then idle — the cap never
+  // starves a defender for an idler (iPad budget).
+  const ranked = [...want.entries()].sort((a, b) =>
+    (a[1].mode === "defend" ? 0 : a[1].mode === "work" ? 1 : 2) -
+    (b[1].mode === "defend" ? 0 : b[1].mode === "work" ? 1 : 2));
+  const keep = new Set(ranked.slice(0, BEND_MAX_AWOKIN).map(([id]) => id));
+  for (const [id, rec] of rt.bendBodies) {
+    if (keep.has(id)) continue;
+    rt.flightGroup.remove(rec.group); disposeGroup(rec.group); rt.bendBodies.delete(id);
+  }
+  for (const [id, w] of ranked.slice(0, BEND_MAX_AWOKIN)) {
+    const g = rt.glides.get(`aw:${id}`); if (!g) continue;
+    const key = `${w.el}:${w.mode}:${w.count}`;
+    let rec = rt.bendBodies.get(id);
+    if (!rec || rec.key !== key) {
+      if (rec) { rt.flightGroup.remove(rec.group); disposeGroup(rec.group); }
+      const group = new THREE.Group(); group.renderOrder = 8;
+      const bodies: THREE.Object3D[] = [];
+      for (let i = 0; i < w.count; i++) {
+        let body: THREE.Object3D;
+        if (w.el === "stone") {
+          body = new THREE.Mesh(hexBrickGeometry(), new THREE.MeshStandardMaterial({
+            color: new THREE.Color("#9a7d5a"), roughness: 0.85, flatShading: true,
+            emissive: new THREE.Color("#3a2c1a"), emissiveIntensity: 0.35 }));
+          body.scale.setScalar(0.52);
+        } else {
+          const tex = w.el === "root"
+            ? brambleTexture(BRAMBLE_FRAMES[Math.floor(BRAMBLE_FRAMES.length * 0.7)])
+            : w.el === "fire" ? rt.shardFrameTex[i % rt.shardFrameTex.length] : rt.shardTex;
+          const spr = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex,
+            color: new THREE.Color(w.el === "root" ? "#ffffff" : ELEMENT_FX[w.el]),
+            transparent: true, depthWrite: false, fog: false }));
+          const sc = w.el === "root" ? 2.0 : w.el === "fire" ? 1.5 : 1.15;
+          spr.scale.set(sc, sc * (w.el === "fire" ? 0.53 : 0.8), 1);
+          body = spr;
+        }
+        group.add(body); bodies.push(body);
+      }
+      rt.flightGroup.add(group);
+      rec = { key, group, bodies, lastEmit: 0 };
+      rt.bendBodies.set(id, rec);
+    }
+    const cx = g.spr.position.x, cy = g.spr.position.y, cz = g.spr.position.z;
+    const radius = w.mode === "defend" ? 3.1 : 2.5;
+    rec.bodies.forEach((body, i) => {
+      const at = bendOrbitAt(w.el, i, w.count, t + id * 0.37, w.mode);
+      body.position.set(cx + at.x * radius, cy + at.y * radius, cz + 0.7 + at.z * 1.7);
+      if (body instanceof THREE.Mesh) body.rotation.set(0, 0, at.rot);
+      const m = (body as THREE.Sprite).material as THREE.SpriteMaterial | undefined;
+      if (m && "opacity" in m) m.opacity = Math.max(0.08, at.alpha);
+    });
+    const cadence = w.mode === "defend" ? 130 : w.mode === "work" ? 190 : 280;
+    if (now - rec.lastEmit > cadence) {
+      rec.lastEmit = now;
+      spawnFx(rt, bendSpecs(w.el, id * 31 + Math.floor(now / cadence), w.mode === "idle" ? 2 : 3, w.mode),
+        cx, cy, cz + 0.9, cz - 0.4, ELEMENT_FX[w.el], 2.6);
+    }
   }
 }
 /** THE NEW HEX BRICK in 3D: a true hex prism, corners

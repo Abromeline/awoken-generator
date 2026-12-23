@@ -8387,7 +8387,11 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
         return;
       }
     }
-    if (w.element === "sky" || Math.random() > 0.5) {
+    // ELEMENTAL BENDING matched to whims (Nigel,
+    // 2026-12-23): Sky and Stone bend too — no element
+    // is wander-only, and Stone no longer falls through
+    // to Fire's imbue. Only the coin flip paces whims.
+    if (Math.random() > 0.5) {
       chooseWander(w, raiseMarks.length
         ? "Raise waits — no mined matter feeds it, and none is conjured."
         : null);
@@ -8397,9 +8401,15 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
       chooseWander(w, "The pool is spent — work eases off to wandering.");
       return;
     }
-    // Root plants, Tide rains in a rimmed basin, Fire imbues.
+    // Bending whims, matched by element: Root plants
+    // (bramble/sprigs), Tide rains, Fire imbues, Stone
+    // bends earth into the columns' stone bank, Sky
+    // bends wind into the sky bank. The bending effects
+    // the world on arrival (toWhim below) — never a
+    // visual laid over unchanged land.
     let tile = home;
-    if (w.element === "root") tile = clean.find((t) => t.element === "root") ?? home;
+    if (w.element === "root" || w.element === "stone" || w.element === "sky" || w.element === "fire")
+      tile = clean.find((t) => t.element === w.element) ?? home;
     if (w.element === "tide") {
       const basin = clean.find((t) => {
         const ns = COLUMN_AXIAL_DIRS.map(([dq, dr]) =>
@@ -8410,17 +8420,22 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
       });
       tile = basin ?? clean.find((t) => t.element === "tide") ?? home;
     }
-    w.life.intent = w.element === "root" ? "plant" : w.element === "tide" ? "rain" : "imbue";
+    w.life.intent = w.element === "root" ? "plant" : w.element === "tide" ? "rain"
+      : w.element === "stone" ? "bend-stone" : w.element === "sky" ? "bend-sky" : "imbue";
     w.life.carried = 0;
     w.life.source_tile_id = null;
     w.life.target_tile_id = tile.id;
     w.life.target_i = COLUMN_LATTICE_STEP * tile.q;
     w.life.target_j = COLUMN_LATTICE_STEP * tile.r;
     w.life.note = w.life.intent === "plant"
-      ? `${w.aw.name} of Root tends the fields and plants.`
+      ? `${w.aw.name} of Root bends vine and sprig — the fields thicken where it tends.`
       : w.life.intent === "rain"
         ? `${w.aw.name} of Tide rains where the rim lets water gather.`
-        : `${w.aw.name} of Fire imbues the land — warmth, baking, easier floating.`;
+        : w.life.intent === "bend-stone"
+          ? `${w.aw.name} of Stone bends earth — guard bricks orbit it, stone gathers in the columns.`
+          : w.life.intent === "bend-sky"
+            ? `${w.aw.name} of Sky bends wind — a slow vortex turns, air gathers in the columns.`
+            : `${w.aw.name} of Fire bends embers into the land — warmth, baking, easier floating.`;
     events.push(w.life.note);
     leg(w, "toWhim", { q: tile.q, r: tile.r, z: crownHexesOf(tile) + 2.5 });
   };
@@ -8756,6 +8771,38 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
             sqlite.prepare(`UPDATE territory_tiles SET imbued_fire=? WHERE id=?`).run(imbued, tgtTile.id);
             tgtTile.imbuedFire = imbued; changed = true;
             events.push(`The land drinks fire — warmth and baking deepen.`);
+          } else if (l.intent === "bend-stone" || l.intent === "bend-sky") {
+            // BENDING EFFECTS THE WORLD (Nigel, 2026-12-23):
+            // Stone/Sky bending lays real attunement into a
+            // small cluster of columns around the target —
+            // the same bank the rise law reads (10 of each
+            // element makes a column ready). No brick is
+            // conjured: the wall Stone raises is brick work
+            // (mountain pairs, real entities); this gathers
+            // the earth/air the next rise will spend.
+            // Keeper measure: +2 centre, +1 ring, capped
+            // at the bank's full measure.
+            const el = l.intent === "bend-stone" ? "stone" : "sky";
+            let laid = 0;
+            const spots: [number, number, number][] = [[0, 0, 2],
+              ...COLUMN_AXIAL_DIRS.map(([dq, dr]) => [dq, dr, 1] as [number, number, number])];
+            for (const [di, dj, amt] of spots) {
+              const c = colOf(tgtTile.id, (l.target_i ?? 0) + di, (l.target_j ?? 0) + dj);
+              if (!c || tgtTile.cursed) continue;
+              const before = c.bank[el];
+              c.bank[el] = Math.min(RISE_PER_ELEMENT_POINTS, before + amt);
+              if (c.bank[el] > before) { persist(tgtTile.id, c); laid += c.bank[el] - before; }
+            }
+            if (laid > 0) {
+              changed = true;
+              events.push(el === "stone"
+                ? `Stone gathers in the columns where ${w.aw.name} bent earth — ${laid} laid toward the rise.`
+                : `Air gathers in the columns where ${w.aw.name} bent wind — ${laid} laid toward the rise.`);
+            } else {
+              events.push(el === "stone"
+                ? `The columns stand full of stone — ${w.aw.name}'s guard bricks settle back.`
+                : `The columns stand full of air — ${w.aw.name}'s vortex eases.`);
+            }
           }
         }
         chooseWander(w, null);
