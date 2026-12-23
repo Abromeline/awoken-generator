@@ -953,7 +953,9 @@ interface Runtime {
   shroomCapMat: THREE.MeshStandardMaterial;
   shardTex: THREE.Texture;
   hemi: THREE.HemisphereLight;
-  keyLight: THREE.DirectionalLight;
+  shadowProxies: Map<THREE.Sprite, THREE.Mesh>;
+  shadowSyncAt: number;
+  shadowRefreshAt: number;
   rain: THREE.Group | null;
   tileKeys: Map<number, string> | null;
   strikesInit: boolean;
@@ -1083,6 +1085,14 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.3;
     renderer.outputColorSpace = THREE.SRGBColorSpace;
+    // BASTION LIGHT SHADOWS (Nigel, 2026-12-23): no sun.
+    // The bastions are the light sources; the nearest two
+    // cast real dark shadows (384 cube maps, iPad budget),
+    // the rest glow. See syncBastionShadows.
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFShadowMap;
+    // cube maps refresh at 1Hz, not every frame (iPad budget)
+    renderer.shadowMap.autoUpdate = false;
     host.appendChild(renderer.domElement);
     const scene = new THREE.Scene();
     // the fallback colour behind the sky (seen only in the
@@ -1094,19 +1104,18 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     const camera = new THREE.PerspectiveCamera(42, 1, 0.5, 1200);
     camera.up.set(0, 0, 1);
 
-    // The light box (the studies' rig): a dusk hemisphere, a
-    // warm key, a cool fill, and a gentle lift on the faces
-    // the viewer actually sees. The day's weather retunes the
-    // box (applyMood), and the bastion family's own lights
-    // stand in the glow registry beside it.
-    const hemi = new THREE.HemisphereLight(0xbccbe8, 0x2a2019, 1.6);
+    // THE LIGHT BOX, NO SUN (Nigel, 2026-12-23): "worlds
+    // with multiple bastions will have multiple light
+    // sources but no sun. and the shadow needs to be dark."
+    // The directional sun/fill/camera-fill are gone. What
+    // remains is a low hemisphere wash — just enough that
+    // unlit land and dark figures stay readable — so a
+    // shadow cast from a bastion's light reads DARK against
+    // the bastion-lit ground around it. The bastion family's
+    // own point lights (glow registry + beacon) are the
+    // light sources; weather retunes the wash (applyMood).
+    const hemi = new THREE.HemisphereLight(0x8fa3c8, 0x1c1712, 0.42);
     scene.add(hemi);
-    const key = new THREE.DirectionalLight(0xfff0da, 1.9);
-    key.position.set(60, 30, 90); scene.add(key);
-    const fill = new THREE.DirectionalLight(0x8fa5cc, 0.35);
-    fill.position.set(-70, -50, 30); scene.add(fill);
-    const camFill = new THREE.DirectionalLight(0xdfe8f5, 0.75);
-    camFill.position.set(40, 80, 60); scene.add(camFill);
     // The beacon's light (the lighthouse's own): a real
     // PointLight in the box, dark until updateStills stands
     // it over the first seed and sets its strength from the
@@ -1675,7 +1684,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
       peaks: new Map(), flownPeaks: new Set(),
       glides: new Map(), remainderMeshes: new Map(), cursedRigs: new Map(), webPatchMeshes: new Map(), scarMeshes: new Map(), telekineticMeshes: new Map(), tenderHold: null, weapon: null, fallingMeshes: new Map(), ringGroup, rings: new Map(), flights: [], glowLights: [], beaconLight, glowMat, glowBarkMat,
       shroomLights: [], shroomStemMat, shroomCapMat,
-      shardTex: shardTexture(), hemi, keyLight: key, rain: null,
+      shardTex: shardTexture(), hemi, shadowProxies: new Map(), shadowSyncAt: 0, shadowRefreshAt: 0, rain: null,
       tileKeys: null, strikesInit: false, lastStrikeId: 0, lastWeaponAt: 0,
       hitMesh: null, hitTileIndex: new Map(), lastLandUpdate: null,
       fxMesh, fxParts: [], fxRings: [], webFx: [], shardFrameTex, purifyPoints: [], lastPurifyFx: 0,
@@ -1764,6 +1773,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
       // the sky rides on the camera — a backdrop, never a
       // place the world can reach or the camera can leave
       rt.skyGroup.position.copy(camera.position);
+      syncBastionShadows(rt, now);
       renderer.render(scene, camera);
       // the land is standing: its chunks cover the drawn
       // tiles and this frame rendered with the land up — the
@@ -4373,7 +4383,7 @@ function updateStills(rt: Runtime, p: VoxelLand3DProps, loader: THREE.TextureLoa
       if (fighting || faint) {
         rt.beaconLight.position.set(gtFirst.cx, gtFirst.cy, hexZ(gtFirst.crown) + 6);
         rt.beaconLight.intensity = (fighting ? 300 : 70) * (1 - 0.55 * (p.bastionDim ?? 0)); // moth drinking dims it
-        rt.beaconLight.distance = fighting ? 36 : 20;
+        rt.beaconLight.distance = fighting ? 44 : 24;
       } else {
         rt.beaconLight.intensity = 0;
       }
@@ -4394,7 +4404,7 @@ function updateStills(rt: Runtime, p: VoxelLand3DProps, loader: THREE.TextureLoa
     if (t.building === "bastion") {
       const sd = seedByTile.get(t.id);
       const form = buildBastionForm(gt.cx, gt.cy, hexZ(gt.crown) - 0.1, `bastion-${t.id}`, sd ? bastionGathered(sd) : 20, rt.glowMat);
-      rt.stillGroup.add(form.mesh); addGlowLight(form.heart.x, form.heart.y, form.heart.z, 240, 30);
+      rt.stillGroup.add(form.mesh); addGlowLight(form.heart.x, form.heart.y, form.heart.z, 340, 42);
       continue;
     }
     const url = seatBuildingArt(t.building, buildingRowByTile.get(t.id));
@@ -4417,13 +4427,13 @@ function updateStills(rt: Runtime, p: VoxelLand3DProps, loader: THREE.TextureLoa
       const out: TreeOut = { bark: [], leaf: [] };
       growTree(gt.cx, gt.cy, hexZ(gt.crown) - 0.1, `v08-glowtree-${sd.tileId}`, 3.4, 0.34, 3, 1, out, true);
       if (out.bark.length) rt.stillGroup.add(new THREE.Mesh(mergeGeoms(out.bark), rt.glowBarkMat));
-      addGlowLight(gt.cx, gt.cy, hexZ(gt.crown) + 5.5, 170, 24);
+      addGlowLight(gt.cx, gt.cy, hexZ(gt.crown) + 5.5, 240, 34);
       continue;
     }
     if (sd.stage === "beacon" || sd.stage === "bastion") {
       if (gt.tile.building === "bastion") continue; // the building's own form stands above
       const form = buildBastionForm(gt.cx, gt.cy, hexZ(gt.crown) - 0.1, `bastion-${sd.tileId}`, bastionGathered(sd), rt.glowMat);
-      rt.stillGroup.add(form.mesh); addGlowLight(form.heart.x, form.heart.y, form.heart.z, 240, 30);
+      rt.stillGroup.add(form.mesh); addGlowLight(form.heart.x, form.heart.y, form.heart.z, 340, 42);
       continue;
     }
     const spr = makeSprite(7, 0.8);
@@ -5929,12 +5939,151 @@ function advancePeaks(rt: Runtime, dt: number) {
   }
 }
 
+
+/* ── BASTION LIGHT SHADOWS (Nigel, 2026-12-23) ─────────────
+   "can the sun be the bastions rather than a sun? ... worlds
+   with multiple bastions will have multiple light sources
+   but no sun. and the shadow needs to be dark"
+
+   Every bastion/beacon/sapling stands a real PointLight (the
+   glow registry + the beacon's own). Point-light shadows are
+   cube maps — six renders per casting light — so on the iPad
+   budget only the NEAREST TWO sources to the camera's target
+   cast, at 384²; every other bastion still lights the land,
+   it just casts no shadow. Casters are likewise dealt by
+   distance: a mesh casts only while it stands within a
+   casting bastion's reach, so the cube faces never re-render
+   the whole island. Terrain, trees, bricks and entities cast
+   and receive; the bastion's own glowing form never casts
+   (the light stands inside it — it would shadow its own
+   land whole). Awokin, Tender and the other flat-art figures
+   cast through an invisible alpha proxy plane wearing their
+   own texture: the shadow is the creature's silhouette, not
+   a blob. The low hemisphere wash is all that fills a
+   shadow, so shadows read dark. Keeper measures: 2 casting
+   sources, 384 map, 32 sprite proxies, cast reach 20,
+   sync every 1000ms,
+   cube refresh 1Hz. */
+const BASTION_SHADOW_CASTERS = 2;
+const BASTION_SHADOW_MAP = 384;
+const BASTION_SHADOW_PROXIES = 32;
+const _shadowCentre = new THREE.Vector3();
+function syncBastionShadows(rt: Runtime, now: number) {
+  // sprite proxies ride their figures every frame (cheap:
+  // position + yaw only); the census/selection syncs at 2Hz
+  for (const [spr, proxy] of rt.shadowProxies) {
+    if (!spr.parent) { proxy.parent?.remove(proxy); rt.shadowProxies.delete(spr); continue; }
+    proxy.position.copy(spr.position);
+    proxy.rotation.z = rt.cam.az + Math.PI / 2;
+    proxy.scale.set(Math.max(0.01, spr.scale.x), 1, Math.max(0.01, spr.scale.y));
+  }
+  if (now - rt.shadowRefreshAt >= 1000) {
+    rt.shadowRefreshAt = now;
+    rt.renderer.shadowMap.needsUpdate = true;
+  }
+  if (now - rt.shadowSyncAt < 1000) return;
+  rt.shadowSyncAt = now;
+  // dedupe coincident sources (the beacon seed stands both
+  // its dedicated light and a glow light at one seat)
+  const sources: THREE.PointLight[] = [];
+  for (const l of [rt.beaconLight, ...rt.glowLights]) {
+    if (l.intensity <= 0) continue;
+    if (sources.some((x) => x.position.distanceToSquared(l.position) < 4)) { l.castShadow = false; continue; }
+    sources.push(l);
+  }
+  const byNear = [...sources].sort((a, b) =>
+    a.position.distanceToSquared(new THREE.Vector3(rt.goal.tx, rt.goal.ty, rt.goal.tz)) -
+    b.position.distanceToSquared(new THREE.Vector3(rt.goal.tx, rt.goal.ty, rt.goal.tz)));
+  const casting = byNear.slice(0, BASTION_SHADOW_CASTERS);
+  for (const l of sources) {
+    const cast = casting.includes(l);
+    if (cast && !l.castShadow) {
+      l.shadow.mapSize.set(BASTION_SHADOW_MAP, BASTION_SHADOW_MAP);
+      l.shadow.camera.near = 0.8;
+      l.shadow.camera.far = Math.min(24, Math.max(12, l.distance || 36));
+      l.shadow.bias = -0.01;
+      l.shadow.normalBias = 0.03;
+      if (l.shadow.map) { l.shadow.map.dispose(); l.shadow.map = null as unknown as THREE.WebGLRenderTarget; }
+    }
+    l.castShadow = cast;
+  }
+  // mark casters/receivers by distance to a casting source
+  let casters = 0, receivers = 0;
+  const mark = (root: THREE.Object3D) => {
+    root.traverse((o) => {
+      const mesh = o as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      if (mesh.userData.shadowProxy) { mesh.castShadow = true; mesh.receiveShadow = false; casters++; return; }
+      const mat = mesh.material as THREE.MeshStandardMaterial;
+      if (!mat || !mat.isMeshStandardMaterial) { mesh.castShadow = false; mesh.receiveShadow = false; return; }
+      const isGlow = mat === rt.glowMat || mat === rt.glowBarkMat;
+      const isWater = mat === rt.waterMat;
+      mesh.receiveShadow = !isGlow;
+      if (mesh.receiveShadow) receivers++;
+      if (isGlow || isWater || mesh instanceof THREE.InstancedMesh || !casting.length) {
+        mesh.castShadow = false; return;
+      }
+      if (!mesh.geometry.boundingSphere) mesh.geometry.computeBoundingSphere();
+      _shadowCentre.copy(mesh.geometry.boundingSphere!.center).applyMatrix4(mesh.matrixWorld);
+      mesh.castShadow = casting.some((l) =>
+        _shadowCentre.distanceTo(l.position) < 20);
+      if (mesh.castShadow) casters++;
+    });
+  };
+  mark(rt.worldGroup); mark(rt.stillGroup); mark(rt.figureGroup);
+  mark(rt.flightGroup); mark(rt.rockGroup);
+  // alpha proxies for the flat-art figures, nearest first
+  const sprites: THREE.Sprite[] = [];
+  const gather = (root: THREE.Object3D) => root.traverse((o) => {
+    const spr = o as THREE.Sprite;
+    if (!spr.isSprite || spr.userData.rootGrass) return;
+    const m = spr.material as THREE.SpriteMaterial;
+    if (m.map && m.opacity > 0 && spr.scale.y >= 1.2) sprites.push(spr);
+  });
+  gather(rt.figureGroup); gather(rt.stillGroup);
+  sprites.sort((a, b) =>
+    a.position.distanceToSquared(new THREE.Vector3(rt.goal.tx, rt.goal.ty, rt.goal.tz)) -
+    b.position.distanceToSquared(new THREE.Vector3(rt.goal.tx, rt.goal.ty, rt.goal.tz)));
+  const wanted = new Set(sprites.slice(0, BASTION_SHADOW_PROXIES));
+  for (const [spr, proxy] of rt.shadowProxies) {
+    if (!wanted.has(spr)) { proxy.parent?.remove(proxy); rt.shadowProxies.delete(spr); }
+  }
+  for (const spr of wanted) {
+    const tex = (spr.material as THREE.SpriteMaterial).map!;
+    let proxy = rt.shadowProxies.get(spr);
+    if (!proxy) {
+      const geo = new THREE.PlaneGeometry(1, 1);
+      geo.rotateX(Math.PI / 2); geo.translate(0, 0, 0.5);
+      proxy = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({
+        colorWrite: false, depthWrite: false, transparent: true, side: THREE.DoubleSide }));
+      proxy.userData.shadowProxy = true;
+      proxy.castShadow = true; proxy.receiveShadow = false;
+      proxy.frustumCulled = false; proxy.renderOrder = -1;
+      rt.shadowProxies.set(spr, proxy);
+    }
+    if (proxy.parent !== spr.parent) { proxy.parent?.remove(proxy); spr.parent?.add(proxy); }
+    const depth = proxy.customDepthMaterial as THREE.MeshDepthMaterial | undefined;
+    if (!depth || depth.map !== tex) {
+      proxy.customDepthMaterial = new THREE.MeshDepthMaterial({
+        depthPacking: THREE.RGBADepthPacking, map: tex, alphaTest: 0.35, side: THREE.DoubleSide });
+      proxy.customDistanceMaterial = new THREE.MeshDistanceMaterial({
+        map: tex, alphaTest: 0.35, side: THREE.DoubleSide });
+    }
+  }
+  (window as unknown as Record<string, unknown>).__v08BastionShadows = {
+    sun: false, sources: sources.length, casting: casting.length,
+    mapSize: BASTION_SHADOW_MAP, casters, receivers,
+    proxies: rt.shadowProxies.size,
+    castingAt: casting.map((l) => [Math.round(l.position.x), Math.round(l.position.y), Math.round(l.position.z)]),
+    at: Date.now(),
+  };
+}
+
 /* ── the day's weather on the light box ─────────────────── */
 function applyMood(rt: Runtime, mood: string | null) {
   const m = mood ?? "quiet";
   if (m === "storm") {
-    rt.hemi.color.set(0x8fa0c8); rt.hemi.intensity = 1.05;
-    rt.keyLight.color.set(0xdfe8ff); rt.keyLight.intensity = 1.25;
+    rt.hemi.color.set(0x7e90b8); rt.hemi.intensity = 0.34;
     if (!rt.rain) rt.rain = buildRain(rt);
     (rt as any).storming = true;
     syncWaterRipples(rt);
@@ -5942,9 +6091,11 @@ function applyMood(rt: Runtime, mood: string | null) {
     (rt as any).storming = false;
     if (rt.rain) { rt.scene.remove(rt.rain); rt.rain.traverse(o => { const m = o as THREE.LineSegments; if (m.geometry) m.geometry.dispose(); }); rt.rain = null; }
     syncWaterRipples(rt);
-    if (m === "thickening") { rt.hemi.color.set(0x9aa3c8); rt.hemi.intensity = 1.25; rt.keyLight.color.set(0xe8ddc8); rt.keyLight.intensity = 1.5; }
-    else if (m === "thinning") { rt.hemi.color.set(0xcfe0f8); rt.hemi.intensity = 1.85; rt.keyLight.color.set(0xfff4e0); rt.keyLight.intensity = 2.1; }
-    else { rt.hemi.color.set(0xbccbe8); rt.hemi.intensity = 1.6; rt.keyLight.color.set(0xfff0da); rt.keyLight.intensity = 1.9; }
+    // weather moves only the low wash; the bastions stay
+    // the light sources in every mood (no sun to retune)
+    if (m === "thickening") { rt.hemi.color.set(0x8a93b8); rt.hemi.intensity = 0.38; }
+    else if (m === "thinning") { rt.hemi.color.set(0xaec4e4); rt.hemi.intensity = 0.52; }
+    else { rt.hemi.color.set(0x8fa3c8); rt.hemi.intensity = 0.42; }
   }
 }
 /** AMBIENT STORM RAIN (Nigel, 2026-12-22): the old
@@ -6182,6 +6333,7 @@ function readStats(rt: Runtime) {
       z: Math.round(rt.beaconLight.position.z * 10) / 10,
     } : null,
     detail: getDetailLevel(),
+    bastionShadows: (window as unknown as Record<string, unknown>).__v08BastionShadows ?? null,
     figures,
     triangles: info.triangles,
     drawCalls: info.calls,
