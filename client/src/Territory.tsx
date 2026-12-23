@@ -46,6 +46,7 @@ import { deckWindow, nextDeckPage } from "./deckWindow";
 import { mergeTilesDelta } from "./territoryDelta";
 import { createEnemyGlideStore, foldEnemyGlide, enemyGlidePoint, enemyGlideLive } from "./enemyGlide";
 import { MovementBuffers, movementStreamEnabled, openMovementStream } from "./movementStream";
+import { orderPrediction } from "./orderPrediction";
 import { createJumpEngine, jumpPress, jumpPoseInfo, jumpAirborne, jumpApex, jumpFlipped, jumpRuned, jumpHoverTick, jumpHovering, jumpCurseExempt, jumpEndHover, ladderSpeedAt, ladderTable, JPHYS, type JumpEngine } from "./jump";
 import { Corner, TradingCard, elementForPiece, type Element } from "./App";
 import { randomWhisper, pickReturnReport } from "./whispers";
@@ -5389,10 +5390,24 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
   // (nearest first, open ground preferred, each by its
   // own road) but fires it instead of showing it.
   const fireMarchOne = async (awakenedId: number, tileId: number, point?: { q: number; r: number }): Promise<boolean> => {
+    // PREDICTION AT THE TAP (fix 3): the figure starts
+    // walking toward the tapped ground at once; the
+    // streamed place reconciles it, a refusal rolls it
+    // back (orderPrediction.ts). The server's march road
+    // remains the only authority over where it truly goes.
+    const placement = placements.find((p) => p.awakenedId === awakenedId);
+    const dest = tiles.find((t) => t.id === tileId);
+    const fromTile = placement ? tiles.find((t) => t.id === placement.tileId) : undefined;
+    const from = placement && (placement as any).posQ != null && (placement as any).posR != null
+      ? { q: (placement as any).posQ as number, r: (placement as any).posR as number }
+      : fromTile ? { q: fromTile.q, r: fromTile.r } : null;
+    const to = point ?? (dest ? { q: dest.q, r: dest.r } : null);
+    if (from && to) orderPrediction.predictFigure(`aw:${awakenedId}`, from, to);
     try {
       await api.setMarch({ awakenedId, tileId, ...(point ? { posQ: point.q, posR: point.r } : {}) });
       return true;
     } catch (err) {
+      orderPrediction.rollbackFigure(`aw:${awakenedId}`);
       showHexNotice(err instanceof Error ? err.message : "The march was refused.");
       return false;
     }

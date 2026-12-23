@@ -100,6 +100,7 @@ import { MATTER_SHARD_FRAMES } from "./matterShard";
 import starfallMeteorSheet from "./assets/effects/starfall-meteor-sheet.png";
 import { FX_POOL_3D, FX_BURST, FX_DISSOLVE, FX_METEOR, FX_ORBIT_SHARDS, ELEMENT_FX, burstSpecs, dissolveSpecs, purifySpecs, PURIFY_GLOW, fxAt, orbitShardAt, ringAt, clampFx, faceForElement, type FxSpec, webNodeAt, webLinks, ARC_TRACE_BACK } from "./matterFx";
 import type { MovementBuffers } from "./movementStream";
+import { orderPrediction } from "./orderPrediction";
 import shrubArt from "./assets/shrubs/shrub.png";
 import { grassFrameAt, GRASS_SEQS } from "./grassFx";
 import { BRAMBLE_FRAMES } from "./brambleFx";
@@ -3152,7 +3153,7 @@ let _tfMarkerRt: Runtime | null = null;
 // last seat drew.
 let _tfMarkerCache: {
   rt: Runtime; tiles: TerritoryTile[]; selection: string[] | undefined;
-  mode: boolean | undefined; land: GenLand;
+  mode: boolean | undefined; land: GenLand; predictionVersion: number;
 } | null = null;
 function syncTerraformMarkers(rt: Runtime) {
   const p = _propsRef?.current;
@@ -3160,10 +3161,12 @@ function syncTerraformMarkers(rt: Runtime) {
   const cache = _tfMarkerCache;
   if (cache && cache.rt === rt && cache.tiles === p.tiles
     && cache.selection === p.terraformSelection
-    && cache.mode === p.terraformMode && cache.land === rt.land) return;
+    && cache.mode === p.terraformMode && cache.land === rt.land
+    && cache.predictionVersion === orderPrediction.version) return;
   _tfMarkerCache = {
     rt, tiles: p.tiles, selection: p.terraformSelection,
     mode: p.terraformMode, land: rt.land,
+    predictionVersion: orderPrediction.version,
   };
   // ORDER INDICATORS ONLY IN TERRAFORM MODE (Nigel,
   // 2026-12-22): outside the mode the land is clear of
@@ -3172,6 +3175,25 @@ function syncTerraformMarkers(rt: Runtime) {
   const marks: { key: string; kind: string; order: number | null; element?: string }[] = [];
   if (p.terraformMode) for (const t of p.tiles) for (const c of t.columns ?? [])
     if (c.mark) marks.push({ key: `${t.id}:${c.i}:${c.j}`, kind: c.mark, order: c.markOrder ?? null, element: c.markElement });
+  // PREDICTED MARKS (fix 3): a tapped mark rings at once;
+  // the served land reconciles it — a served mark retires
+  // its prediction, a predicted clear lifts the ring until
+  // the served land agrees, a refusal has already rolled
+  // the prediction back in api.ts. Terraform mode only,
+  // under the same indicator law as served marks.
+  if (p.terraformMode) {
+    orderPrediction.reconcileMarks(marks);
+    const servedKeys = new Set(marks.map((m) => m.key));
+    const predicted = orderPrediction.marks();
+    orderPrediction.reconcileCleared(
+      predicted.filter((m) => m.kind === "clear" && !servedKeys.has(m.key)).map((m) => m.key));
+    const cleared = new Set(predicted.filter((m) => m.kind === "clear").map((m) => m.key));
+    for (let i = marks.length - 1; i >= 0; i--) if (cleared.has(marks[i].key)) marks.splice(i, 1);
+    for (const m of orderPrediction.marks()) {
+      if (m.kind === "clear" || servedKeys.has(m.key)) continue;
+      marks.push({ key: m.key, kind: m.kind, order: null, element: m.element });
+    }
+  }
   const topOfKey = (key: string) => {
     const [tid, i, j] = key.split(":").map(Number);
     return rt.land!.byTileId.get(tid)?.columns.find((c) => c.i === i && c.j === j)?.top ?? "?";

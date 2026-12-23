@@ -10404,6 +10404,9 @@ export function registerTableSocket(server: Server): void {
     try { pathname = new URL(req.url ?? "/", "http://localhost").pathname; } catch {}
     if (pathname === "/table/ws") {
       wss.handleUpgrade(req, socket, head, (ws) => wss.emit("connection", ws, req));
+    } else if (pathname === "/api/movement-socket") {
+      // The movement stream's order socket (movementStream.ts)
+      // owns this road; its own upgrade listener answers.
     } else {
       socket.destroy();
     }

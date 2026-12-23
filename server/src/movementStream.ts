@@ -27,6 +27,8 @@
 //     stands whole underneath — this is a faster witness,
 //     never the only one.
 import type { Express, Request, Response } from "express";
+import type { Server } from "node:http";
+import { WebSocketServer, WebSocket } from "ws";
 import { sqlite } from "./store.js";
 
 export const MOVEMENT_STREAM_MS = 100; // 10 Hz (Keeper measure)
@@ -194,11 +196,69 @@ export function movementPositions(ownerKey: string, now = Date.now()): Map<strin
 
 const r3 = (n: number) => Math.round(n * 1000) / 1000;
 
+/** One connection's delta feed: reckoned places, velocity
+ *  clamp, delta-only frames. Shared word for word by the
+ *  SSE road and the socket road so the two witnesses can
+ *  never disagree about where a figure stands. */
+export class MovementFeed {
+  private sent = new Map<string, Pos>();
+  beats = 0;
+  constructor(private ownerKey: string) {}
+  /** The next frame, or null for a still beat / torn read. */
+  next(first: boolean): { t: number; f: (string | number | null)[][] } | null {
+    let nowPos: Map<string, Pos>;
+    try {
+      nowPos = movementPositions(this.ownerKey);
+    } catch {
+      return null; // a torn read skips one beat; the next asks again
+    }
+    // VELOCITY CLAMP (drive-found): the march<->life
+    // handoff teleports on the server — a march settles
+    // at its destination, then the passive life resumes
+    // at its pre-march point, tiles away. The snapshot
+    // seat's ease masked it; a raw stream would show the
+    // jump Nigel named. So the stream itself never
+    // teleports a figure: the sent place glides toward
+    // the reckoned place at a capped pace (0.9 tiles/s,
+    // Keeper measure — far above any true pace, far
+    // below a jump), in memory, per connection.
+    if (!first) {
+      for (const [key, pos] of nowPos) {
+        const prev = this.sent.get(key);
+        if (!prev || key === "tender") continue;
+        const dq = pos.q - prev.q, dr = pos.r - prev.r;
+        const d = Math.hypot(dq, dr);
+        const maxStep = 0.9 * (MOVEMENT_STREAM_MS / 1000); // halved pace 2026-12-18: still above any true pace (~0.64 tiles/s sky), far below a jump
+        if (d > maxStep) {
+          nowPos.set(key, { q: prev.q + (dq / d) * maxStep, r: prev.r + (dr / d) * maxStep, z: pos.z });
+        }
+      }
+    }
+    const f: (string | number | null)[][] = [];
+    for (const [key, pos] of nowPos) {
+      const prev = this.sent.get(key);
+      if (first || !prev
+        || Math.hypot(pos.q - prev.q, pos.r - prev.r) > MOVE_EPS
+        || (pos.z != null && prev.z != null && Math.abs(pos.z - prev.z) > MOVE_EPS)
+        || (pos.z == null) !== (prev.z == null)) {
+        f.push([key, r3(pos.q), r3(pos.r), pos.z == null ? null : r3(pos.z)]);
+      }
+    }
+    for (const key of this.sent.keys()) {
+      if (!nowPos.has(key)) f.push([key, null, null, null]); // gone from the field
+    }
+    this.sent = nowPos;
+    this.beats++;
+    return f.length || first ? { t: Date.now(), f } : null;
+  }
+}
+
 /** Mount GET /api/movement-stream. `resolveLandKey` is the
  *  dispatcher's own auth (index.ts): tender token header or
  *  remembered cookie, visitor mark, room seat — the same
  *  resolution getTerritory stands under, watchers included
- *  (a watcher may read the land). */
+ *  (a watcher may read the land). This SSE road stands as
+ *  the fallback witness under the socket road below. */
 export function registerMovementStream(
   app: Express,
   resolveLandKey: (req: Request) => Promise<string>,
@@ -218,63 +278,188 @@ export function registerMovementStream(
       "X-Accel-Buffering": "no",
     });
     res.flushHeaders?.();
-    let sent = new Map<string, Pos>();
+    const feed = new MovementFeed(ownerKey);
     let closed = false;
-    let beats = 0;
     const send = (first: boolean) => {
       if (closed) return;
-      let nowPos: Map<string, Pos>;
-      try {
-        nowPos = movementPositions(ownerKey);
-      } catch {
-        return; // a torn read skips one beat; the next asks again
-      }
-      // VELOCITY CLAMP (drive-found): the march<->life
-      // handoff teleports on the server — a march settles
-      // at its destination, then the passive life resumes
-      // at its pre-march point, tiles away. The snapshot
-      // seat's ease masked it; a raw stream would show the
-      // jump Nigel named. So the stream itself never
-      // teleports a figure: the sent place glides toward
-      // the reckoned place at a capped pace (0.9 tiles/s,
-      // Keeper measure — far above any true pace, far
-      // below a jump), in memory, per connection.
-      if (!first) {
-        for (const [key, pos] of nowPos) {
-          const prev = sent.get(key);
-          if (!prev || key === "tender") continue;
-          const dq = pos.q - prev.q, dr = pos.r - prev.r;
-          const d = Math.hypot(dq, dr);
-          const maxStep = 0.9 * (MOVEMENT_STREAM_MS / 1000); // halved pace 2026-12-18: still above any true pace (~0.64 tiles/s sky), far below a jump
-          if (d > maxStep) {
-            nowPos.set(key, { q: prev.q + (dq / d) * maxStep, r: prev.r + (dr / d) * maxStep, z: pos.z });
-          }
-        }
-      }
-      const f: (string | number | null)[][] = [];
-      for (const [key, pos] of nowPos) {
-        const prev = sent.get(key);
-        if (first || !prev
-          || Math.hypot(pos.q - prev.q, pos.r - prev.r) > MOVE_EPS
-          || (pos.z != null && prev.z != null && Math.abs(pos.z - prev.z) > MOVE_EPS)
-          || (pos.z == null) !== (prev.z == null)) {
-          f.push([key, r3(pos.q), r3(pos.r), pos.z == null ? null : r3(pos.z)]);
-        }
-      }
-      for (const key of sent.keys()) {
-        if (!nowPos.has(key)) f.push([key, null, null, null]); // gone from the field
-      }
-      sent = nowPos;
-      beats++;
-      if (f.length || first) {
-        res.write(`event: pos\ndata: ${JSON.stringify({ t: Date.now(), f })}\n\n`);
-      } else if (beats % 150 === 0) {
-        res.write(`: heartbeat\n\n`); // ~15 s of stillness
-      }
+      const frame = feed.next(first);
+      if (frame) res.write(`event: pos\ndata: ${JSON.stringify(frame)}\n\n`);
+      else if (feed.beats % 150 === 0) res.write(`: heartbeat\n\n`); // ~15 s of stillness
     };
     send(true);
     const iv = setInterval(() => send(false), MOVEMENT_STREAM_MS);
     iv.unref?.();
     req.on("close", () => { closed = true; clearInterval(iv); });
+  });
+}
+
+/* ── SOCKET ORDERS (command-delay fix 3) ─────────────────
+ * The 10 Hz movement stream gains an order channel: the
+ * same socket that carries figure places at 10 Hz carries
+ * terraform / loot / company orders up, and answers each
+ * with an INSTANT ack (sent the moment the frame lands,
+ * before any land work) and then the true result. Orders
+ * run through the dispatcher's own road (index.ts) under
+ * the standing order-receipt semantics: the client mints
+ * one order id per giving, the receipt claims it, a retry
+ * — on this socket or on the HTTP door — is answered from
+ * the receipt and never re-run, and /api/order-status
+ * still answers for any mark. The HTTP door stands whole
+ * as fallback; nothing that rode it is removed, and only
+ * the three named classes ride the socket — every other
+ * action keeps its HTTP road exactly as before.
+ *
+ * Wire: client -> {type:"auth", tenderToken, visitorId,
+ * roomSeat, workshopToken} first (a browser socket cannot
+ * set headers; the tokens ride the first frame over the
+ * same TLS road the headers rode, never the URL).
+ * server -> {type:"hello"} then {type:"pos", t, f} at
+ * 10 Hz. client -> {type:"order", orderId, action, args};
+ * server -> {type:"ack", orderId, state:"received"} at
+ * once, then {type:"result", orderId, status, body,
+ * replay}. A watcher seat may read places; the dispatcher
+ * refuses its orders exactly as on HTTP. */
+export const SOCKET_ORDER_CLASSES: Record<string, readonly string[]> = {
+  terraform: [
+    "terraformMark", "terraformMoveHex", "terraformFound",
+    "tenderTerraformLift", "tenderTerraformDrop", "tenderTerraformLine",
+    "createWater", "beginBuild", "pourBuild", "attuneColumn",
+    "raiseColumn", "bankColumnAttunement", "raiseHexFromBank",
+    "placeBuildPiece", "removeBuildPiece", "stopBuildPiece", "strikeBuildPiece",
+  ],
+  loot: [
+    "claimPackDrop", "givePackDrop", "assignPackDrop",
+    "convertRuneShards", "claimSpark", "harvestMoonShroom", "harvestWheat",
+  ],
+  company: [
+    "setMarch", "setPatrol", "recallMarch", "setPlacementFollow",
+    "summonAwoken", "moveAwoken", "stageAwokin", "unstageAwokin",
+    "setHandMember", "setStance", "orderIslandMarch", "recallIslandMarch",
+    "callToArms", "callReinforcement",
+  ],
+};
+export const SOCKET_ORDER_ACTIONS = new Set(Object.values(SOCKET_ORDER_CLASSES).flat());
+const socketStats = { connections: 0, orders: 0, acks: 0, results: 0, refused: 0, replays: 0 };
+export function socketOrderStats(): typeof socketStats {
+  return { ...socketStats };
+}
+
+export interface SocketOrderDeps {
+  /** The dispatcher's own land resolution, from headers. */
+  resolveLandKey: (headers: Record<string, string | string[] | undefined>) => Promise<string>;
+  /** The dispatcher's own order road (receipts included). */
+  dispatchOrder: (
+    headers: Record<string, string | string[] | undefined>,
+    action: string, args: unknown, orderId: string,
+  ) => Promise<{ status: number; body: unknown; replay: boolean }>;
+}
+
+const ORDER_ID_SHAPE = /^[A-Za-z0-9][A-Za-z0-9-]{7,79}$/;
+
+export function registerMovementSocket(server: Server, deps: SocketOrderDeps): void {
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 1_048_576 });
+  server.on("upgrade", (req, socket, head) => {
+    let pathname = "";
+    try { pathname = new URL(req.url ?? "/", "http://localhost").pathname; } catch { /* torn */ }
+    if (pathname !== "/api/movement-socket") return; // the Table's socket owns its own road
+    wss.handleUpgrade(req, socket, head, (ws) => wss.emit("connection", ws, req));
+  });
+  wss.on("connection", (ws: WebSocket, req: { headers: Record<string, string | string[] | undefined> }) => {
+    socketStats.connections++;
+    let headers: Record<string, string | string[] | undefined> | null = null;
+    let feed: MovementFeed | null = null;
+    let iv: ReturnType<typeof setInterval> | null = null;
+    let inFlight = 0;
+    let alive = true;
+    const send = (frame: unknown) => {
+      if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(frame));
+    };
+    const authClock = setTimeout(() => { if (!headers) ws.close(4403, "auth"); }, 5000);
+    authClock.unref?.();
+    const beginFeed = async (hdrs: Record<string, string | string[] | undefined>) => {
+      const ownerKey = await deps.resolveLandKey(hdrs);
+      headers = hdrs;
+      feed = new MovementFeed(ownerKey);
+      send({ type: "hello", classes: Object.keys(SOCKET_ORDER_CLASSES) });
+      const first = feed.next(true);
+      if (first) send({ type: "pos", ...first });
+      iv = setInterval(() => {
+        const frame = feed?.next(false);
+        if (frame) send({ type: "pos", ...frame });
+      }, MOVEMENT_STREAM_MS);
+      iv.unref?.();
+    };
+    // A socket that already carries header auth (non-browser
+    // seats) begins at once; a browser seat's first frame
+    // carries its tokens instead.
+    if (req.headers["x-tender-token"] || req.headers["x-room-seat"] || req.headers.cookie) {
+      void beginFeed(req.headers).catch(() => ws.close(4403, "auth"));
+    }
+    ws.on("pong", () => { alive = true; });
+    const ping = setInterval(() => {
+      if (!alive) { ws.terminate(); return; }
+      alive = false;
+      try { ws.ping(); } catch { /* closing */ }
+    }, 25_000);
+    ping.unref?.();
+    ws.on("message", (raw) => {
+      let frame: any;
+      try { frame = JSON.parse(String(raw)); } catch { return; }
+      if (frame?.type === "auth") {
+        if (headers) return;
+        const hdrs: Record<string, string> = {
+          "x-visitor-id": String(frame.visitorId ?? ""),
+          "x-tender-token": String(frame.tenderToken ?? ""),
+          "x-room-seat": String(frame.roomSeat ?? ""),
+          "x-workshop-token": String(frame.workshopToken ?? ""),
+        };
+        void beginFeed(hdrs).catch(() => ws.close(4403, "auth"));
+        return;
+      }
+      if (frame?.type !== "order") return;
+      const orderId = typeof frame.orderId === "string" ? frame.orderId : "";
+      const action = typeof frame.action === "string" ? frame.action : "";
+      // THE INSTANT ACK: spoken the moment the order frame
+      // lands, before auth checks, land work, or the
+      // receipt claim — the giver knows at once that the
+      // land has the order in hand. The result frame that
+      // follows carries the receipt's true outcome.
+      send({ type: "ack", orderId, action, state: "received", at: Date.now() });
+      socketStats.acks++;
+      const refuse = (status: number, error: string) => {
+        socketStats.refused++;
+        socketStats.results++;
+        send({ type: "result", orderId, action, status, body: { error }, replay: false });
+      };
+      if (!headers) { refuse(403, "The socket does not know this seat yet."); return; }
+      if (!ORDER_ID_SHAPE.test(orderId)) { refuse(400, "Name the order mark."); return; }
+      if (!SOCKET_ORDER_ACTIONS.has(action)) {
+        refuse(403, "That order does not ride the socket — give it at the land's door.");
+        return;
+      }
+      if (inFlight >= 32) { refuse(429, "Too many orders in hand — let the land answer first."); return; }
+      socketStats.orders++;
+      inFlight++;
+      void deps.dispatchOrder(headers, action, frame.args ?? {}, orderId)
+        .then((outcome) => {
+          if (outcome.replay) socketStats.replays++;
+          socketStats.results++;
+          send({ type: "result", orderId, action, status: outcome.status, body: outcome.body, replay: outcome.replay });
+        })
+        .catch((error) => {
+          const status = typeof (error as { status?: unknown })?.status === "number"
+            ? (error as { status: number }).status : 500;
+          socketStats.results++;
+          send({ type: "result", orderId, action, status,
+            body: { error: error instanceof Error ? error.message : "Something interrupted the ritual." },
+            replay: false });
+        })
+        .finally(() => { inFlight--; });
+    });
+    ws.on("close", () => {
+      clearTimeout(authClock);
+      clearInterval(ping);
+      if (iv) clearInterval(iv);
+    });
   });
 }

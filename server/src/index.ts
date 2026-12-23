@@ -2,7 +2,7 @@ import express from "express";
 import { join, resolve } from "node:path";
 import { existsSync } from "node:fs";
 import { blobs, DATA_DIR, journalMode, synchronousMode, withWriteContext, writeRateSnapshot } from "./store.js";
-import { handlers, landKeyFor, noteLandChanged, reconcileXpRecurve, reconcileStatEvery3, type ActionContext, type ActionName } from "./actions.js";
+import { handlers, landKeyFor, noteLandChanged, reconcileXpRecurve, reconcileStatEvery3, soilWriteStats, type ActionContext, type ActionName } from "./actions.js";
 import { ORDER_ID_RE, orderBodyHash, orderReceiptStats, orderStatus, runOrderOnce } from "./orderReceipts.js";
 import { convertInventedStacks } from "./drops.js";
 import { stripeConfig, createCheckoutSession, createBetaCheckoutSession, createDonationCheckoutSession, createPortalSession, stripeWebhookHandler } from "./stripe.js";
@@ -23,7 +23,7 @@ import { registerRoomRoutes, resolveRoomSeat } from "./rooms.js";
 import { startMasterClock } from "./masterClock.js";
 import { registerExportDoor } from "./exportDoor.js";
 import { gzipJson } from "./compress.js";
-import { registerMovementStream } from "./movementStream.js";
+import { registerMovementSocket, registerMovementStream, socketOrderStats } from "./movementStream.js";
 import { SINGLE_OWNER } from "./credits.js";
 
 const app = express();
@@ -160,80 +160,103 @@ function forgetCookie(name: string, req: { headers: Record<string, string | stri
   const secure = String(req.headers["x-forwarded-proto"] ?? "").includes("https");
   return `${name}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secure ? "; Secure" : ""}`;
 }
+type DispatchHeaders = Record<string, string | string[] | undefined>;
+interface DispatchOutcome {
+  status: number; body: unknown; replay: boolean;
+  rememberToken?: string; forgetToken?: boolean;
+}
+/** THE ONE DISPATCHER: every action — HTTP door or socket
+ *  order channel — walks this same road: workshop gate,
+ *  Tender/room-seat resolution, watcher and room refusals,
+ *  order receipts. The socket (movementStream.ts) gains no
+ *  second authority; it is a faster road to this door, and
+ *  the HTTP door stands whole as fallback. */
+async function dispatchAction(
+  name: ActionName, body: unknown, headers: DispatchHeaders, orderId: string | null,
+): Promise<DispatchOutcome> {
+  const req = { headers };
+  if (WORKSHOP_ACTIONS.has(name)) requireWorkshop(req);
+  const tenderToken = tenderTokenFromHeader(headers["x-tender-token"])
+    ?? tenderTokenFromHeader(cookieValue(headers.cookie, "awoken_tender"));
+  const tender = await tenderFromToken(tenderToken);
+  // THE ROOM LAYER's seam: a seat token stands this call
+  // inside a room — the handler then reads THE ROOM'S LAND
+  // for every land fact and the CALLER's own account for
+  // every purse (actions.ts: landKeyFor / actorKeyFor). A
+  // seat binds only to its own Tender, or to a watcher, who
+  // may read the land and nothing else; a seat token naming
+  // another Tender is no seat at all.
+  const seat = resolveRoomSeat(typeof headers["x-room-seat"] === "string" ? headers["x-room-seat"] : null);
+  let room: ActionContext["room"] = null;
+  if (seat) {
+    if (seat.watcher) room = { code: seat.code, landOwnerKey: seat.landOwnerKey, watcher: true, seatTileId: seat.seatTileId };
+    else if (tender && seat.tenderId === tender.id) room = { code: seat.code, landOwnerKey: seat.landOwnerKey, watcher: false, seatTileId: seat.seatTileId };
+  }
+  if (room) {
+    if (room.watcher && name !== "getTerritory") {
+      throw Object.assign(new Error("Watchers may look, and no more — take a seat at the Table to act on the land."), { status: 403 });
+    }
+    if (ROOM_REFUSED_ACTIONS.has(name)) {
+      throw Object.assign(new Error("That road belongs to a Tender alone on their own land — in a room it is not walked. (The room runs the homeland as it stands; the acts a room shares are the land's own.)"), { status: 400 });
+    }
+  }
+  const handler = (handlers[name] as (args: unknown, ctx?: ActionContext) => Promise<unknown>).bind(handlers);
+  const ctx: ActionContext = {
+    visitorId: visitorIdFromHeader(headers["x-visitor-id"]),
+    tender,
+    tenderToken,
+    // Resolved here (not in WORKSHOP_ACTIONS) so mixed public/workshop
+    // handlers like saveAwoken can gate their own workshop branch.
+    workshopAuthorized: workshopTokenValid(workshopTokenFromRequest(req)),
+    room,
+  };
+  // Push 148: writes land under the action's own name
+  // in the write-rate log (action:getTerritory, …);
+  // clock steps and passive stretches refine it inside.
+  const run = () => withWriteContext(`action:${name}`, () => handler(body ?? {}, ctx));
+  // ORDER RECEIPTS (Nigel, 2026-12-19): an order given
+  // with a client-minted mark runs once under that
+  // mark; a retry is answered from the receipt, never
+  // re-run, so a slow land can no longer leave the
+  // giver guessing whether it landed (orderReceipts.ts).
+  // Reads carry no mark and walk the plain road. The
+  // socket road carries the same mark, so a giving that
+  // crosses roads mid-flight still lands once only.
+  let result: unknown;
+  let replay = false;
+  if (orderId) {
+    const actor = tender ? `tender:${tender.id}` : (ctx.visitorId ?? "anon");
+    const outcome = await runOrderOnce(
+      `${actor}:${room ? `room:${room.code}:` : ""}${orderId}`,
+      name, orderBodyHash(name, body ?? {}), run);
+    replay = outcome.replay;
+    if (outcome.status >= 400) return { status: outcome.status, body: outcome.body, replay };
+    result = outcome.body;
+    // A landed order ends any snapshot settle that
+    // began before it: the next read settles afresh
+    // rather than joining the pre-order snapshot.
+    if (!outcome.replay) noteLandChanged(landKeyFor(ctx));
+  } else {
+    result = await run();
+  }
+  return {
+    status: 200, body: result, replay,
+    rememberToken: (name === "loginTender" || name === "claimTender") && result && typeof result === "object" && "token" in result
+      ? String((result as { token: unknown }).token) : undefined,
+    forgetToken: name === "logoutTender",
+  };
+}
+
 for (const name of actionNames) {
   app.post(`/api/${name}`, async (req, res) => {
     try {
-      if (WORKSHOP_ACTIONS.has(name)) requireWorkshop(req);
-      const tenderToken = tenderTokenFromHeader(req.headers["x-tender-token"])
-        ?? tenderTokenFromHeader(cookieValue(req.headers.cookie, "awoken_tender"));
-      const tender = await tenderFromToken(tenderToken);
-      // THE ROOM LAYER's seam: a seat token stands this call
-      // inside a room — the handler then reads THE ROOM'S LAND
-      // for every land fact and the CALLER's own account for
-      // every purse (actions.ts: landKeyFor / actorKeyFor). A
-      // seat binds only to its own Tender, or to a watcher, who
-      // may read the land and nothing else; a seat token naming
-      // another Tender is no seat at all.
-      const seat = resolveRoomSeat(typeof req.headers["x-room-seat"] === "string" ? req.headers["x-room-seat"] : null);
-      let room: ActionContext["room"] = null;
-      if (seat) {
-        if (seat.watcher) room = { code: seat.code, landOwnerKey: seat.landOwnerKey, watcher: true, seatTileId: seat.seatTileId };
-        else if (tender && seat.tenderId === tender.id) room = { code: seat.code, landOwnerKey: seat.landOwnerKey, watcher: false, seatTileId: seat.seatTileId };
-      }
-      if (room) {
-        if (room.watcher && name !== "getTerritory") {
-          throw Object.assign(new Error("Watchers may look, and no more — take a seat at the Table to act on the land."), { status: 403 });
-        }
-        if (ROOM_REFUSED_ACTIONS.has(name)) {
-          throw Object.assign(new Error("That road belongs to a Tender alone on their own land — in a room it is not walked. (The room runs the homeland as it stands; the acts a room shares are the land's own.)"), { status: 400 });
-        }
-      }
-      const handler = (handlers[name] as (args: unknown, ctx?: ActionContext) => Promise<unknown>).bind(handlers);
-      const ctx: ActionContext = {
-        visitorId: visitorIdFromHeader(req.headers["x-visitor-id"]),
-        tender,
-        tenderToken,
-        // Resolved here (not in WORKSHOP_ACTIONS) so mixed public/workshop
-        // handlers like saveAwoken can gate their own workshop branch.
-        workshopAuthorized: workshopTokenValid(workshopTokenFromRequest(req)),
-        room,
-      };
-      // Push 148: writes land under the action's own name
-      // in the write-rate log (action:getTerritory, …);
-      // clock steps and passive stretches refine it inside.
-      const run = () => withWriteContext(`action:${name}`, () => handler(req.body ?? {}, ctx));
-      // ORDER RECEIPTS (Nigel, 2026-12-19): an order given
-      // with a client-minted mark runs once under that
-      // mark; a retry is answered from the receipt, never
-      // re-run, so a slow land can no longer leave the
-      // giver guessing whether it landed (orderReceipts.ts).
-      // Reads carry no mark and walk the plain road.
       const orderId = typeof req.headers["x-order-id"] === "string" && ORDER_ID_RE.test(req.headers["x-order-id"])
         ? req.headers["x-order-id"] : null;
-      let result: unknown;
-      if (orderId) {
-        const actor = tender ? `tender:${tender.id}` : (ctx.visitorId ?? "anon");
-        const outcome = await runOrderOnce(
-          `${actor}:${room ? `room:${room.code}:` : ""}${orderId}`,
-          name, orderBodyHash(name, req.body ?? {}), run);
-        if (outcome.replay) res.setHeader("X-Order-Replay", "1");
-        if (outcome.status >= 400) {
-          res.status(outcome.status).json(outcome.body);
-          return;
-        }
-        result = outcome.body;
-        // A landed order ends any snapshot settle that
-        // began before it: the next read settles afresh
-        // rather than joining the pre-order snapshot.
-        if (!outcome.replay) noteLandChanged(landKeyFor(ctx));
-      } else {
-        result = await run();
-      }
-      if ((name === "loginTender" || name === "claimTender") && result && typeof result === "object" && "token" in result) {
-        res.setHeader("Set-Cookie", rememberCookie("awoken_tender", String((result as { token: unknown }).token), req));
-      }
-      if (name === "logoutTender") res.setHeader("Set-Cookie", forgetCookie("awoken_tender", req));
-      res.json(result);
+      const outcome = await dispatchAction(name, req.body ?? {}, req.headers, orderId);
+      if (outcome.replay) res.setHeader("X-Order-Replay", "1");
+      if (outcome.rememberToken) res.setHeader("Set-Cookie", rememberCookie("awoken_tender", outcome.rememberToken, req));
+      if (outcome.forgetToken) res.setHeader("Set-Cookie", forgetCookie("awoken_tender", req));
+      res.status(outcome.status).json(outcome.body);
     } catch (error) {
       sendError(res, error);
     }
@@ -610,7 +633,7 @@ const lagTimer = setInterval(() => {
 }, 250);
 lagTimer.unref?.();
 
-app.get("/api/health", (_req, res) => res.json({ ok: true, dataDir: DATA_DIR, journalMode, synchronousMode, eventLoopLagWorstMs: Math.round(lagWorstMs), writeRate: writeRateSnapshot(), orders: orderReceiptStats() }));
+app.get("/api/health", (_req, res) => res.json({ ok: true, dataDir: DATA_DIR, journalMode, synchronousMode, eventLoopLagWorstMs: Math.round(lagWorstMs), writeRate: writeRateSnapshot(), orders: orderReceiptStats(), soil: soilWriteStats(), socketOrders: socketOrderStats() }));
 
 // THE ORDER STATUS ASK (Nigel, 2026-12-19): "did my order
 // land?" answered from the receipt alone — one indexed
@@ -653,15 +676,16 @@ registerRoomRoutes(app);
 // own resolution, word for word: tender token header or
 // remembered cookie, visitor mark, room seat naming the
 // land (watchers may read, as they may read getTerritory).
-registerMovementStream(app, async (req) => {
-  const tenderToken = tenderTokenFromHeader(req.headers["x-tender-token"])
-    ?? tenderTokenFromHeader(cookieValue(req.headers.cookie, "awoken_tender"));
+const resolveMovementLand = async (headers: DispatchHeaders): Promise<string> => {
+  const tenderToken = tenderTokenFromHeader(headers["x-tender-token"])
+    ?? tenderTokenFromHeader(cookieValue(headers.cookie, "awoken_tender"));
   const tender = await tenderFromToken(tenderToken);
-  const seat = resolveRoomSeat(typeof req.headers["x-room-seat"] === "string" ? req.headers["x-room-seat"] : null);
+  const seat = resolveRoomSeat(typeof headers["x-room-seat"] === "string" ? headers["x-room-seat"] : null);
   if (seat && (seat.watcher || (tender && seat.tenderId === tender.id))) return seat.landOwnerKey;
   if (tender) return tenderOwnerKey(tender.id);
-  return visitorIdFromHeader(req.headers["x-visitor-id"]) ?? SINGLE_OWNER;
-});
+  return visitorIdFromHeader(headers["x-visitor-id"]) ?? SINGLE_OWNER;
+};
+registerMovementStream(app, async (req) => resolveMovementLand(req.headers));
 
 // Legal pages — Discord requires a public Privacy Policy and Terms of
 // Service for the Activity's application. Plain pages, served before
@@ -741,6 +765,18 @@ const server = app.listen(port, () => {
 // THE TABLE (Discord Activity): the room socket rides the same server
 // — same roof, same database (design §6).
 registerTableSocket(server);
+
+// SOCKET ORDERS (command-delay fix 3): the movement stream's
+// socket road — 10 Hz places plus the terraform/loot/company
+// order channel, instant ack, receipt semantics, through the
+// one dispatcher above. The SSE stream and HTTP door stand.
+registerMovementSocket(server, {
+  resolveLandKey: resolveMovementLand,
+  dispatchOrder: async (headers, action, args, orderId) => {
+    const outcome = await dispatchAction(action as ActionName, args, headers, orderId);
+    return { status: outcome.status, body: outcome.body, replay: outcome.replay };
+  },
+});
 
 // THE MASTER CLOCK (Nigel, 2026-10-28): the homeland's
 // standing timer starts with the server — every land
