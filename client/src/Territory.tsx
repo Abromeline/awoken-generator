@@ -6936,31 +6936,6 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
           {/* A FLOATING ISLE's shadow (the Building System,
               2026-10-19): the risen tile's shade lies on the
               ground it left — the newborn beneath wears it. */}
-          {/* MIST STAGES (Nigel, 2026-12-22), flat face: 2 motes
-              + 3 billows, cloud-transparent; stage 3 adds sheets. */}
-          {((t as any).z ?? 0) >= 1 && !t.cursed && (() => {
-            const tz = (t as any).z ?? 0;
-            const stage = tz >= 4 || islandMarches.some((m) => m.tileIds.includes(t.id)) ? 3 : tz >= 2 ? 2 : 1;
-            const seed = (t.id % 97) / 97;
-            return (
-              <g key={`mist-${t.id}`} pointerEvents="none" className="island-mist">
-                {stage >= 3 && [0, 1, 2].map((k) => (
-                  <ellipse key={`sheet-${k}`} cx={cx} cy={cy + size * (0.55 + k * 0.22)} rx={size * (1.05 + k * 0.25)} ry={size * 0.30}
-                    fill="rgba(223,244,255,0.10)" />
-                ))}
-                {stage >= 2 && [0, 1, 2].map((k) => {
-                  const a = seed * 6.28 + k * 2.09 + 0.7;
-                  return <ellipse key={`billow-${k}`} cx={cx + Math.cos(a) * size * 0.55} cy={cy + size * 0.5 + Math.sin(a) * size * 0.18}
-                    rx={size * 0.62} ry={size * 0.30} fill="rgba(223,244,255,0.13)" />;
-                })}
-                {[0, 1].map((k) => {
-                  const a = seed * 6.28 + k * 3.14;
-                  return <circle key={`mote-${k}`} cx={cx + Math.cos(a) * size * 0.45} cy={cy + size * 0.42 + Math.sin(a) * size * 0.15}
-                    r={size * 0.20} fill="rgba(235,248,255,0.16)" />;
-                })}
-              </g>
-            );
-          })()}
           {tileFloats(t as any) && (
             <ellipse cx={cx} cy={cy + floatRise(s, (t as any).z) + s * 0.12} rx={s * 1.05} ry={s * 0.5}
               fill="rgba(0,0,0,0.32)" pointerEvents="none" />
@@ -6974,22 +6949,32 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
           {(() => {
             const z = (t as any).z ?? 0;
             if (t.cursed || z < 1) return null;
-            const stage = z >= 4 ? 3 : z >= 2 ? 2 : 1;
+            const stage = z >= 4 || islandMarches.some((m) => m.tileIds.includes(t.id)) ? 3 : z >= 2 ? 2 : 1;
             const baseY = cy + s * 0.55;
+            const seed = (t.id % 97) / 97;
             return (
               <g className={`float-mist float-mist-stage-${stage}`} pointerEvents="none">
+                {/* Layered sheets, risen clear (stage 3): wide
+                    vapour layers wider than the tile. */}
                 {stage >= 3 && [0, 1, 2].map((i) => (
-                  <ellipse key={`sheet-${i}`} cx={cx + (i - 1) * s * 0.3} cy={baseY + i * s * 0.16} rx={s * (1.15 - i * 0.18)} ry={s * 0.2}
-                    fill="rgba(190,235,245,0.20)" />
+                  <ellipse key={`sheet-${i}`} cx={cx + (i - 1) * s * 0.3} cy={baseY + i * s * 0.22} rx={s * (1.5 - i * 0.2)} ry={s * 0.26}
+                    fill={`rgba(223,244,255,${0.34 - i * 0.09})`} />
                 ))}
-                {stage >= 2 && [-0.55, 0, 0.55].map((dx, i) => (
-                  <ellipse key={`billow-${i}`} cx={cx + dx * s} cy={baseY + (i % 2) * s * 0.12} rx={s * 0.42} ry={s * 0.2}
-                    fill="rgba(210,245,250,0.38)" />
+                {/* Billows, broken free (stage 2+): cloud puffs
+                    spilling past the tile's edge. */}
+                {stage >= 2 && [-0.85, -0.45, 0, 0.45, 0.85].map((dx, i) => (
+                  <ellipse key={`billow-${i}`} cx={cx + dx * s} cy={baseY + (i % 2) * s * 0.16} rx={s * 0.52} ry={s * 0.26}
+                    fill="rgba(230,247,255,0.42)" />
                 ))}
-                {[-0.7, -0.35, 0, 0.35, 0.7].map((dx, i) => (
-                  <circle key={`mote-${i}`} cx={cx + dx * s} cy={baseY - s * 0.08 + (i % 3) * s * 0.1} r={s * 0.055}
-                    fill="rgba(160,230,245,0.75)" />
-                ))}
+                {/* Swirling motes, every stage: a working ring
+                    of bright vapour motes under the tile. */}
+                {Array.from({ length: 12 }, (_, i) => {
+                  const a = seed * 6.28 + (i / 12) * Math.PI * 2;
+                  return <circle key={`mote-${i}`}
+                    cx={cx + Math.cos(a) * s * (0.55 + 0.4 * ((i * 37 % 10) / 10))}
+                    cy={baseY + Math.sin(a) * s * 0.22 + (i % 3) * s * 0.07}
+                    r={s * 0.09} fill="rgba(240,250,255,0.85)" />;
+                })}
               </g>
             );
           })()}
