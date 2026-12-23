@@ -14430,8 +14430,9 @@ async function settleWater(ownerKey: string, tilesIn?: any[]): Promise<void> {
     const hit = containedCache.get(key); if (hit !== undefined) return hit;
     const start = ground.get(key);
     let result = false;
+    const seen = new Set<string>([key]);
     if (start) {
-      const seen = new Set<string>([key]); const queue: [number, number][] = [[i, j]]; let bounded = true;
+      const queue: [number, number][] = [[i, j]]; let bounded = true;
       while (queue.length && bounded) {
         const [ci, cj] = queue.pop()!;
         for (const [di, dj] of COLUMN_AXIAL_DIRS) {
@@ -14445,7 +14446,9 @@ async function settleWater(ownerKey: string, tilesIn?: any[]): Promise<void> {
       }
       result = bounded;
     }
-    containedCache.set(key, result);
+    // Every column of the same equal-ground region shares
+    // the verdict — cache them all, pools ask per column.
+    for (const k of seen) containedCache.set(k, result);
     return result;
   };
   const addSurfaceWater = (i: number, j: number, levelDelta: number, promote: boolean): void => {
@@ -14623,6 +14626,19 @@ async function settleWater(ownerKey: string, tilesIn?: any[]): Promise<void> {
     if ((c.source || c.lake) && !isContained(c.i, c.j)) { c.source = false; c.lake = false; }
   // ── Flow steps ──
   const steps = Math.min(3, Math.max(cells.size ? 1 : 0, Math.floor(elapsedMs / 2000))); // flow settles a few steps; evaporation reckons the capped absence
+  // Unfed drain is reckoned in TIME, not per settle
+  // (Nigel, 2026-12-23 — "just a puff and the water
+  // disappears"): Push 201 rightly struck same-level
+  // mutual feeding, but the old whole-level-per-step
+  // death then wiped each settle's fractional rain
+  // before it could accumulate, contained or not.
+  // Rimless water now drains at a Keeper 0.5 level/min
+  // — slower than saturated Create Water rain adds
+  // (~0.9 level/min), so a pool can gather while it
+  // rains and still drain away after; contained water
+  // is held by its rim and does not drain at all,
+  // only evaporating (below).
+  const drainPerStep = steps ? (elapsedMs / steps / 60000) * 0.5 : 0;
   for (let step = 0; step < steps; step++) {
     const next = new Map<string, WaterCell>();
     for (const [k, c] of cells) next.set(k, { ...c });
@@ -14642,7 +14658,9 @@ async function settleWater(ownerKey: string, tilesIn?: any[]): Promise<void> {
       const self = next.get(`${c.i},${c.j}`)!;
       self.ground = c.ground; self.tileId = c.tileId;
       if (c.source || c.lake) self.level = WATER_MAX_LEVEL;
-      let fed = c.source || c.lake;
+      // A rim holds its pool: contained standing water
+      // is fed by containment itself, no source needed.
+      let fed = c.source || c.lake || isContained(c.i, c.j);
       for (const [di, dj] of COLUMN_AXIAL_DIRS) {
         const ni = c.i + di, nj = c.j + dj;
         const g = ground.get(`${ni},${nj}`);
@@ -14670,7 +14688,7 @@ async function settleWater(ownerKey: string, tilesIn?: any[]): Promise<void> {
         }
         // Higher ground is a dam: no flow, water is held.
       }
-      if (!fed && !c.source && !c.lake) self.level = c.level - 1; // unfed flow dies
+      if (!fed && !c.source && !c.lake) self.level = c.level - drainPerStep; // unfed rimless water drains in time
     }
     // Two sources make a source (Minecraft's rule, on hexes).
     for (const [key, g] of ground) {
@@ -14687,7 +14705,7 @@ async function settleWater(ownerKey: string, tilesIn?: any[]): Promise<void> {
       }
     }
     cells.clear();
-    for (const [k, c] of next) if (c.level > 0.05 && ground.has(k)) cells.set(k, c);
+    for (const [k, c] of next) if (c.level > 0.005 && ground.has(k)) cells.set(k, c);
     if (cells.size > 6000) break; // budget guard, Keeper measure
   }
 
@@ -14767,7 +14785,7 @@ async function settleWater(ownerKey: string, tilesIn?: any[]): Promise<void> {
       break;
     }
   }
-  for (const [k, c] of [...cells]) if (c.level <= 0.05) cells.delete(k);
+  for (const [k, c] of [...cells]) if (c.level <= 0.005) cells.delete(k);
 
   // Standing water saturates its column.
   for (const c of cells.values()) {
@@ -14785,10 +14803,12 @@ async function settleWater(ownerKey: string, tilesIn?: any[]): Promise<void> {
     }
   }
   // Persist only the cells that changed (levels rounded
-  // to quarters): map reads poll, and rewriting thousands
-  // of standing cells per read is write load the world
-  // does not need.
-  const roundLevel = (v: number) => Math.round(v * 4) / 4;
+  // to hundredths — rain accumulates in hundredths per
+  // frequent settle, and quarter-rounding silently ate
+  // it, Nigel 2026-12-23): map reads poll, and rewriting
+  // thousands of standing cells per read is write load
+  // the world does not need.
+  const roundLevel = (v: number) => Math.round(v * 100) / 100;
   const loadedSig = new Map<string, string>();
   for (const c of cellRows) loadedSig.set(`${c.i},${c.j}`,
     `${c.tileId},${roundLevel(Number(c.level))},${c.source ? 1 : 0},${c.lake ? 1 : 0},${c.ground}`);
