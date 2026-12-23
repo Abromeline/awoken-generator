@@ -1,4 +1,6 @@
 import type { FallingBrickFlight } from "./fallingBrickLaw";
+import { movementSocket, SOCKET_ORDER_ACTIONS } from "./movementStream";
+import { orderPrediction } from "./orderPrediction";
 export type { FallingBrickFlight, FallingBrickKind } from "./fallingBrickLaw";
 
 // Standalone API client: fetch() against the Express REST endpoints.
@@ -1082,6 +1084,44 @@ async function post<T>(name: string, args: unknown): Promise<T> {
   // mistaken for a lost order.
   const orderId = mintOrderId();
   const heavy = body.length > 262144;
+  // PREDICTION AT THE TAP (fix 3): a terraform mark rings
+  // its columns the moment it is given, before any road
+  // answers; the land reconciles or the refusal rolls it
+  // back (orderPrediction.ts). Painted here so every mark
+  // road — lasso, palette, purify — predicts alike.
+  if (name === "terraformMark") {
+    const a = args as { mark?: string | null; element?: string; columns?: { tileId: number; i: number; j: number }[] };
+    for (const c of a.columns ?? []) {
+      const key = `${c.tileId}:${c.i}:${c.j}`;
+      if (a.mark) orderPrediction.predictMark(key, a.mark, a.element, orderId);
+      else orderPrediction.predictClear(key, orderId);
+    }
+  }
+  // SOCKET ORDERS (fix 3): terraform/loot/company orders
+  // ride the movement socket first — instant ack, then the
+  // receipt's result. Any doubt falls back to the HTTP
+  // door below with the SAME mark, so the order still
+  // lands once only. A receipted refusal is the answer,
+  // spoken at once, never re-given on either road.
+  if (SOCKET_ORDER_ACTIONS.has(name) && body.length < 900_000) {
+    try {
+      if (await movementSocket.ensure(700)) {
+        const outcome = await movementSocket.sendOrder(name, args ?? {}, orderId);
+        if (outcome.status >= 400) {
+          orderPrediction.rollbackOrder(orderId);
+          throw Object.assign(
+            new Error((outcome.body as { error?: string })?.error ?? "The land refused that order."),
+            { status: outcome.status });
+        }
+        orderPrediction.confirmOrder(orderId);
+        return outcome.body as T;
+      }
+    } catch (e) {
+      const status = (e as { status?: unknown })?.status;
+      if (typeof status === "number" && !(e as { retryable?: unknown })?.retryable) throw e;
+      // socket doubt: the HTTP door below gives the same mark
+    }
+  }
   const deadline = Date.now() + (heavy ? 90000 : 45000);
   let lastKnown: "unknown" | "running" | null = null;
   for (;;) {
@@ -1097,17 +1137,22 @@ async function post<T>(name: string, args: unknown): Promise<T> {
       const data = await readApiJson(response);
       if (!response.ok) noteWorkshopFaded(response, data);
       if (!response.ok) throwApiError(response, data);
+      orderPrediction.confirmOrder(orderId);
       return data as T;
     } catch (e) {
       // A plain refusal from the land is the answer —
       // spoken at once, never re-given.
       const status = (e as { status?: unknown })?.status;
-      if (typeof status === "number" && !(e as { retryable?: unknown })?.retryable) throw e;
+      if (typeof status === "number" && !(e as { retryable?: unknown })?.retryable) {
+        orderPrediction.rollbackOrder(orderId);
+        throw e;
+      }
       // Slow, cut short, or lost: ask the receipt where
       // the order stands before giving it again.
       const receipt = await askOrderReceipt(orderId, deadline);
-      if (receipt.state === "done") return receipt.body as T;
+      if (receipt.state === "done") { orderPrediction.confirmOrder(orderId); return receipt.body as T; }
       if (receipt.state === "failed") {
+        orderPrediction.rollbackOrder(orderId);
         throw Object.assign(
           new Error((receipt.body as { error?: string })?.error ?? "The land refused that order."),
           { status: receipt.status ?? 400 });

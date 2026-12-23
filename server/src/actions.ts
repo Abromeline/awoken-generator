@@ -14284,10 +14284,36 @@ export const WATER_RAIN_TIDE_PER_10S = 1;
  * Water rain becomes a source (cap 19, as before), at
  * most one new source per tile per minute, so a basin
  * earns its lake over minutes, never in one settle;
- * moisture settles at most every 5s, absence capped
- * 10 min like the rest of the water. */
+ * moisture settles at most every 10s outside live
+ * Create Water rain, absence capped 10 min like the
+ * rest of the water. */
 export const RAIN_STORM_PTS_PER_MIN = 0.8;
 export const SOIL_START_MOISTURE = 20;
+/** SOIL WRITES (command-delay fix 1): the soil once
+ *  persisted every tracked tile on every settle, one
+ *  autocommit per tile, at hundredths — drying moves
+ *  0.05pt per 5s settle, so every tile rewrote every
+ *  settle for a change no eye or law could see, and an
+ *  active rain order bypassed the settle throttle
+ *  entirely. Now moisture RECKONS exact in time (the
+ *  exact fraction is carried in memory between settles
+ *  and the elapsed time is never rounded) and only the
+ *  WRITING coarsens: whole points, a tile written only
+ *  when some column has moved a whole point from what
+ *  stands persisted, all such tiles in ONE transaction,
+ *  and the soil (storm soak + drying) settles at most
+ *  every ~10s outside live rain. A restart re-seeds the
+ *  exact reckoning from the persisted whole points, so
+ *  the only coarsening a restart can cost is the
+ *  sub-point fraction standing at that moment (<1pt);
+ *  the watermark still pays the exact elapsed time. */
+export const SOIL_SETTLE_MS = 10_000;
+export const SOIL_WRITE_MIN_CHANGE = 1;
+const soilExactByOwner = new Map<string, Map<number, number[]>>();
+const soilStats = { settles: 0, soilSettles: 0, tilesWritten: 0, transactions: 0, tilesHeld: 0 };
+export function soilWriteStats(): typeof soilStats & { ownersCarried: number } {
+  return { ...soilStats, ownersCarried: soilExactByOwner.size };
+}
 const SOIL_INFILTRATION: Record<string, number> = { root: 8, tide: 6, sky: 5, stone: 2.5, fire: 1 };
 /** Grass cover 0–1: sprigs against the full stand of 60. */
 const sprigCover = (tile: any): number =>
@@ -14395,16 +14421,31 @@ async function settleWater(ownerKey: string, tilesIn?: any[]): Promise<void> {
 
   // ── Soil moisture, per column (packed one row per
   // tile: COLUMN_OWNED_OFFSETS order). ──
-  const moisture = new Map<number, number[]>();
-  const moistureLoadedJson = new Map<number, string>();
+  // Exact moisture rides in memory between settles; the
+  // persisted row is whole points only (fix 1 above).
+  // The persisted arrays are kept beside the exact ones
+  // so a tile is written only when a column has truly
+  // moved a whole point from what stands stored.
+  const moisturePersisted = new Map<number, number[]>();
   for (const r of moistureRows) {
     try {
       const a = JSON.parse(r.mj) as number[];
       if (Array.isArray(a) && a.length === COLUMN_OWNED_OFFSETS.length)
-        moisture.set(Number(r.tileId), a.map(v => Math.max(0, Math.min(100, Number(v) || 0))));
-        moistureLoadedJson.set(Number(r.tileId), r.mj);
+        moisturePersisted.set(Number(r.tileId), a.map(v => Math.max(0, Math.min(100, Number(v) || 0))));
     } catch { /* a malformed row simply re-wets from the start measure */ }
   }
+  let moisture = soilExactByOwner.get(ownerKey);
+  if (!moisture) {
+    moisture = new Map<number, number[]>();
+    for (const [tileId, a] of moisturePersisted) moisture.set(tileId, [...a]);
+    soilExactByOwner.set(ownerKey, moisture);
+  } else {
+    // A tile first persisted since this land was carried
+    // (or first seen whole) joins the exact reckoning.
+    for (const [tileId, a] of moisturePersisted)
+      if (!moisture.has(tileId)) moisture.set(tileId, [...a]);
+  }
+  soilStats.settles++;
   const moistureOf = (tile: any): number[] => {
     let a = moisture.get(tile.id);
     if (!a) { a = new Array(COLUMN_OWNED_OFFSETS.length).fill(SOIL_START_MOISTURE); moisture.set(tile.id, a); }
@@ -14577,13 +14618,19 @@ async function settleWater(ownerKey: string, tilesIn?: any[]): Promise<void> {
   // The storm rains over every tile at the storm rate;
   // dry soil drinks it, saturated soil pools it. Between
   // rains every tracked column dries by evaporation and
-  // Root uptake. Settled at most every 5s (absence
-  // capped 10 min) so map reads stay light.
+  // Root uptake. The soil settles at most every ~10s
+  // outside live Create Water rain (absence capped
+  // 10 min); the watermark is NOT advanced while the
+  // gate holds, so when the soil does settle it reckons
+  // the exact elapsed time — nothing is lost by waiting,
+  // and a poll inside the gate writes no soil at all.
   {
     const mMeta = sqlite.prepare("SELECT last_at AS lastAt FROM water_event_state WHERE owner_key = ? AND kind = 'moisture' AND place_key = 'land'").get(ownerKey) as any;
     const mLast = mMeta ? Number(mMeta.lastAt) : now;
     const mElapsedMs = Math.min(10 * 60000, Math.max(0, now - mLast));
-    if (mElapsedMs >= 5000 || (storming && !mMeta)) {
+    const liveRain = rainingTiles.size > 0;
+    if (mElapsedMs >= SOIL_SETTLE_MS || (liveRain && mElapsedMs >= 2000) || (storming && !mMeta)) {
+      soilStats.soilSettles++;
       const dtMin = mElapsedMs / 60000;
       if (storming && dtMin > 0) {
         for (const tile of tiles as any[]) {
@@ -14778,10 +14825,31 @@ async function settleWater(ownerKey: string, tilesIn?: any[]): Promise<void> {
     if (idx >= 0) cols[idx] = 100;
   }
   {
-    const up = sqlite.prepare("INSERT INTO soil_moisture_tiles (owner_key, tile_id, moisture_json, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(owner_key, tile_id) DO UPDATE SET moisture_json = excluded.moisture_json, updated_at = excluded.updated_at");
+    // Whole points only, a tile written only when some
+    // column moved >=1pt from what stands persisted, and
+    // every such tile in ONE transaction — never one
+    // autocommit per tile at hundredths again. The exact
+    // fractions stay carried in memory (soilExactByOwner)
+    // so sub-point drying/soaking is reckoned, not lost.
+    const due: [number, string][] = [];
     for (const [tileId, cols] of moisture) {
-      const json = JSON.stringify(cols.map(v => Math.round(v * 100) / 100));
-      if (moistureLoadedJson.get(tileId) !== json) up.run(ownerKey, tileId, json, now);
+      const persisted = moisturePersisted.get(tileId);
+      let moved = !persisted;
+      if (persisted) {
+        for (let idx = 0; idx < cols.length; idx++) {
+          if (Math.abs(cols[idx] - persisted[idx]) >= SOIL_WRITE_MIN_CHANGE) { moved = true; break; }
+        }
+      }
+      if (moved) due.push([tileId, JSON.stringify(cols.map(v => Math.round(Math.max(0, Math.min(100, v)))))]);
+      else soilStats.tilesHeld++;
+    }
+    if (due.length) {
+      sqlite.transaction(() => {
+        const up = sqlite.prepare("INSERT INTO soil_moisture_tiles (owner_key, tile_id, moisture_json, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(owner_key, tile_id) DO UPDATE SET moisture_json = excluded.moisture_json, updated_at = excluded.updated_at");
+        for (const [tileId, json] of due) up.run(ownerKey, tileId, json, now);
+      })();
+      soilStats.transactions++;
+      soilStats.tilesWritten += due.length;
     }
   }
   // Persist only the cells that changed (levels rounded
