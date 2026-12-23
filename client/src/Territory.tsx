@@ -1534,11 +1534,19 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
         showHexNotice(mark === "purify" ? "Empty hexes hold no curse to purify." : "Empty hexes can only be Raised — that founds new territory there.");
         if (!cols.length) return;
       }
+      // raising on chosen ghost tiles stacks another
+      // phantom layer on them (Nigel, 2026-12-23)
+      const ghostCols = mark === "raise" ? cols.filter((k) => {
+        const { tileId, i, j } = tfParse(k);
+        return tiles.find((t: any) => t.id === tileId)?.columns?.some((c: any) => c.i === i && c.j === j && c.mark === "raise");
+      }).length : 0;
       const r = await api.terraformMark({ mark, columns: cols.map(tfParse) });
       await refreshTerritory();
       showHexNotice(mark === null ? `The mark is lifted from ${r.marked} columns.`
         : mark === "purify" ? `${r.marked} columns marked Purify — the Awokin will cleanse them column by column, at an energy cost; the territory claims when every column stands clean.${r.skippedClean ? ` ${r.skippedClean} already stand clean.` : ""}`
-        : mark === "raise" ? `${r.marked} columns marked Raise — the Awokin will bring blocks here, from the middle out, and a peak will grow in your shape.`
+        : mark === "raise" ? (ghostCols
+          ? `${r.marked} columns marked Raise — another ghost layer stands on ${ghostCols} of them, and the Awokin will build the stack layer by layer.`
+          : `${r.marked} columns marked Raise — the Awokin will bring blocks here, from the middle out, and a peak will grow in your shape.`)
         : `${r.marked} columns marked Mine — the Awokin will remove the top brick here, from the middle out, and carry the blocks to your Raise ground.${r.skippedAtFloor ? ` ${r.skippedAtFloor} already stand at the dig floor, so no mark was laid there.` : ""}`);
     } catch (e) { showHexNotice(refusalText(e, "The mark would not take.")); }
   };

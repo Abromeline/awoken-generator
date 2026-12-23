@@ -210,8 +210,42 @@ function columnStacks(land: GenLand): Map<string, GenColumn[]> {
   }
   return m;
 }
+/* ── GHOST RAISE TILES ARE SELECTABLE (Nigel, 2026-12-23:
+   "we need to be able to select ghost raise tiles so that
+   more ghost tiles can be raised on them"). A phantom
+   stack is drawn solid glass, so in Terraform / palette
+   hands it must also PICK solid: the ray meets the top
+   phantom brick first and names its column, the lasso
+   samples the phantom top face, and the selection glass
+   wraps the topmost ghost — otherwise a click on a tall
+   ghost stack phased through it to the ground behind and
+   the next Raise layer could not be ordered on it. The
+   served phantom count is the authority; a predicted
+   Raise stands one ghost until the land answers. Outside
+   the ordering hands phantoms are not drawn, so they do
+   not pick either. */
+const _phantomCache = new WeakMap<object, Map<string, number>>();
+function phantomLayers(tileId: number, i: number, j: number): number {
+  const p = _propsRef?.current;
+  if (!p || (!p.terraformMode && !p.paletteArmed)) return 0;
+  let m = _phantomCache.get(p.tiles);
+  if (!m) {
+    m = new Map();
+    for (const t of p.tiles) for (const c of t.columns ?? [])
+      if (c.mark === "raise")
+        m.set(`${t.id}:${c.i}:${c.j}`, Math.max(1, Math.min(64, Math.floor(c.phantom ?? 1) || 1)));
+    _phantomCache.set(p.tiles, m);
+  }
+  const key = `${tileId}:${i}:${j}`;
+  const served = m.get(key) ?? 0;
+  if (served) return served;
+  return orderPrediction.marks().some((x) => x.key === key && x.kind === "raise") ? 1 : 0;
+}
+function phantomTop(c: { tileId: number; i: number; j: number; top: number }): number {
+  return c.top + phantomLayers(c.tileId, c.i, c.j);
+}
 function pickColumn(rt: Runtime, ray: THREE.Raycaster):
-  { col: GenColumn; point: THREE.Vector3; distance: number } | null {
+  { col: GenColumn; point: THREE.Vector3; distance: number; phantom: number } | null {
   if (!rt.land) return null;
   const o = ray.ray.origin, d = ray.ray.direction;
   const centre = rt.land.centre;
@@ -231,7 +265,7 @@ function pickColumn(rt: Runtime, ray: THREE.Raycaster):
       // every tile at this address (a floater over ground
       // shares i,j — the map holds one, the land holds both)
       for (const c of columnStacks(rt.land!).get(`${Math.round(li) + di},${Math.round(lj) + dj}`) ?? []) {
-        if (pz <= hexZ(c.top) + 0.001 && pz >= hexZ(c.bottom - 1)
+        if (pz <= hexZ(phantomTop(c)) + 0.001 && pz >= hexZ(c.bottom - 1)
             && hexCellContains(px - c.x, py - c.y))
           return c;
       }
@@ -248,7 +282,13 @@ function pickColumn(rt: Runtime, ray: THREE.Raycaster):
         if (solidAt(mid)) hi = mid; else lo = mid;
       }
       const point = new THREE.Vector3(o.x + d.x * hi, o.y + d.y * hi, o.z + d.z * hi);
-      return { col: solidAt(hi) ?? col, point, distance: hi };
+      const met = solidAt(hi) ?? col;
+      // the ray met a ghost brick when it entered above
+      // the real column's top — that meeting names the
+      // column for the next Raise layer on its stack
+      const phantom = point.z > hexZ(met.top) + 0.001
+        ? phantomLayers(met.tileId, met.i, met.j) : 0;
+      return { col: met, point, distance: hi, phantom };
     }
     prev = t;
   }
@@ -1843,6 +1883,15 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
         const g = rt.glides.get(`aw:${id}`); if (!g) return null;
         return { feet: projectWorld(rt, host, g.spr.position), mid: projectWorld(rt, host, g.spr.position.clone().add(new THREE.Vector3(0, 0, g.spr.scale.y / 2))), height: g.spr.scale.y };
       },
+      // a column's drawn top (ghost stack included) on
+      // screen — drives tap the phantom brick itself
+      projectColumn: (tileId: number, i: number, j: number) => {
+        const c = rt.land?.byTileId.get(tileId)?.columns.find((x) => x.i === i && x.j === j);
+        if (!c) return null;
+        const top = phantomTop(c);
+        return { pt: projectWorld(rt, host, new THREE.Vector3(c.x, c.y, hexZ(top))),
+          top, realTop: c.top, phantom: top - c.top };
+      },
       tapAt: (q: number, r: number) => {
         const p = projectAxial(rt, host, q, r);
         if (!p) return false;
@@ -2162,7 +2211,9 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
       // highlight wraps the brick itself in glass of the
       // order's colour — no small hex ring drawn over it.
       const bucket = new Bucket();
-      addPrism(bucket, bucket, c.x, c.y, c.top, PRISM_R * 1.04, 1);
+      // painting over a ghost stack wraps its topmost
+      // phantom brick — the layer the next order stacks on
+      addPrism(bucket, bucket, c.x, c.y, phantomTop(c), PRISM_R * 1.04, 1);
       const mesh = bucket.build(new THREE.MeshBasicMaterial({
         color: 0xffd700, transparent: true, opacity: 0.34,
         side: THREE.DoubleSide, depthWrite: false, depthTest: true,
@@ -2460,7 +2511,9 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
           const mass = new Map<string, { x: number; y: number; top: number; bottom: number; i: number; j: number }[]>();
           for (const c of rt.land.tiles.flatMap((g) => g.columns)) {
             const key = `${Math.round(c.x / cell)},${Math.round(c.y / cell)}`;
-            const arr = mass.get(key) ?? []; arr.push(c); mass.set(key, arr);
+            // ghost stacks occlude as the solid glass they
+            // draw as — selection never reaches through one
+            const arr = mass.get(key) ?? []; arr.push({ ...c, top: phantomTop(c) }); mass.set(key, arr);
           }
           // A point of a top face is hidden only when the
           // eye's ray to THAT point truly enters another
@@ -2516,10 +2569,15 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
           for (const c of rt.land.tiles.flatMap((g) => g.columns)) {
             const t = tileById.get(c.tileId);
             if (!t) continue;
-            const centrePt = projectWorld(rt, host, new THREE.Vector3(c.x, c.y, hexZ(c.top)));
+            // the lasso takes the topmost drawn hex — a
+            // ghost stack's top phantom brick, so circling
+            // the ghosts chooses their columns for the next
+            // Raise layer on the stack
+            const effTop = phantomTop(c);
+            const centrePt = projectWorld(rt, host, new THREE.Vector3(c.x, c.y, hexZ(effTop)));
             if (!centrePt || centrePt.x < shapeBox.x0 || centrePt.x > shapeBox.x1
                 || centrePt.y < shapeBox.y0 || centrePt.y > shapeBox.y1) continue;
-            const inPts = topSamples(c).filter((s) =>
+            const inPts = topSamples({ ...c, top: effTop }).filter((s) =>
               inShape(projectWorld(rt, host, new THREE.Vector3(s.x, s.y, s.z))));
             if (!inPts.length) continue;
             // Cursed columns are selectable: Purify marks
@@ -2531,7 +2589,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
             if (!inPts.some((s) => !pointOccluded(s.x, s.y, s.z + 0.02, c.i, c.j))) {
               refused.add("ground hidden behind the island was left out — turn the view to reach it"); continue;
             }
-            candidates.push({ tileId: c.tileId, i: c.i, j: c.j, top: c.top });
+            candidates.push({ tileId: c.tileId, i: c.i, j: c.j, top: effTop });
           }
           // TOP HEX OF EACH COLUMN (Nigel, 2026-12-15: "why
           // can't some tiles select"): top-layer law means
@@ -3252,7 +3310,7 @@ function syncTerraformMarkers(rt: Runtime) {
     for (let i = marks.length - 1; i >= 0; i--) if (cleared.has(marks[i].key)) marks.splice(i, 1);
     for (const m of orderPrediction.marks()) {
       if (m.kind === "clear" || servedKeys.has(m.key)) continue;
-      marks.push({ key: m.key, kind: m.kind, order: null, element: m.element });
+      marks.push({ key: m.key, kind: m.kind, order: null, element: m.element, phantom: m.kind === "raise" ? 1 : undefined });
     }
   }
   const topOfKey = (key: string) => {
@@ -3260,7 +3318,8 @@ function syncTerraformMarkers(rt: Runtime) {
     return rt.land!.byTileId.get(tid)?.columns.find((c) => c.i === i && c.j === j)?.top ?? "?";
   };
   const sig = (p.terraformMode ? "tf" : "") + p.tiles.length
-    + [...sel].sort().map((k) => k + "@" + topOfKey(k)).join(",") + "|"
+    + [...sel].sort().map((k) => { const [tid, i, j] = k.split(":").map(Number);
+        return k + "@" + topOfKey(k) + "p" + (Number.isFinite(tid) ? phantomLayers(tid, i, j) : 0); }).join(",") + "|"
     + marks.map((m) => m.key + m.kind + (m.element ?? "") + (m.order ?? "") + "p" + (m.phantom ?? 1) + "@" + topOfKey(m.key)).sort().join(",");
   if (sig === _tfMarkerSig && _tfMarkerRt === rt) return;
   _tfMarkerRt = rt;
@@ -3282,7 +3341,7 @@ function syncTerraformMarkers(rt: Runtime) {
      further Raise order stacks on the phantoms, so a
      whole mountain can be ordered at once. */
   let glassDrawn = 0, phantomDrawn = 0;
-  const addGlass = (key: string, color: number, layer: number, opacity: number) => {
+  const addGlass = (key: string, color: number, layer: number, opacity: number, selection = false) => {
     const [tid, i, j] = key.split(":").map(Number);
     const c = rt.land!.byTileId.get(tid)?.columns.find((x) => x.i === i && x.j === j)
       ?? rt.land!.columns.get(`${i},${j}`);
@@ -3298,7 +3357,8 @@ function syncTerraformMarkers(rt: Runtime) {
     mesh.renderOrder = 7;
     mesh.userData.terraform = true;
     mesh.userData.glassBrick = true;
-    if (layer > 0) { mesh.userData.phantomBrick = true; phantomDrawn++; }
+    if (layer > 0 && !selection) { mesh.userData.phantomBrick = true; phantomDrawn++; }
+    if (selection) mesh.userData.selectionGlass = true;
     rt.ringGroup.add(mesh);
     // glass edge: the brick's own top outline, bright
     const pts: THREE.Vector3[] = [];
@@ -3335,10 +3395,18 @@ function syncTerraformMarkers(rt: Runtime) {
   (window as unknown as Record<string, unknown>).__v08TerraformMarks = marks.length;
   (window as unknown as Record<string, unknown>).__v08GlassBricks = glassDrawn;
   (window as unknown as Record<string, unknown>).__v08PhantomBricks = phantomDrawn;
+  let ghostSelected = 0;
   for (const key of [...sel].slice(0, 2400)) {
     if (key.startsWith("ghost:")) continue;
-    add(key, 0xffd700, 0.23, 0.31, 0.46);
+    // a chosen ghost stack wears its gold glass on the
+    // TOPMOST phantom brick — the tile the next Raise
+    // layer will stand on (Nigel, 2026-12-23)
+    const [tid, i, j] = key.split(":").map(Number);
+    const layers = phantomLayers(tid, i, j);
+    if (layers > 0) ghostSelected++;
+    addGlass(key, 0xffd700, layers, 0.5, true);
   }
+  (window as unknown as Record<string, unknown>).__v08GhostRaiseSelected = ghostSelected;
   if (p.terraformMode) {
     for (const g of ghostHexes(p).slice(0, 1000)) {
       const wpt = axialWorld(g.q, g.r);
@@ -3863,7 +3931,7 @@ function dispatchTap(rt: Runtime, host: HTMLElement, px: number, py: number, mod
   // its own top hex, at its own height (Amendment 24).
   const tappedCol: GenColumn | undefined = useCol ? colHit!.col : undefined;
   const tap: { q: number; r: number; colI?: number; colJ?: number } = tappedCol ? { ...frac, colI: tappedCol.i, colJ: tappedCol.j } : frac;
-  w.__v08LastTap = { tileId: gt.tile.id, q: frac.q, r: frac.r, colI: tap.colI, colJ: tap.colJ, at: Date.now() };
+  w.__v08LastTap = { tileId: gt.tile.id, q: frac.q, r: frac.r, colI: tap.colI, colJ: tap.colJ, phantom: useCol ? colHit!.phantom : 0, at: Date.now() };
   if (p.terraformMode) { p.onTerraformTap?.(gt.tile, tap, mods); return true; }
   // a tap on a fielded Awokin's ground is a tap on the
   // Awokin (its wheel opens, as a click on its figure opens
