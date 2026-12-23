@@ -13751,18 +13751,32 @@ function weatherReignCount(): number {
   } catch { return 0; }
 }
 
-type BattleStateView = { shadowMatter: number; protectionBankMs: number; lighthouseLit: boolean; waveIntensity: number; bastionDim: number };
+type BattleStateView = { shadowMatter: number; protectionBankMs: number; lighthouseLit: boolean; waveIntensity: number; bastionDim: number; beaconBurnMs: number; beaconBurnLimit: "bank" | "shadow" | "none" };
+
+/** How long the beacon can actually burn from the two ledgers
+ *  standing now: banked protection minutes and Shadow Matter
+ *  fuel (1 per 4 minutes), whichever ends first. This is the
+ *  number the switch shows, so a gutter is never a surprise
+ *  (Nigel, 2026-12-23: beacons were going out with no word
+ *  why). */
+export function beaconBurnRemaining(bankMs: number, shadowMatter: number): { ms: number; limit: "bank" | "shadow" | "none" } {
+  const bank = Math.max(0, bankMs || 0);
+  const fuelMs = Math.max(0, shadowMatter || 0) * 4 * 60000;
+  if (bank <= 0 || fuelMs <= 0) return { ms: 0, limit: bank <= 0 && fuelMs <= 0 ? "none" : bank <= 0 ? "bank" : "shadow" };
+  return fuelMs < bank ? { ms: Math.floor(fuelMs), limit: "shadow" } : { ms: Math.floor(bank), limit: "bank" };
+}
 
 /** The battle ledgers as the map serves them (read-only). */
 async function battleStateView(ownerKey: string): Promise<BattleStateView> {
   const row = sqlite.prepare("SELECT shadow_matter AS shadow, protection_bank_ms AS bank, lighthouse_lit AS lit, wave_intensity AS intensity, bastion_dim AS dim, bastion_dim_until AS dimUntil FROM tender_progress WHERE owner_key = ?").get(ownerKey) as any;
-  if (!row) return { shadowMatter: 0, protectionBankMs: 0, lighthouseLit: false, waveIntensity: 1, bastionDim: 0 };
+  if (!row) return { shadowMatter: 0, protectionBankMs: 0, lighthouseLit: false, waveIntensity: 1, bastionDim: 0, beaconBurnMs: 0, beaconBurnLimit: "none" };
   return {
     shadowMatter: Math.max(0, Number(row.shadow) || 0),
     protectionBankMs: Math.max(0, Number(row.bank) || 0),
     lighthouseLit: beaconHeld(ownerKey, Date.now()), // lit by hand OR held lit while offline (master clock)
     waveIntensity: Math.max(1, Number(row.intensity) || 1),
     bastionDim: Number(row.dimUntil) > Date.now() ? Math.max(0, Math.min(1, Number(row.dim) || 0)) : 0,
+    ...(() => { const burn = beaconBurnRemaining(Number(row.bank) || 0, Number(row.shadow) || 0); return { beaconBurnMs: burn.ms, beaconBurnLimit: burn.limit }; })(),
   };
 }
 
@@ -28324,11 +28338,20 @@ export const handlers = {
     const ownerKey = landKeyFor(ctx);
     const parsed = z.object({ lit: z.boolean() }).safeParse(args);
     if (!parsed.success) badRequest("Invalid lighthouse switch.");
-    const row = sqlite.prepare("SELECT protection_bank_ms AS bank, lighthouse_lit AS lit FROM tender_progress WHERE owner_key = ?").get(ownerKey) as any;
+    const row = sqlite.prepare("SELECT protection_bank_ms AS bank, shadow_matter AS shadow, lighthouse_lit AS lit FROM tender_progress WHERE owner_key = ?").get(ownerKey) as any;
     const now = Date.now();
     if (parsed.data.lit) {
       if (!row || Math.max(0, Number(row.bank) || 0) <= 0) {
         badRequest("The lighthouse stands dark for want of banked protection — kills buy the light. Fell the dark, and their minutes are yours to burn.");
+      }
+      // THE FUEL CHECK (Nigel, 2026-12-23: beacons not staying
+      // lit): lighting never checked the Shadow Matter hoard,
+      // so with an empty hoard the light lit by hand and
+      // guttered at the very next settle, silently. Refuse
+      // plainly at the switch, naming the want — the same
+      // plain refusal the bank already gives.
+      if (Math.max(0, Number(row.shadow) || 0) <= 0) {
+        badRequest("The lighthouse stands dark for want of Shadow Matter — the light drinks one Shadow Matter every four minutes it burns, and your hoard stands empty. Fell the dark to gather it, then light the beacon.");
       }
       sqlite.prepare("DELETE FROM homeland_wanderers WHERE owner_key = ?").run(ownerKey);
       sqlite.prepare("UPDATE tender_progress SET lighthouse_lit = 1, lighthouse_settled_at = ?, wave_intensity = 1, intensity_reign_mark = ? WHERE owner_key = ?")
@@ -28352,7 +28375,7 @@ export const handlers = {
       }
       await pokeEntranceRoad(ownerKey);
     }
-    return z.object({ ok: z.literal(true), battle: z.object({ shadowMatter: z.number(), protectionBankMs: z.number(), lighthouseLit: z.boolean(), waveIntensity: z.number() }) }).parse({ ok: true, battle: await battleStateView(ownerKey) });
+    return z.object({ ok: z.literal(true), battle: z.object({ shadowMatter: z.number(), protectionBankMs: z.number(), lighthouseLit: z.boolean(), waveIntensity: z.number(), bastionDim: z.number(), beaconBurnMs: z.number(), beaconBurnLimit: z.enum(["bank", "shadow", "none"]) }) }).parse({ ok: true, battle: await battleStateView(ownerKey) });
   },
 
   /** THE PACK (the drop table, ruled 2026-10-23; built

@@ -9,7 +9,7 @@
 // The 2D homeland is not touched by anything here.
 
 import { useEffect, useState } from "react";
-import { api, workshopToken, storeWorkshopToken, type BattleStateView } from "./api";
+import { api, beaconBurnLine, workshopToken, storeWorkshopToken, type BattleStateView } from "./api";
 import Territory from "./Territory";
 import Zodiac from "./Zodiac";
 import { DETAIL_LEVELS, getDetailLevel, setDetailLevel, setDetailOwner, type DetailLevel } from "./voxelDetail";
@@ -215,7 +215,7 @@ export default function VoxelSeat({ tenderItems, assets, tenderName, hasTender, 
         </span>
         <ReturnToTenderPageButton />
       </header>
-      {beaconBattle && <button type="button" className={`beacon-switch${beaconBattle.lighthouseLit ? " lit" : ""}`} disabled={beaconSwitchBusy} onClick={() => void toggleBeaconLight()}>{beaconBattle.lighthouseLit ? "🔆 Douse the beacon" : "🗼 Light the beacon"}</button>}
+      {beaconBattle && <><button type="button" className={`beacon-switch${beaconBattle.lighthouseLit ? " lit" : ""}`} disabled={beaconSwitchBusy} onClick={() => void toggleBeaconLight()}>{beaconBattle.lighthouseLit ? "🔆 Douse the beacon" : "🗼 Light the beacon"}</button><div className="beacon-burn" role="status">{beaconBurnLine(beaconBattle)}</div></>}
       {beaconSwitchNote && <div className="beacon-switch-note" role="status">{beaconSwitchNote}</div>}
       <div className="voxel-seat-body">
         <Territory face3d tenderItems={tenderItems} assets={assets} onUpdate={onUpdate} onOpenZodiac={() => setShowZodiac(true)} onBeaconBattle={(b) => setBeaconBattle(b)} />
