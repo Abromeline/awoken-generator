@@ -11649,11 +11649,8 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
             // SEAMLESS WATER (Nigel, 2026-12-22): full hex
             // cells, one flat colour, no stroke - neighbours
             // merge into one body, edge only at shoreline.
-            const r = size / 17 * 1.16;
-            const pts = [0,1,2,3,4,5].map(k => { const a = Math.PI / 6 + k * Math.PI / 3;
-              return `${cx + r * Math.cos(a)},${cy + r * 0.55 * Math.sin(a)}`; }).join(" ");
             return <polygon key={`water-${c.i}-${c.j}`} data-water-cell={c.source ? "source" : c.lake ? "lake" : "flow"}
-              points={pts} fill="#2e9fd8" opacity={0.72} pointerEvents="none" />;
+              points={hexCellPoints(cx, cy, size / 17, 1.16)} fill="#2e9fd8" opacity={0.72} pointerEvents="none" />;
           })}
           {/* Ripples where rain meets standing water:
               every pool/lake cell under Create Water rain

@@ -4901,12 +4901,8 @@ export default function Table({ campaignDoor = false }: { campaignDoor?: boolean
               {(((shared as any).water?.cells ?? []) as any[]).map((c: any) => {
                 const origin = centerOf("0,0"); if (!origin) return null;
                 const { px, py } = isoOffset(c.i / 17, c.j / 17, TILE_SIZE);
-                const r = TILE_SIZE / 17 * 1.16;
-                const cx = origin.cx + px, cy = origin.cy + py;
-                const pts = [0,1,2,3,4,5].map(k => { const a = Math.PI / 6 + k * Math.PI / 3;
-                  return `${cx + r * Math.cos(a)},${cy + r * 0.55 * Math.sin(a)}`; }).join(" ");
                 return <polygon key={`water-${c.i}-${c.j}`} data-water-cell={c.source ? "source" : c.lake ? "lake" : "flow"}
-                  points={pts} fill="#2e9fd8" opacity={0.72} pointerEvents="none" />;
+                  points={hexCellPoints(origin.cx + px, origin.cy + py, TILE_SIZE / 17, 1.16)} fill="#2e9fd8" opacity={0.72} pointerEvents="none" />;
               })}
               {(((shared as any).water?.cells ?? []) as any[])
                 .filter((c: any) => sky.mood === "storm" || (((shared as any).water?.rain ?? []) as any[]).some((rn: any) => rn.raining && rn.tileId === c.tileId))

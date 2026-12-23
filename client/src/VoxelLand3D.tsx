@@ -3439,7 +3439,7 @@ function buildMidTile(land: GenLand, gt: GenTile, isDark: boolean, bucketFor: (s
   }
 }
 
-function addWaterPrism(bucket: Bucket, cx: number, cy: number, zTop: number, zBot: number, rad = PRISM_R * 0.99) {
+function addWaterPrism(bucket: Bucket, cx: number, cy: number, zTop: number, zBot: number, rad = PRISM_R) {
   const uvScale = 3.0;
   const zTw = hexZ(zTop), zBw = hexZ(zBot); // counted in hexes
   const cen = bucket.vert(cx, cy, zTw, 0, 0, 1, cx / uvScale, cy / uvScale, 1, 1, 1);
