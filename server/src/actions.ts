@@ -14807,7 +14807,12 @@ async function settleWater(ownerKey: string, tilesIn?: any[]): Promise<void> {
     .run(ownerKey, now, JSON.stringify({ lakes: lakeKeysNow }));
   if (falls.length) {
     const log = waterFallsLog.get(ownerKey) ?? [];
-    for (const f of falls.slice(-64)) log.push({ ...f, id: ++waterFallSeq, at: now });
+    // One witness per fall place per settle: the flow steps
+    // re-report the same cliff pour each step, and the
+    // client foams once per fall it is told of.
+    const seenFall = new Set<string>();
+    const freshFalls = falls.filter(f => { const k = `${f.i},${f.j},${f.edge ? 1 : 0}`; if (seenFall.has(k)) return false; seenFall.add(k); return true; });
+    for (const f of freshFalls.slice(-64)) log.push({ ...f, id: ++waterFallSeq, at: now });
     waterFallsLog.set(ownerKey, log.filter(f => f.at >= now - 30000).slice(-256));
   }
   for (const e of events) if (e.tile) await fireWorldEvent(ownerKey, e.kind, { tileId: e.tile.id, q: e.tile.q, r: e.tile.r });
