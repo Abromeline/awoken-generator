@@ -1491,7 +1491,8 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
   // the work, nearest first, orders top priority. Brush
   // radius in columns is a Keeper measure.
   type PaletteTool = "lasso" | "root" | "sky" | "tide" | "stone" | "fire"
-    | "mine" | "purify" | "sprig" | "tree" | "light" | "water" | "clear";
+    | "mine" | "purify" | "sprig" | "tree" | "light" | "water"
+    | "spring" | "waterlogged" | "outlet" | "clear";
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteTool, setPaletteTool] = useState<PaletteTool>("lasso");
   const [paletteBrush, setPaletteBrush] = useState(1);
@@ -1556,7 +1557,7 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
     // ghost hex beside floating land founds rim territory
     // at island height, built column by column.
     const ghostCols = cols.filter((c) => c.tileId === 0);
-    if (ghostCols.length && !["mine","purify","sprig","tree","light","water","clear"].includes(tool)) {
+    if (ghostCols.length && !["mine","purify","sprig","tree","light","water","spring","waterlogged","outlet","clear"].includes(tool)) {
       const coords = ghostCols.map((c) => {
         const near = tiles.filter((t: any) => !t.cursed && (t.z ?? 0) >= 2 &&
           (Math.abs(t.q - c.i) + Math.abs(t.r - c.j) + Math.abs((t.q + t.r) - (c.i + c.j))) / 2 === 1)
@@ -1573,6 +1574,17 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
       return;
     }
     try {
+      if (tool === "spring" || tool === "waterlogged" || tool === "outlet") {
+        // WATER-EMITTING BRICKS (Nigel, 2026-12-23): paint
+        // exact hex columns; no Tide attunement, no energy
+        // — rivers and waterfalls produce water on their
+        // own. Paint again lifts (an outlet turns to aim).
+        if (!cleanCols.length) { showHexNotice("Paint clean finished ground — water bricks stand on purified land."); return; }
+        const r = await api.placeWaterEmitter({ kind: tool, columns: cleanCols });
+        await refreshTerritory();
+        showHexNotice(r.notice);
+        return;
+      }
       if (tool === "water") {
         // CREATE WATER (Nigel, 2026-12-22): paint a tile and
         // Tide Awokin converge over it and rain, costing
@@ -1620,8 +1632,12 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
       }
       if (tool === "clear") {
         const r = await api.terraformMark({ mark: null, columns: cols });
+        const realCols = cols.filter((c) => c.tileId > 0);
+        const e = realCols.length ? await api.placeWaterEmitter({ kind: "clear", columns: realCols }) : null;
         await refreshTerritory();
-        showHexNotice(`The mark is lifted from ${r.marked} columns.`);
+        showHexNotice(e && e.lifted
+          ? `The mark is lifted from ${r.marked} columns, and ${e.lifted} water brick${e.lifted === 1 ? "" : "s"} lifted with it.`
+          : `The mark is lifted from ${r.marked} columns.`);
         return;
       }
       if (!cleanCols.length) {
@@ -12624,6 +12640,9 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
             { tool: "tree", label: "Tree", img: buildingImage("tree") },
             { tool: "light", label: "Light", img: buildingImage("dream-wheat") },
             { tool: "water", label: "Create Water", glyph: "🌧" },
+            { tool: "spring", label: "Spring Brick", glyph: "⛲" },
+            { tool: "waterlogged", label: "Waterlogged", glyph: "💧" },
+            { tool: "outlet", label: "Outlet Brick", glyph: "🚰" },
             { tool: "clear", label: "Clear", glyph: "⌫" },
           ] as { tool: PaletteTool; label: string; img?: string; glyph?: string }[]).map((t) => (
             <button key={t.tool} data-palette-tool={t.tool} aria-pressed={paletteTool === t.tool}

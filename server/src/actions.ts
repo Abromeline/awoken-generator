@@ -14526,6 +14526,44 @@ export const TIDE_BEND_REACH_TERRITORIES = 1.6;
 export const TIDE_BEND_WAVE_MIN_CELLS = 80;
 export const TIDE_BEND_ORB_COOLDOWN_MS = 6000;
 export const TIDE_BEND_WAVE_COOLDOWN_MS = 20000;
+/* WATER-EMITTING BRICKS (Nigel, 2026-12-23 — all three
+ * examples built): rivers and waterfalls need NO Tide
+ * attunement and NO energy to produce water on their own.
+ * Create Water stays the attunement road; emitters are the
+ * building road. All three stand on exact hex columns of
+ * the lattice and feed the one heightfield, so emitted
+ * water flows, pools, spills and falls exactly as rain
+ * water does.
+ *  1. SPRING BRICK — one Tide brick emits from its own
+ *     column forever (a standing source). Cliff edge =
+ *     waterfall, channel head = river.
+ *  2. WATERLOGGED BRICKS — ordinary bricks painted
+ *     waterlogged hold water in the brick: while water
+ *     touches the brick (its own column or a neighbour),
+ *     it drops water beneath itself to its lowest
+ *     neighbour, so a raised channel rains a curtain
+ *     along its length and a basin spills at its low
+ *     edge. Dormant dry — the configuration must first
+ *     be filled (spring, rain, Create Water).
+ *  3. OUTLET BRICK — a directional brick in a dam/cliff
+ *     face: the reservoir behind it drives flow out its
+ *     face to the column in front. Head of water behind
+ *     sets the rate; the reservoir truly drains unless
+ *     it stands as source/lake. Paint again to turn it.
+ * PASSIVE TIDE (Nigel): each body of water larger than
+ * 13 hexes standing on a Tender's purified land raises
+ * their passive Tide attunement gain; each qualifying
+ * body counts, a body at 13 or fewer stops counting.
+ * Keeper measures, flagged for Nigel's pricing: passive
+ * Tide 0.25 points/hour per qualifying body (a binder
+ * standing earns 1/hour, for scale), waterlogged drip
+ * 2 levels/minute, outlet 1 + head levels/minute. */
+export const WATER_EMITTER_KINDS = ["spring", "waterlogged", "outlet"] as const;
+export type WaterEmitterKind = typeof WATER_EMITTER_KINDS[number];
+export const PASSIVE_TIDE_BODY_MIN_HEXES = 13;
+export const PASSIVE_TIDE_POINTS_PER_HOUR_PER_BODY = 0.25;
+export const WATERLOGGED_DRIP_LEVELS_PER_MIN = 2;
+export type WaterEmitter = { i: number; j: number; tileId: number; kind: WaterEmitterKind; dir: number };
 export type TideBendingEvent = { id: number; kind: "orb" | "wave"; awakenedId: number;
   fromQ: number; fromR: number; poolQ: number; poolR: number; toQ: number; toR: number;
   volume: number; cells: number; size: number; at: number };
@@ -14552,12 +14590,17 @@ function ensureWaterTables(): void {
   sqlite.exec(`CREATE TABLE IF NOT EXISTS tide_bending_returns (
     id INTEGER PRIMARY KEY AUTOINCREMENT, owner_key TEXT NOT NULL,
     cells_json TEXT NOT NULL, return_at INTEGER NOT NULL)`);
+  sqlite.exec(`CREATE TABLE IF NOT EXISTS water_emitters (
+    owner_key TEXT NOT NULL, col_i INTEGER NOT NULL, col_j INTEGER NOT NULL,
+    tile_id INTEGER NOT NULL, kind TEXT NOT NULL, dir INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (owner_key, col_i, col_j))`);
   sqlite.exec(`CREATE TABLE IF NOT EXISTS water_event_state (
     owner_key TEXT NOT NULL, kind TEXT NOT NULL, place_key TEXT NOT NULL,
     last_at INTEGER NOT NULL DEFAULT 0, note TEXT,
     PRIMARY KEY (owner_key, kind, place_key))`);
 }
-export function waterView(ownerKey: string): { cells: WaterCell[]; rain: { tileId: number; raining: boolean; q: number; r: number; columns?: { i: number; j: number }[] }[]; falls: { id: number; i: number; j: number; tileId: number; at: number; edge: boolean }[]; moisture: { tileId: number; avg: number }[]; bending: TideBendingEvent[] } {
+export function waterView(ownerKey: string): { cells: WaterCell[]; rain: { tileId: number; raining: boolean; q: number; r: number; columns?: { i: number; j: number }[] }[]; falls: { id: number; i: number; j: number; tileId: number; at: number; edge: boolean }[]; moisture: { tileId: number; avg: number }[]; bending: TideBendingEvent[]; emitters: WaterEmitter[]; passiveTide: { bodies: number; pointsPerHour: number } } {
   try {
     ensureWaterTables();
     const cells = (sqlite.prepare("SELECT col_i AS i, col_j AS j, tile_id AS tileId, level, source, lake, ground FROM water_cells WHERE owner_key = ?").all(ownerKey) as any[])
@@ -14572,8 +14615,38 @@ export function waterView(ownerKey: string): { cells: WaterCell[]; rain: { tileI
       .map(r => { try { const a = JSON.parse(r.mj) as number[]; return { tileId: Number(r.tileId), avg: a.length ? Math.round(a.reduce((x, y) => x + y, 0) / a.length) : 0 }; } catch { return { tileId: Number(r.tileId), avg: 0 }; } })
       .filter(m => m.avg > 0);
     const bending = (tideBendingLog.get(ownerKey) ?? []).filter(b => b.at >= Date.now() - 30000);
-    return { cells, rain, falls, moisture, bending };
-  } catch { return { cells: [], rain: [], falls: [], moisture: [], bending: [] }; }
+    const emitters = (sqlite.prepare("SELECT col_i AS i, col_j AS j, tile_id AS tileId, kind, dir FROM water_emitters WHERE owner_key = ?").all(ownerKey) as any[])
+      .map(e => ({ i: Number(e.i), j: Number(e.j), tileId: Number(e.tileId),
+        kind: (WATER_EMITTER_KINDS as readonly string[]).includes(e.kind) ? e.kind as WaterEmitterKind : "spring",
+        dir: ((Number(e.dir) % 6) + 6) % 6 }));
+    const bodies = passiveTideBodies(ownerKey, cells);
+    return { cells, rain, falls, moisture, bending, emitters,
+      passiveTide: { bodies, pointsPerHour: bodies * PASSIVE_TIDE_POINTS_PER_HOUR_PER_BODY } };
+  } catch { return { cells: [], rain: [], falls: [], moisture: [], bending: [], emitters: [], passiveTide: { bodies: 0, pointsPerHour: 0 } }; }
+}
+/** PASSIVE TIDE bodies (Nigel, 2026-12-23): connected
+ * bodies of standing water whose purified-land hexes
+ * number more than 13. Cursed ground never counts. */
+function passiveTideBodies(ownerKey: string, cells: { i: number; j: number; tileId: number; level: number }[]): number {
+  const wet = cells.filter(c => c.level > WATER_MIN_LEVEL);
+  if (!wet.length) return 0;
+  const cursed = new Set<number>();
+  try {
+    for (const t of sqlite.prepare("SELECT id FROM territory_tiles WHERE owner_key = ? AND cursed != 0").all(ownerKey) as any[])
+      cursed.add(Number(t.id));
+  } catch { /* no tiles read: every body counts as purified */ }
+  const byKey = new Map(wet.map(c => [`${c.i},${c.j}`, c]));
+  const seen = new Set<string>(); let bodies = 0;
+  for (const c of wet) {
+    const k0 = `${c.i},${c.j}`; if (seen.has(k0)) continue;
+    let purifiedHexes = 0; const queue = [c]; seen.add(k0);
+    while (queue.length) { const cur = queue.pop()!;
+      if (!cursed.has(cur.tileId)) purifiedHexes++;
+      for (const [di, dj] of COLUMN_AXIAL_DIRS) { const n = byKey.get(`${cur.i + di},${cur.j + dj}`);
+        if (n && !seen.has(`${n.i},${n.j}`)) { seen.add(`${n.i},${n.j}`); queue.push(n); } } }
+    if (purifiedHexes > PASSIVE_TIDE_BODY_MIN_HEXES) bodies++;
+  }
+  return bodies;
 }
 function waterGroundMap(ownerKey: string, tiles: any[]): Map<string, { tile: any; ground: number }> {
   const colsByTile = columnStatesByTile(ownerKey);
@@ -14666,7 +14739,8 @@ async function settleWater(ownerKey: string, tilesIn?: any[]): Promise<void> {
   const moodNow = (await getWorldMood()).mood;
   const storming = moodNow === "storm";
   const dueReturns = sqlite.prepare("SELECT id, cells_json AS cellsJson FROM tide_bending_returns WHERE owner_key = ? AND return_at <= ?").all(ownerKey, now) as any[];
-  if (!cellRows.length && !rainRows.length && !moistureRows.length && !storming && !dueReturns.length) return;
+  const emitterRows = sqlite.prepare("SELECT col_i AS i, col_j AS j, tile_id AS tileId, kind, dir FROM water_emitters WHERE owner_key = ?").all(ownerKey) as any[];
+  if (!cellRows.length && !rainRows.length && !moistureRows.length && !storming && !dueReturns.length && !emitterRows.length) return;
   const meta = sqlite.prepare("SELECT last_at AS lastAt, note FROM water_event_state WHERE owner_key = ? AND kind = 'settle' AND place_key = 'land'").get(ownerKey) as any;
   const lastAt = meta ? Number(meta.lastAt) : now;
   const elapsedMs = Math.min(10 * 60000, Math.max(0, now - lastAt));
@@ -14939,6 +15013,69 @@ async function settleWater(ownerKey: string, tilesIn?: any[]): Promise<void> {
     }
   }
 
+  // ── WATER-EMITTING BRICKS (Nigel, 2026-12-23) ──
+  // No Tide attunement, no energy: the bricks produce
+  // water on their own into the one heightfield, and
+  // the flow below carries it as river/waterfall/pool.
+  if (emitterRows.length) {
+    const emitMin = Math.max(elapsedMs, 1000) / 60000;
+    for (const e of emitterRows) {
+      const i = Number(e.i), j = Number(e.j);
+      const gHere = ground.get(`${i},${j}`);
+      if (!gHere) { // ground gone: the brick is gone with it
+        sqlite.prepare("DELETE FROM water_emitters WHERE owner_key = ? AND col_i = ? AND col_j = ?").run(ownerKey, i, j);
+        continue;
+      }
+      if (e.kind === "spring") {
+        // One Tide brick, one spring: a standing source
+        // in its own column, emitting forever.
+        const key = `${i},${j}`; let cell = cells.get(key);
+        if (!cell) { cell = { i, j, tileId: gHere.tile.id, level: 0, source: true, lake: false, ground: gHere.ground }; cells.set(key, cell); }
+        cell.source = true; cell.level = Math.max(cell.level, WATER_MAX_LEVEL);
+        cell.tileId = gHere.tile.id; cell.ground = gHere.ground;
+      } else if (e.kind === "waterlogged") {
+        // Water held in the brick: while water touches it
+        // (own column or a neighbour), it drops water
+        // beneath itself to its lowest neighbour — a
+        // raised channel rains a curtain, a basin spills
+        // at its low edge. Dry bricks sleep.
+        const touching = [[0, 0], ...COLUMN_AXIAL_DIRS].some(([di, dj]) =>
+          (cells.get(`${i + di},${j + dj}`)?.level ?? 0) > WATER_MIN_LEVEL);
+        if (!touching) continue;
+        let lowI = i, lowJ = j, lowGround = gHere.ground;
+        for (const [di, dj] of COLUMN_AXIAL_DIRS) {
+          const g = ground.get(`${i + di},${j + dj}`);
+          if (g && g.ground < lowGround) { lowGround = g.ground; lowI = i + di; lowJ = j + dj; }
+        }
+        addSurfaceWater(lowI, lowJ, WATERLOGGED_DRIP_LEVELS_PER_MIN * emitMin, false);
+        if (gHere.ground - lowGround >= 1)
+          falls.push({ i: lowI, j: lowJ, tileId: ground.get(`${lowI},${lowJ}`)!.tile.id, edge: false });
+      } else if (e.kind === "outlet") {
+        // Directional: reservoir behind drives flow out
+        // the face. Head sets the rate; a plain reservoir
+        // truly drains, a source/lake behind stands.
+        const dir = ((Number(e.dir) % 6) + 6) % 6;
+        const [fdi, fdj] = COLUMN_AXIAL_DIRS[dir];
+        const [bdi, bdj] = COLUMN_AXIAL_DIRS[(dir + 3) % 6];
+        const behind = cells.get(`${i + bdi},${j + bdj}`);
+        if (!behind || behind.level <= WATER_MIN_LEVEL) continue;
+        const frontGround = ground.get(`${i + fdi},${j + fdj}`)?.ground;
+        const head = (behind.ground + behind.level / WATER_MAX_LEVEL) - (frontGround ?? behind.ground - 1);
+        if (head <= 0) continue;
+        let amount = (1 + head) * emitMin; // Keeper measure
+        if (!behind.source && !behind.lake) {
+          amount = Math.min(amount, behind.level * 0.9);
+          behind.level -= amount;
+        }
+        if (amount <= 0) continue;
+        addSurfaceWater(i + fdi, j + fdj, amount, false);
+        if (frontGround === undefined) falls.push({ i: i + fdi, j: j + fdj, tileId: 0, edge: true });
+        else if (gHere.ground - frontGround >= 1)
+          falls.push({ i: i + fdi, j: j + fdj, tileId: ground.get(`${i + fdi},${j + fdj}`)!.tile.id, edge: false });
+      }
+    }
+  }
+
   // ── HEIGHTFIELD FLOW (Nigel, 2026-12-23) ──
   // Surface = ground + level/8. Each sub-step, a cell
   // gives water only to neighbours with a lower surface
@@ -15011,6 +15148,11 @@ async function settleWater(ownerKey: string, tilesIn?: any[]): Promise<void> {
       if (c.level <= WATER_MIN_LEVEL && !c.source && !c.lake) cells.delete(k);
     if (cells.size > 6000) break;
   }
+  // A source stands full: emission refills it after the
+  // flow has carried its water away (a spring brick's
+  // column never stands drained — Nigel, 2026-12-23).
+  for (const c of cells.values())
+    if (c.source || c.lake) c.level = Math.max(c.level, WATER_MAX_LEVEL);
   // Two sources make a source (Minecraft's rule, on hexes),
   // where the ground can hold it — infinity is earned.
   for (const [key, g] of ground) {
@@ -15171,6 +15313,17 @@ async function settleWater(ownerKey: string, tilesIn?: any[]): Promise<void> {
   })();
   sqlite.prepare("INSERT INTO water_event_state (owner_key, kind, place_key, last_at, note) VALUES (?, 'settle', 'land', ?, ?) ON CONFLICT(owner_key, kind, place_key) DO UPDATE SET last_at = excluded.last_at, note = excluded.note")
     .run(ownerKey, now, JSON.stringify({ lakes: lakeKeysNow }));
+  // PASSIVE TIDE (Nigel, 2026-12-23): each body over
+  // 13 hexes on purified land raises passive Tide
+  // attunement gain for the time it stood. Paid over
+  // the exact settled span (absence capped with the
+  // rest of the water); no energy, no order needed.
+  if (elapsedMs > 0 && cells.size) {
+    const bodies = passiveTideBodies(ownerKey, [...cells.values()]);
+    if (bodies > 0)
+      await addAspectPoints(ownerKey, "tide",
+        bodies * PASSIVE_TIDE_POINTS_PER_HOUR_PER_BODY * (elapsedMs / 3600000));
+  }
   if (falls.length) {
     const log = waterFallsLog.get(ownerKey) ?? [];
     // One witness per fall place per settle: the flow steps
@@ -22855,6 +23008,89 @@ export const handlers = {
     return { ok: true as const, raining, tileId: tile.id, tideHands,
       notice: raining ? "Rain falls exactly where drawn — Tide attunement points pay for it over time."
         : "Tide Awokin converge over the tile — rain begins when they arrive, paid in Tide attunement points over time." };
+  },
+
+  /** WATER-EMITTING BRICKS (Nigel, 2026-12-23 — all
+   *  three examples): paint Spring Brick / Waterlogged
+   *  Bricks / Outlet Brick on exact hex columns. No Tide
+   *  attunement and no energy — rivers and waterfalls
+   *  produce water on their own once built. Painting the
+   *  same kind again lifts it (an Outlet Brick instead
+   *  turns one face, to aim); painting another kind
+   *  replaces; "clear" lifts any emitter there. An
+   *  outlet first aims downhill, toward its lowest
+   *  neighbour. */
+  async placeWaterEmitter(args: unknown, ctx?: ActionContext) {
+    const parsed = z.object({
+      kind: z.enum(["spring", "waterlogged", "outlet", "clear"]),
+      columns: z.array(z.object({
+        tileId: z.number().int().positive(), i: z.number().int(), j: z.number().int(),
+      })).min(1).max(600),
+    }).safeParse(args);
+    if (!parsed.success) badRequest("Choose columns, then say which water brick stands there.");
+    if (!ctx?.tender) throw Object.assign(new Error("Claim your secret code first."), { status: 403 });
+    const ownerKey = landKeyFor(ctx);
+    const kind = parsed.data.kind;
+    const columns = [...new Map(parsed.data.columns.map(c => [`${c.i}:${c.j}`, c])).values()];
+    const tiles = (await db.select().from(schema.territoryTiles)
+      .where(eq(schema.territoryTiles.ownerKey, ownerKey))) as any[];
+    const tileById = new Map(tiles.map(t => [t.id, t]));
+    for (const c of columns) {
+      const tile = tileById.get(c.tileId);
+      if (!tile) badRequest("Some of that ground is not yours — no water brick was laid.");
+      if (tile.cursed) badRequest("That ground is still cursed — win it first, and then water bricks can stand there.");
+      if (buildUnderway(tile) || foundingIncomplete(tile)) badRequest("That territory is not complete — it must stand full before water bricks stand on it.");
+      if ((tile as any).baked) badRequest("That ground is baked sealed — no water brick takes there.");
+      if (!columnOwnedByTile(tile, c.i, c.j)) badRequest("A chosen column is not part of its territory — no water brick was laid.");
+    }
+    ensureWaterTables();
+    const ground = waterGroundMap(ownerKey, tiles);
+    let placed = 0, lifted = 0, turned = 0;
+    for (const c of columns) {
+      const standing = sqlite.prepare("SELECT kind, dir FROM water_emitters WHERE owner_key = ? AND col_i = ? AND col_j = ?")
+        .get(ownerKey, c.i, c.j) as any;
+      if (kind === "clear" || (standing && standing.kind === kind && kind !== "outlet")) {
+        if (standing) {
+          sqlite.prepare("DELETE FROM water_emitters WHERE owner_key = ? AND col_i = ? AND col_j = ?").run(ownerKey, c.i, c.j);
+          lifted++;
+        }
+        continue;
+      }
+      if (standing && standing.kind === "outlet" && kind === "outlet") {
+        sqlite.prepare("UPDATE water_emitters SET dir = ? WHERE owner_key = ? AND col_i = ? AND col_j = ?")
+          .run((Number(standing.dir) + 1) % 6, ownerKey, c.i, c.j);
+        turned++;
+        continue;
+      }
+      // An outlet first aims downhill: toward the lowest
+      // neighbour column (the world edge counts lowest).
+      let dir = 0;
+      if (kind === "outlet") {
+        let best = Infinity;
+        COLUMN_AXIAL_DIRS.forEach(([di, dj], d) => {
+          const g = ground.get(`${c.i + di},${c.j + dj}`);
+          const gv = g ? g.ground : -Infinity;
+          if (gv < best) { best = gv; dir = d; }
+        });
+      }
+      sqlite.prepare(`INSERT INTO water_emitters (owner_key, col_i, col_j, tile_id, kind, dir, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(owner_key, col_i, col_j)
+        DO UPDATE SET tile_id = excluded.tile_id, kind = excluded.kind, dir = excluded.dir`)
+        .run(ownerKey, c.i, c.j, c.tileId, kind, dir, Date.now());
+      placed++;
+    }
+    await settleWater(ownerKey, tiles);
+    const view = waterView(ownerKey);
+    const names: Record<string, string> = { spring: "Spring Brick", waterlogged: "Waterlogged Bricks", outlet: "Outlet Brick", clear: "water brick" };
+    const notice = turned
+      ? `The Outlet Brick turns one face — ${turned} turned to aim the fall. No Tide attunement, no energy: the reservoir behind drives it.`
+      : placed
+      ? kind === "spring" ? `${placed} Spring Brick${placed === 1 ? "" : "s"} stand — water emits from the brick itself, forever, no Tide attunement and no energy. Paint again to lift it.`
+        : kind === "waterlogged" ? `${placed} column${placed === 1 ? "" : "s"} of Waterlogged Bricks — fill the shape with water and every brick drops water beneath itself. No Tide attunement, no energy. Paint again to lift them.`
+        : `${placed} Outlet Brick${placed === 1 ? "" : "s"} set, aimed downhill — the reservoir behind drives the fall, no Tide attunement and no energy. Paint again to turn it.`
+      : lifted ? `${lifted} ${names[kind]} lifted — the water it made stands or drains by the heightfield's law.`
+      : "No water brick stood there to lift.";
+    return { ok: true as const, kind, placed, lifted, turned, emitters: view.emitters, passiveTide: view.passiveTide, notice };
   },
 
   /** GHOST RINGS (Nigel, 2026-12-11): two rings of empty
