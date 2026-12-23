@@ -2881,27 +2881,58 @@ function syncSelectionRings(rt: Runtime) {
 let _mistSig = "";
 let _mistTex: THREE.Texture | null = null;
 const _mistTrail = new Map<number, { x: number; y: number; z: number; born: number }[]>();
+/* Motes ride ONE Points cloud for the whole map: a raised
+   landmass can hold a hundred lifted tiles, and a sprite
+   per mote would tax the iPad for weather. Each mote's
+   orbit is kept beside the cloud and its position written
+   each frame — the swirl is real motion around the
+   underside, not a texture turning in place. */
+type MistMote = { cx: number; cy: number; radius: number; angle: number; z: number; speed: number; bob: number };
+let _mistMotes: MistMote[] = [];
+let _mistPoints: THREE.Points | null = null;
 function mistTexture(): THREE.Texture {
   if (_mistTex) return _mistTex;
   const c = document.createElement("canvas"); c.width = c.height = 128;
   const g = c.getContext("2d")!;
-  const grad = g.createRadialGradient(64, 64, 4, 64, 64, 62);
-  grad.addColorStop(0, "rgba(235,248,255,0.85)");
-  grad.addColorStop(0.55, "rgba(210,238,255,0.35)");
-  grad.addColorStop(1, "rgba(200,235,255,0)");
-  g.fillStyle = grad; g.fillRect(0, 0, 128, 128);
+  // Cloud-like, not a lens flare: several soft lobes, so a
+  // puff reads as vapour with a body, transparent at the rim.
+  for (const [lx, ly, lr, la] of [[64, 70, 52, 0.55], [42, 62, 34, 0.5], [86, 60, 36, 0.5], [64, 46, 30, 0.45], [30, 78, 24, 0.35], [98, 80, 24, 0.35]] as const) {
+    const grad = g.createRadialGradient(lx, ly, 2, lx, ly, lr);
+    grad.addColorStop(0, `rgba(240,250,255,${la})`);
+    grad.addColorStop(0.6, `rgba(214,240,255,${la * 0.45})`);
+    grad.addColorStop(1, "rgba(205,238,255,0)");
+    g.fillStyle = grad; g.fillRect(0, 0, 128, 128);
+  }
   _mistTex = new THREE.CanvasTexture(c);
   return _mistTex;
 }
-/** MIST UNDER FLOATING ISLANDS (Nigel, 2026-12-22): 2 air
- *  motes mixed with 3 billows per tile; motes cloud-like and
- *  transparent, rotating 30% slower than the first measure.
- *  Stage 1 (z1, trying to float free): motes only. Stage 2
- *  (z2-3, broken free as its own territory): motes + billows.
- *  Stage 3 (z4+ or marching — risen out of the main
- *  landmass's gravity, free to expand and link): billows +
- *  motes + layered mist sheets. Moving islands leave a
- *  short-lived billowing trail. The air gap is never filled. */
+/** MIST UNDER FLOATING ISLANDS (Nigel, 2026-12-22, made
+ *  visible 2026-12-23 after his screenshot showed the thin
+ *  ghost rings standing where the mist should have read):
+ *  the agreed example is 2 spiral motes mixed with 3
+ *  volumetric billows, motes cloud-like and transparent,
+ *  rotating 30% slower than the first measure. Stage 1
+ *  (z1, trying to float free): swirling motes only, working
+ *  around the underside. Stage 2 (z2-3, broken free as its
+ *  own territory): motes + billows. Stage 3 (z4+ or
+ *  marching — risen out of the main landmass's gravity,
+ *  free to expand and link): billows + motes + layered mist
+ *  sheets. Moving islands leave a short-lived billowing
+ *  trail. The air gap is never filled.
+ *  WHY IT WAS INVISIBLE: two faint puffs at 0.13-0.16
+ *  opacity tucked under the slab's own footprint — from any
+ *  ordinary camera the slab itself hid them, and the pale
+ *  terraform ghost rings were the only thin white hexes a
+ *  player could see. The mist now stands AROUND the
+ *  underside's rim and spills past the footprint, at a
+ *  strength the eye catches, swirling — it cannot be
+ *  mistaken for a ring: no hex outline anywhere in it. */
+/* The mist measures against the TILE, not the old prism:
+   TILE_PRISM_R is barely half a tile's radius, so mist
+   scaled from it stood wholly inside the slab's footprint
+   and the slab hid it from every ordinary camera — the
+   second half of why Nigel never saw it. */
+const MIST_R = TILE_CENTRE_SPACING * 0.52;
 function syncIslandMist(rt: Runtime) {
   const p = _propsRef?.current;
   if (!p || !rt.land) return;
@@ -2921,60 +2952,92 @@ function syncIslandMist(rt: Runtime) {
         ((m.material) as THREE.Material)?.dispose();
       }
     }
+    _mistPoints = null;
+    _mistMotes = [];
     const tex = mistTexture();
-    const puff = (x: number, y: number, z: number, scale: number, opacity: number, kind: string, seed: number) => {
+    const puff = (x: number, y: number, z: number, scale: number, opacity: number, kind: string, seed: number,
+        orbit?: { cx: number; cy: number; radius: number; angle: number; speed: number }) => {
       const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, opacity, depthWrite: false, rotation: seed });
       const spr = new THREE.Sprite(mat);
-      spr.scale.set(scale, scale * 0.55, 1);
+      spr.scale.set(scale, scale * 0.52, 1);
       spr.position.set(x, y, z);
       spr.renderOrder = 3;
       spr.userData.islandMist = true;
       spr.userData.mistKind = kind;
       spr.userData.mistSeed = seed;
-      spr.userData.mistBase = { x, y, z, opacity };
+      spr.userData.mistBase = { x, y, z, opacity, scale };
+      spr.userData.mistOrbit = orbit ?? null;
       rt.ringGroup.add(spr);
       return spr;
     };
+    let billows = 0, sheets = 0;
+    const stages = [0, 0, 0, 0];
     for (const g of lifted) {
       const tz = (g.tile as any).z ?? 0;
       const stage = tz >= 4 || marchingIds.has(g.tile.id) ? 3 : tz >= 2 ? 2 : 1;
+      stages[stage]++;
       const bottom = Math.min(...g.columns.map((c) => c.bottom), g.crown - 2);
       const baseZ = hexZ(bottom);
       const seed = (g.tile.id % 97) / 97;
-      // 2 motes, every stage
-      for (let k = 0; k < 2; k++) {
-        const a = seed * 6.28 + k * 3.14;
-        puff(g.cx + Math.cos(a) * TILE_PRISM_R * 0.45, g.cy + Math.sin(a) * TILE_PRISM_R * 0.45,
-          baseZ - 0.5 - k * 0.35, TILE_PRISM_R * 0.55, 0.16, "mote", a);
+      /* Swirling motes, every stage — a ring of them working
+         around the underside, some inside the footprint's
+         shadow, some spilling past the rim where the camera
+         can see them against the ground below. Rotation 30%
+         slower than the first measure (0.7x), Nigel's ruling. */
+      const moteCount = stage === 1 ? 16 : 12;
+      for (let k = 0; k < moteCount; k++) {
+        const a = seed * 6.28 + (k / moteCount) * Math.PI * 2;
+        const radius = MIST_R * (0.45 + 0.55 * ((k * 37 % 10) / 10));
+        _mistMotes.push({
+          cx: g.cx, cy: g.cy, radius, angle: a,
+          z: baseZ - 0.15 - ((k * 53 % 10) / 10) * 0.6,
+          speed: 0.00021, // 0.7 x the first measure 0.0003 rad/ms
+          bob: seed * 9 + k,
+        });
       }
       if (stage >= 2) {
-        // 3 billows mixed with the motes
-        for (let k = 0; k < 3; k++) {
-          const a = seed * 6.28 + k * 2.09 + 0.7;
-          puff(g.cx + Math.cos(a) * TILE_PRISM_R * 0.55, g.cy + Math.sin(a) * TILE_PRISM_R * 0.55,
-            baseZ - 0.7 - k * 0.3, TILE_PRISM_R * 1.15, 0.13, "billow", a);
+        // Billows mixed with the motes, standing around the
+        // rim and spilling past it, slowly circling.
+        for (let k = 0; k < 7; k++) {
+          const a = seed * 6.28 + (k / 7) * Math.PI * 2 + 0.4;
+          const radius = MIST_R * (0.62 + 0.3 * ((k * 29 % 10) / 10));
+          puff(g.cx + Math.cos(a) * radius, g.cy + Math.sin(a) * radius,
+            baseZ - 0.25 - (k % 3) * 0.28, MIST_R * 1.7, 0.34, "billow", a,
+            { cx: g.cx, cy: g.cy, radius, angle: a, speed: 0.00007 });
+          billows++;
         }
+        // One deep billow under the heart of the underside.
+        puff(g.cx, g.cy, baseZ - 0.7, MIST_R * 2.3, 0.32, "billow", seed * 6.28);
+        billows++;
       }
       if (stage >= 3) {
-        // layered mist sheets
-        for (const [lift, opacity, scale] of [[-0.4, 0.20, 1.05], [-1.1, 0.12, 1.3], [-1.8, 0.07, 1.55]] as const) {
-          const mesh = new THREE.Mesh(
-            new THREE.CircleGeometry(TILE_PRISM_R * scale, 24),
-            new THREE.MeshBasicMaterial({ color: 0xdff4ff, transparent: true, opacity, side: THREE.DoubleSide, depthWrite: false }),
-          );
-          mesh.renderOrder = 3;
-          mesh.userData.islandMist = true;
-          mesh.position.set(g.cx, g.cy, baseZ + lift);
-          rt.ringGroup.add(mesh);
+        // Layered mist sheets: wide flat vapour layers under
+        // the island, wider than the footprint, descending.
+        for (const [lift, opacity, scale] of [[-0.35, 0.30, 3.0], [-0.8, 0.22, 3.7], [-1.3, 0.15, 4.4]] as const) {
+          puff(g.cx, g.cy, baseZ + lift, MIST_R * scale, opacity, "sheet", seed * 6.28 + lift);
+          sheets++;
         }
       }
+    }
+    if (_mistMotes.length) {
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(_mistMotes.length * 3), 3));
+      const mat = new THREE.PointsMaterial({
+        map: tex, transparent: true, opacity: 0.9, depthWrite: false,
+        size: MIST_R * 0.46, sizeAttenuation: true, color: 0xeaf7ff,
+      });
+      _mistPoints = new THREE.Points(geo, mat);
+      _mistPoints.renderOrder = 3;
+      _mistPoints.userData.islandMist = true;
+      _mistPoints.frustumCulled = false;
+      rt.ringGroup.add(_mistPoints);
     }
     // Billowing trail behind moving islands (short-lived).
     for (const m of p.islandMarches ?? []) {
       const wpt = axialWorld(m.anchorQ, m.anchorR);
       const trail = _mistTrail.get(m.id) ?? [];
       const last = trail[trail.length - 1];
-      if (!last || Math.hypot(last.x - wpt.x, last.y - wpt.y) > TILE_PRISM_R * 0.5) {
+      if (!last || Math.hypot(last.x - wpt.x, last.y - wpt.y) > MIST_R * 0.5) {
         trail.push({ x: wpt.x, y: wpt.y, z: hexZ(2), born: now });
         if (trail.length > 14) trail.shift();
         _mistTrail.set(m.id, trail);
@@ -2982,25 +3045,48 @@ function syncIslandMist(rt: Runtime) {
       for (const t of trail) {
         const age = (now - t.born) / 9000;
         if (age >= 1) continue;
-        puff(t.x, t.y, t.z - 0.8, TILE_PRISM_R * (1.1 + age), 0.14 * (1 - age), "trail", t.born % 6.28);
+        puff(t.x, t.y, t.z - 0.8, MIST_R * (1.6 + age * 1.4), 0.32 * (1 - age), "trail", t.born % 6.28);
       }
     }
+    (window as unknown as Record<string, unknown>).__v08Mist = {
+      liftedTiles: lifted.length, stages: stages.slice(1),
+      motes: _mistMotes.length, billows, sheets, at: Date.now(),
+    };
   }
-  // Animate: motes rotate 30% slower (0.7x), drift gently;
-  // billows breathe. Cloud-like, transparent throughout.
+  // Animate: motes swirl around the underside at the slowed
+  // rotation; billows circle slower and breathe; sheets
+  // drift. Cloud-like, transparent throughout.
+  if (_mistPoints) {
+    const attr = _mistPoints.geometry.getAttribute("position") as THREE.BufferAttribute;
+    for (let i = 0; i < _mistMotes.length; i++) {
+      const m = _mistMotes[i];
+      const a = m.angle + now * m.speed;
+      attr.setXYZ(i,
+        m.cx + Math.cos(a) * m.radius,
+        m.cy + Math.sin(a) * m.radius,
+        m.z + Math.sin(now * 0.0006 + m.bob) * 0.14);
+    }
+    attr.needsUpdate = true;
+  }
   for (const child of rt.ringGroup.children) {
     const spr = child as THREE.Sprite;
     if (!spr.userData.islandMist || !spr.userData.mistKind) continue;
     const base = spr.userData.mistBase; const seed = spr.userData.mistSeed ?? 0;
+    const orbit = spr.userData.mistOrbit as { cx: number; cy: number; radius: number; angle: number; speed: number } | null;
     const mat = spr.material as THREE.SpriteMaterial;
-    if (spr.userData.mistKind === "mote") {
-      mat.rotation = seed + now * 0.00007; // 30% slower than 0.0001
-      spr.position.x = base.x + Math.sin(now * 0.00021 + seed * 9) * 0.35;
-      spr.position.y = base.y + Math.cos(now * 0.00017 + seed * 7) * 0.35;
+    if (orbit) {
+      const a = orbit.angle + now * orbit.speed;
+      spr.position.x = orbit.cx + Math.cos(a) * orbit.radius;
+      spr.position.y = orbit.cy + Math.sin(a) * orbit.radius;
+    }
+    if (spr.userData.mistKind === "sheet") {
+      mat.rotation = seed + now * 0.00002;
+      spr.position.x = base.x + Math.sin(now * 0.00011 + seed * 5) * 0.3;
     } else {
       mat.rotation = seed + now * 0.000035;
-      const breathe = 1 + Math.sin(now * 0.0004 + seed * 5) * 0.08;
-      spr.scale.x = TILE_PRISM_R * 1.15 * breathe;
+      const breathe = 1 + Math.sin(now * 0.0004 + seed * 5) * 0.09;
+      spr.scale.x = base.scale * breathe;
+      spr.scale.y = base.scale * 0.52 * breathe;
     }
   }
 }
@@ -3020,7 +3106,19 @@ function ghostHexes(p: VoxelLand3DProps): { q: number; r: number; z: number }[] 
   // ground far below never bars the rim.
   const ground = new Set(p.tiles.filter((t) => ((t as any).z ?? 0) < 2).map((t) => `${t.q},${t.r}`));
   const floating = new Set(p.tiles.filter((t) => !t.cursed && ((t as any).z ?? 0) >= 2).map((t) => `${t.q},${t.r}`));
+  /* ONE RING PER HEX (Nigel, 2026-12-23): the map was keyed
+     per height, so one empty hex touching raised tiles at
+     several heights wore a STACK of thin white rings — the
+     stacked hexes in his screenshot, standing where the
+     swirling mist should have read. One ghost per hex now:
+     the highest rim wins, a rim ghost beats a ground ghost,
+     and no ground ghost stands underneath a floating tile. */
   const out = new Map<string, { q: number; r: number; z: number }>();
+  const offer = (q: number, r: number, z: number) => {
+    const key = `${q},${r}`;
+    const held = out.get(key);
+    if (!held || z > held.z) out.set(key, { q, r, z });
+  };
   for (const t of p.tiles) {
     if (t.cursed) continue;
     const tz = (t as any).z ?? 0;
@@ -3028,8 +3126,8 @@ function ghostHexes(p: VoxelLand3DProps): { q: number; r: number; z: number }[] 
       const dist = (Math.abs(dq)+Math.abs(dr)+Math.abs(dq+dr))/2;
       if (dist < 1 || dist > 2) continue;
       const q = t.q+dq, r = t.r+dr, key = `${q},${r}`;
-      if (tz >= 2 && dist === 1 && !floating.has(key)) out.set(`${key}:${tz}`, { q, r, z: tz });
-      else if (tz < 2 && !ground.has(key)) out.set(`${key}:0`, { q, r, z: 0 });
+      if (tz >= 2 && dist === 1 && !floating.has(key)) offer(q, r, tz);
+      else if (tz < 2 && !ground.has(key) && !floating.has(key)) offer(q, r, 0);
     }
   }
   return [...out.values()];
