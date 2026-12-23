@@ -4892,7 +4892,7 @@ async function persistRiseBank(tile: any, bank: RiseBank): Promise<void> {
 // requires +1 bottom). placer*: standing of the last
 // hand that placed a hex here — weaker Awokin tend to
 // leave stronger work alone (Nigel, 2026-12-10).
-type ColumnState = { i: number; j: number; offset: number; bank: RiseBank; ready: boolean; mark: "raise" | "mine" | "purify" | "sprig" | null; markOrder: number | null; markElement: string | null; bottom: number; placerPower: number | null; placerAwakenedId: number | null; purified: boolean };
+type ColumnState = { i: number; j: number; offset: number; bank: RiseBank; ready: boolean; mark: "raise" | "mine" | "purify" | "sprig" | null; markOrder: number | null; markElement: string | null; bottom: number; placerPower: number | null; placerAwakenedId: number | null; purified: boolean; phantom: number };
 // Lower was renamed Mine (Nigel, 2026-12-10 14:45); rows
 // written before the rename read as mine, writes say mine.
 const readMark = (v: unknown): "raise" | "mine" | "purify" | "sprig" | null => v === "raise" ? "raise" : v === "mine" || v === "lower" ? "mine" : v === "purify" ? "purify" : v === "sprig" ? "sprig" : null;
@@ -4902,33 +4902,33 @@ const readMarkElement = (v: unknown): string | null =>
 function columnStateOf(ownerKey: string, tileId: number, colI: number, colJ: number): ColumnState {
   const row = sqlite.prepare(`SELECT offset_cubes AS offset, bank_root AS root, bank_tide AS tide,
       bank_sky AS sky, bank_stone AS stone, terraform_mark AS mark, terraform_order AS markOrder,
-      bottom_offset AS bottom, placer_power AS placerPower, placer_awakened_id AS placerAwakenedId, purified, palette_element AS markElement FROM territory_column_state
+      bottom_offset AS bottom, placer_power AS placerPower, placer_awakened_id AS placerAwakenedId, purified, palette_element AS markElement, phantom_bricks AS phantom FROM territory_column_state
     WHERE owner_key = ? AND tile_id = ? AND col_i = ? AND col_j = ?`)
     .get(ownerKey, tileId, colI, colJ) as any;
   const bank = emptyRiseBank();
   if (row) for (const el of RISE_BANK_ELEMENTS)
     bank[el] = Math.min(RISE_PER_ELEMENT_POINTS, Math.max(0, Number(row[el]) || 0));
-  return { i: colI, j: colJ, offset: row?.offset ?? 0, bank, ready: riseBankReady(bank), mark: readMark(row?.mark), markOrder: row?.markOrder ?? null, markElement: readMarkElement(row?.markElement), bottom: row?.bottom ?? 0, placerPower: row?.placerPower ?? null, placerAwakenedId: row?.placerAwakenedId ?? null, purified: !!row?.purified };
+  return { i: colI, j: colJ, offset: row?.offset ?? 0, bank, ready: riseBankReady(bank), mark: readMark(row?.mark), markOrder: row?.markOrder ?? null, markElement: readMarkElement(row?.markElement), bottom: row?.bottom ?? 0, placerPower: row?.placerPower ?? null, placerAwakenedId: row?.placerAwakenedId ?? null, purified: !!row?.purified, phantom: Math.max(0, Math.floor(Number(row?.phantom) || 0)) };
 }
 function persistColumnState(ownerKey: string, tileId: number, state: ColumnState): void {
   sqlite.prepare(`INSERT INTO territory_column_state
-      (owner_key, tile_id, col_i, col_j, offset_cubes, bank_root, bank_tide, bank_sky, bank_stone, terraform_mark, terraform_order, bottom_offset, placer_power, placer_awakened_id, purified, palette_element)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      (owner_key, tile_id, col_i, col_j, offset_cubes, bank_root, bank_tide, bank_sky, bank_stone, terraform_mark, terraform_order, bottom_offset, placer_power, placer_awakened_id, purified, palette_element, phantom_bricks)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT (owner_key, tile_id, col_i, col_j) DO UPDATE SET
       offset_cubes = excluded.offset_cubes, bank_root = excluded.bank_root,
       bank_tide = excluded.bank_tide, bank_sky = excluded.bank_sky, bank_stone = excluded.bank_stone,
       terraform_mark = excluded.terraform_mark, terraform_order = excluded.terraform_order,
       bottom_offset = excluded.bottom_offset, placer_power = excluded.placer_power,
-      placer_awakened_id = excluded.placer_awakened_id, purified = excluded.purified, palette_element = excluded.palette_element`)
+      placer_awakened_id = excluded.placer_awakened_id, purified = excluded.purified, palette_element = excluded.palette_element, phantom_bricks = excluded.phantom_bricks`)
     .run(ownerKey, tileId, state.i, state.j, state.offset,
       roundMix(state.bank.root), roundMix(state.bank.tide), roundMix(state.bank.sky), roundMix(state.bank.stone), state.mark, state.markOrder,
-      state.bottom ?? 0, state.placerPower ?? null, state.placerAwakenedId ?? null, state.purified ? 1 : 0, state.mark === "raise" ? (state.markElement ?? null) : null);
+      state.bottom ?? 0, state.placerPower ?? null, state.placerAwakenedId ?? null, state.purified ? 1 : 0, state.mark === "raise" ? (state.markElement ?? null) : null, state.mark === "raise" ? Math.max(1, Math.floor(state.phantom) || 1) : 0);
   state.ready = riseBankReady(state.bank);
 }
 function columnStatesByTile(ownerKey: string): Map<number, ColumnState[]> {
   const rows = sqlite.prepare(`SELECT tile_id AS tileId, col_i AS i, col_j AS j, offset_cubes AS offset,
       bank_root AS root, bank_tide AS tide, bank_sky AS sky, bank_stone AS stone, terraform_mark AS mark, terraform_order AS markOrder,
-      bottom_offset AS bottom, placer_power AS placerPower, placer_awakened_id AS placerAwakenedId, purified, palette_element AS markElement
+      bottom_offset AS bottom, placer_power AS placerPower, placer_awakened_id AS placerAwakenedId, purified, palette_element AS markElement, phantom_bricks AS phantom
     FROM territory_column_state WHERE owner_key = ? ORDER BY col_i, col_j`).all(ownerKey) as any[];
   const byTile = new Map<number, ColumnState[]>();
   for (const row of rows) {
@@ -4936,7 +4936,7 @@ function columnStatesByTile(ownerKey: string): Map<number, ColumnState[]> {
     for (const el of RISE_BANK_ELEMENTS)
       bank[el] = Math.min(RISE_PER_ELEMENT_POINTS, Math.max(0, Number(row[el]) || 0));
     const list = byTile.get(row.tileId) ?? [];
-    list.push({ i: row.i, j: row.j, offset: row.offset, bank, ready: riseBankReady(bank), mark: readMark(row.mark), markOrder: row.markOrder ?? null, markElement: readMarkElement(row.markElement), bottom: row.bottom ?? 0, placerPower: row.placerPower ?? null, placerAwakenedId: row.placerAwakenedId ?? null, purified: !!row.purified });
+    list.push({ i: row.i, j: row.j, offset: row.offset, bank, ready: riseBankReady(bank), mark: readMark(row.mark), markOrder: row.markOrder ?? null, markElement: readMarkElement(row.markElement), bottom: row.bottom ?? 0, placerPower: row.placerPower ?? null, placerAwakenedId: row.placerAwakenedId ?? null, purified: !!row.purified, phantom: Math.max(0, Math.floor(Number(row.phantom) || 0)) });
     byTile.set(row.tileId, list);
   }
   return byTile;
@@ -4964,11 +4964,11 @@ function columnStatesByTile(ownerKey: string): Map<number, ColumnState[]> {
 type ColumnSnapshotView = {
   i: number; j: number; offset: number; ready: boolean; bottom: number;
   mark?: "raise" | "mine" | "purify" | "sprig"; markOrder?: number | null; markElement?: string;
-  purified?: 1;
+  purified?: 1; phantom?: number;
 };
 function columnSnapshotView(c: ColumnState): ColumnSnapshotView {
   const view: ColumnSnapshotView = { i: c.i, j: c.j, offset: c.offset, ready: c.ready, bottom: c.bottom ?? 0 };
-  if (c.mark) { view.mark = c.mark; view.markOrder = c.markOrder ?? null; if (c.mark === "raise" && c.markElement) view.markElement = c.markElement; }
+  if (c.mark) { view.mark = c.mark; view.markOrder = c.markOrder ?? null; if (c.mark === "raise") { if (c.markElement) view.markElement = c.markElement; view.phantom = Math.max(1, Math.floor(c.phantom) || 1); } }
   if (c.purified) view.purified = 1;
   return view;
 }
@@ -7152,7 +7152,12 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
       if (destKind === "top") {
         if (pair.src.mark === "mine") { pair.src.mark = null; pair.src.markOrder = null; }
         if (intent === "raise" && pair.tgt.mark === "raise") {
-          pair.tgt.mark = null; pair.tgt.markOrder = null; pair.tgt.markElement = null;
+          // One phantom brick becomes real; layers still
+          // owed keep the Raise standing (Nigel, 2026-12-23).
+          pair.tgt.phantom = Math.max(0, (Math.floor(pair.tgt.phantom) || 1) - 1);
+          if (pair.tgt.phantom <= 0) {
+            pair.tgt.mark = null; pair.tgt.markOrder = null; pair.tgt.markElement = null;
+          }
           persist(pair.tgtTile.id, pair.tgt);
         }
       }
@@ -7829,7 +7834,12 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
       }
       return lowest === null || top + 1 - lowest <= SUPPORT_MAX_STEP;
     };
-    const raiseMarks = nearestMarks(w, marks("raise").filter((m) => !claimed("target", m.tile.id, m.c.i, m.c.j, w)));
+    const raiseMarks = nearestMarks(w, marks("raise").filter((m) => !claimed("target", m.tile.id, m.c.i, m.c.j, w)))
+      // LAYER BY LAYER (Nigel, 2026-12-23): within reach,
+      // the lowest standing top builds first, so a phantom
+      // mountain rises as layers, never as one tower.
+      .sort((a, b) => (crownHexesOf(a.tile) + a.c.offset) - (crownHexesOf(b.tile) + b.c.offset)
+        || (a.c.markOrder ?? 0) - (b.c.markOrder ?? 0));
     const mineMarks = nearestMarks(w, marks("mine").filter((m) =>
       !claimed("source", m.tile.id, m.c.i, m.c.j, w) && mayTouch(w, m.c) && canDigColumn(m.tile, m.c)));
     /* BUILD PALETTE (Nigel, 2026-12-18): a Raise painted
@@ -22675,7 +22685,10 @@ export const handlers = {
     from.offset -= 1;
     if (from.mark === "mine") { from.mark = null; from.markOrder = null; }
     to.offset += 1;
-    if (to.mark === "raise") { to.mark = null; to.markOrder = null; }
+    if (to.mark === "raise") {
+      to.phantom = Math.max(0, (Math.floor(to.phantom) || 1) - 1);
+      if (to.phantom <= 0) { to.mark = null; to.markOrder = null; to.markElement = null; }
+    }
     placeBrick(handBrick, toTile, toI, toJ, crownHexesOf(toTile) + to.offset, "top", 9999, 0);
     // One block on top, one underneath (Nigel, 2026-12-10):
     // the destination's stored thickness grows with its top.
@@ -22770,8 +22783,17 @@ export const handlers = {
         skippedFull++;
         return;
       }
+      // PHANTOM STACK (Nigel, 2026-12-23): a Raise order
+      // on a column already wearing phantom bricks stacks
+      // one more layer on top of them — order the whole
+      // mountain, Awokin build it layer by layer. Any
+      // other order (or clearing) takes the phantoms down.
+      if (mark === "raise") {
+        const standing = state.mark === "raise" ? Math.max(1, Math.floor(state.phantom) || 1) : 0;
+        state.phantom = Math.min(64, standing + 1);
+      } else state.phantom = 0;
       state.mark = mark;
-      state.markElement = mark === "raise" ? (parsed.data.element ?? null) : null;
+      state.markElement = mark === "raise" ? (parsed.data.element ?? state.markElement ?? null) : null;
       state.markOrder = mark === null ? null : rank;
       persistColumnState(ownerKey, c.tileId, state);
       marked++;

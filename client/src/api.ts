@@ -230,7 +230,7 @@ export interface TerritoryTile {
    *  four-element bank and placer standing stay
    *  server-side — no seat read them from the snapshot.
    *  Absent/null = born level. */
-  columns?: { i: number; j: number; offset: number; ready: boolean; bottom?: number; mark?: "raise" | "mine" | "purify" | "sprig" | null; markOrder?: number | null; markElement?: string; purified?: 1 }[] | null;
+  columns?: { i: number; j: number; offset: number; ready: boolean; bottom?: number; mark?: "raise" | "mine" | "purify" | "sprig" | null; markOrder?: number | null; markElement?: string; purified?: 1; phantom?: number }[] | null;
   /** CURSED FRONTIER RINGS (Nigel, 2026-12-15): >0 when this
    *  tile's columns are the frontier's generated relief —
    *  mountains, plains and river valleys dealt server-side
