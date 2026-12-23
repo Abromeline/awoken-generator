@@ -799,6 +799,8 @@ export const territoryColumnState = sqliteTable("territory_column_state", {
   // BUILD PALETTE (Nigel, 2026-12-18): the element a painted
   // Raise mark wants its brick to be. NULL = plain Raise.
   paletteElement: text("palette_element"),
+  // PHANTOM BRICKS (Nigel, 2026-12-23): Raise layers owed.
+  phantomBricks: integer("phantom_bricks").notNull().default(0),
 });
 
 // BRICK ENTITIES (Nigel, 2026-12-10 21:32): each brick an

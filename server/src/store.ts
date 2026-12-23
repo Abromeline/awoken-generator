@@ -816,6 +816,14 @@ sqlite.exec(`CREATE TABLE IF NOT EXISTS territory_column_state (
   if (!columnCols.some((col) => col.name === "palette_element")) {
     sqlite.exec(`ALTER TABLE territory_column_state ADD COLUMN palette_element TEXT`);
   }
+  // PHANTOM BRICKS (Nigel, 2026-12-23): a Raise order
+  // stands as phantom bricks stacked over the column;
+  // each further Raise order stacks one more, so a whole
+  // mountain can be ordered at once and built layer by
+  // layer. The count is the layers still owed.
+  if (!columnCols.some((col) => col.name === "phantom_bricks")) {
+    sqlite.exec(`ALTER TABLE territory_column_state ADD COLUMN phantom_bricks INTEGER NOT NULL DEFAULT 0`);
+  }
 }
 sqlite.exec(`CREATE TABLE IF NOT EXISTS passive_lives (
   id INTEGER PRIMARY KEY AUTOINCREMENT,

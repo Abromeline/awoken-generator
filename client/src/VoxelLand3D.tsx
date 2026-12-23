@@ -2130,19 +2130,17 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
       const key = `${c.tileId}:${c.i}:${c.j}`;
       if (gst.painted.has(key)) continue;
       gst.painted.set(key, { tileId: c.tileId, i: c.i, j: c.j });
-      // Terraform's selection ring itself (see
-      // syncTerraformMarkers' chosen columns): gold hex
-      // ring, inner 0.23 outer 0.31, turned a sixth, riding
-      // 0.46 over the column top.
-      if (!brushRingShape.current) brushRingShape.current = {
-        geo: new THREE.RingGeometry(0.23, 0.31, 6),
-        mat: new THREE.MeshBasicMaterial({ color: 0xffd700, transparent: true, opacity: 1, side: THREE.DoubleSide, depthTest: true }),
-      };
-      const mesh = new THREE.Mesh(brushRingShape.current.geo, brushRingShape.current.mat);
-      mesh.rotation.z = Math.PI / 6;
+      // GLASS-WRAPPED BRICK (Nigel, 2026-12-23): the
+      // highlight wraps the brick itself in glass of the
+      // order's colour — no small hex ring drawn over it.
+      const bucket = new Bucket();
+      addPrism(bucket, bucket, c.x, c.y, c.top, PRISM_R * 1.04, 1);
+      const mesh = bucket.build(new THREE.MeshBasicMaterial({
+        color: 0xffd700, transparent: true, opacity: 0.34,
+        side: THREE.DoubleSide, depthWrite: false, depthTest: true,
+      }))!;
       mesh.renderOrder = 7;
       mesh.userData.paletteBrush = true;
-      mesh.position.set(c.x, c.y, hexZ(c.top) + 0.46);
       brushRings.current.set(key, mesh);
       rt.ringGroup.add(mesh);
     }
@@ -3172,9 +3170,9 @@ function syncTerraformMarkers(rt: Runtime) {
   // 2026-12-22): outside the mode the land is clear of
   // selections and order marks.
   const sel = new Set(p.terraformMode ? (p.terraformSelection ?? []) : []);
-  const marks: { key: string; kind: string; order: number | null; element?: string }[] = [];
+  const marks: { key: string; kind: string; order: number | null; element?: string; phantom?: number }[] = [];
   if (p.terraformMode) for (const t of p.tiles) for (const c of t.columns ?? [])
-    if (c.mark) marks.push({ key: `${t.id}:${c.i}:${c.j}`, kind: c.mark, order: c.markOrder ?? null, element: c.markElement });
+    if (c.mark) marks.push({ key: `${t.id}:${c.i}:${c.j}`, kind: c.mark, order: c.markOrder ?? null, element: c.markElement, phantom: (c as any).phantom });
   // PREDICTED MARKS (fix 3): a tapped mark rings at once;
   // the served land reconciles it — a served mark retires
   // its prediction, a predicted clear lifts the ring until
@@ -3200,7 +3198,7 @@ function syncTerraformMarkers(rt: Runtime) {
   };
   const sig = (p.terraformMode ? "tf" : "") + p.tiles.length
     + [...sel].sort().map((k) => k + "@" + topOfKey(k)).join(",") + "|"
-    + marks.map((m) => m.key + m.kind + (m.element ?? "") + (m.order ?? "") + "@" + topOfKey(m.key)).sort().join(",");
+    + marks.map((m) => m.key + m.kind + (m.element ?? "") + (m.order ?? "") + "p" + (m.phantom ?? 1) + "@" + topOfKey(m.key)).sort().join(",");
   if (sig === _tfMarkerSig && _tfMarkerRt === rt) return;
   _tfMarkerRt = rt;
   _tfMarkerSig = sig;
@@ -3211,21 +3209,50 @@ function syncTerraformMarkers(rt: Runtime) {
       ((child as THREE.Mesh).material as THREE.Material).dispose();
     }
   }
-  const add = (key: string, color: number, inner: number, outer: number, lift: number) => {
+  /* GLASS-WRAPPED BRICK + PHANTOM BRICKS (Nigel,
+     2026-12-23): an order highlights the brick itself,
+     wrapped in glass of the order's colour, in place of
+     the small hex ring drawn over it. A Raise order
+     stands as phantom bricks stacked over the column —
+     one glass hex brick per layer owed, exact lattice
+     geometry (corners 30°+60k, radius S/√3) — and a
+     further Raise order stacks on the phantoms, so a
+     whole mountain can be ordered at once. */
+  let glassDrawn = 0, phantomDrawn = 0;
+  const addGlass = (key: string, color: number, layer: number, opacity: number) => {
     const [tid, i, j] = key.split(":").map(Number);
     const c = rt.land!.byTileId.get(tid)?.columns.find((x) => x.i === i && x.j === j)
       ?? rt.land!.columns.get(`${i},${j}`);
-    if (!c) return;
-    const mesh = new THREE.Mesh(
-      new THREE.RingGeometry(inner, outer, 6),
-      new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 1, side: THREE.DoubleSide, depthTest: true }),
-    );
-    mesh.rotation.z = Math.PI / 6;
+    if (!c || glassDrawn >= 6000) return;
+    glassDrawn++;
+    const bucket = new Bucket();
+    addPrism(bucket, bucket, c.x, c.y, c.top + layer, PRISM_R * 1.04, 1);
+    const mesh = bucket.build(new THREE.MeshBasicMaterial({
+      color, transparent: true, opacity,
+      side: THREE.DoubleSide, depthWrite: false, depthTest: true,
+    }));
+    if (!mesh) return;
     mesh.renderOrder = 7;
     mesh.userData.terraform = true;
-    mesh.position.set(c.x, c.y, hexZ(c.top) + lift);
+    mesh.userData.glassBrick = true;
+    if (layer > 0) { mesh.userData.phantomBrick = true; phantomDrawn++; }
     rt.ringGroup.add(mesh);
+    // glass edge: the brick's own top outline, bright
+    const pts: THREE.Vector3[] = [];
+    for (let k = 0; k <= 6; k++) {
+      const [cx, cy] = CORNERS[k % 6];
+      pts.push(new THREE.Vector3(c.x + cx * PRISM_R * 1.04, c.y + cy * PRISM_R * 1.04, hexZ(c.top + layer)));
+    }
+    const edge = new THREE.Line(
+      new THREE.BufferGeometry().setFromPoints(pts),
+      new THREE.LineBasicMaterial({ color, transparent: true, opacity: Math.min(1, opacity + 0.45), depthTest: true }),
+    );
+    edge.renderOrder = 8;
+    edge.userData.terraform = true;
+    rt.ringGroup.add(edge);
   };
+  const add = (key: string, color: number, _inner: number, _outer: number, _lift: number) =>
+    addGlass(key, color, 0, 0.34);
   rt.purifyPoints = marks.filter((m) => m.kind === "purify").slice(0, 24).map((m) => {
     const [tid, i, j] = m.key.split(":").map(Number);
     const c = rt.land!.byTileId.get(tid)?.columns.find((x) => x.i === i && x.j === j)
@@ -3233,12 +3260,18 @@ function syncTerraformMarkers(rt: Runtime) {
     return c ? { x: c.x, y: c.y, z: hexZ(c.top) + 0.4 } : null;
   }).filter(Boolean) as { x: number; y: number; z: number }[];
   for (const m of marks.slice(0, 2400)) {
-    const centre = m.order === 0;
-    add(m.key, m.kind === "raise"
-        ? ({ root: 0x7de08f, sky: 0xafc4ff, tide: 0x4ec9d8, stone: 0xd8a84e, fire: 0xffa500 } as Record<string, number>)[m.element ?? ""] ?? 0x51ff7a
-        : m.kind === "purify" ? 0x16bffc : m.kind === "sprig" ? 0xb8ff6a : 0xff7a33,
-      centre ? 0.14 : 0.09, centre ? 0.34 : 0.22, 0.3);
+    const colour = m.kind === "raise"
+      ? ({ root: 0x7de08f, sky: 0xafc4ff, tide: 0x4ec9d8, stone: 0xd8a84e, fire: 0xffa500 } as Record<string, number>)[m.element ?? ""] ?? 0x51ff7a
+      : m.kind === "purify" ? 0x16bffc : m.kind === "sprig" ? 0xb8ff6a : 0xff7a33;
+    if (m.kind === "raise") {
+      const layers = Math.max(1, Math.min(64, Math.floor(m.phantom ?? 1) || 1));
+      for (let layer = 1; layer <= layers; layer++)
+        addGlass(m.key, colour, layer, Math.max(0.28, 0.58 - layer * 0.05));
+    } else add(m.key, colour, 0, 0, 0);
   }
+  (window as unknown as Record<string, unknown>).__v08TerraformMarks = marks.length;
+  (window as unknown as Record<string, unknown>).__v08GlassBricks = glassDrawn;
+  (window as unknown as Record<string, unknown>).__v08PhantomBricks = phantomDrawn;
   for (const key of [...sel].slice(0, 2400)) {
     if (key.startsWith("ghost:")) continue;
     add(key, 0xffd700, 0.23, 0.31, 0.46);
