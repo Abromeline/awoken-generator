@@ -2837,6 +2837,10 @@ body.defeat-flash {
 .beacon-switch:hover{border-color:#ffd98a}
 .beacon-switch.lit{border-color:#ffd700;box-shadow:0 0 14px rgba(255,215,0,0.35);color:#ffd98a}
 .beacon-switch:disabled{opacity:0.6;cursor:wait}
+.beacon-burn{
+  position:fixed;right:90px;bottom:398px;z-index:1000;max-width:300px;text-align:right;
+  font-size:12.5px;color:#e5cf9a;letter-spacing:0.3px;text-shadow:0 1px 4px #000;pointer-events:none;
+}
 .beacon-switch-note{
   position:fixed;right:90px;bottom:473px;z-index:1000;max-width:300px;
   background:rgba(24,19,10,0.92);border:1px solid #8a6f35;border-radius:6px;
@@ -2873,6 +2877,7 @@ body.defeat-flash {
      344 + the pill's ≈44 height + 8). */
   .beacon-switch{right:20px;bottom:344px;font-size:13px;padding:8px 12px}
   .beacon-switch-note{right:20px;bottom:396px;max-width:230px}
+  .beacon-burn{right:20px;bottom:316px;max-width:230px}
   /* The homeland bag, lowered into the champion button's
      column by the backpack build, stands over the deck
      mark's centre at this width. Let the bag ride below

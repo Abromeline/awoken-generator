@@ -1293,6 +1293,27 @@ export interface BattleStateView {
   lighthouseLit: boolean;
   waveIntensity: number;
   bastionDim?: number;
+  /** How long the beacon can burn from the ledgers standing
+   *  now — banked minutes vs Shadow Matter fuel (1 per 4
+   *  minutes), whichever ends first — and which ledger ends
+   *  it. Shown beside the switch so a gutter is never a
+   *  surprise (Nigel, 2026-12-23). */
+  beaconBurnMs?: number;
+  beaconBurnLimit?: "bank" | "shadow" | "none";
+}
+
+/** The burn line beside the beacon switch, in plain words. */
+export function beaconBurnLine(battle: BattleStateView): string {
+  const ms = Math.max(0, battle.beaconBurnMs ?? Math.min(battle.protectionBankMs || 0, (battle.shadowMatter || 0) * 4 * 60000));
+  if (ms <= 0) {
+    if ((battle.shadowMatter || 0) <= 0 && (battle.protectionBankMs || 0) > 0) return "No burn left — Shadow Matter stands empty";
+    if ((battle.protectionBankMs || 0) <= 0 && (battle.shadowMatter || 0) > 0) return "No burn left — no banked protection";
+    return "No burn left — bank and Shadow Matter stand empty";
+  }
+  const mins = ms / 60000;
+  const span = mins >= 90 ? `${(mins / 60).toFixed(1)} hours` : mins >= 1 ? `${Math.round(mins)} min` : `${Math.max(1, Math.round(ms / 1000))} sec`;
+  const limit = battle.beaconBurnLimit === "shadow" ? "Shadow Matter ends first" : battle.beaconBurnLimit === "bank" ? "banked minutes end first" : "";
+  return `${battle.lighthouseLit ? "Burn left" : "Will burn"}: ${span}${limit ? ` — ${limit}` : ""}`;
 }
 /** The First Seed's hold (Nigel via Wake, 2026-10-17): the
  *  Starfall Bastion intro's ledger, as the server reckons it. */
