@@ -11690,6 +11690,72 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
             return <polygon key={`water-${c.i}-${c.j}`} data-water-cell={c.source ? "source" : c.lake ? "lake" : "flow"}
               points={hexCellPoints(cx, cy, size / 17, 1.16)} fill="#2e9fd8" opacity={1} pointerEvents="none" />;
           })}
+
+          {/* TIDE BENDING on the flat face (Nigel, 2026-12-23):
+              orbs lifted from the pool and thrown, the wave
+              wall standing and crashing, idle ribbons over
+              pools near resting Tide Awokin. */}
+          {((water as any).bending ?? []).filter((b: any) => marchNow - b.at < 2600).map((b: any) => {
+            const size = HEX_BASE_SIZE * zoom;
+            const at = (q: number, r: number) => { const { px, py } = isoOffset(q, r, size);
+              return { cx: 250 + px + pan.x, cy: 170 + py + pan.y }; };
+            const pool = at(b.poolQ, b.poolR), to = at(b.toQ, b.toR);
+            const t = Math.min(1, (marchNow - b.at) / (b.kind === "orb" ? 1500 : 2600));
+            if (b.kind === "orb") {
+              const k = t < 0.35 ? 0 : Math.min(1, (t - 0.35) / 0.45);
+              const cx = pool.cx + (to.cx - pool.cx) * k;
+              const cy = pool.cy + (to.cy - pool.cy) * k - Math.sin(Math.PI * Math.min(1, t / 0.8)) * size * 0.9;
+              const rad = size * 0.34 * b.size * (t < 0.35 ? 0.55 + t / 0.35 * 0.45 : 1);
+              return <g key={`bend-${b.id}`} data-tide-bending="orb" pointerEvents="none">
+                {t < 0.35 && [0,1,2,3,4].map(n => <line key={n}
+                  x1={pool.cx + Math.cos(n / 5 * 6.28) * rad} y1={pool.cy + Math.sin(n / 5 * 6.28) * rad * 0.4}
+                  x2={cx} y2={cy + rad * 0.7} stroke="#8fdcf5" strokeWidth={2} opacity={0.85} />)}
+                {t <= 0.8 && <><circle cx={cx} cy={cy} r={rad} fill="#37b6dd" opacity={0.55} />
+                  <circle cx={cx - rad * 0.35} cy={cy - rad * 0.35} r={rad * 0.3} fill="#eaf7fd" opacity={0.9} /></>}
+                {t > 0.8 && Array.from({ length: 18 }, (_, n) => { const a = n / 18 * 6.28, d = (t - 0.8) / 0.2;
+                  return <circle key={n} cx={to.cx + Math.cos(a) * rad * 2.2 * d}
+                    cy={to.cy + Math.sin(a) * rad * d + d * d * rad} r={2.4} fill="#bdeafb" opacity={1 - d} />; })}
+              </g>;
+            }
+            const W = size * 1.5 * b.size, H = size * 1.7 * b.size;
+            const crash = (t < 0.45 ? t / 0.45 * 0.35 : t < 0.7 ? 0.35 + (t - 0.45) / 0.25 * 0.65 : 1 - (t - 0.7) / 0.3);
+            const cx = pool.cx + (to.cx - pool.cx) * crash * 0.4, cy = pool.cy + (to.cy - pool.cy) * crash * 0.4;
+            return <g key={`bend-${b.id}`} data-tide-bending="wave" pointerEvents="none" opacity={t > 0.85 ? 1 - (t - 0.85) / 0.15 : 1}>
+              <path d={`M ${cx - W} ${cy} Q ${cx - W * 0.4} ${cy - H} ${cx + W * 0.25} ${cy - H * 0.92}
+                        Q ${cx + W * 0.8} ${cy - H * 0.55} ${cx + W} ${cy} Z`}
+                fill="#2ea8d8" opacity={0.6} />
+              {[0.25, 0.45, 0.65, 0.85].map((v, n) => <path key={n}
+                d={`M ${cx - W * (1 - v * 0.25)} ${cy - H * v * 0.35} Q ${cx} ${cy - H * (0.35 + v * 0.6)} ${cx + W * (1 - v * 0.2)} ${cy - H * v * 0.3}`}
+                fill="none" stroke="#c9eefb" strokeWidth={2} opacity={0.75} />)}
+              {Array.from({ length: 16 }, (_, n) => <circle key={n}
+                cx={cx - W + n / 15 * W * 2} cy={cy - H * (0.92 - Math.abs(n / 15 - 0.5) * 0.35) - ((marchNow / 90 + n * 37) % 14)}
+                r={2.2} fill="#dff4fc" opacity={0.9} />)}
+            </g>;
+          })}
+          {placements.filter((pl: any) => { const el = pl.elements;
+              const life = passiveLives.find((l: any) => l.awakenedId === pl.awakenedId);
+              if (life && !["bend", "rain", "wander"].includes(life.intent)) return false;
+              return el && el.tide > 0 && el.tide >= Math.max(el.root ?? 0, el.sky ?? 0, el.stone ?? 0, el.fire ?? 0); })
+            .slice(0, 12).map((pl: any) => {
+              const near = water.cells.map(c => ({ c, d: Math.hypot(c.i / 17 - (pl.posQ ?? 0), c.j / 17 - (pl.posR ?? 0)) }))
+                .sort((a, b) => a.d - b.d)[0];
+              if (!near || near.d > 1) return null;
+              const size = HEX_BASE_SIZE * zoom;
+              const { px, py } = isoOffset(near.c.i / 17, near.c.j / 17, size);
+              const cx = 250 + px + pan.x, cy = 170 + py + pan.y;
+              const ph = marchNow / 900 + pl.awakenedId;
+              return <g key={`idle-${pl.awakenedId}`} data-tide-idle="" pointerEvents="none">
+                {[0, 1].map(k => <ellipse key={k} cx={cx} cy={cy - size * (0.32 + k * 0.16) + Math.sin(ph * 1.7 + k) * 3}
+                  rx={size * (0.62 - k * 0.18)} ry={size * (0.2 - k * 0.05)} fill="none"
+                  stroke="#54c8ec" strokeWidth={2.5} opacity={0.65 - k * 0.2}
+                  strokeDasharray={`${size * 0.5} ${size * 0.22}`} strokeDashoffset={ph * (k ? -18 : 18)} />)}
+                {Array.from({ length: 14 }, (_, n) => { const a = ph * 1.4 + n / 14 * 6.28;
+                  const fall = ((marchNow / 1400 + n * 0.37) % 1);
+                  return <circle key={n} cx={cx + Math.cos(a) * size * 0.5}
+                    cy={cy - size * 0.55 + fall * size * 0.5} r={2} fill="#bdeafb" opacity={0.9} />; })}
+              </g>;
+            })}
+
           {/* Ripples where rain meets standing water:
               every pool/lake cell under Create Water rain
               or the ambient storm (Nigel, 2026-12-22). */}
