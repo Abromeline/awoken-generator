@@ -13332,8 +13332,9 @@ async function settleTransientWorkings(ownerKey: string, tiles: any[]): Promise<
  * AC bonus above 10, in minutes — a Fray buys one minute)
  * and may pay Shadow Matter by the same number; the
  * LIGHTHOUSE — lit by the Tender's own hand, never by
- * default — spends the banked minutes, drinks Shadow Matter
- * for its upkeep while it burns, holds all spawning shut,
+ * default — spends the banked minutes (the Shadow Matter
+ * upkeep stands removed until the rebalance, 2026-12-23),
+ * holds all spawning shut,
  * pushes the standing waves back and resets the wave
  * intensity to 1; unlit, every weather change steps the
  * intensity up. Everything settles lazily from timestamps on
@@ -13784,17 +13785,17 @@ export function blackGateStepFor(facing: string): readonly [number, number] | nu
     : null;
 }
 const DEFENCE_WORK_ENGAGE = 2.5; // a work is raised when the dark comes within her reach + this
-/** THE LIGHTHOUSE'S SHADOW UPKEEP — RULED (Nigel, 2026-10-24:
- *  "1 shadow matter 4 min"): while the light burns it drinks
- *  ONE Shadow Matter per FOUR minutes lit, on top of the
- *  banked minutes it spends. The hoard (shadow_matter) is a
- *  REAL column, so the rate is carried per minute below as an
- *  exact quarter (0.25) and fractions accrue lawfully across
- *  settlements — nothing is rounded away, nothing invented.
- *  When the hoard cannot pay, the light gutters out at the
- *  hour the fuel runs dry — protection is never silently
- *  free. */
-export const LIGHTHOUSE_SHADOW_UPKEEP_PER_FOUR_MINUTES = 1;
+/** THE LIGHTHOUSE'S SHADOW UPKEEP — REMOVED (Nigel,
+ *  2026-12-23: "remove the dark matter cost from keeping
+ *  beacons lit until we rebalance the system"). The old
+ *  rate (2026-10-24: "1 shadow matter 4 min") stands
+ *  suspended at ZERO: a lit beacon drinks no Shadow
+ *  Matter, an empty hoard never gutters it and never
+ *  refuses the lighting — the banked protection minutes
+ *  are the whole cost of the burn until the rebalance
+ *  reprices it. The named constant stays so the
+ *  rebalance is one number, not a rebuild. */
+export const LIGHTHOUSE_SHADOW_UPKEEP_PER_FOUR_MINUTES = 0;
 export const LIGHTHOUSE_SHADOW_UPKEEP_PER_MINUTE = LIGHTHOUSE_SHADOW_UPKEEP_PER_FOUR_MINUTES / 4;
 /** Presence, for the protection pause: the lighthouse's burn
  *  is settled only across map-read gaps no longer than this —
@@ -13907,17 +13908,19 @@ function weatherReignCount(): number {
 
 type BattleStateView = { shadowMatter: number; protectionBankMs: number; lighthouseLit: boolean; waveIntensity: number; bastionDim: number; beaconBurnMs: number; beaconBurnLimit: "bank" | "shadow" | "none" };
 
-/** How long the beacon can actually burn from the two ledgers
- *  standing now: banked protection minutes and Shadow Matter
- *  fuel (1 per 4 minutes), whichever ends first. This is the
- *  number the switch shows, so a gutter is never a surprise
- *  (Nigel, 2026-12-23: beacons were going out with no word
- *  why). */
+/** How long the beacon can actually burn from the ledger
+ *  standing now: the banked protection minutes alone —
+ *  the Shadow Matter cost stands removed until the
+ *  rebalance (Nigel, 2026-12-23), so the hoard neither
+ *  shortens the burn nor ends it. This is the number the
+ *  switch shows, so a gutter is never a surprise. The
+ *  shadowMatter argument stays for the callers' shape and
+ *  is read by nothing. */
 export function beaconBurnRemaining(bankMs: number, shadowMatter: number): { ms: number; limit: "bank" | "shadow" | "none" } {
+  void shadowMatter;
   const bank = Math.max(0, bankMs || 0);
-  const fuelMs = Math.max(0, shadowMatter || 0) * 4 * 60000;
-  if (bank <= 0 || fuelMs <= 0) return { ms: 0, limit: bank <= 0 && fuelMs <= 0 ? "none" : bank <= 0 ? "bank" : "shadow" };
-  return fuelMs < bank ? { ms: Math.floor(fuelMs), limit: "shadow" } : { ms: Math.floor(bank), limit: "bank" };
+  if (bank <= 0) return { ms: 0, limit: "none" };
+  return { ms: Math.floor(bank), limit: "bank" };
 }
 
 /** The battle ledgers as the map serves them (read-only). */
@@ -14056,12 +14059,12 @@ async function creditBattleKill(ownerKey: string, kind: string, groundElement: s
  *  present: the burn is reckoned between homeland reads, and
  *  a silence longer than the presence gap burns nothing
  *  (returning to the home screen pauses the timer; the
- *  banked remainder persists untouched). The light also
- *  drinks its shadow upkeep — ONE Shadow Matter per FOUR
- *  minutes lit (LIGHTHOUSE_SHADOW_UPKEEP_PER_FOUR_MINUTES,
- *  ruled by Nigel 2026-10-24); when the hoard runs dry mid-burn the
- *  light gutters out at the hour the fuel ends — the minutes
- *  it never burned stay banked. While lit: no spawning (the
+ *  banked remainder persists untouched). The light drinks
+ *  NO Shadow Matter — that cost stands removed until the
+ *  rebalance (Nigel, 2026-12-23;
+ *  LIGHTHOUSE_SHADOW_UPKEEP_PER_FOUR_MINUTES = 0), so an
+ *  empty hoard never gutters it; only the bank running
+ *  dry puts it out. While lit: no spawning (the
  *  spawn pass reads the same flag), the standing dark is
  *  PUSHED BACK (driven off the land, no bounty — peace, not
  *  victory), and the wave intensity stands reset at 1 under
@@ -14083,15 +14086,15 @@ async function settleProtection(ownerKey: string): Promise<void> {
     const gap = Math.max(0, now - settledAt);
     let burnMs = gap <= PROTECTION_ONLINE_GAP_MS ? gap : 0;
     if (burnMs > 0) {
-      // The upkeep drinks first in the reckoning: the light
-      // burns only while BOTH the bank and the fuel last.
+      // The bank alone bounds the burn (the Shadow Matter
+      // upkeep stands at zero until the rebalance).
       const fuelMs = LIGHTHOUSE_SHADOW_UPKEEP_PER_MINUTE > 0
         ? Math.floor((shadow / LIGHTHOUSE_SHADOW_UPKEEP_PER_MINUTE) * 60000)
         : Number.POSITIVE_INFINITY;
       const litMs = Math.min(burnMs, bank, fuelMs);
       shadow -= (litMs / 60000) * LIGHTHOUSE_SHADOW_UPKEEP_PER_MINUTE;
       bank -= litMs;
-      if (litMs < burnMs) lit = false; // the bank or the fuel ran dry mid-burn
+      if (litMs < burnMs) lit = false; // the bank ran dry mid-burn
       if (bank <= 0) { bank = 0; lit = false; }
     }
     if (lit) {
@@ -14125,7 +14128,7 @@ async function settleProtection(ownerKey: string): Promise<void> {
   // settle walked (a lighting or a dousing landing between
   // the read above and this write), the hand's word stands.
   // The one turn of the switch that is this settle's own to
-  // make is the gutter: a burn that ran its bank or its fuel
+  // make is the gutter: a burn that ran its bank
   // dry puts the light OUT, as the protection law has always
   // ruled. A stale write-back here once reverted a lighting
   // whole without a sound: the cradle read the land doused
@@ -28692,15 +28695,11 @@ export const handlers = {
       if (!row || Math.max(0, Number(row.bank) || 0) <= 0) {
         badRequest("The lighthouse stands dark for want of banked protection — kills buy the light. Fell the dark, and their minutes are yours to burn.");
       }
-      // THE FUEL CHECK (Nigel, 2026-12-23: beacons not staying
-      // lit): lighting never checked the Shadow Matter hoard,
-      // so with an empty hoard the light lit by hand and
-      // guttered at the very next settle, silently. Refuse
-      // plainly at the switch, naming the want — the same
-      // plain refusal the bank already gives.
-      if (Math.max(0, Number(row.shadow) || 0) <= 0) {
-        badRequest("The lighthouse stands dark for want of Shadow Matter — the light drinks one Shadow Matter every four minutes it burns, and your hoard stands empty. Fell the dark to gather it, then light the beacon.");
-      }
+      // NO FUEL CHECK (Nigel, 2026-12-23): the dark matter
+      // cost of keeping beacons lit stands removed until
+      // the rebalance — an empty Shadow Matter hoard never
+      // refuses the lighting. Banked minutes are the whole
+      // price of the burn.
       sqlite.prepare("DELETE FROM homeland_wanderers WHERE owner_key = ?").run(ownerKey);
       sqlite.prepare("UPDATE tender_progress SET lighthouse_lit = 1, lighthouse_settled_at = ?, wave_intensity = 1, intensity_reign_mark = ? WHERE owner_key = ?")
         .run(now, weatherReignCount(), ownerKey);

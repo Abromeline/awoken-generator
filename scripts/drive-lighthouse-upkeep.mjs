@@ -1,24 +1,19 @@
-// drive-lighthouse-upkeep — THE LIGHTHOUSE'S SHADOW UPKEEP,
-// RULED (Nigel, 2026-10-24: "1 shadow matter 4 min").
-// One Shadow Matter per FOUR minutes lit, replacing the
-// flagged placeholder of 1 per minute that stood since the
-// 2026-10-23 engine build.
-// The hoard (shadow_matter) is a REAL column, so the rate
-// accrues lawfully in fractions — proven here against the
-// real server on a scratch DATA_DIR, through the lazy
-// settlement itself (settleProtection, reckoned on map reads):
-//   §S THE SEAM: the ruled constant stands in the source —
-//      one per four minutes, the per-minute rate an exact
-//      quarter of it; the old placeholder is gone.
-//   §A THE RATE, LIVED: 3 minutes lit costs 0.75; one more
-//      minute brings the four-minute total to exactly 1;
-//      five more (nine in all) bring it to 2.25 — fractions
-//      carried across settlements, never rounded.
-//   §B THE PAUSE STANDS: a ten-minute absence burns nothing
-//      and the light stays lit.
-//   §C THE GUTTER STANDS: a hoard of 0.1 buys exactly 0.4
-//      minutes of light (24s of bank), then the light goes
-//      out and the unburned minutes stay banked.
+// drive-lighthouse-upkeep — THE DARK MATTER COST REMOVED
+// (Nigel, 2026-12-23: "remove the dark matter cost from
+// keeping beacons lit until we rebalance the system").
+// The old upkeep (2026-10-24: 1 Shadow Matter per 4
+// minutes lit) stands suspended at zero. Proven here
+// against the real server on a scratch DATA_DIR, through
+// the lazy settlement itself (settleProtection):
+//   §S THE SEAM: the upkeep constant stands at ZERO.
+//   §A NO DRINK: 3, 4 and 9 minutes lit cost NO Shadow
+//      Matter at all; the banked minutes still burn.
+//   §B THE PAUSE STANDS: a ten-minute absence burns
+//      nothing and the light stays lit.
+//   §C EMPTY HOARD, BANK DRY: with 0.1 Shadow the light
+//      burns the full minute and stays lit (no fuel
+//      gutter); when the BANK runs dry it gutters, and
+//      the hoard is untouched either way.
 // Run after `npm run build` (the drive boots server/dist).
 import { readFileSync, mkdtempSync } from "node:fs";
 import { join, dirname } from "node:path";
@@ -63,15 +58,15 @@ const db = new Database(join(process.env.DATA_DIR, "app.db"));
 const progOf = (ownerKey) => db.prepare("SELECT * FROM tender_progress WHERE owner_key = ?").get(ownerKey);
 
 /* ── §S THE SEAM ──────────────────────────────────────────── */
-console.log("§S the seam — the ruled rate stands in the source");
+console.log("§S the seam — the upkeep stands at zero until the rebalance");
 {
   const actions = readFileSync("server/src/actions.ts", "utf8");
-  ok("one Shadow Matter per four minutes stands as the named constant",
-    actions.includes("export const LIGHTHOUSE_SHADOW_UPKEEP_PER_FOUR_MINUTES = 1;"));
-  ok("the per-minute rate is an exact quarter of it (0.25 — the hoard is REAL, fractions lawful)",
+  ok("the Shadow Matter upkeep constant stands at ZERO",
+    actions.includes("export const LIGHTHOUSE_SHADOW_UPKEEP_PER_FOUR_MINUTES = 0;"));
+  ok("the per-minute rate derives from it (zero while suspended)",
     actions.includes("export const LIGHTHOUSE_SHADOW_UPKEEP_PER_MINUTE = LIGHTHOUSE_SHADOW_UPKEEP_PER_FOUR_MINUTES / 4;"));
-  ok("the placeholder (1 per minute) is gone",
-    !actions.includes("LIGHTHOUSE_SHADOW_UPKEEP_PER_MINUTE = 1;"));
+  ok("no Shadow Matter refusal at the lighting switch",
+    !actions.includes("stands dark for want of Shadow Matter"));
 }
 
 /* ── The Tender and the lit light ─────────────────────────── */
@@ -107,24 +102,24 @@ async function settleAfter(ms) {
 }
 
 /* ── §A THE RATE, LIVED ───────────────────────────────────── */
-console.log("§A the rate lived — 3 min costs 0.75, 4 min costs 1, 9 min costs 2.25");
+console.log("§A no drink — 3, 4 and 9 minutes lit cost no Shadow Matter; bank still burns");
 {
   let p = await settleAfter(3 * 60000);
   console.log(`  after 3 lit minutes: shadow ${p.shadow_matter}, bank ${p.protection_bank_ms}`);
-  ok("3 minutes lit cost three quarters of one Shadow Matter (fractions accrue, nothing rounded)",
-    near(10 - p.shadow_matter, 0.75, 0.02), `spent ${10 - p.shadow_matter}`);
+  ok("3 minutes lit cost NO Shadow Matter",
+    near(p.shadow_matter, 10, 0.001), `shadow ${p.shadow_matter}`);
   ok("3 minutes lit burned ~3 minutes of banked protection", near(3600000 - p.protection_bank_ms, 180000, 2000), `${3600000 - p.protection_bank_ms}`);
   p = await settleAfter(1 * 60000);
   console.log(`  after 4 lit minutes: shadow ${p.shadow_matter}, bank ${p.protection_bank_ms}`);
-  ok("four minutes lit cost exactly ONE Shadow Matter in all", near(10 - p.shadow_matter, 1, 0.02), `spent ${10 - p.shadow_matter}`);
+  ok("four minutes lit cost NO Shadow Matter", near(p.shadow_matter, 10, 0.001), `shadow ${p.shadow_matter}`);
   // Five more minutes, in two present stretches: a single
   // five-minute silence sits on the presence gap's edge and
   // reads as absence by a hair — the pause law, not the rate.
   await settleAfter(150000);
   p = await settleAfter(150000);
   console.log(`  after 9 lit minutes: shadow ${p.shadow_matter}, bank ${p.protection_bank_ms}`);
-  ok("nine minutes lit cost 2.25 Shadow Matter in all", near(10 - p.shadow_matter, 2.25, 0.02), `spent ${10 - p.shadow_matter}`);
-  ok("the light still burns (bank and fuel both stand)", p.lighthouse_lit === 1);
+  ok("nine minutes lit cost NO Shadow Matter", near(p.shadow_matter, 10, 0.001), `shadow ${p.shadow_matter}`);
+  ok("the light still burns (bank stands)", p.lighthouse_lit === 1);
 }
 
 /* ── §B THE PAUSE STANDS ──────────────────────────────────── */
@@ -137,18 +132,24 @@ console.log("§B the pause — a long absence burns nothing");
   ok("the light stays lit across the absence", p.lighthouse_lit === 1);
 }
 
-/* ── §C THE GUTTER STANDS ─────────────────────────────────── */
-console.log("§C the gutter — when the fuel runs dry mid-burn, the unburned minutes stay banked");
+/* ── §C EMPTY HOARD, BANK DRY ───────────────────────────── */
+console.log("§C empty hoard never gutters; the bank running dry does");
 {
   db.prepare("UPDATE tender_progress SET shadow_matter = 0.1 WHERE owner_key = ?").run(ownerKey);
   const bankBefore = progOf(ownerKey).protection_bank_ms;
-  const p = await settleAfter(1 * 60000);
-  console.log(`  gutter: shadow ${p.shadow_matter}, bank ${bankBefore} -> ${p.protection_bank_ms}, lit ${p.lighthouse_lit}`);
-  ok("0.1 Shadow Matter bought exactly its fuel: 0.4 minutes (24s) of bank burned, no more",
-    near(bankBefore - p.protection_bank_ms, 24000, 2000), `${bankBefore - p.protection_bank_ms}`);
-  ok("the hoard is spent to zero, never below", near(p.shadow_matter, 0, 0.001), `${p.shadow_matter}`);
-  ok("the light guttered out when the fuel ran dry", p.lighthouse_lit === 0);
-  ok("the unburned minutes stay banked", p.protection_bank_ms > 0, `${p.protection_bank_ms}`);
+  let p = await settleAfter(1 * 60000);
+  console.log(`  near-empty hoard: shadow ${p.shadow_matter}, bank ${bankBefore} -> ${p.protection_bank_ms}, lit ${p.lighthouse_lit}`);
+  ok("a full minute burned from the bank (no fuel bound)",
+    near(bankBefore - p.protection_bank_ms, 60000, 2000), `${bankBefore - p.protection_bank_ms}`);
+  ok("the hoard is untouched", near(p.shadow_matter, 0.1, 0.001), `${p.shadow_matter}`);
+  ok("the light stays lit on a near-empty hoard", p.lighthouse_lit === 1);
+  // Bank dry: 30s of bank, a present minute — gutters at the bank's end.
+  db.prepare("UPDATE tender_progress SET protection_bank_ms = 30000, shadow_matter = 0 WHERE owner_key = ?").run(ownerKey);
+  p = await settleAfter(1 * 60000);
+  console.log(`  bank dry: shadow ${p.shadow_matter}, bank ${p.protection_bank_ms}, lit ${p.lighthouse_lit}`);
+  ok("the bank burned to zero, never below", p.protection_bank_ms === 0, `${p.protection_bank_ms}`);
+  ok("the light guttered when the BANK ran dry", p.lighthouse_lit === 0);
+  ok("the empty hoard is still empty (nothing drank, nothing owed)", p.shadow_matter === 0, `${p.shadow_matter}`);
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);
