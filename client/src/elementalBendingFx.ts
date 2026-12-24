@@ -20,6 +20,39 @@ export type BendMode = "defend" | "work" | "idle";
 export const BEND_MAX_AWOKIN = 12;
 export const BEND_ORBIT_MAX = 8;
 
+/** SCALE TRUTH (Nigel's photo, 2026-12-23): the first
+ * bending drew Stone guard bricks 2.85x a real map brick
+ * (hexBrickGeometry scaled 0.52) on a 2.5-3.1 orbit, so
+ * they read as a conjured cluster — a facade. Bodies now
+ * stand at world grain: a Stone guard brick IS one map
+ * brick (prism radius LATTICE_S/sqrt3, one edge tall, the
+ * carried-brick road), the other bodies are sprite
+ * measures under the figure's own height (4.2), and the
+ * orbit clears the body without leaving its attention.
+ * Tide orb/wave sizes reckon from the volume actually
+ * drawn, capped — never a territory-wide sphere for a
+ * few level-cells of water. Keeper measures, flagged. */
+export const BEND_STONE_BRICK_R = (8.05 / 17) / Math.sqrt(3); // PRISM_R
+export const BEND_BODY_SIZE: Record<BendElement, number> = {
+  stone: BEND_STONE_BRICK_R * 2, root: 0.95, fire: 0.85, sky: 0.7,
+};
+export function bendOrbitRadius(mode: BendMode): number {
+  return mode === "defend" ? 2.0 : mode === "work" ? 1.8 : 1.6;
+}
+/** Orb radius from drawn volume (level-cells): cube-root
+ * growth, capped at 1.5 world units (under figure height). */
+export function tideOrbRadius(volume: number): number {
+  return Math.min(1.5, Math.max(0.34, 0.42 * Math.cbrt(Math.max(0.5, volume))));
+}
+/** Wave wall half-width / height / curl from body size
+ * (server size 1..3), capped under two territories wide
+ * and one figure tall. */
+export function tideWaveDims(size: number): { halfW: number; h: number; curl: number } {
+  const s = Math.max(0.5, Math.min(3, size || 1));
+  return { halfW: Math.min(5.5, 2.2 + s * 1.6), h: Math.min(4.2, 1.8 + s * 1.2),
+    curl: Math.min(2.4, 0.9 + s * 0.6) };
+}
+
 /** The whim intent each element's bending rides. Tide's
  * bending is its own build (orb/wave); it is not claimed
  * here. */
