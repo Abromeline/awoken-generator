@@ -7159,6 +7159,32 @@ function syncWater(rt: Runtime, p: VoxelLand3DProps) {
     }
     (window as any).__v08WaterEmitters = { ...counts, total: emitters.length,
       passiveTideBodies: p.water?.passiveTide?.bodies ?? 0, at: Date.now() };
+    // LOCAL SPRINGS (Nigel, 2026-12-24): a spring is a
+    // source water block where enough full blocks joined
+    // — drawn as a bright exact-hex cap bubbling on that
+    // column's surface, wherever it stands. No territory
+    // spring mark; the water itself carries it.
+    const springs = cells.filter(c => c.source);
+    if (springs.length) {
+      const pos: number[] = [];
+      for (const c of springs.slice(0, 2000)) {
+        const at = axialWorld(c.i / 17, c.j / 17);
+        const z = hexZ(c.ground + Math.min(c.level, 32) / 8) + 0.12;
+        const ring = CORNERS.map(([cx, cy]) => [at.x + cx * PRISM_R * 0.62, at.y + cy * PRISM_R * 0.62, z]);
+        for (let k = 0; k < 6; k++) pos.push(at.x, at.y, z + HEX_HEIGHT * 0.22, ...ring[k], ...ring[(k + 1) % 6]);
+      }
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+      const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: "#dff4fc", transparent: true,
+        opacity: 0.9, depthWrite: false, side: THREE.DoubleSide,
+        polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 }));
+      mesh.frustumCulled = false; mesh.renderOrder = 6;
+      (mesh as any).userData.waterSprings = springs.length;
+      group.add(mesh);
+    }
+    (window as any).__v08WaterSprings = { count: springs.length,
+      columns: springs.slice(0, 24).map(c => ({ i: c.i, j: c.j, tileId: c.tileId })),
+      territoryTracked: false, at: Date.now() };
   }
 
   // BEND WORK (Nigel, 2026-12-24): landed bending drawn

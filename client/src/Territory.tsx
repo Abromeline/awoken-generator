@@ -11759,6 +11759,21 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
               points={hexCellPoints(cx, cy, size / 17, 1.16)} fill="#2e9fd8" opacity={1} pointerEvents="none" />;
           })}
 
+          {/* LOCAL SPRING MARK, flat face (Nigel,
+              2026-12-24): the source block where enough
+              full water joined — bright hex on that
+              column, no territory spring. */}
+          {water.cells.filter((c) => c.source).slice(0, 400).map((c) => {
+            const t = tiles.find((x) => x.id === c.tileId); if (!t) return null;
+            const size = HEX_BASE_SIZE * zoom;
+            const { px, py } = isoOffset(c.i / 17, c.j / 17, size);
+            const cx = 250 + px + pan.x, cy = 170 + py + pan.y - tileLiftPx(t, zoom);
+            return <g key={`spring-${c.i}-${c.j}`} data-water-spring="" pointerEvents="none">
+              <polygon points={hexCellPoints(cx, cy, size / 17, 0.72)} fill="#dff4fc" opacity={0.95} />
+              <circle cx={cx} cy={cy} r={Math.max(1.6, size / 17 * 0.22)} fill="#ffffff" opacity={0.95} />
+            </g>;
+          })}
+
           {/* WATERFALL MARK, flat face (Nigel, 2026-12-24):
               where a cell's surface stands over half a hex
               above its neighbour, falling streaks + foam

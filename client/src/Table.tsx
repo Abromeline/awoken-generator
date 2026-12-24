@@ -4932,6 +4932,18 @@ export default function Table({ campaignDoor = false }: { campaignDoor?: boolean
                 return <polygon key={`water-${c.i}-${c.j}`} data-water-cell={c.source ? "source" : c.lake ? "lake" : "flow"}
                   points={hexCellPoints(origin.cx + px, origin.cy + py, TILE_SIZE / 17, 1.16)} fill="#2e9fd8" opacity={1} pointerEvents="none" />;
               })}
+              {/* LOCAL SPRING MARK, Table (Nigel,
+                  2026-12-24): source block where enough
+                  full water joined, same column as homeland. */}
+              {(((shared as any).water?.cells ?? []) as any[]).filter((c: any) => c.source).slice(0, 400).map((c: any) => {
+                const origin = centerOf("0,0"); if (!origin) return null;
+                const { px, py } = isoOffset(c.i / 17, c.j / 17, TILE_SIZE);
+                const cx = origin.cx + px, cy = origin.cy + py;
+                return <g key={`spring-${c.i}-${c.j}`} data-water-spring="" pointerEvents="none">
+                  <polygon points={hexCellPoints(cx, cy, TILE_SIZE / 17, 0.72)} fill="#dff4fc" opacity={0.95} />
+                  <circle cx={cx} cy={cy} r={Math.max(1.6, TILE_SIZE / 17 * 0.22)} fill="#ffffff" opacity={0.95} />
+                </g>;
+              })}
               {/* WATERFALL MARK, Table (Nigel, 2026-12-24):
                   same fall as homeland — streaks + foam at
                   the lip where surface drops over half a hex. */}

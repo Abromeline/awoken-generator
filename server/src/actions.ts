@@ -14478,13 +14478,12 @@ export async function fireWorldEvent(ownerKey: string, kind: WorldEventKind,
  * editor) orders Tide Awokin to converge over a tile and
  * rain, costing Tide attunement points over time.
  * Keeper measures, flagged for Nigel's play: level 1–8,
- * flow step 2s, basin = 7 contained sources, large body
- * = 19 cells, evaporation 1 level / 30 min unfed shallow
- * (sprigs mitigate up to 90%), rain 1 Tide point / 10s,
- * rain source cap 19, settle caps elapsed at 10 min so
- * absence never quietly deletes a Tender's water. */
+ * flow step 2s, large body = 19 cells, evaporation
+ * 1 level / 30 min unfed shallow (sprigs mitigate up
+ * to 90%), rain 1 Tide point / 10s, settle caps elapsed
+ * at 10 min so absence never quietly deletes a
+ * Tender's water. Local spring threshold below. */
 export const WATER_MAX_LEVEL = 8;
-export const WATER_BASIN_SOURCES = 7;
 export const WATER_LARGE_BODY = 19;
 export const WATER_RAIN_TIDE_PER_10S = 1;
 /* HEIGHTFIELD WATER (Nigel, 2026-12-23): every column's
@@ -14496,8 +14495,8 @@ export const WATER_RAIN_TIDE_PER_10S = 1;
  * lowest spill point and spills there, and pours off
  * cliffs as waterfalls. Different bodies stand at
  * different heights; connected water equalizes. No
- * basin flag decides pooling. Sources/lakes still
- * emit (infinity earned by the basin), rain/soil/
+ * basin flag decides pooling. Springs still
+ * emit (infinity earned by gathered water), rain/soil/
  * evaporation/steam/events stand as before.
  * Keeper measures: flow time-constant 4s, depth cap
  * 4 hexes (level 32), smallest standing level 0.01. */
@@ -14505,17 +14504,28 @@ export const WATER_FLOW_TAU_SEC = 4;
 export const WATER_MAX_DEPTH_LEVEL = 32;
 export const WATER_MIN_LEVEL = 0.01;
 /* BASIN FILL / BODY GROWTH (Nigel, 2026-12-23 — his
- * pond "hasnt grown"): a source/lake body refilled only
+ * pond "hasnt grown"): a spring-fed body refilled only
  * to level 8, one hex of depth, so its surface could
  * never rise past the first inner rim column and the
  * body never spread to fill its basin. Earned infinity
- * now fills: a contained source/lake body rises toward
+ * now fills: a contained spring-fed body rises toward
  * its lowest spill point over time, and the flow below
  * spreads it over every column the rising surface
  * reaches, until it stands at the spill and overflows
  * there. Keeper measure: surface rises 0.25 hex/minute
  * (2 levels/minute), flagged for Nigel's pricing. */
 export const WATER_BASIN_FILL_HEX_PER_MIN = 0.25;
+/* LOCAL SPRINGS (Nigel, 2026-12-24): no territory tracks
+ * its own spring. Water hex blocks spread, combine and
+ * flow in the six hex directions across territory
+ * borders; enough FULL water blocks joined in one
+ * location become a spring there — one source column at
+ * that body's point of least resistance (its lowest
+ * outlet), pushing flow onward until impassable blocks
+ * stop it. Higher water fills its basin and spills at
+ * the lowest rim point. Keeper threshold, flagged for
+ * Nigel's pricing: 7 joined full blocks (level 8). */
+export const WATER_SPRING_FULL_BLOCKS = 7;
 /* RAIN POOLING / SOAK (Nigel, 2026-12-22): rain over a
  * tile is reckoned per column against soil moisture
  * 0–100. Rain arrives at a rate (moisture points/min);
@@ -14559,10 +14569,9 @@ export const WATER_BASIN_FILL_HEX_PER_MIN = 0.25;
  * 40% + 15%/level of drop, cap 85%; drying 0.6/min
  * evaporation (less under grass, above) + Root uptake,
  * ×2 fire/baked, ×0.5 cursed; untouched soil starts at
- * 20; a pooled cell held at full level under Create
- * Water rain becomes a source (cap 19, as before), at
- * most one new source per tile per minute, so a basin
- * earns its lake over minutes, never in one settle;
+ * 20; pooled full blocks become a spring only by the
+ * local joined-body rule (2026-12-24, below) — no
+ * per-territory source promotion, no lake ledger;
  * moisture settles at most every 10s outside live
  * Create Water rain, absence capped 10 min like the
  * rest of the water. */
@@ -14653,7 +14662,7 @@ export const TIDE_BEND_WAVE_COOLDOWN_MS = 20000;
  *     face: the reservoir behind it drives flow out its
  *     face to the column in front. Head of water behind
  *     sets the rate; the reservoir truly drains unless
- *     it stands as source/lake. Paint again to turn it.
+ *     a spring feeds it. Paint again to turn it.
  * PASSIVE TIDE (Nigel): each body of water larger than
  * 13 hexes standing on a Tender's purified land raises
  * their passive Tide attunement gain; each qualifying
@@ -15208,12 +15217,11 @@ async function settleWater(ownerKey: string, tilesIn?: any[]): Promise<void> {
     }
     cell.level = Math.min(WATER_MAX_DEPTH_LEVEL, cell.level + levelDelta);
     cell.tileId = g.tile.id; cell.ground = g.ground;
-    if (promote && cell.level >= WATER_MAX_LEVEL && !cell.source) {
-      const sourcesHere = [...cells.values()].filter(c => c.source && c.tileId === g.tile.id).length;
-      // Sources promote slowly: one new source per tile
-      // per minute (Nigel, 2026-12-22 — no instant lake).
-      if (sourcesHere < 19 && isContained(i, j) && throttle("source_promote", `tile:${g.tile.id}`, 60000)) cell.source = true;
-    }
+    // No per-territory source promotion: pooled full
+    // blocks become a spring only by the local joined-
+    // body rule below (Nigel, 2026-12-24), wherever the
+    // body stands and across whatever borders it crosses.
+    void promote;
   };
   // Rain over one tile for dtMin at rateAt(column distance
   // from tile centre) pts/min: soak what the soil can
@@ -15290,9 +15298,9 @@ async function settleWater(ownerKey: string, tilesIn?: any[]): Promise<void> {
         rainingTiles.add(tile.id);
         // The rain soaks first (soil moisture), pools and
         // runs off only what the ground cannot drink;
-        // pooled columns held full under this rain become
-        // sources, and contained sources still earn the
-        // basin lake below. Rain is reckoned only for the
+        // pooled full blocks become a spring only by the
+        // local joined-body rule below. Rain is reckoned
+        // only for the
         // time it has actually fallen — no witnessed-pool
         // minimum (struck 2026-12-22, it drowned the map).
         const rainMin = Math.min(2, dtSec / 60);
@@ -15397,7 +15405,7 @@ async function settleWater(ownerKey: string, tilesIn?: any[]): Promise<void> {
       } else if (e.kind === "outlet") {
         // Directional: reservoir behind drives flow out
         // the face. Head sets the rate; a plain reservoir
-        // truly drains, a source/lake behind stands.
+        // truly drains, a spring behind stands.
         const dir = ((Number(e.dir) % 6) + 6) % 6;
         const [fdi, fdj] = COLUMN_AXIAL_DIRS[dir];
         const [bdi, bdj] = COLUMN_AXIAL_DIRS[(dir + 3) % 6];
@@ -15420,7 +15428,58 @@ async function settleWater(ownerKey: string, tilesIn?: any[]): Promise<void> {
     }
   }
 
-  // ── BASIN FILL: a contained source/lake body grows ──
+  const surfOf = (groundZ: number, level: number) => groundZ + level / WATER_MAX_LEVEL;
+  // ── LOCAL SPRINGS (Nigel, 2026-12-24) ──
+  // Enough full water blocks joined in one location
+  // become a spring at that body's point of least
+  // resistance: the cell whose lowest neighbour (dry
+  // ground, lower water, or the world edge) stands
+  // lowest — where its flow most wants to go. One
+  // spring per joined full body that has none; no
+  // territory ledger, no containment ask, borders do
+  // not exist to the water. A spring then stands as a
+  // source block, refilling and pushing flow onward.
+  const promoteLocalSprings = (): void => {
+    const full = new Map([...cells.values()]
+      .filter(c => c.level >= WATER_MAX_LEVEL)
+      .map(c => [`${c.i},${c.j}`, c]));
+    const seenFull = new Set<string>();
+    for (const c of full.values()) {
+      const k0 = `${c.i},${c.j}`;
+      if (seenFull.has(k0)) continue;
+      const comp: WaterCell[] = []; const queue = [c]; seenFull.add(k0);
+      while (queue.length) { const cur = queue.pop()!; comp.push(cur);
+        for (const [di, dj] of COLUMN_AXIAL_DIRS) {
+          const n = full.get(`${cur.i + di},${cur.j + dj}`);
+          if (n && !seenFull.has(`${n.i},${n.j}`)) { seenFull.add(`${n.i},${n.j}`); queue.push(n); } } }
+      if (comp.length < WATER_SPRING_FULL_BLOCKS || comp.some(x => x.source)) continue;
+      const outletOf = (x: WaterCell): number => {
+        let low = Infinity;
+        for (const [di, dj] of COLUMN_AXIAL_DIRS) {
+          const nk = `${x.i + di},${x.j + dj}`;
+          const g = ground.get(nk);
+          if (!g) { low = Math.min(low, x.ground - 1); continue; }
+          const n = cells.get(nk);
+          low = Math.min(low, n ? surfOf(g.ground, n.level) : g.ground);
+        }
+        return low;
+      };
+      const cx = comp.reduce((a, x) => a + x.i, 0) / comp.length;
+      const cy = comp.reduce((a, x) => a + x.j, 0) / comp.length;
+      const spring = [...comp].sort((a, b) =>
+        outletOf(a) - outletOf(b) ||
+        surfOf(a.ground, a.level) - surfOf(b.ground, b.level) ||
+        Math.hypot(a.i - cx, a.j - cy) - Math.hypot(b.i - cx, b.j - cy) ||
+        a.i - b.i || a.j - b.j)[0];
+      spring.source = true;
+      spring.level = Math.max(spring.level, WATER_MAX_LEVEL);
+      if (isContained(spring.i, spring.j) && throttle("basin_forms", `spring:${spring.i},${spring.j}`, 60000))
+        events.push({ kind: "basin_forms", tile: tileById.get(spring.tileId) });
+    }
+  };
+  promoteLocalSprings();
+
+  // ── BASIN FILL: a contained spring-fed body grows ──
   // (Nigel, 2026-12-23: "this body of water hasnt
   // grown".) Refill alone capped every source at level
   // 8 — one hex deep — so a pond in a deeper basin
@@ -15446,7 +15505,7 @@ async function settleWater(ownerKey: string, tilesIn?: any[]): Promise<void> {
           const nk = `${cur.i + di},${cur.j + dj}`;
           const n = cells.get(nk);
           if (n && !seenFill.has(nk)) { seenFill.add(nk); queue.push(n); } } }
-      if (!comp.some(x => x.source || x.lake)) continue;
+      if (!comp.some(x => x.source)) continue;
       const compKeys = new Set(comp.map(x => `${x.i},${x.j}`));
       const minGround = Math.min(...comp.map(x => x.ground));
       const maxSurf = Math.max(...comp.map(surfNow));
@@ -15489,10 +15548,9 @@ async function settleWater(ownerKey: string, tilesIn?: any[]): Promise<void> {
   // no floor: water pours over and is gone. A cliff is
   // a large difference: the lower column receives and
   // a fall is witnessed — a waterfall, never a sheet
-  // floating on the cliff face. Sources/lakes refill
+  // floating on the cliff face. Springs refill
   // to full before flowing: emission, the earned
   // infinity; every other cell only moves what it has.
-  const surfOf = (groundZ: number, level: number) => groundZ + level / WATER_MAX_LEVEL;
   const flowSec = Math.min(600, Math.max(2, elapsedMs / 1000));
   const flowSteps = cells.size ? Math.min(30, Math.max(1, Math.ceil(flowSec / 2))) : 0;
   const flowAlpha = 1 - Math.exp(-(flowSec / Math.max(1, flowSteps)) / WATER_FLOW_TAU_SEC);
@@ -15501,7 +15559,7 @@ async function settleWater(ownerKey: string, tilesIn?: any[]): Promise<void> {
       const gHere = ground.get(`${c.i},${c.j}`);
       if (!gHere) { c.level = 0; continue; } // ground gone: water gone with it
       c.ground = gHere.ground; c.tileId = gHere.tile.id;
-      if (c.source || c.lake) c.level = Math.max(c.level, WATER_MAX_LEVEL);
+      if (c.source) c.level = Math.max(c.level, WATER_MAX_LEVEL);
     }
     const delta = new Map<string, number>();
     const addDelta = (key: string, v: number) => delta.set(key, (delta.get(key) ?? 0) + v);
@@ -15518,13 +15576,24 @@ async function settleWater(ownerKey: string, tilesIn?: any[]): Promise<void> {
         if (diff > 0.001) outs.push({ i: ni, j: nj, diff, edge: false, cliff: c.ground - g.ground >= 1 });
       }
       if (!outs.length) continue; // surface cannot fall: it pools, truly contained by shape
-      const totalDiff = outs.reduce((a, o) => a + o.diff, 0);
+      // POINT OF LEAST RESISTANCE (Nigel, 2026-12-24):
+      // a real drop sends the flow that way — the
+      // steepest fall alone (ties share), so a river
+      // runs its direction until impassable blocks bar
+      // it and a basin spills at its lowest rim point,
+      // never leaking equally over every lower edge.
+      // Shallow differences still equalize in all six
+      // directions, so joined water spreads and combines
+      // as one body across territory borders.
+      const maxDiff = Math.max(...outs.map(o => o.diff));
+      const routed = maxDiff >= 0.25 ? outs.filter(o => o.diff >= maxDiff - 0.001) : outs;
+      const totalDiff = routed.reduce((a, o) => a + o.diff, 0);
       // 4*diff levels would fully equalize one neighbour;
       // alpha paces it over the flow time-constant.
       const totalOut = Math.min(c.level * 0.95, flowAlpha * 4 * totalDiff);
       if (totalOut <= 0) continue;
       addDelta(`${c.i},${c.j}`, -totalOut);
-      for (const o of outs) {
+      for (const o of routed) {
         const give = totalOut * (o.diff / totalDiff);
         if (give <= 0) continue;
         if (o.edge) {
@@ -15539,7 +15608,7 @@ async function settleWater(ownerKey: string, tilesIn?: any[]): Promise<void> {
           addDelta(key, give);
           if (o.cliff && give > 0.01) falls.push({ i: o.i, j: o.j, tileId: ground.get(key)!.tile.id, edge: false });
         }
-        if ((c.lake || c.source) && (o.edge || o.cliff) && throttle("water_overflows", `tile:${c.tileId}`, 60000))
+        if (c.source && (o.edge || o.cliff) && throttle("water_overflows", `tile:${c.tileId}`, 60000))
           events.push({ kind: "water_overflows", tile: tileById.get(c.tileId) });
       }
     }
@@ -15548,32 +15617,26 @@ async function settleWater(ownerKey: string, tilesIn?: any[]): Promise<void> {
       c.level = Math.min(WATER_MAX_DEPTH_LEVEL, Math.max(0, c.level + v));
     }
     for (const [k, c] of [...cells])
-      if (c.level <= WATER_MIN_LEVEL && !c.source && !c.lake) cells.delete(k);
+      if (c.level <= WATER_MIN_LEVEL && !c.source) cells.delete(k);
     if (cells.size > 6000) break;
   }
   // A source stands full: emission refills it after the
   // flow has carried its water away (a spring brick's
   // column never stands drained — Nigel, 2026-12-23).
   for (const c of cells.values())
-    if (c.source || c.lake) c.level = Math.max(c.level, WATER_MAX_LEVEL);
-  // Two sources make a source (Minecraft's rule, on hexes),
-  // where the ground can hold it — infinity is earned.
-  for (const [key, g] of ground) {
-    if (cells.get(key)?.source) continue;
-    const [i, j] = key.split(",").map(Number);
-    let touching = 0;
-    for (const [di, dj] of COLUMN_AXIAL_DIRS) {
-      const n = cells.get(`${i + di},${j + dj}`);
-      if (n?.source && n.ground === g.ground) touching++;
-    }
-    if (touching >= 2 && isContained(i, j)) {
-      let cell = cells.get(key);
-      if (!cell) { cell = { i, j, tileId: g.tile.id, level: 0, source: false, lake: false, ground: g.ground }; cells.set(key, cell); }
-      cell.source = true; cell.level = Math.max(cell.level, WATER_MAX_LEVEL);
-    }
-  }
+    if (c.source) c.level = Math.max(c.level, WATER_MAX_LEVEL);
+  // Water that combined into a full joined body during
+  // the flow becomes a spring by the same local rule.
+  promoteLocalSprings();
+  for (const c of cells.values())
+    if (c.source) c.level = Math.max(c.level, WATER_MAX_LEVEL);
 
-  // ── Basins: contained source bodies become lakes ──
+  // ── Bodies: no lake ledger, no territory spring ──
+  // A joined body is water blocks and, where enough full
+  // blocks gathered, a local spring (above). Legacy lake
+  // flags clear here: the whole body no longer refills
+  // as one — only its spring block emits, and the
+  // heightfield carries that flow to least resistance.
   const seen = new Set<string>();
   const lakeKeysNow: string[] = [];
   for (const c of cells.values()) {
@@ -15589,42 +15652,28 @@ async function settleWater(ownerKey: string, tilesIn?: any[]): Promise<void> {
         if (n && !seen.has(nk)) { seen.add(nk); queue.push(n); }
       }
     }
-    const sources = comp.filter(x => x.source);
-    const sameLevel = sources.length > 0 && sources.every(x => x.ground === sources[0].ground);
-    // Contained by shape: no cell's surface stands above
-    // a dry neighbour's ground or the world edge — the
-    // basin holds up to its lowest spill point, and a
-    // surface past it is spilling there (heightfield).
-    let contained = true, breach: WaterCell | null = null;
+    const wasLake = comp.some(x => x.lake);
+    for (const x of comp) x.lake = false;
+    // Dam break: a spring-fed body whose surface stands
+    // past a dry neighbour's ground is spilling through
+    // that breach — witnessed, never vanished.
+    let breach: WaterCell | null = null;
     const compKeys = new Set(comp.map(x => `${x.i},${x.j}`));
     for (const x of comp) for (const [di, dj] of COLUMN_AXIAL_DIRS) {
       const nk = `${x.i + di},${x.j + dj}`;
       if (compKeys.has(nk)) continue;
       const g = ground.get(nk);
-      if (!g) { contained = false; breach = x; }
-      else if (surfOf(x.ground, x.level) > g.ground + 0.001 && !cells.has(nk)) { contained = false; breach = x; }
+      if (!g || surfOf(x.ground, x.level) > g.ground + 0.001) breach = x;
     }
-    const compKey = comp.map(x => `${x.i},${x.j}`).sort()[0];
-    if (sameLevel && sources.length >= WATER_BASIN_SOURCES && contained && isContained(sources[0].i, sources[0].j)) {
-      const wasLake = comp.some(x => x.lake);
-      for (const x of comp) x.lake = true; // lake cells refill in flow; depth itself is the heightfield's
-      lakeKeysNow.push(compKey);
-      if (!wasLake) events.push({ kind: "basin_forms", tile: tileById.get(comp[0].tileId) });
-    } else if (comp.some(x => x.lake) && !contained && breach) {
-      // Ground that held the lake dropped: the dam breaks.
-      // The lake keeps spilling through the breach
-      // (overflow), it does not vanish.
-      lakeKeysNow.push(compKey);
-      if (throttle("dam_breaks", `tile:${breach.tileId}`, 60000))
-        events.push({ kind: "dam_breaks", tile: tileById.get(breach.tileId) });
-    }
+    if (wasLake && breach && throttle("dam_breaks", `tile:${breach.tileId}`, 60000))
+      events.push({ kind: "dam_breaks", tile: tileById.get(breach.tileId) });
     // ── Evaporation (Nigel): plants mitigate, large
     // bodies and springs offset, hindered production fails.
-    const large = comp.filter(x => x.source || x.lake).length >= WATER_LARGE_BODY;
+    const large = comp.length >= WATER_LARGE_BODY;
     for (const x of comp) {
       const tile = tileById.get(x.tileId);
       const hindered = waterHindered(tile);
-      if ((large || x.source || x.lake) && !hindered) continue;
+      if ((large || x.source) && !hindered) continue;
       // Grass decreases evaporation (Nigel, 2026-12-22):
       // a full stand cuts pool evaporation by up to 90%,
       // scaled by sprig count; saturated soil mitigates
@@ -15633,7 +15682,7 @@ async function settleWater(ownerKey: string, tilesIn?: any[]): Promise<void> {
       const mitigation = Math.min(0.95, sprigCover(tile) * 0.9 + (moistureAt(x.i, x.j) / 100) * 0.5);
       const rate = (1 / 30) * (1 - mitigation) * (hindered ? 3 : 1); // levels per minute
       x.level -= rate * (elapsedMs / 60000);
-      if (x.level <= WATER_MIN_LEVEL) { x.level = 0; x.source = false; x.lake = false; }
+      if (x.level <= WATER_MIN_LEVEL) { x.level = 0; x.source = false; }
     }
     // ── Steam: water meets fire ──
     for (const x of comp) {
@@ -15641,7 +15690,7 @@ async function settleWater(ownerKey: string, tilesIn?: any[]): Promise<void> {
       if (!tile || !(tile.element === "fire" || Number(tile.imbuedFire ?? 0) >= 10)) continue;
       if (!throttle("water_meets_fire", `tile:${x.tileId}`, 30000)) continue;
       x.level = Math.max(0, x.level - 2);
-      if (x.level <= WATER_MIN_LEVEL) { x.source = false; x.lake = false; }
+      if (x.level <= WATER_MIN_LEVEL) { x.source = false; }
       events.push({ kind: "water_meets_fire", tile });
       // The burst pushes figures standing in it away.
       const cx = x.i / COLUMN_LATTICE_STEP, cy = x.j / COLUMN_LATTICE_STEP;
@@ -15656,7 +15705,7 @@ async function settleWater(ownerKey: string, tilesIn?: any[]): Promise<void> {
       break;
     }
   }
-  for (const [k, c] of [...cells]) if (c.level <= WATER_MIN_LEVEL && !c.source && !c.lake) cells.delete(k);
+  for (const [k, c] of [...cells]) if (c.level <= WATER_MIN_LEVEL && !c.source) cells.delete(k);
 
   // Standing water saturates its column.
   for (const c of cells.values()) {

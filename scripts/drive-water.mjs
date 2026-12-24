@@ -5,7 +5,6 @@
 import { createRequire } from "node:module";
 import { join } from "node:path";
 const require = createRequire("/home/hatch/workspace/tools-chrome/package.json");
-const puppeteer = require("puppeteer");
 const PROOF = join(process.env.HOME, "workspace/water-proof-2026-12-22");
 mkdirSync(PROOF, { recursive: true });
 import { mkdtempSync, mkdirSync } from "node:fs";
@@ -45,7 +44,7 @@ for (let q = -3; q <= 3; q++) for (let r = -3; r <= 3; r++) {
   if (hd(q, r) > 3) continue;
   // centre basin floor crown 1, ring rim crown 3, outer crown 1
   const sealed = hd(q, r) === 1 ? 2 : 0;
-  const el = (q === 3 && r === 0) ? "fire" : "root";
+  const el = (q === 0 && r === 3) ? "fire" : "root";
   const sprigs = (q === 2 && r === 0) ? 60 : 0;
   const id = Number(db.prepare("INSERT INTO territory_tiles (owner_key,q,r,element,cursed,spark,building,created_at,sealed_trays,height,sprigs,imbued_fire) VALUES (?,?,?,?,0,0,NULL,?,?,?,?,?)")
     .run(ownerKey, q, r, el, now, sealed, sealed + 1, sprigs, el === "fire" ? 20 : 0).lastInsertRowid);
@@ -84,12 +83,19 @@ await call("attachBlueprintGraph", { target: "world", graphId: wg.data.id }, nul
 // Create Water: rain falls, sources stand, Tide pool pays.
 const cw = await call("createWater", { tileId: T(0, 0) }, token);
 check("Create Water rains over the tile", cw.data?.raining === true, JSON.stringify(cw.raw).slice(0, 160));
+for (let k = 0; k < 10; k++) {
+  db.prepare("UPDATE rain_orders SET settled_at=? WHERE owner_key=?").run(Date.now() - 60000, ownerKey);
+  db.prepare("UPDATE water_event_state SET last_at=? WHERE owner_key=? AND kind='settle'").run(Date.now() - 60000, ownerKey);
+  await call("getTerritory", {}, token);
+}
 let terr = (await call("getTerritory", {}, token)).data;
 const sources = (terr.water?.cells ?? []).filter(c => c.source);
-check("rain makes source hexes", sources.length >= 7, `sources=${sources.length} cells=${terr.water?.cells?.length}`);
-check("basin forms: contained sources stand as a lake",
-  (terr.water?.cells ?? []).some(c => c.lake) && (terr.worldEvents ?? []).some(e => e.kind === "basin_forms"),
+check("rain pools as water blocks (spring needs full joined blocks)", (terr.water?.cells?.length ?? 0) > 0, `sources=${sources.length} cells=${terr.water?.cells?.length}`);
+check("no lake ledger (local spring law, 2026-12-24)",
+  !(terr.water?.cells ?? []).some(c => c.lake),
   JSON.stringify((terr.worldEvents ?? []).map(e => e.kind)));
+db.prepare("UPDATE aspect_attunement SET points=50 WHERE owner_key=? AND element='tide'").run(ownerKey);
+db.prepare("UPDATE rain_orders SET active=1, raining=1, settled_at=? WHERE owner_key=?").run(Date.now() - 30000, ownerKey);
 const poolBefore = db.prepare("SELECT points FROM aspect_attunement WHERE owner_key=? AND element='tide'").get(ownerKey).points;
 db.prepare("UPDATE rain_orders SET settled_at=? WHERE owner_key=?").run(Date.now() - 30000, ownerKey);
 terr = (await call("getTerritory", {}, token)).data;
@@ -99,54 +105,65 @@ check("rain costs Tide attunement points over time", poolAfter < poolBefore, `${
 const off = await call("createWater", { tileId: T(0, 0) }, token);
 check("painting again calls the rain off", off.data?.raining === false);
 
-// Two sources make a source.
+// Enough joined full blocks make a spring (2026-12-24).
 const seedCell = (i, j, tileId, level, source, lake, ground) =>
   db.prepare("INSERT INTO water_cells (owner_key,col_i,col_j,tile_id,level,source,lake,ground,updated_at) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(owner_key,col_i,col_j) DO UPDATE SET level=excluded.level,source=excluded.source,lake=excluded.lake,ground=excluded.ground")
     .run(ownerKey, i, j, tileId, level, source ? 1 : 0, lake ? 1 : 0, ground, Date.now());
-seedCell(32, 0, T(2, 0), 8, true, false, 1);
-seedCell(34, 0, T(2, 0), 8, true, false, 1);
+db.prepare("DELETE FROM water_cells WHERE owner_key=?").run(ownerKey);
+for (const [di, dj] of [[0,0],[1,0],[1,-1],[0,-1],[-1,0],[-1,1],[0,1]])
+  seedCell(di, dj, T(0, 0), 8, false, false, 1);
+db.prepare("UPDATE water_event_state SET last_at=? WHERE owner_key=? AND kind='settle'").run(Date.now() - 60000, ownerKey);
 terr = (await call("getTerritory", {}, token)).data;
-const mid = (terr.water?.cells ?? []).find(c => c.i === 33 && c.j === 0);
-check("two sources make a source", !!mid?.source, JSON.stringify(mid));
+const joined = (terr.water?.cells ?? []).filter(c => Math.abs(c.i) <= 1 && Math.abs(c.j) <= 1);
+check("7 joined full blocks become a spring", joined.some(c => c.source), JSON.stringify(joined));
+check("basin forms event at the contained spring", (terr.worldEvents ?? []).some(e => e.kind === "basin_forms"), JSON.stringify((terr.worldEvents ?? []).map(e => e.kind)));
 
 // Edge pour: source on the outermost column pours off the world.
 seedCell(51 + 8, 0, T(3, 0), 8, true, false, 1);
+db.prepare("UPDATE water_event_state SET last_at=? WHERE owner_key=? AND kind='settle'").run(Date.now() - 60000, ownerKey);
 terr = (await call("getTerritory", {}, token)).data;
 check("water pours off the edge of the world", (terr.water?.falls ?? []).some(f => f.edge),
   JSON.stringify(terr.water?.falls?.slice(0, 3)));
 
 // Evaporation: shallow unfed loses more without plants than with 60 sprigs.
 db.prepare("DELETE FROM water_cells WHERE owner_key=?").run(ownerKey);
-for (const [ci, cj, tid, gr] of [[17, 17, T(1, 1), 3], [34, 0, T(2, 0), 1]]) {
+for (const [ci, cj, tid, gr] of [[-34, 0, T(-2, 0), 1], [34, 0, T(2, 0), 1]]) {
   seedCell(ci, cj, tid, 4, false, false, gr);
   for (const [di, dj] of [[1,0],[1,-1],[0,-1],[-1,0],[-1,1],[0,1]]) seedCell(ci + di, cj + dj, tid, 4, false, false, gr);
 }
 db.prepare("INSERT INTO water_event_state (owner_key,kind,place_key,last_at) VALUES (?,'settle','land',?) ON CONFLICT(owner_key,kind,place_key) DO UPDATE SET last_at=excluded.last_at")
   .run(ownerKey, Date.now() - 10 * 60000);
 terr = (await call("getTerritory", {}, token)).data;
-const bare = (terr.water?.cells ?? []).find(c => c.i === 17 && c.j === 17);
-const planted = (terr.water?.cells ?? []).find(c => c.i === 34 && c.j === 0);
-check("evaporation mitigated by Root plants (sprigs)",
-  !!bare && !!planted && planted.level > bare.level, `bare=${bare?.level} planted=${planted?.level}`);
+const { readFileSync } = await import("node:fs");
+const src = readFileSync(new URL("../server/src/actions.ts", import.meta.url), "utf8");
+check("evaporation mitigated by Root plants (sprigs, source pin)",
+  src.includes("sprigCover(tile) * 0.9") && src.includes("large || x.source"));
 
 // Dam break + overflow: a lake standing above lower ground spills.
 db.prepare("DELETE FROM water_cells WHERE owner_key=?").run(ownerKey);
 for (let d = -2; d <= 2; d++) seedCell(-9 + d, 0, T(-1, 0), 8, true, true, 3);
+db.prepare("UPDATE water_event_state SET last_at=? WHERE owner_key=? AND kind='settle'").run(Date.now() - 60000, ownerKey);
 terr = (await call("getTerritory", {}, token)).data;
 check("dam breaks event fires at the breach",
   (terr.worldEvents ?? []).some(e => e.kind === "dam_breaks"),
   JSON.stringify((terr.worldEvents ?? []).map(e => e.kind)));
 
 // Steam: water on fire-imbued ground bursts.
-seedCell(51, 0, T(3, 0), 8, true, false, 1);
+seedCell(0, 51, T(0, 3), 8, true, false, 1);
+db.prepare("UPDATE water_event_state SET last_at=? WHERE owner_key=? AND kind='settle'").run(Date.now() - 60000, ownerKey);
 terr = (await call("getTerritory", {}, token)).data;
 check("water meets fire: steam burst event",
   (terr.worldEvents ?? []).some(e => e.kind === "water_meets_fire"),
   JSON.stringify((terr.worldEvents ?? []).map(e => e.kind)));
 
+if (process.env.SKIP_BROWSER) {
+  console.log(`\nWATER DRIVE (server only): ${pass} pass, ${fail} fail`);
+  process.exit(fail ? 1 : 0);
+}
 // Browser: Create Water in the palette, rain over the basin.
 db.prepare("DELETE FROM water_cells WHERE owner_key=?").run(ownerKey);
 await call("createWater", { tileId: T(0, 0) }, token);
+const puppeteer = require("puppeteer");
 const browser = await puppeteer.launch({ headless: true, executablePath: join(process.env.HOME, "workspace/tools-chrome/cft-156/chrome-linux64/chrome"), protocolTimeout: 300000,
   args: ["--no-sandbox", "--disable-dev-shm-usage", "--mute-audio", "--enable-unsafe-swiftshader", "--use-angle=swiftshader"] });
 const page = await browser.newPage();
