@@ -716,7 +716,7 @@ export interface VoxelLand3DProps {
     q: number; r: number; tileId: number; columns: { i: number; j: number }[]; laid: number; at: number }[];
   starHexes?: { tileId: number; q: number; r: number }[];
   /** WATER (Nigel, 2026-12-22): served cells/rain/falls. */
-  water?: { cells: { i: number; j: number; tileId: number; level: number; source: boolean; lake: boolean; ground: number }[]; rain: { tileId: number; raining: boolean; q: number; r: number; columns?: { i: number; j: number }[] }[]; falls: { id: number; i: number; j: number; tileId: number; at: number; edge: boolean }[]; moisture?: { tileId: number; avg: number }[]; bending?: { id: number; kind: "orb" | "wave"; awakenedId: number; fromQ: number; fromR: number; poolQ: number; poolR: number; toQ: number; toR: number; volume: number; cells: number; size: number; at: number }[]; emitters?: { i: number; j: number; tileId: number; kind: "spring" | "waterlogged" | "outlet"; dir: number }[]; passiveTide?: { bodies: number; pointsPerHour: number } };
+  water?: { cells: { i: number; j: number; tileId: number; level: number; source: boolean; lake: boolean; ground: number; purified?: boolean }[]; purifiedHits?: { id: number; at: number; wandererId: number | string; kind: string; i: number; j: number; q: number; r: number; dmg: number; felled: boolean }[]; rain: { tileId: number; raining: boolean; q: number; r: number; columns?: { i: number; j: number }[] }[]; falls: { id: number; i: number; j: number; tileId: number; at: number; edge: boolean }[]; moisture?: { tileId: number; avg: number }[]; bending?: { id: number; kind: "orb" | "wave"; awakenedId: number; fromQ: number; fromR: number; poolQ: number; poolR: number; toQ: number; toR: number; volume: number; cells: number; size: number; at: number }[]; emitters?: { i: number; j: number; tileId: number; kind: "spring" | "waterlogged" | "outlet"; dir: number }[]; passiveTide?: { bodies: number; pointsPerHour: number } };
   weaponStrikes: { tileId: number; at: number; felled: boolean }[];
   /** A tap on a fielded Awokin's tile, with the tap's client
    *  point — Territory opens the Awokin's own orders wheel
@@ -6885,6 +6885,28 @@ function syncWater(rt: Runtime, p: VoxelLand3DProps) {
     (mesh as any).userData.waterCells = cells.length;
     (mesh as any).userData.mergedWaterSurface = true;
     group.add(mesh);
+    // PURIFIED WATER (Nigel, 2026-12-24): purified cells
+    // wear a pale glow sheet a hair above the merged
+    // surface, so the water that bites cursed beings
+    // reads brighter than cursed-ground water.
+    const purifiedCells = cells.filter(c => c.purified);
+    if (purifiedCells.length) {
+      const ppos: number[] = [];
+      for (const c of purifiedCells.slice(0, 6000)) {
+        const at = axialWorld(c.i / 17, c.j / 17);
+        const z = topZ.get(`${c.i},${c.j}`)! + 0.03;
+        const ring = CORNERS.map(([cx, cy]) => [at.x + cx * PRISM_R, at.y + cy * PRISM_R, z]);
+        for (let k = 0; k < 6; k++) ppos.push(at.x, at.y, z, ...ring[k], ...ring[(k + 1) % 6]);
+      }
+      const pgeo = new THREE.BufferGeometry();
+      pgeo.setAttribute("position", new THREE.Float32BufferAttribute(ppos, 3));
+      const pmesh = new THREE.Mesh(pgeo, new THREE.MeshBasicMaterial({ color: "#bdeafb", transparent: true, opacity: 0.38, depthWrite: false, side: THREE.DoubleSide }));
+      pmesh.frustumCulled = false; pmesh.renderOrder = 4;
+      (pmesh as any).userData.purifiedWaterCells = purifiedCells.length;
+      group.add(pmesh);
+    }
+    (window as any).__v08PurifiedWater = { cells: purifiedCells.length,
+      hits: (p.water?.purifiedHits ?? []).length, at: Date.now() };
 
     // WATERFALLS AS FULL HEX TILES (Nigel, 2026-12-23:
     // "i want the waterfalls to be full hex tiles as they
@@ -7190,6 +7212,7 @@ function syncWater(rt: Runtime, p: VoxelLand3DProps) {
   // BEND WORK (Nigel, 2026-12-24): landed bending drawn
   // streaming into the columns it changed.
   syncBendWork(rt, p);
+  syncPurifiedWaterHits(rt, p);
   // TIDE BENDING (Nigel, 2026-12-23, all three examples):
   // served bending events draw the orb / wave wall;
   // ribbons only while a Tide whim is being worked.
@@ -7232,6 +7255,22 @@ function syncBendWork(rt: Runtime, p: VoxelLand3DProps) {
     }
     (window as any).__v08BendWork = { element: e.element, kind: e.kind,
       columns: e.columns.length, laid: e.laid, at: Date.now() };
+  }
+  if (seen.size > 256) { const keep = [...seen].slice(-128); seen.clear(); for (const id of keep) seen.add(id); }
+}
+/* PURIFIED WATER BITES in 3D (Nigel, 2026-12-24): each
+ * served hit splashes bright droplets and rings the
+ * column where purified water harmed a cursed being. */
+function syncPurifiedWaterHits(rt: Runtime, p: VoxelLand3DProps) {
+  const land = rt.land; if (!land) return;
+  const seen = ((rt as any).seenPurifiedWaterHits ??= new Set<number>()) as Set<number>;
+  for (const h of p.water?.purifiedHits ?? []) {
+    if (seen.has(h.id)) continue; seen.add(h.id);
+    const at = axialWorld(h.i / 17, h.j / 17);
+    const z = seatTopAt(land, h.i / 17, h.j / 17);
+    tideDroplets(rt, at.x, at.y, z + 1.8, z - 0.4, h.felled ? 22 : 12, h.id * 17 + h.i * 31 + h.j);
+    spawnRing(rt, at.x, at.y, z - 0.2, "#dff4fc", h.felled ? 2.6 : 1.7, 0.9);
+    (window as any).__v08PurifiedWaterHit = { id: h.id, kind: h.kind, dmg: h.dmg, felled: h.felled, at: Date.now() };
   }
   if (seen.size > 256) { const keep = [...seen].slice(-128); seen.clear(); for (const id of keep) seen.add(id); }
 }

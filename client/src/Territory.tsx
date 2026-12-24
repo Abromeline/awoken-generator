@@ -1020,7 +1020,7 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
   const [starHexes, setStarHexes] = useState<{ tileId: number; q: number; r: number }[]>([]);
   // WATER (Nigel, 2026-12-22): served water cells, rain
   // orders and falls — one reckoning, every face.
-  const [water, setWater] = useState<{ cells: { i: number; j: number; tileId: number; level: number; source: boolean; lake: boolean; ground: number }[]; rain: { tileId: number; raining: boolean; q: number; r: number; columns?: { i: number; j: number }[] }[]; falls: { id: number; i: number; j: number; tileId: number; at: number; edge: boolean }[]; moisture?: { tileId: number; avg: number }[] }>({ cells: [], rain: [], falls: [], moisture: [] });
+  const [water, setWater] = useState<{ cells: { i: number; j: number; tileId: number; level: number; source: boolean; lake: boolean; ground: number; purified?: boolean }[]; purifiedHits?: { id: number; at: number; wandererId: number | string; kind: string; i: number; j: number; q: number; r: number; dmg: number; felled: boolean }[]; rain: { tileId: number; raining: boolean; q: number; r: number; columns?: { i: number; j: number }[] }[]; falls: { id: number; i: number; j: number; tileId: number; at: number; edge: boolean }[]; moisture?: { tileId: number; avg: number }[] }>({ cells: [], rain: [], falls: [], moisture: [] });
   const worldSeenRef = useRef(0); const worldInitRef = useRef(false);
   const noteWorldEvents = (evs: { id: number; kind: string; tileId: number; q: number; r: number; at: number; burst?: number; colour?: string }[] | null | undefined) => {
     if (!evs?.length) return;
@@ -11756,7 +11756,8 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
             // cells, one flat colour, no stroke - neighbours
             // merge into one body, edge only at shoreline.
             return <polygon key={`water-${c.i}-${c.j}`} data-water-cell={c.source ? "source" : c.lake ? "lake" : "flow"}
-              points={hexCellPoints(cx, cy, size / 17, 1.16)} fill="#2e9fd8" opacity={1} pointerEvents="none" />;
+              data-purified-water={c.purified ? "" : undefined}
+              points={hexCellPoints(cx, cy, size / 17, 1.16)} fill={c.purified ? "#54c8ec" : "#2e9fd8"} opacity={1} pointerEvents="none" />;
           })}
 
           {/* LOCAL SPRING MARK, flat face (Nigel,
@@ -11834,6 +11835,23 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
             </g>;
           })}
 
+          {/* PURIFIED WATER BITES, flat face (Nigel,
+              2026-12-24): served hits ring and splash where
+              the water harmed a cursed being. */}
+          {(water.purifiedHits ?? []).filter(h => marchNow - h.at < 1600).map((h) => {
+            const size = HEX_BASE_SIZE * zoom;
+            const t = Math.min(1, (marchNow - h.at) / 1600);
+            const { px, py } = isoOffset(h.i / 17, h.j / 17, size);
+            const cx = 250 + px + pan.x, cy = 170 + py + pan.y;
+            return <g key={`purified-hit-${h.id}`} data-purified-water-hit={h.felled ? "felled" : ""} pointerEvents="none">
+              <ellipse cx={cx} cy={cy} rx={size * (0.08 + t * 0.2)} ry={size * (0.04 + t * 0.09)}
+                fill="none" stroke="#dff4fc" strokeWidth={2.5} opacity={0.95 * (1 - t)} />
+              {[0, 1, 2, 3, 4].map(k => { const a = k / 5 * 6.28;
+                return <circle key={k} cx={cx + Math.cos(a) * size * 0.12 * t}
+                  cy={cy - size * 0.16 * Math.sin(Math.PI * t) + Math.sin(a) * size * 0.05 * t}
+                  r={2.4} fill="#bdeafb" opacity={0.95 * (1 - t)} />; })}
+            </g>;
+          })}
           {/* TIDE BENDING on the flat face (Nigel, 2026-12-23):
               orbs lifted from the pool and thrown, the wave
               wall standing and crashing, idle ribbons over

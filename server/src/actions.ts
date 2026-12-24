@@ -14526,6 +14526,18 @@ export const WATER_BASIN_FILL_HEX_PER_MIN = 0.25;
  * the lowest rim point. Keeper threshold, flagged for
  * Nigel's pricing: 7 joined full blocks (level 8). */
 export const WATER_SPRING_FULL_BLOCKS = 7;
+/* PURIFIED WATER (Nigel, 2026-12-24): "purified water
+ * damages any cursed beings that are in it." Water is
+ * purified where it stands on purified ground — a
+ * purified territory, or a purified column inside a
+ * territory still being cleansed (two ledgers, one
+ * ground). A cursed being standing in that water takes
+ * tick damage for as long as it stays in it, on the
+ * homeland and at the Table alike; flying beings above
+ * the water are not in it. Keeper measure, flagged for
+ * Nigel's pricing: 1 HP per second, accrued by settled
+ * time so frequent reads lose none of it. */
+export const PURIFIED_WATER_DAMAGE_PER_SEC = 1;
 /* RAIN POOLING / SOAK (Nigel, 2026-12-22): rain over a
  * tile is reckoned per column against soil moisture
  * 0–100. Rain arrives at a rate (moisture points/min);
@@ -14619,9 +14631,30 @@ function soilInfiltrationCap(tile: any): number {
   if (Number(tile?.imbuedFire ?? 0) >= 10) cap = Math.min(cap, 1 * (1 + cover / 2));
   return cap;
 }
-type WaterCell = { i: number; j: number; tileId: number; level: number; source: boolean; lake: boolean; ground: number };
+type WaterCell = { i: number; j: number; tileId: number; level: number; source: boolean; lake: boolean; ground: number; purified?: boolean };
 const waterFallsLog = new Map<string, { id: number; i: number; j: number; tileId: number; at: number; edge: boolean }[]>();
 let waterFallSeq = 0;
+/** PURIFIED WATER harm, witnessed: one served hit per
+ *  cursed being per second it stands in purified water
+ *  (and the felling hit at once), so every face can draw
+ *  the water biting where it bites. A witness, not a
+ *  ledger — in memory, a short window, restart-empty. */
+export type PurifiedWaterHit = { id: number; at: number; wandererId: number | string; kind: string;
+  i: number; j: number; q: number; r: number; dmg: number; felled: boolean };
+const purifiedWaterHitLog = new Map<string, PurifiedWaterHit[]>();
+const purifiedWaterHitAt = new Map<string, number>();
+let purifiedWaterHitSeq = 0;
+export function recordPurifiedWaterHit(ownerKey: string, hit: Omit<PurifiedWaterHit, "id">): void {
+  const key = `${ownerKey}:${hit.wandererId}`;
+  if (!hit.felled && hit.at - (purifiedWaterHitAt.get(key) ?? 0) < 900) return;
+  purifiedWaterHitAt.set(key, hit.at);
+  const log = purifiedWaterHitLog.get(ownerKey) ?? [];
+  log.push({ ...hit, id: ++purifiedWaterHitSeq });
+  purifiedWaterHitLog.set(ownerKey, log.filter(x => x.at >= hit.at - 30000).slice(-256));
+}
+export function recentPurifiedWaterHits(ownerKey: string): PurifiedWaterHit[] {
+  return (purifiedWaterHitLog.get(ownerKey) ?? []).filter(x => x.at >= Date.now() - 30000);
+}
 /* TIDE BENDING (Nigel, 2026-12-23 — all three examples):
  * a Tide Awokin defending beside real water bends that
  * water itself. Orbs draw volume out of the body (the
@@ -14953,11 +14986,18 @@ function ensureWaterTables(): void {
     last_at INTEGER NOT NULL DEFAULT 0, note TEXT,
     PRIMARY KEY (owner_key, kind, place_key))`);
 }
-export function waterView(ownerKey: string): { cells: WaterCell[]; rain: { tileId: number; raining: boolean; q: number; r: number; columns?: { i: number; j: number }[] }[]; falls: { id: number; i: number; j: number; tileId: number; at: number; edge: boolean }[]; moisture: { tileId: number; avg: number }[]; bending: TideBendingEvent[]; emitters: WaterEmitter[]; passiveTide: { bodies: number; pointsPerHour: number } } {
+export function waterView(ownerKey: string): { cells: WaterCell[]; rain: { tileId: number; raining: boolean; q: number; r: number; columns?: { i: number; j: number }[] }[]; falls: { id: number; i: number; j: number; tileId: number; at: number; edge: boolean }[]; moisture: { tileId: number; avg: number }[]; bending: TideBendingEvent[]; emitters: WaterEmitter[]; purifiedHits: PurifiedWaterHit[]; passiveTide: { bodies: number; pointsPerHour: number } } {
   try {
     ensureWaterTables();
+    const cursedTiles = new Set<number>((sqlite.prepare("SELECT id FROM territory_tiles WHERE owner_key = ? AND cursed != 0").all(ownerKey) as any[]).map(t => Number(t.id)));
+    const purifiedCols = new Set<string>();
+    try {
+      for (const c of sqlite.prepare("SELECT cs.col_i AS i, cs.col_j AS j FROM territory_column_state cs JOIN territory_tiles t ON t.id = cs.tile_id WHERE cs.owner_key = ? AND cs.purified = 1 AND t.cursed != 0").all(ownerKey) as any[])
+        purifiedCols.add(`${Number(c.i)},${Number(c.j)}`);
+    } catch { /* older store: territory ledger alone */ }
     const cells = (sqlite.prepare("SELECT col_i AS i, col_j AS j, tile_id AS tileId, level, source, lake, ground FROM water_cells WHERE owner_key = ?").all(ownerKey) as any[])
-      .map(c => ({ i: Number(c.i), j: Number(c.j), tileId: Number(c.tileId), level: Number(c.level), source: !!c.source, lake: !!c.lake, ground: Number(c.ground) }));
+      .map(c => ({ i: Number(c.i), j: Number(c.j), tileId: Number(c.tileId), level: Number(c.level), source: !!c.source, lake: !!c.lake, ground: Number(c.ground),
+        purified: !cursedTiles.has(Number(c.tileId)) || purifiedCols.has(`${Number(c.i)},${Number(c.j)}`) }));
     const rain = (sqlite.prepare(`SELECT o.tile_id AS tileId, o.raining, o.columns_json AS columnsJson, t.q AS q, t.r AS r FROM rain_orders o
       JOIN territory_tiles t ON t.id = o.tile_id WHERE o.owner_key = ? AND o.active = 1`).all(ownerKey) as any[])
       .map(r => ({ tileId: Number(r.tileId), raining: !!r.raining, q: Number(r.q), r: Number(r.r),
@@ -14973,9 +15013,9 @@ export function waterView(ownerKey: string): { cells: WaterCell[]; rain: { tileI
         kind: (WATER_EMITTER_KINDS as readonly string[]).includes(e.kind) ? e.kind as WaterEmitterKind : "spring",
         dir: ((Number(e.dir) % 6) + 6) % 6 }));
     const bodies = passiveTideBodies(ownerKey, cells);
-    return { cells, rain, falls, moisture, bending, emitters,
+    return { cells, rain, falls, moisture, bending, emitters, purifiedHits: recentPurifiedWaterHits(ownerKey),
       passiveTide: { bodies, pointsPerHour: bodies * PASSIVE_TIDE_POINTS_PER_HOUR_PER_BODY } };
-  } catch { return { cells: [], rain: [], falls: [], moisture: [], bending: [], emitters: [], passiveTide: { bodies: 0, pointsPerHour: 0 } }; }
+  } catch { return { cells: [], rain: [], falls: [], moisture: [], bending: [], emitters: [], purifiedHits: [], passiveTide: { bodies: 0, pointsPerHour: 0 } }; }
 }
 /** PASSIVE TIDE bodies (Nigel, 2026-12-23): connected
  * bodies of standing water whose purified-land hexes
@@ -16720,6 +16760,13 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
   // ground, and the burn below falls on what stands in it.
   const lightMap = computeTileLight(ownerKey, tiles);
   const lightAt = (q: number, r: number): number => lightMap.get(`${q},${r}`) ?? LIGHT_DARK;
+  // PURIFIED WATER (Nigel, 2026-12-24): the purified
+  // columns' standing water, read once for the settle —
+  // the tick below bites cursed beings standing in it.
+  const purifiedWater = new Map<string, { i: number; j: number }>(
+    waterView(ownerKey).cells.filter(c => c.purified && c.level > WATER_MIN_LEVEL)
+      .map(c => [`${c.i},${c.j}`, { i: c.i, j: c.j }]));
+  const purifiedWaterCarry = new Map<number, number>();
 
   // PURIFY (Nigel, 2026-11-15): the land's live purify
   // orders, read once for the whole settle. purifiersByTile
@@ -17374,6 +17421,29 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
         d.lightCarry -= LIGHT_BURN_TICK_S;
         await hurtDark(d, 1 + Math.floor(Math.random() * LIGHT_BURN_DIE), null);
       }
+    }
+    // ── PURIFIED WATER BITES (Nigel, 2026-12-24) ──────
+    // A cursed being standing in purified water takes
+    // tick damage while it stays in it (Keeper 1 HP/s,
+    // accrued by settled time). Flying moth/Dougie are
+    // above the water, not in it; pooling/queued bodies
+    // are not on the land yet. The fell rides fellDark
+    // whole, no killer named — the water made it.
+    for (const d of darks) {
+      if (d.dead || d.species === "moth" || d.species === "dougie" || d.mode === "pooling" || d.mode === "queued") continue;
+      const col = axialRound(d.q * COLUMN_LATTICE_STEP, d.r * COLUMN_LATTICE_STEP);
+      const cell = purifiedWater.get(`${col.q},${col.r}`);
+      if (!cell) continue;
+      const dmg = dt * PURIFIED_WATER_DAMAGE_PER_SEC;
+      d.hp -= dmg;
+      const carry = (purifiedWaterCarry.get(d.id) ?? 0) + dmg;
+      if (carry >= 1 || d.hp <= 0) {
+        purifiedWaterCarry.set(d.id, 0);
+        recordPurifiedWaterHit(ownerKey, { at: Date.now(), wandererId: d.id, kind: d.kind,
+          i: cell.i, j: cell.j, q: d.q, r: d.r, dmg: Math.round(carry * 100) / 100, felled: d.hp <= 0 });
+        if (d.hp > 0) await bpEventRoad(d, "hurt", Date.now());
+      } else purifiedWaterCarry.set(d.id, carry);
+      if (d.hp <= 0) await fellDark(d);
     }
     // ── THE CROWN SHARD FALLS ───────────────────────────
     // The written Shards reckon the ground the walk has

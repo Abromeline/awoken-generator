@@ -4930,7 +4930,25 @@ export default function Table({ campaignDoor = false }: { campaignDoor?: boolean
                 const origin = centerOf("0,0"); if (!origin) return null;
                 const { px, py } = isoOffset(c.i / 17, c.j / 17, TILE_SIZE);
                 return <polygon key={`water-${c.i}-${c.j}`} data-water-cell={c.source ? "source" : c.lake ? "lake" : "flow"}
-                  points={hexCellPoints(origin.cx + px, origin.cy + py, TILE_SIZE / 17, 1.16)} fill="#2e9fd8" opacity={1} pointerEvents="none" />;
+                  data-purified-water={c.purified ? "" : undefined}
+                  points={hexCellPoints(origin.cx + px, origin.cy + py, TILE_SIZE / 17, 1.16)} fill={c.purified ? "#54c8ec" : "#2e9fd8"} opacity={1} pointerEvents="none" />;
+              })}
+              {/* PURIFIED WATER BITES, Table (Nigel,
+                  2026-12-24): served hits ring and splash
+                  where the water harmed a cursed being. */}
+              {(((shared as any).water?.purifiedHits ?? []) as any[]).filter((h: any) => nowMs - h.at < 1600).map((h: any) => {
+                const origin = centerOf("0,0"); if (!origin) return null;
+                const { px, py } = isoOffset(h.i / 17, h.j / 17, TILE_SIZE);
+                const cx = origin.cx + px, cy = origin.cy + py;
+                const t = Math.min(1, (nowMs - h.at) / 1600);
+                return <g key={`purified-hit-${h.id}`} data-purified-water-hit={h.felled ? "felled" : ""} pointerEvents="none">
+                  <ellipse cx={cx} cy={cy} rx={TILE_SIZE * (0.08 + t * 0.2)} ry={TILE_SIZE * (0.04 + t * 0.09)}
+                    fill="none" stroke="#dff4fc" strokeWidth={2.5} opacity={0.95 * (1 - t)} />
+                  {[0, 1, 2, 3, 4].map(k => { const a = k / 5 * 6.28;
+                    return <circle key={k} cx={cx + Math.cos(a) * TILE_SIZE * 0.12 * t}
+                      cy={cy - TILE_SIZE * 0.16 * Math.sin(Math.PI * t) + Math.sin(a) * TILE_SIZE * 0.05 * t}
+                      r={2.4} fill="#bdeafb" opacity={0.95 * (1 - t)} />; })}
+                </g>;
               })}
               {/* LOCAL SPRING MARK, Table (Nigel,
                   2026-12-24): source block where enough

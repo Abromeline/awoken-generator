@@ -29,7 +29,7 @@ import { eq } from "drizzle-orm";
 import { db, schema, sqlite, withWriteContext } from "./store.js";
 import { DISCORD_CLIENT_ID, DISCORD_CLIENT_SECRET } from "./config.js";
 import { tenderOwnerKey, hashPassword, verifyPassword, tenderFromToken } from "./tenders.js";
-import { awakenedPayloadById, calculateMaxEnergy, resolveCurrentEnemyArt, handlers, incursionRoster, stagedIdsFor, payFellDrip, addAspectPoints, HOMELAND_CAST_RING, bulwarkShieldCountFor, rockWallHpForLevel, grantDividedXpPot, XP_PER_ATTACK, seedLevelForFed, seedStageForLevel, SEED_FED_FOR_LEVEL_2, SEED_FED_FOR_LEVEL_3, tenderStandingFeedRateFor, LIGHTHOUSE_SHADOW_UPKEEP_PER_MINUTE, PROTECTION_ONLINE_GAP_MS, shadowDropChanceFor, LIGHT_DARK, LIGHT_FAINT, LIGHT_FIGHTING, LIGHT_BEACON_RADIUS, LIGHT_BURN_DIE, LIGHT_BURN_TICK_S, type AttunementElement, recentWorldEvents, waterView, islandEntities, islandMarchRows } from "./actions.js";
+import { awakenedPayloadById, calculateMaxEnergy, resolveCurrentEnemyArt, handlers, incursionRoster, stagedIdsFor, payFellDrip, addAspectPoints, HOMELAND_CAST_RING, bulwarkShieldCountFor, rockWallHpForLevel, grantDividedXpPot, XP_PER_ATTACK, seedLevelForFed, seedStageForLevel, SEED_FED_FOR_LEVEL_2, SEED_FED_FOR_LEVEL_3, tenderStandingFeedRateFor, LIGHTHOUSE_SHADOW_UPKEEP_PER_MINUTE, PROTECTION_ONLINE_GAP_MS, shadowDropChanceFor, LIGHT_DARK, LIGHT_FAINT, LIGHT_FIGHTING, LIGHT_BEACON_RADIUS, LIGHT_BURN_DIE, LIGHT_BURN_TICK_S, type AttunementElement, recentWorldEvents, waterView, islandEntities, islandMarchRows, PURIFIED_WATER_DAMAGE_PER_SEC, recordPurifiedWaterHit } from "./actions.js";
 import { enemyACFor, enemyArmorBonus, strikeTargetAcFor, ENEMY_AC_BASE, ENEMY_ARMOR_DEFAULTS } from "./enemyAC.js";
 import { rollFellDrops, drainDropNotices, rollFellTake, describeDrops, dropDisplayName, addToInventory, inventoryCanHold, type FellDrop } from "./drops.js";
 import { getTenderProgress, healTierForLevel, healAmountForLevel, tenderMaxHpForLevel, awardTenderExp } from "./tenderExp.js";
@@ -458,6 +458,10 @@ interface EnemyUnit {
    *  burn — one 1d10 of harm per settled second, accrued
    *  here beside the bramble's thorn, on the same clock. */
   lightAcc?: number;
+  /** PURIFIED WATER (Nigel, 2026-12-24): harm accrued
+   *  standing in purified water, toward the witnessed
+   *  whole point — the homeland's tick, same measure. */
+  purifiedWaterAcc?: number;
   /** PURIFY — THE DEFENCE (the Purify correction,
    *  2026-11-16, carrying the homeland's law of
    *  2026-11-15): the cursed tile whose purify this dark
@@ -768,6 +772,25 @@ function isoOffset(q: number, r: number, size: number): { px: number; py: number
   return { px: q * u[0] + r * v[0], py: q * u[1] + r * v[1] };
 }
 type Pt = { x: number; y: number };
+/** Axial rounding, the homeland's own reckoning — a free
+ *  point to the column hex it stands in. */
+function axialRound(q: number, r: number): { q: number; r: number } {
+  const x = q, z = r, y = -x - z;
+  let rx = Math.round(x), ry = Math.round(y), rz = Math.round(z);
+  const dx = Math.abs(rx - x), dy = Math.abs(ry - y), dz = Math.abs(rz - z);
+  if (dx > dy && dx > dz) rx = -ry - rz;
+  else if (dy > dz) ry = -rx - rz;
+  else rz = -rx - ry;
+  return { q: rx, r: rz };
+}
+/** A Table point back to territory axial coordinates —
+ *  the inverse of isoOffset at TILE_SIZE. */
+function axialOfPoint(pos: Pt): { q: number; r: number } {
+  const k = TILE_SIZE / ISO_DEN;
+  const q = pos.x / (ISO_E[0] * k);
+  const r = (pos.y - q * ISO_E[1] * k) / (ISO_SE[1] * k);
+  return { q, r };
+}
 /** One stable centre per tile — WITHOUT the client's 5px tray lift. */
 const TILE_CENTERS: Map<string, { x: number; y: number }> = new Map(TILE_DEFS.map(t => {
   const { px, py } = isoOffset(t.q, t.r, TILE_SIZE);
@@ -1281,6 +1304,10 @@ interface Room {
    *  last moment the seed-assault's warning was told. */
   strikeSeq?: number;
   integrateAt?: number;
+  /** PURIFIED WATER columns of the hosted land, refreshed
+   *  once a second for the integrator's tick. */
+  purifiedWaterCells?: Map<string, { i: number; j: number }>;
+  purifiedWaterAt?: number;
   driftTimer?: ReturnType<typeof setInterval> | null;
   /** THE ROOM'S STANDING PULSE (2026-10-20): every room's
    *  heartbeat for the curse's out-of-battle law, and the
@@ -3249,6 +3276,16 @@ function integrate(room: Room, now: number): void {
     // what stands in FIGHTING light, and the walk below
     // never steps onto it.
     const lightMap = tableLightMap(room);
+    // PURIFIED WATER (Nigel, 2026-12-24): the hosted
+    // land's purified standing water, refreshed once a
+    // second — the tick in the dark's walk below bites
+    // cursed beings standing in it, as at home.
+    if (room.hosted && now - (room.purifiedWaterAt ?? 0) >= 1000) {
+      room.purifiedWaterAt = now;
+      room.purifiedWaterCells = new Map(waterView(room.hosted.ownerKey).cells
+        .filter(c => c.purified && c.level > 0.01)
+        .map(c => [`${c.i},${c.j}`, { i: c.i, j: c.j }]));
+    }
     for (const e of room.dark.values()) {
       const hereHex = nearestTileId(e.pos, boardOf(room));
       // BLUEPRINTS: the same graph that steers this kind on
@@ -3315,6 +3352,28 @@ function integrate(room: Room, now: number): void {
           e.hp -= 1 + Math.floor(Math.random() * LIGHT_BURN_DIE);
         }
         if (e.hp <= 0) { fellDark(room, e, null); continue; }
+      }
+      // PURIFIED WATER BITES (Nigel, 2026-12-24): a cursed
+      // being standing in the hosted land's purified water
+      // takes the homeland's tick (Keeper 1 HP/s accrued by
+      // settled time); flying kinds are above it, not in
+      // it. The fell rides fellDark with no killer named.
+      if (room.hosted && room.purifiedWaterCells?.size && e.kind !== "moth" && e.kind !== "dougie") {
+        const at = axialOfPoint(e.pos);
+        const col = axialRound(at.q * COLUMNS_PER_TERRITORY, at.r * COLUMNS_PER_TERRITORY);
+        const cell = room.purifiedWaterCells.get(`${col.q},${col.r}`);
+        if (cell) {
+          const dmg = dt * PURIFIED_WATER_DAMAGE_PER_SEC;
+          e.hp -= dmg;
+          e.purifiedWaterAcc = (e.purifiedWaterAcc ?? 0) + dmg;
+          if (e.purifiedWaterAcc >= 1 || e.hp <= 0) {
+            recordPurifiedWaterHit(room.hosted.ownerKey, { at: now, wandererId: e.id, kind: e.kind,
+              i: cell.i, j: cell.j, q: at.q, r: at.r,
+              dmg: Math.round(e.purifiedWaterAcc * 100) / 100, felled: e.hp <= 0 });
+            e.purifiedWaterAcc = 0;
+          }
+          if (e.hp <= 0) { fellDark(room, e, null); continue; }
+        }
       }
       // THE PIN HOLDS THE FEET TOO (audit of 2026-10-20): a
       // dark the Lattice has bound "stands pinned" — the
