@@ -28,6 +28,7 @@ import cursedImg from "./assets/terrain-iso/cursed-v3-light.png";
 import nebulaNegative from "./assets/nebula-negative.jpg";
 import meteorRain from "./assets/meteor-rain.gif";
 import { WORKING_DEFS } from "./workingsData";
+import { BeaconShadowSvg, purifiedShadowBounds } from "./shadowDarkness";
 import { coarsePointer, loadHotbar, saveHotbar, toggleHotbarKey, HOTBAR_MAX } from "./hotbar";
 import GroundWheel, { type WheelEntry, type WheelTabId } from "./GroundWheel";
 import { deckWindow, nextDeckPage } from "./deckWindow";
@@ -5286,6 +5287,22 @@ export default function Table({ campaignDoor = false }: { campaignDoor?: boolean
                   its CSS clock and the state forgets it. Nothing
                   else is written: no line, no sentence, no
                   reckoning. */}
+              {/* THE BEACON SHADOW (Nigel, 2026-12-24): in
+                  stage coordinates, countering the view
+                  transform so its clear ellipse is the
+                  purified border as it stands on screen and
+                  the darkness thickens to the screen edge. */}
+              {(() => {
+                const pts = sortedTiles.filter((t: any) => !t.cursed && ((t.z ?? 0) < 2))
+                  .map((t: any) => { const c = tileCenter(t); return { x: c.cx * view.zoom + view.pan.x, y: c.cy * view.zoom + view.pan.y }; });
+                const b = purifiedShadowBounds(pts, TILE_SIZE * view.zoom * 0.62, TILE_SIZE * view.zoom * 0.45);
+                return b ? (
+                  <g transform={`translate(${-view.pan.x / view.zoom} ${-view.pan.y / view.zoom}) scale(${1 / view.zoom})`}>
+                    <BeaconShadowSvg id="beaconShadowTable" bounds={b}
+                      x={stageBox.x} y={stageBox.y} width={stageBox.w} height={stageBox.h} />
+                  </g>
+                ) : null;
+              })()}
               {miscastPops.map((p) => (
                 <text key={p.id} className="miscast-pop" data-miscast-pop="" x={p.x} y={p.y - 34} fontSize={15} textAnchor="middle" pointerEvents="none">MISSCAST</text>
               ))}

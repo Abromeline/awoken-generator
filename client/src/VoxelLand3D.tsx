@@ -101,6 +101,7 @@ import { buildingImage, wheatStageImage, dreamWeedStageImage } from "./BuildingM
 import { faceForDrop, orbDiameter } from "./dropFaces";
 import { buildCursedRig, makeShadowPool, makeWebPatch, CURSED_MODEL_SCALE, type CursedRig, type CursedSpeciesName } from "./cursedEnemyRigs";
 import { detailDistance, getDetailLevel, onDetailChange, setDetailLevel } from "./voxelDetail";
+import { beaconShadowCss, purifiedShadowBounds, BEACON_SHADOW_MAX } from "./shadowDarkness";
 import { weaponImg, shieldImg, type WeaponKey } from "./weaponArt";
 import { MATTER_SHARD_FRAMES } from "./matterShard";
 import starfallMeteorSheet from "./assets/effects/starfall-meteor-sheet.png";
@@ -1103,6 +1104,7 @@ function tileLightFragment(t: any): string {
 }
 export default function VoxelLand3D(props: VoxelLand3DProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
+  const beaconShadowRef = useRef<HTMLDivElement | null>(null);
   const rtRef = useRef<Runtime | null>(null);
   const propsRef = useRef(props);
   propsRef.current = props;
@@ -1784,6 +1786,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     /* the render loop: damping, the tile build queue
        (time-boxed, sliced inside a tile), and the frame */
     let lastT = performance.now();
+    let lastBeaconShadowAt = 0;
     const loop = () => {
       if (rt.disposed) return;
       rt.raf = requestAnimationFrame(loop);
@@ -1843,6 +1846,48 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
       // the sky rides on the camera — a backdrop, never a
       // place the world can reach or the camera can leave
       rt.skyGroup.position.copy(camera.position);
+      // THE BEACON SHADOW (Nigel, 2026-12-24): darkness
+      // thickest at the screen edge, fading only at the
+      // purified land's border — the clear ellipse is the
+      // purified tiles' own projected extent, re-measured
+      // as the camera moves, so the light's clearing is
+      // the land itself and the shadow takes everything
+      // past it, sky included. Throttled: the border moves
+      // at camera pace, not frame pace.
+      if (now - lastBeaconShadowAt > 120 && beaconShadowRef.current) {
+        lastBeaconShadowAt = now;
+        const el = beaconShadowRef.current;
+        const tiles = propsRef.current.tiles;
+        const purified = tiles.filter((t) => !t.cursed && ((t as any).z ?? 0) < 2);
+        const pts: { x: number; y: number }[] = [];
+        for (const t of purified) {
+          const a = axialWorld(t.q, t.r);
+          const pt = projectWorld(rt, host, new THREE.Vector3(a.x, a.y, hexZ((t as any).z ?? 0)));
+          if (pt) pts.push(pt);
+        }
+        let margin = 24;
+        if (purified.length && pts.length) {
+          const t0 = purified[0]; const a0 = axialWorld(t0.q, t0.r); const a1 = axialWorld(t0.q + 1, t0.r);
+          const p0 = projectWorld(rt, host, new THREE.Vector3(a0.x, a0.y, 0));
+          const p1 = projectWorld(rt, host, new THREE.Vector3(a1.x, a1.y, 0));
+          if (p0 && p1) margin = Math.max(6, Math.hypot(p1.x - p0.x, p1.y - p0.y) * 0.62);
+        }
+        const b = purifiedShadowBounds(pts, margin, margin * 0.72);
+        const w = host.clientWidth || 1, h = host.clientHeight || 1;
+        if (b) {
+          el.style.background = beaconShadowCss((b.cx / w) * 100, (b.cy / h) * 100, (b.rx / w) * 100, (b.ry / h) * 100);
+          el.dataset.purified = String(b.count);
+          (window as unknown as Record<string, unknown>).__v08BeaconShadow = {
+            purified: b.count, cx: b.cx, cy: b.cy, rx: b.rx, ry: b.ry,
+            maxAlpha: BEACON_SHADOW_MAX, clearInsideBorder: true, at: Date.now(),
+          };
+        } else if (tiles.length) {
+          el.style.background = `rgba(3,5,12,${BEACON_SHADOW_MAX})`;
+          el.dataset.purified = "0";
+        } else {
+          el.style.background = "transparent";
+        }
+      }
       syncBastionShadows(rt, now);
       renderer.render(scene, camera);
       // the land is standing: its chunks cover the drawn
@@ -2810,6 +2855,8 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
       onClick={(e) => e.stopPropagation()}
       onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); }}
     >
+      <div ref={beaconShadowRef} data-beacon-shadow="3d" aria-hidden="true"
+        style={{ position: "absolute", inset: 0, pointerEvents: "none", zIndex: 1 }} />
       {overlay && (
         <svg className={overlay.kind === "band" ? "voxel-band" : overlay.kind === "lasso" ? "voxel-lasso" : "voxel-march-line"}
           style={{ position: "absolute", inset: 0, width: "100%", height: "100%", pointerEvents: "none", zIndex: 2 }}>

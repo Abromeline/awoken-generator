@@ -8,7 +8,7 @@ import { mkdtempSync, mkdirSync } from "node:fs";
 import Database from "../node_modules/better-sqlite3/lib/index.js";
 const require = createRequire("/home/hatch/workspace/tools-chrome/package.json");
 const puppeteer = require("puppeteer");
-const PROOF = join(process.env.HOME, "workspace/shadow-fog-proof-2026-12-24");
+const PROOF = join(process.env.HOME, "workspace/shadow-darkness-proof-2026-12-24");
 mkdirSync(PROOF, { recursive: true });
 const SCRATCH = join(process.env.HOME, "workspace/shadow-fog-scratch");
 mkdirSync(SCRATCH, { recursive: true });
@@ -71,6 +71,22 @@ for (let i = 0; i < 90; i++) {
 check("3D shadow fog stands past the generation line", !!fog && fog.puffs > 20, JSON.stringify(fog));
 check("fog traces cursed boundary edges", !!fog && fog.cursedEdges > 0 && fog.boundaryEdges === fog.cursedEdges, JSON.stringify(fog));
 check("fog is one mass, not territory-locked, capped", !!fog && fog.territoryLocked === false && fog.puffs <= 220 && fog.maxOpacity <= 0.52, JSON.stringify(fog));
+// THE BEACON SHADOW: thickest at screen edge, clear only
+// inside the purified border, never complete black.
+let shadow = null;
+for (let i = 0; i < 30; i++) {
+  shadow = await page.evaluate(() => {
+    const el = document.querySelector("[data-beacon-shadow='3d']");
+    return { probe: window.__v08BeaconShadow ?? null,
+      bg: el ? getComputedStyle(el).backgroundImage.slice(0, 120) : null,
+      purified: el?.dataset.purified ?? null };
+  }).catch(() => null);
+  if (shadow?.probe?.purified > 0) break;
+  await sleep(500);
+}
+check("beacon shadow measured from purified border", !!shadow?.probe && shadow.probe.purified > 0 && shadow.probe.rx > 0 && shadow.probe.ry > 0, JSON.stringify(shadow));
+check("beacon shadow thickest at edge, not black", !!shadow?.probe && shadow.probe.maxAlpha > 0.7 && shadow.probe.maxAlpha < 1 && shadow.probe.clearInsideBorder === true, JSON.stringify(shadow?.probe));
+check("beacon shadow is a radial screen gradient", !!shadow?.bg && shadow.bg.includes("radial-gradient"), shadow?.bg ?? "");
 for (let i = 0; i < 90; i++) {
   const lifted = await page.evaluate(() => !document.querySelector(".terrain-curtain:not(.lifting)")).catch(() => false);
   if (lifted) break;
@@ -99,6 +115,13 @@ for (let i = 0; i < 60; i++) {
   await sleep(1000);
 }
 check("flat face shadow fog stands", !!flatFog && flatFog.puffs > 20, JSON.stringify(flatFog));
+const flatShadow = await page.evaluate(() => {
+  const g = document.querySelector("[data-beacon-shadow]");
+  return g ? { purified: Number(g.getAttribute("data-beacon-shadow")),
+    max: Number(g.getAttribute("data-shadow-max")),
+    rx: Number(g.getAttribute("data-shadow-clear-rx")) } : null;
+}).catch(() => null);
+check("flat beacon shadow stands, clear at purified border", !!flatShadow && flatShadow.purified > 0 && flatShadow.rx > 0 && flatShadow.max > 0.7 && flatShadow.max < 1, JSON.stringify(flatShadow));
 await page.screenshot({ path: join(PROOF, "shadow-fog-flat.png") }).catch(() => {});
 await browser.close().catch(() => {});
 console.log(`\n${pass}/${pass + fail} passed`);

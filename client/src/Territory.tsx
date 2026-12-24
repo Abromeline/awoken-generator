@@ -48,6 +48,7 @@ import {
   OBSTACLE_RADIUS_BASTION, BODY_RADIUS_TENDER, resolveSegmentOutside,
 } from "./collisionLaw";
 import { mergeTilesDelta } from "./territoryDelta";
+import { BeaconShadowSvg, purifiedShadowBounds } from "./shadowDarkness";
 import { createEnemyGlideStore, foldEnemyGlide, enemyGlidePoint, enemyGlideLive } from "./enemyGlide";
 import { MovementBuffers, movementStreamEnabled, openMovementStream } from "./movementStream";
 import { orderPrediction } from "./orderPrediction";
@@ -12119,6 +12120,15 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
               away, the hand's hover raises the ghost. The click
               law's other business does not run under it; leaving
               the mode lifts the sheet whole. */}
+          {/* THE BEACON SHADOW (Nigel, 2026-12-24): thickest
+              at the screen edge, fading only at the purified
+              border — the same law the 3D seat wears. */}
+          {(() => {
+            const pts = tiles.filter((t: any) => !t.cursed && ((t.z ?? 0) < 2))
+              .map((t: any) => { const c = tileCenterScreen(t, pan, zoom); return { x: c.cx, y: c.cy }; });
+            const b = purifiedShadowBounds(pts, HEX_BASE_SIZE * zoom * 0.62, HEX_BASE_SIZE * zoom * 0.45);
+            return b ? <BeaconShadowSvg id="beaconShadowFlat" bounds={b} x={0} y={0} width={500} height={340} /> : null;
+          })()}
           {buildMode && (
             <rect data-build-capture="1" x={0} y={0} width={500} height={340} fill="rgba(0,0,0,0)" style={{ cursor: "crosshair", touchAction: "none" }}
               onMouseDown={(e) => e.stopPropagation()}
