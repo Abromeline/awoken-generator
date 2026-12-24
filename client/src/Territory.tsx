@@ -11717,6 +11717,42 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
               points={hexCellPoints(cx, cy, size / 17, 1.16)} fill="#2e9fd8" opacity={1} pointerEvents="none" />;
           })}
 
+          {/* WATERFALL MARK, flat face (Nigel, 2026-12-24):
+              where a cell's surface stands over half a hex
+              above its neighbour, falling streaks + foam
+              read at the lip — same fall the 3D face stacks
+              as full hex tiles. */}
+          {(() => {
+            const byKey = new Map(water.cells.map(c => [`${c.i},${c.j}`, c]));
+            const dirs: [number, number][] = [[1,0],[1,-1],[0,-1],[-1,0],[-1,1],[0,1]];
+            const seen = new Set<string>(); const marks: any[] = [];
+            for (const c of water.cells) {
+              const surf = c.ground + Math.min(c.level, 32) / 8;
+              for (const [di, dj] of dirs) {
+                const n = byKey.get(`${c.i + di},${c.j + dj}`);
+                if (!n || surf - (n.ground + Math.min(n.level, 32) / 8) <= 0.5) continue;
+                const k = `${n.i},${n.j}`; if (seen.has(k)) continue; seen.add(k); marks.push(n);
+              }
+            }
+            return marks.slice(0, 400).map((c: any) => {
+              const t = tiles.find((x: any) => x.id === c.tileId); if (!t) return null;
+              const size = HEX_BASE_SIZE * zoom;
+              const { px, py } = isoOffset(c.i / 17, c.j / 17, size);
+              const cx = 250 + px + pan.x, cy = 170 + py + pan.y - tileLiftPx(t, zoom);
+              const u = Math.max(3, size / 17);
+              const ph = (marchNow / 420 + c.i * 7 + c.j * 13) % 1;
+              return <g key={`fall-${c.i}-${c.j}`} data-waterfall="" pointerEvents="none">
+                <polygon points={hexCellPoints(cx, cy, size / 17, 1.3)} fill="#bdeafb" opacity={0.85} />
+                {[-0.55, 0, 0.55].map((f, n) => <line key={n}
+                  x1={cx + f * u * 1.4} y1={cy - u * 1.7 + ph * u * 0.7}
+                  x2={cx + f * u * 1.4} y2={cy - u * 0.3 + ph * u * 0.7}
+                  stroke="#eaf9ff" strokeWidth={Math.max(2, u * 0.42)} strokeLinecap="round" opacity={0.95} />)}
+                {[-0.8, -0.3, 0.25, 0.8].map((f, n) => <circle key={`f${n}`}
+                  cx={cx + f * u * 1.5} cy={cy + u * 0.45} r={Math.max(1.6, u * 0.34)} fill="#ffffff" opacity={0.9} />)}
+              </g>;
+            });
+          })()}
+
           {/* TIDE BENDING on the flat face (Nigel, 2026-12-23):
               orbs lifted from the pool and thrown, the wave
               wall standing and crashing, idle ribbons over

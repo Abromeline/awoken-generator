@@ -4904,6 +4904,39 @@ export default function Table({ campaignDoor = false }: { campaignDoor?: boolean
                 return <polygon key={`water-${c.i}-${c.j}`} data-water-cell={c.source ? "source" : c.lake ? "lake" : "flow"}
                   points={hexCellPoints(origin.cx + px, origin.cy + py, TILE_SIZE / 17, 1.16)} fill="#2e9fd8" opacity={1} pointerEvents="none" />;
               })}
+              {/* WATERFALL MARK, Table (Nigel, 2026-12-24):
+                  same fall as homeland — streaks + foam at
+                  the lip where surface drops over half a hex. */}
+              {(() => {
+                const cells = ((shared as any).water?.cells ?? []) as any[];
+                const byKey = new Map(cells.map((c: any) => [`${c.i},${c.j}`, c]));
+                const dirs: [number, number][] = [[1,0],[1,-1],[0,-1],[-1,0],[-1,1],[0,1]];
+                const seen = new Set<string>(); const marks: any[] = [];
+                for (const c of cells) {
+                  const surf = c.ground + Math.min(c.level, 32) / 8;
+                  for (const [di, dj] of dirs) {
+                    const n = byKey.get(`${c.i + di},${c.j + dj}`);
+                    if (!n || surf - (n.ground + Math.min(n.level, 32) / 8) <= 0.5) continue;
+                    const k = `${n.i},${n.j}`; if (seen.has(k)) continue; seen.add(k); marks.push(n);
+                  }
+                }
+                const origin = centerOf("0,0"); if (!origin) return null;
+                return marks.slice(0, 400).map((c: any) => {
+                  const { px, py } = isoOffset(c.i / 17, c.j / 17, TILE_SIZE);
+                  const cx = origin.cx + px, cy = origin.cy + py;
+                  const u = Math.max(3, TILE_SIZE / 17);
+                  const ph = (nowMs / 420 + c.i * 7 + c.j * 13) % 1;
+                  return <g key={`fall-${c.i}-${c.j}`} data-waterfall="" pointerEvents="none">
+                    <polygon points={hexCellPoints(cx, cy, TILE_SIZE / 17, 1.3)} fill="#bdeafb" opacity={0.85} />
+                    {[-0.55, 0, 0.55].map((f, n) => <line key={n}
+                      x1={cx + f * u * 1.4} y1={cy - u * 1.7 + ph * u * 0.7}
+                      x2={cx + f * u * 1.4} y2={cy - u * 0.3 + ph * u * 0.7}
+                      stroke="#eaf9ff" strokeWidth={Math.max(2, u * 0.42)} strokeLinecap="round" opacity={0.95} />)}
+                    {[-0.8, -0.3, 0.25, 0.8].map((f, n) => <circle key={`f${n}`}
+                      cx={cx + f * u * 1.5} cy={cy + u * 0.45} r={Math.max(1.6, u * 0.34)} fill="#ffffff" opacity={0.9} />)}
+                  </g>;
+                });
+              })()}
               {/* WATER-EMITTING BRICKS (Nigel, 2026-12-23):
                   exact hex marks on their columns — spring
                   bright, waterlogged glassy, outlet with a

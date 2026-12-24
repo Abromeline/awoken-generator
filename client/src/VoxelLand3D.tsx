@@ -6705,12 +6705,25 @@ function syncWater(rt: Runtime, p: VoxelLand3DProps) {
         tiles.push({ i: col.i, j: col.j, top, bottom: top - HEX_HEIGHT, foot: col.bottom, edge: col.edge, first: t === 0, last: t === n - 1 });
       }
     }
-    const fallPos: number[] = [];
-    const ftri = (a: number[], b: number[], c2: number[]) => fallPos.push(...a, ...b, ...c2);
+    const fallPos: number[] = []; const fallCol: number[] = [];
+    // Solid readable falling water (Nigel photo 2026-12-24):
+    // gradient deep at the lip to pale foam at the foot,
+    // vertex-coloured — never pale wireframe.
+    const lip = [0.10, 0.55, 0.82], mid = [0.30, 0.78, 0.94], footC = [0.88, 0.98, 1.0];
+    const colAt = (t: FallTile, z: number) => {
+      const span = Math.max(HEX_HEIGHT, t.top - t.foot);
+      const f = Math.min(1, Math.max(0, (t.top - z) / span));
+      const a = f < 0.55 ? lip : mid, b = f < 0.55 ? mid : footC, k = f < 0.55 ? f / 0.55 : (f - 0.55) / 0.45;
+      return [a[0] + (b[0]-a[0])*k, a[1] + (b[1]-a[1])*k, a[2] + (b[2]-a[2])*k];
+    };
+    let curTile: FallTile | null = null;
+    const ftri = (a: number[], b: number[], c2: number[]) => { fallPos.push(...a, ...b, ...c2);
+      for (const v of [a,b,c2]) fallCol.push(...(curTile ? colAt(curTile, v[2]) : mid)); };
     const streakPos: number[] = []; const streakMeta: { top: number; bottom: number; len: number }[] = [];
-    const foamPos: number[] = [];
+    const foamPos: number[] = []; let foamFans = 0;
     let exposedFaces = 0, internalFacesSkipped = 0, edgeTiles = 0;
     for (const t of tiles) {
+      curTile = t;
       if (t.edge) edgeTiles++;
       const at = axialWorld(t.i / 17, t.j / 17);
       const ringTop = CORNERS.map(([cx, cy]) => [at.x + cx * PRISM_R, at.y + cy * PRISM_R, t.top]);
@@ -6733,22 +6746,28 @@ function syncWater(rt: Runtime, p: VoxelLand3DProps) {
         ftri(a, b, ringBot[(k + 1) % 6]);
         ftri(a, ringBot[(k + 1) % 6], ringBot[k]);
         exposedFaces++;
-        // streaks run down this exposed full edge
+        // Streak RIBBONS run down this exposed full edge —
+        // filled quads with width, never 1px wire lines.
         if (streakMeta.length < 2400) {
           const mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2;
           const ox = mx - at.x, oy = my - at.y, ol = Math.hypot(ox, oy) || 1;
-          for (const f of [0.3, 0.7]) {
-            const sx = a[0] + (b[0] - a[0]) * f + ox / ol * 0.012;
-            const sy = a[1] + (b[1] - a[1]) * f + oy / ol * 0.012;
-            const len = HEX_HEIGHT * 0.55;
-            const z0 = t.bottom + ((t.i * 31 + t.j * 17 + d * 7 + (f > 0.5 ? 3 : 0)) % 10) / 10 * (HEX_HEIGHT - len);
-            streakPos.push(sx, sy, z0 + len, sx, sy, z0);
+          const ex = b[0] - a[0], ey = b[1] - a[1];
+          for (const f of [0.22, 0.5, 0.78]) {
+            const w = 0.09; // half-width along the edge
+            const cx0 = a[0] + ex * f + ox / ol * 0.02, cy0 = a[1] + ey * f + oy / ol * 0.02;
+            const len = HEX_HEIGHT * 0.72;
+            const z0 = t.bottom + ((Math.abs(t.i * 31 + t.j * 17 + d * 7 + Math.round(f * 10)) % 10) / 10) * (HEX_HEIGHT - len);
+            const lx = cx0 - ex * w, ly = cy0 - ey * w, rx = cx0 + ex * w, ry = cy0 + ey * w;
+            streakPos.push(lx, ly, z0 + len, rx, ry, z0 + len, rx, ry, z0, lx, ly, z0 + len, rx, ry, z0, lx, ly, z0);
             streakMeta.push({ top: t.top, bottom: t.bottom, len });
           }
         }
       });
-      if (t.last && !t.edge) for (let k = 0; k < 6; k++)
-        foamPos.push(...ringBot[k].slice(0, 2), t.foot + 0.03, ...ringBot[(k + 1) % 6].slice(0, 2), t.foot + 0.03);
+      if (t.last && !t.edge) { foamFans++;
+        // filled splash fan at the foot, wider than the tile
+        const fr = CORNERS.map(([cx, cy]) => [at.x + cx * PRISM_R * 1.45, at.y + cy * PRISM_R * 1.45, t.foot + 0.05]);
+        for (let k = 0; k < 6; k++) foamPos.push(at.x, at.y, t.foot + 0.09, ...fr[k], ...fr[(k + 1) % 6]);
+      }
     }
     // Measured from the emitted geometry, not the
     // constants: first top face's corner radius and edge.
@@ -6763,25 +6782,26 @@ function syncWater(rt: Runtime, p: VoxelLand3DProps) {
     if (tiles.length) {
       const fgeo = new THREE.BufferGeometry();
       fgeo.setAttribute("position", new THREE.Float32BufferAttribute(fallPos, 3));
-      const fallsMesh = new THREE.Mesh(fgeo, new THREE.MeshBasicMaterial({ color: "#54c8ec", transparent: true, opacity: 0.5, depthWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 }));
+      fgeo.setAttribute("color", new THREE.Float32BufferAttribute(fallCol, 3));
+      const fallsMesh = new THREE.Mesh(fgeo, new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.88, depthWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 }));
       fallsMesh.frustumCulled = false; fallsMesh.renderOrder = 4;
       (fallsMesh as any).userData.waterfallHexTiles = tiles.length; group.add(fallsMesh);
       const lgeo = new THREE.BufferGeometry();
       lgeo.setAttribute("position", new THREE.Float32BufferAttribute(streakPos, 3));
-      const streaks = new THREE.LineSegments(lgeo, new THREE.LineBasicMaterial({ color: "#dff4fc", transparent: true, opacity: 0.85, depthWrite: false }));
+      const streaks = new THREE.Mesh(lgeo, new THREE.MeshBasicMaterial({ color: "#eaf9ff", transparent: true, opacity: 0.75, depthWrite: false, side: THREE.DoubleSide }));
       streaks.frustumCulled = false; streaks.renderOrder = 5; group.add(streaks);
-      (rt as any).waterfallStreaks = { lines: streaks, meta: streakMeta };
+      (rt as any).waterfallStreaks = { mesh: streaks, meta: streakMeta };
       if (foamPos.length) {
         const foamGeo = new THREE.BufferGeometry();
         foamGeo.setAttribute("position", new THREE.Float32BufferAttribute(foamPos, 3));
-        const foam = new THREE.LineSegments(foamGeo, new THREE.LineBasicMaterial({ color: "#ffffff", transparent: true, opacity: 0.35, depthWrite: false }));
+        const foam = new THREE.Mesh(foamGeo, new THREE.MeshBasicMaterial({ color: "#ffffff", transparent: true, opacity: 0.5, depthWrite: false, side: THREE.DoubleSide }));
         foam.frustumCulled = false; foam.renderOrder = 5; group.add(foam);
       }
     } else (rt as any).waterfallStreaks = undefined;
-    (window as any).__v08Waterfalls = { sheets: 0, hexTiles: tiles.length, fallColumns: fallCols.size, edgeTiles, exposedFaces, internalFacesSkipped, measured, maxDrop, cells: cells.length, seatedExact, at: Date.now() };
+    (window as any).__v08Waterfalls = { sheets: 0, hexTiles: tiles.length, fallColumns: fallCols.size, edgeTiles, exposedFaces, internalFacesSkipped, measured, maxDrop, cells: cells.length, seatedExact, wireframe: 0, streakRibbons: streakMeta.length, foamFans, solidGradient: true, at: Date.now() };
   } else {
     (rt as any).waterfallStreaks=undefined;
-    (window as any).__v08Waterfalls={sheets:0,hexTiles:0,fallColumns:0,edgeTiles:0,exposedFaces:0,internalFacesSkipped:0,measured:{radius:0,edge:0,height:0},maxDrop:0,cells:0,seatedExact:0,at:Date.now()};
+    (window as any).__v08Waterfalls={sheets:0,hexTiles:0,fallColumns:0,edgeTiles:0,exposedFaces:0,internalFacesSkipped:0,measured:{radius:0,edge:0,height:0},maxDrop:0,cells:0,seatedExact:0,wireframe:0,streakRibbons:0,foamFans:0,solidGradient:true,at:Date.now()};
 
   }
   (rt as any).lastWaterCells = cells;
@@ -7081,15 +7101,15 @@ function advanceTideBending(rt: Runtime, dt: number) {
 
 function advanceRain(rt: Runtime, dt: number) {
   // Waterfall streaks run down their sheets and wrap.
-  const wf = (rt as any).waterfallStreaks as { lines: THREE.LineSegments; meta: { top: number; bottom: number; len: number }[] } | undefined;
+  const wf = (rt as any).waterfallStreaks as { mesh: THREE.Mesh; meta: { top: number; bottom: number; len: number }[] } | undefined;
   if (wf) {
-    const pos = wf.lines.geometry.getAttribute("position") as THREE.BufferAttribute;
+    const pos = wf.mesh.geometry.getAttribute("position") as THREE.BufferAttribute;
     for (let sIdx = 0; sIdx < wf.meta.length; sIdx++) {
-      const meta = wf.meta[sIdx];
-      let zBot = pos.getZ(sIdx * 2 + 1) - dt * 1.4;
+      const meta = wf.meta[sIdx], base = sIdx * 6;
+      let zBot = pos.getZ(base + 2) - dt * 2.2;
       if (zBot < meta.bottom) zBot = meta.top - meta.len;
-      pos.setZ(sIdx * 2, zBot + meta.len);
-      pos.setZ(sIdx * 2 + 1, zBot);
+      for (const v of [0, 1, 3]) pos.setZ(base + v, zBot + meta.len);
+      for (const v of [2, 4, 5]) pos.setZ(base + v, zBot);
     }
     pos.needsUpdate = true;
   }

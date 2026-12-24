@@ -10,7 +10,7 @@ import { mkdtempSync, mkdirSync } from "node:fs";
 const require = createRequire("/home/hatch/workspace/tools-chrome/package.json");
 const puppeteer = require("puppeteer");
 import Database from "../node_modules/better-sqlite3/lib/index.js";
-const PROOF = join(process.env.HOME, "workspace/waterfall-hex-proof-2026-12-23");
+const PROOF = join(process.env.HOME, "workspace/waterfall-indicator-proof-2026-12-24");
 mkdirSync(PROOF, { recursive: true });
 const SCRATCH = join(process.env.HOME, "workspace/water-waterfall-scratch");
 mkdirSync(SCRATCH, { recursive: true });
@@ -136,6 +136,9 @@ check("emitted tile is an exact hex prism (radius = edge = height)",
   JSON.stringify(census?.measured));
 check("seamless: internal faces skipped, exposed faces drawn",
   !!census && census.internalFacesSkipped > 0 && census.exposedFaces > 0, JSON.stringify(census));
+check("no wireframe: solid gradient tiles, ribbon streaks, foam fans",
+  !!census && census.wireframe === 0 && census.solidGradient === true && census.streakRibbons > 0 && census.foamFans > 0,
+  JSON.stringify({wireframe:census?.wireframe,ribbons:census?.streakRibbons,foam:census?.foamFans}));
 check("every water cell seated on its own column (none floating)",
   !!census && census.cells > 0 && census.seatedExact === census.cells, JSON.stringify(census));
 await page.screenshot({ path: join(PROOF, "cliff-waterfall-hex-tiles.png") }).catch(() => {});
