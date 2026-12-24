@@ -4924,8 +4924,10 @@ export default function Table({ campaignDoor = false }: { campaignDoor?: boolean
                 </g>;
               })}
               {(((shared as any).water?.cells ?? []) as any[])
-                .filter((c: any) => sky.mood === "storm" || (((shared as any).water?.rain ?? []) as any[]).some((rn: any) => rn.raining && rn.tileId === c.tileId))
-                .slice(0, 300).map((c: any) => {
+                .filter((c: any) => c.level > 0.01)
+                .filter((c: any, idx: number, arr: any[]) => idx % Math.max(1, Math.ceil(arr.length /
+                  ((sky.mood === "storm" || (((shared as any).water?.rain ?? []) as any[]).some((rn: any) => rn.raining)) ? 96 : 48))) === 0)
+                .map((c: any) => {
                 const origin = centerOf("0,0"); if (!origin) return null;
                 const { px, py } = isoOffset(c.i / 17, c.j / 17, TILE_SIZE);
                 return <g key={`rip-${c.i}-${c.j}`} transform={`translate(${origin.cx + px} ${origin.cy + py})`}>
