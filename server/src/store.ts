@@ -1695,6 +1695,10 @@ try {
     ["The Theme, Homage (B♭–D–F)", "/music/music-theme-bb.mp3"],
     ["Ode to Weather", "/music/music-ode-to-weather.mp3"],
     ["The Rupture Suite, Part One", "/music/music-rupture-suite.mp3"],
+    // Enchanted-forest background for quiet skies (Nigel, 2026-12-24):
+    // "Hiraeth" by Scott Buckley, CC BY 4.0 — Calm mood only, never Storm.
+    // Seeded last so the Storm playlist's Calm pacifier stays an earlier track.
+    ["Hiraeth", "/music/hiraeth.mp3"],
   ];
   const now = Date.now();
   const stmt = sqlite.prepare(`INSERT INTO battle_tracks (name, track_data, enabled, created_at) VALUES (?, ?, 1, ?)`);

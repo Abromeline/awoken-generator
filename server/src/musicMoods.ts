@@ -61,6 +61,8 @@ export const MOOD_MAP: Record<string, PlaylistMood[]> = {
   "The Theme — Love Stronger Than Death": ["Calm"],
   "The Theme, Developed": ["Calm"],
   "The Theme, Homage (B♭–D–F)": ["Calm"],
+  // Enchanted forest for quiet skies (Nigel, 2026-12-24) — Calm only.
+  "Hiraeth": ["Calm"],
   // Mist
   "Reverie": ["Mist"],
   "Alchemists Tower (FF-style)": ["Mist"],
