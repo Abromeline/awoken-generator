@@ -86,7 +86,13 @@ import * as THREE from "three";
 import type { Awakened, DarkGrowth, DarkMatterView, FieldPlacement, HomelandStrike, LootView, MoonShroom, RuneStanding, Shrub, TerritoryTile, PassiveLife, TelekineticFlight, FallingBrickFlight } from "./api";
 import { fallingPoseAt, fallingEndsAt } from "./fallingBrickLaw";
 import {
-  updateLand, tileStructKey, seatTopAt, tileDeal, hash3, mulberry32, rubbleCubesAt, HEX_HEIGHT, hexZ, TILE_CENTRE_SPACING, cursedShadowFor, type CursedShadowFn,
+  OBSTACLE_RADIUS_TOWER, OBSTACLE_RADIUS_SAPLING, OBSTACLE_RADIUS_BEACON,
+  OBSTACLE_RADIUS_BASTION, BODY_RADIUS_TENDER, BODY_RADIUS_AWOKIN,
+  enemyBodyRadius, speciesIgnoresSolids, resolveSegmentOutside,
+  worldNormDist, type CollisionObstacle,
+} from "./collisionLaw";
+import {
+  updateLand, tileStructKey, seatTopAt, seatTopNear, tileDeal, hash3, mulberry32, rubbleCubesAt, HEX_HEIGHT, hexZ, TILE_CENTRE_SPACING, cursedShadowFor, type CursedShadowFn,
   LATTICE_S, PATCH_RADIUS, type GenColumn, type GenLand, type GenTile, type Skin,
 } from "./voxelGen";
 import { loadImage } from "./wakeShared";
@@ -859,6 +865,8 @@ interface Glide {
   collideOff?: { x: number; y: number };
   carriedMesh: THREE.Group | null;
   carriedSkin: string;
+  species?: string | null;
+  sizeClass?: number;
   tenderClass?: TenderClassId;
   tenderDir?: TenderDir;
   strideAccum?: number;
@@ -4134,7 +4142,7 @@ function advanceCursed(rt: Runtime, dt: number) {
     const g = rt.glides.get(`wd:${wd.id}`);
     if (!entry || !g) continue;
     const w = axialWorld(g.curQ, g.curR);
-    const surf = seatTopAt(rt.land, g.curQ, g.curR);
+    const surf = seatTopNear(rt.land, g.curQ, g.curR, g.dispZ ?? undefined);
     const dq = g.curQ - entry.lastQ, dr = g.curR - entry.lastR;
     const moved = Math.hypot(dq, dr);
     entry.dist += moved * 2.2;
@@ -4166,7 +4174,8 @@ function advanceCursed(rt: Runtime, dt: number) {
       entry.pool.visible = false;
       entry.rig.group.visible = true;
       const hover = wd.species === "moth" ? 3.4 * scale : wd.species === "dougie" ? 5.5 : 0; // Dougie flies over the columns
-      entry.rig.group.position.set(w.x, w.y, surf + hover);
+      entry.rig.group.position.set(w.x, w.y,
+        (wd.species === "moth" || wd.species === "dougie" ? surf : (g.dispZ ?? surf)) + hover);
       entry.rig.group.quaternion
         .setFromAxisAngle(new THREE.Vector3(0, 0, 1), entry.heading)
         .multiply(_qX90);
@@ -4362,6 +4371,7 @@ function updateFigures(rt: Runtime, p: VoxelLand3DProps) {
     const pace = WANDERER_PACE[wd.kind] ?? { speed: 1.6, climb: 3.0 };
     const g = upsert(`wd:${wd.id}`, wd.posQ, wd.posR, INVADER_FIGURE_H, pace.speed, pace.climb, false, () => {});
     g.kind = wd.kind;
+    g.species = wd.species; g.sizeClass = wd.sizeClass;
     g.buriedUntil = wd.buriedUntil ?? 0;
     (g.spr.material as THREE.SpriteMaterial).opacity = 0;
     if (!rt.cursedRigs.has(wd.id)) {
@@ -5432,10 +5442,77 @@ function advanceWeapon(rt: Runtime, dt: number) {
     tenderG.spr.position.z + TENDER_FIGURE_H * 0.5 + Math.cos(now * 2.1) * 0.18,
   );
 }
+
+/* COLLISION LAW (Nigel's photo, 2026-12-24: a body
+ * standing inside the bastion slab). Every standing
+ * solid on this face — bastion buildings AND grown
+ * beacon/bastion seeds (the same drawn form), saplings,
+ * watchtowers at their drawn seats — as a disc in the
+ * world metric with its foot and crown, so a body under
+ * an island or above a trunk is not barred by it, and a
+ * body at ground level never stands inside it. The
+ * server settles by the same registry (standingPillars)
+ * and the flat face strides by its mirror. */
+function collisionObstacles(rt: Runtime): CollisionObstacle[] {
+  const p = _propsRef?.current;
+  if (!p || !rt.land) return [];
+  const out: CollisionObstacle[] = [];
+  const tileById = new Map(p.tiles.map((t) => [t.id, t]));
+  const add = (q: number, r: number, radius: number, kind: string, height: number) => {
+    const standing = out.find((o) => o.q === q && o.r === r &&
+      (o.kind === "bastion" || o.kind === "beacon") && (kind === "bastion" || kind === "beacon"));
+    const baseZ = seatTopAt(rt.land!, q, r) - 0.5;
+    if (standing) {
+      standing.radius = Math.max(standing.radius, radius);
+      standing.kind = kind === "bastion" ? "bastion" : standing.kind;
+      standing.topZ = Math.max(standing.topZ ?? 0, baseZ + height);
+      return;
+    }
+    out.push({ q, r, radius, kind, baseZ, topZ: baseZ + height });
+  };
+  for (const t of p.tiles)
+    if (t.building === "bastion") add(t.q, t.r, OBSTACLE_RADIUS_BASTION, "bastion", 15);
+  const seatsByTile = new Map<number, typeof p.buildings>();
+  for (const b of p.buildings) {
+    if (b.buildingType === "dream-wheat") continue;
+    const arr = seatsByTile.get(b.tileId) ?? [];
+    arr.push(b); seatsByTile.set(b.tileId, arr);
+  }
+  for (const arr of seatsByTile.values()) {
+    arr.forEach((b, seatIndex) => {
+      const t = tileById.get(b.tileId);
+      if (!t) return;
+      if (b.buildingType === "bastion") add(t.q, t.r, OBSTACLE_RADIUS_BASTION, "bastion", 15);
+      else if (b.buildingType === "watchtower") {
+        const off = arr.length === 1 ? { dq: 0, dr: 0 }
+          : seatIndex === 0 ? { dq: -0.2772, dr: 0.0444 } : { dq: 0.2772, dr: -0.2305 };
+        add(t.q + off.dq, t.r + off.dr, OBSTACLE_RADIUS_TOWER, "tower", 9);
+      }
+    });
+  }
+  for (const sd of p.seeds) {
+    if (sd.state !== "held" && sd.state !== "first") continue;
+    if (sd.stage === "starseed") continue;
+    const t = tileById.get(sd.tileId);
+    if (!t) continue;
+    if (sd.stage === "sapling") add(t.q, t.r, OBSTACLE_RADIUS_SAPLING, "sapling", 6);
+    else if (sd.stage === "bastion") add(t.q, t.r, OBSTACLE_RADIUS_BASTION, "bastion", 15);
+    else add(t.q, t.r, OBSTACLE_RADIUS_BEACON, "beacon", 15);
+  }
+  return out;
+}
+function glideBodyRadius(gkey: string, g: Glide): number {
+  if (gkey === "tender") return BODY_RADIUS_TENDER;
+  if (gkey.startsWith("aw:")) return BODY_RADIUS_AWOKIN;
+  return enemyBodyRadius(g.species, g.sizeClass);
+}
+
 function advanceGlides(rt: Runtime, dt: number) {
   const land = rt.land; if (!land || dt <= 0) return;
   const movement = _propsRef?.current?.movementRef?.current;
+  const obstacles = collisionObstacles(rt);
   for (const [gkey, g] of rt.glides) {
+    const prevQ = g.curQ, prevR = g.curR;
     // CONTINUOUS MOVEMENT (Nigel, 2026-12-18): a figure the
     // stream carries is drawn from its interpolation buffer
     // — ~120 ms behind the newest sample, lerped between
@@ -5508,6 +5585,47 @@ function advanceGlides(rt: Runtime, dt: number) {
       movedQ = (dx / dist) * step; movedR = (dy / dist) * step;
       g.curQ += movedQ; g.curR += movedR;
     }
+    // STANDING SOLIDS (collision law): the drawn body is
+    // resolved segment-wise against every disc at its own
+    // core radius — whatever road, stream sample or
+    // snapshot seated it, it never draws inside a bastion
+    // slab, tower or sapling, and a body found inside is
+    // set out to the rim. Ghosts are incorporeal, Dougie
+    // flies over; z spares bodies under an island or
+    // above a crown; a leaping Tender clears the post.
+    if (obstacles.length && !speciesIgnoresSolids(g.species)) {
+      const jumpZ = gkey === "tender" && tenderBody
+        ? (tenderBody.jh / 117) * TENDER_FIGURE_H : 0;
+      if (jumpZ < 6) {
+        const bodyZ = (g.lifeZ ?? g.dispZ ?? seatTopNear(land, g.curQ, g.curR)) + jumpZ;
+        const resolved = resolveSegmentOutside(
+          { q: prevQ, r: prevR }, { q: g.curQ, r: g.curR },
+          obstacles, glideBodyRadius(gkey, g), bodyZ);
+        g.curQ = resolved.q; g.curR = resolved.r;
+      }
+    }
+    // TERRAIN FACES: a ground body may not step into a
+    // column whose top stands above its climb — it holds
+    // at the face (sliding along an axis where it can)
+    // while its height walks up, instead of drawing
+    // inside the brick. Floaters ride the surface; the
+    // buried are sunk by law, not by collision.
+    if (!g.floater && g.lifeZ === null && g.dispZ !== null &&
+        g.buriedUntil <= Date.now() && !speciesIgnoresSolids(g.species) &&
+        g.species !== "moth") {
+      const reach = g.dispZ + g.climb * dt + HEX_HEIGHT;
+      const surfDest = seatTopNear(land, g.curQ, g.curR, g.dispZ);
+      if (surfDest > reach) {
+        const candidates: [number, number][] = [
+          [g.curQ, prevR], [prevQ, g.curR], [prevQ, prevR],
+        ];
+        for (const [cq, cr] of candidates) {
+          if (seatTopNear(land, cq, cr, g.dispZ) <= reach || cq === prevQ && cr === prevR) {
+            g.curQ = cq; g.curR = cr; break;
+          }
+        }
+      }
+    }
     if (gkey === "tender" && g.tenderClass) {
       const art = TENDER_CLASSES[g.tenderClass];
       const walking = tenderBody ? tenderBody.walking : dist > 0.02;
@@ -5544,10 +5662,10 @@ function advanceGlides(rt: Runtime, dt: number) {
      * is exempt (its work, not its obstacle), matching the
      * server road's law; placed bricks bend the stored
      * road itself (the via), so no second dodge here. */
-    if (gkey.startsWith("aw:")) {
-      const awId = parseInt(gkey.slice(3), 10);
+    if (!speciesIgnoresSolids(g.species)) {
+      const awId = gkey.startsWith("aw:") ? parseInt(gkey.slice(3), 10) : -1;
       let ox = 0, oy = 0;
-      const figZ = g.lifeZ ?? seatTopAt(land, g.curQ, g.curR) + FIGURE_HOVER;
+      const figZ = g.lifeZ ?? g.dispZ ?? seatTopNear(land, g.curQ, g.curR) + FIGURE_HOVER;
       for (const entry of rt.telekineticMeshes.values()) {
         if (entry.flight.awakenedId === awId) continue;
         const bp = entry.grp.position;
@@ -5567,7 +5685,7 @@ function advanceGlides(rt: Runtime, dt: number) {
         y: cur.y + (oy - cur.y) * ease };
       w.x += g.collideOff.x; w.y += g.collideOff.y;
     }
-    const surf = seatTopAt(land, g.curQ, g.curR);
+    const surf = seatTopNear(land, g.curQ, g.curR, g.lifeZ ?? g.dispZ ?? undefined);
     // BOB PACE (Nigel, 2026-12-15 "the bob is too fast",
     // slowed again 2026-12-17 "slow their bob too"):
     // amplitude stands, frequency halved from 0.6/0.4 Hz
@@ -7253,7 +7371,7 @@ function readStats(rt: Runtime) {
       flyingSpheres: rt.telekineticMeshes.size,
       sphereRadiusTiles: [...rt.telekineticMeshes.values()][0]?.flight.sphereRadius ?? 0.14,
       deflectedFigures: [...rt.glides.entries()]
-        .filter(([k, g]) => k.startsWith("aw:") && g.collideOff &&
+        .filter(([k, g]) => g.collideOff &&
           Math.hypot(g.collideOff.x, g.collideOff.y) > 0.05)
         .map(([k, g]) => ({ k, off: [Math.round(g.collideOff!.x * 100) / 100,
           Math.round(g.collideOff!.y * 100) / 100] })),
@@ -7262,6 +7380,23 @@ function readStats(rt: Runtime) {
         .map(([k, g]) => ({ k, via: [g.lifeRoad!.viaQ, g.lifeRoad!.viaR, g.lifeRoad!.viaZ] })),
     },
     awokinBob: { travel: AWOKIN_BOB_TRAVEL, hover: AWOKIN_BOB_HOVER },
+    collision: (() => {
+      const obstacles = collisionObstacles(rt);
+      let inside = 0, minClearance = Infinity;
+      for (const [k, g] of rt.glides) {
+        if (speciesIgnoresSolids(g.species)) continue;
+        const bodyR = glideBodyRadius(k, g);
+        for (const o of obstacles) {
+          const clearance = worldNormDist({ q: g.curQ, r: g.curR }, o) - o.radius - bodyR;
+          if (clearance < minClearance) minClearance = clearance;
+          if (clearance < -1e-9) inside++;
+        }
+      }
+      return { obstacles: obstacles.length,
+        bastions: obstacles.filter((o) => o.kind === "bastion").length,
+        bodiesInsideSolids: inside,
+        minClearance: minClearance === Infinity ? null : Math.round(minClearance * 1000) / 1000 };
+    })(),
     carrierCollision: [...rt.glides.entries()]
       .filter(([k]) => k.startsWith("aw:"))
       .map(([k, g]) => ({ k, phase: g.lifePhase,

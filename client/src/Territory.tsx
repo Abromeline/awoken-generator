@@ -43,6 +43,10 @@ import { WORKING_DEFS } from "./workingsData";
 import { coarsePointer, mobileLandscape, mobilePortrait, loadHotbar, saveHotbar, toggleHotbarKey, HOTBAR_MAX } from "./hotbar";
 import GroundWheel, { type WheelEntry, type WheelTabId } from "./GroundWheel";
 import { deckWindow, nextDeckPage } from "./deckWindow";
+import {
+  OBSTACLE_RADIUS_TOWER, OBSTACLE_RADIUS_SAPLING, OBSTACLE_RADIUS_BEACON,
+  OBSTACLE_RADIUS_BASTION, BODY_RADIUS_TENDER, resolveSegmentOutside,
+} from "./collisionLaw";
 import { mergeTilesDelta } from "./territoryDelta";
 import { createEnemyGlideStore, foldEnemyGlide, enemyGlidePoint, enemyGlideLive } from "./enemyGlide";
 import { MovementBuffers, movementStreamEnabled, openMovementStream } from "./movementStream";
@@ -258,9 +262,10 @@ export const BUILDING_BASE_SIZE = 36;
  *  named for Nigel's eye. A standing thing joins the reckoning by
  *  declaring its base point and its radius — the pieces still to
  *  come enter by the same declaration. */
-export const PILLAR_RADIUS_TOWER = 0.20;
-export const PILLAR_RADIUS_SAPLING = 0.24;
-export const PILLAR_RADIUS_BEACON = 0.32;
+export const PILLAR_RADIUS_TOWER = OBSTACLE_RADIUS_TOWER;
+export const PILLAR_RADIUS_SAPLING = OBSTACLE_RADIUS_SAPLING;
+export const PILLAR_RADIUS_BEACON = OBSTACLE_RADIUS_BEACON;
+export const PILLAR_RADIUS_BASTION = OBSTACLE_RADIUS_BASTION;
 /** Mirror of the server's PILLAR_SEAT_OFFSETS (server/src/
  *  actions.ts — the seat a building is DRAWN at when its hex
  *  is shared, in axial units): the pillar under a shared
@@ -2589,7 +2594,19 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
       const t = tileById.get(sd.tileId);
       const q = sd.q ?? t?.q, r = sd.r ?? t?.r;
       if (q == null || r == null) continue;
-      out.push({ q, r, radius: sd.stage === "sapling" ? PILLAR_RADIUS_SAPLING : PILLAR_RADIUS_BEACON });
+      out.push({ q, r, radius: sd.stage === "sapling" ? PILLAR_RADIUS_SAPLING : sd.stage === "bastion" ? PILLAR_RADIUS_BASTION : PILLAR_RADIUS_BEACON });
+    }
+    // THE BASTION BUILDING IS A SOLID (Nigel's photo,
+    // 2026-12-24): a bastion raised as a building stood
+    // drawn with no pillar at all, here and server-side.
+    // It joins the registry, deduped against a grown seed
+    // on the same tile (one trunk, one disc).
+    for (const t of tiles) {
+      if (t.building !== "bastion") continue;
+      const standing = out.find((p) => p.q === t.q && p.r === t.r &&
+        (p.radius === PILLAR_RADIUS_BASTION || p.radius === PILLAR_RADIUS_BEACON));
+      if (standing) standing.radius = Math.max(standing.radius, PILLAR_RADIUS_BASTION);
+      else out.push({ q: t.q, r: t.r, radius: PILLAR_RADIUS_BASTION });
     }
     pillarsRef.current = out;
   }, [buildings, mapSeeds, tiles]);
@@ -4970,27 +4987,17 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
     const pillars = pillarsRef.current;
     if (!pillars.length) return [tx, ty];
     const pan = tenderPanRef.current, zoom = tenderZoomRef.current;
+    const from = screenToAxial(fx, fy, pan, zoom);
     const a = screenToAxial(tx, ty, pan, zoom);
-    let q = a.q, r = a.r;
-    for (const p of pillars) {
-      const dq = q - p.q, dr = r - p.r;
-      const d = Math.hypot(dq, dr);
-      if (d >= p.radius) continue;
-      if (d < 1e-6) {
-        // Standing on the heart itself: step out away from
-        // where the body came from (or east, at a standstill).
-        const from = screenToAxial(fx, fy, pan, zoom);
-        const bq = from.q - p.q, br = from.r - p.r;
-        const bd = Math.hypot(bq, br);
-        if (bd < 1e-6) { q = p.q + p.radius; r = p.r; }
-        else { q = p.q - (bq / bd) * p.radius; r = p.r - (br / bd) * p.radius; }
-      } else {
-        q = p.q + (dq / d) * p.radius;
-        r = p.r + (dr / d) * p.radius;
-      }
-    }
-    if (q === a.q && r === a.r) return [tx, ty];
-    const s = axialToScreenPt(q, r);
+    // COLLISION LAW (2026-12-24): the whole stride resolved
+    // in the world metric at the Tender's own body radius —
+    // stopped at a bastion's face and slid along it, never
+    // through the slab between two clear endpoints, and a
+    // body already inside is set out to the rim.
+    const resolved = resolveSegmentOutside(from, a,
+      pillars.map((p) => ({ ...p, kind: "pillar" })), BODY_RADIUS_TENDER);
+    if (resolved.q === a.q && resolved.r === a.r) return [tx, ty];
+    const s = axialToScreenPt(resolved.q, resolved.r);
     return [s[0], s[1]];
   };
 

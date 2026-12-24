@@ -96,6 +96,12 @@ import {
 // cursedFrontier.ts; the doors are expandFrontier (purify /
 // claim events) and frontierTick (master clock), below.
 import {
+  OBSTACLE_RADIUS_TOWER, OBSTACLE_RADIUS_SAPLING, OBSTACLE_RADIUS_BEACON,
+  OBSTACLE_RADIUS_BASTION, BODY_RADIUS_AWOKIN, enemyBodyRadius,
+  speciesIgnoresSolids, resolvePointOutside, resolveSegmentOutside,
+  segmentClearOfObstacles, type CollisionObstacle,
+} from "./collisionLaw.js";
+import {
   generateCursedFrontier, frontierVisibleTiles,
   FRONTIER_EVENT_CAP, FRONTIER_TICK_CAP,
 } from "./cursedFrontier.js";
@@ -556,9 +562,10 @@ function buildStepBlocked(ownerKey: string): (fx: number, fy: number, tx: number
 // map's squashed basis. Radius = half the drawn width in
 // axial: tower ≈ 0.20, sapling ≈ 0.24, beacon ≈ 0.32 (the
 // Bastion wears the Beacon's face, and keeps its measure).
-export const PILLAR_RADIUS_TOWER = 0.20;
-export const PILLAR_RADIUS_SAPLING = 0.24;
-export const PILLAR_RADIUS_BEACON = 0.32;
+export const PILLAR_RADIUS_TOWER = OBSTACLE_RADIUS_TOWER;
+export const PILLAR_RADIUS_SAPLING = OBSTACLE_RADIUS_SAPLING;
+export const PILLAR_RADIUS_BEACON = OBSTACLE_RADIUS_BEACON;
+export const PILLAR_RADIUS_BASTION = OBSTACLE_RADIUS_BASTION;
 
 /** THE DRAWN SEAT OF A SHARED HEX (FLOP fix, 2026-10-26): a
  *  building ALONE on its tile stands on the hex's heart, but a
@@ -581,7 +588,7 @@ export const PILLAR_SEAT_OFFSETS = [
   { dq: 0.2772, dr: -0.2305 },
 ];
 
-export interface StandingPillar { q: number; r: number; radius: number; kind: "tower" | "sapling" | "beacon" }
+export interface StandingPillar { q: number; r: number; radius: number; kind: "tower" | "sapling" | "beacon" | "bastion" }
 
 /** The land's standing pillars: every watchtower (its record
  *  is its standing — building, active and dormant towers all
@@ -623,7 +630,21 @@ export function standingPillars(ownerKey: string): StandingPillar[] {
     if (stage === "starseed") continue;
     const c = tileAt.get(Number(s.tileId));
     if (!c) continue;
-    out.push({ q: c.q, r: c.r, radius: stage === "sapling" ? PILLAR_RADIUS_SAPLING : PILLAR_RADIUS_BEACON, kind: stage === "sapling" ? "sapling" : "beacon" });
+    out.push({ q: c.q, r: c.r, radius: stage === "sapling" ? PILLAR_RADIUS_SAPLING : stage === "bastion" ? PILLAR_RADIUS_BASTION : PILLAR_RADIUS_BEACON, kind: stage === "sapling" ? "sapling" : stage === "bastion" ? "bastion" : "beacon" });
+  }
+  // THE BASTION BUILDING IS A SOLID (Nigel's photo,
+  // 2026-12-24): the registry held grown seeds and
+  // watchtowers only, so a bastion raised as a building
+  // stood drawn as a slab with no collision at all and
+  // bodies walked into it. It joins through the same
+  // door, deduped against a grown seed on the same tile
+  // (one trunk, one disc, the larger measure).
+  for (const b of sqlite.prepare("SELECT tile_id AS tileId FROM territory_buildings WHERE owner_key = ? AND building_type = 'bastion'").all(ownerKey) as any[]) {
+    const c = tileAt.get(Number(b.tileId));
+    if (!c) continue;
+    const standing = out.find((p) => p.q === c.q && p.r === c.r && (p.kind === "bastion" || p.kind === "beacon"));
+    if (standing) { standing.radius = Math.max(standing.radius, PILLAR_RADIUS_BASTION); standing.kind = "bastion"; }
+    else out.push({ q: c.q, r: c.r, radius: PILLAR_RADIUS_BASTION, kind: "bastion" });
   }
   return out;
 }
@@ -933,24 +954,22 @@ export function computeTileLight(ownerKey: string, tiles: { id: number; q: numbe
 /** A step crosses a pillar when its line passes within the
  *  pillar's radius of the pillar's heart — the step is barred,
  *  as at a wall. */
-export function stepCrossesPillar(pillars: StandingPillar[], fx: number, fy: number, tx: number, ty: number): boolean {
-  return pillars.some(p => pointSegmentDistance([p.q, p.r], [fx, fy], [tx, ty]) < p.radius);
+export function stepCrossesPillar(pillars: StandingPillar[], fx: number, fy: number, tx: number, ty: number, bodyRadius = BODY_RADIUS_AWOKIN): boolean {
+  return !segmentClearOfObstacles({ q: fx, r: fy }, { q: tx, r: ty }, pillars, bodyRadius);
+}
+/** The step a body actually takes among standing solids:
+ *  stopped at the first disc and slid along its tangent
+ *  (collisionLaw), never halted dead, never through. */
+export function pillarResolvedStep(pillars: StandingPillar[], fx: number, fy: number, tx: number, ty: number, bodyRadius = BODY_RADIUS_AWOKIN): { q: number; r: number } {
+  return resolveSegmentOutside({ q: fx, r: fy }, { q: tx, r: ty }, pillars, bodyRadius);
 }
 
 /** Set a landing point outside every pillar it would stand
  *  inside: pushed straight out from the pillar's heart to its
  *  rim — the figure lands BESIDE the pillar, never within it.
  *  A point standing exactly on a heart is set east of it. */
-export function pillarFreePoint(pillars: StandingPillar[], q: number, r: number): { q: number; r: number } {
-  let out = { q, r };
-  for (const p of pillars) {
-    const dq = out.q - p.q, dr = out.r - p.r;
-    const d = Math.hypot(dq, dr);
-    if (d >= p.radius) continue;
-    if (d < 1e-9) { out = { q: p.q + p.radius, r: p.r }; continue; }
-    out = { q: p.q + (dq / d) * p.radius, r: p.r + (dr / d) * p.radius };
-  }
-  return out;
+export function pillarFreePoint(pillars: StandingPillar[], q: number, r: number, bodyRadius = BODY_RADIUS_AWOKIN): { q: number; r: number } {
+  return resolvePointOutside({ q, r }, pillars, bodyRadius);
 }
 
 /** The hexes a footprint lies on: the hexes of its vertices, of
@@ -6121,7 +6140,20 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     }
     massModel = {
       islandOf, cursedDepth, shaped, foundingPlaced,
-      bastions: tiles.filter((t) => t.building === "bastion").map((t) => ({ q: t.q, r: t.r })),
+      // Every trunk a road must round: bastion buildings
+      // AND grown beacon/bastion seeds (the same drawn
+      // form) — the registry is the one door, deduped.
+      bastions: (() => {
+        const seen = new Set<string>(); const out: { q: number; r: number }[] = [];
+        for (const t of tiles) if (t.building === "bastion") {
+          const k = `${t.q},${t.r}`; if (!seen.has(k)) { seen.add(k); out.push({ q: t.q, r: t.r }); }
+        }
+        for (const pl of standingPillars(ownerKey)) {
+          if (pl.kind !== "bastion" && pl.kind !== "beacon") continue;
+          const k = `${pl.q},${pl.r}`; if (!seen.has(k)) { seen.add(k); out.push({ q: pl.q, r: pl.r }); }
+        }
+        return out;
+      })(),
       cache: new Map(),
     };
     return massModel;
@@ -6281,7 +6313,8 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
    * level across) — or down under the deepest bottom face
    * when both ends already travel underneath. A destination
    * standing inside the mass is lifted clear of its top. */
-  const clearRoute = (from: Pt, toIn: Pt): { to: Pt; pts: Pt[] | null } => {
+  const clearRoute = (fromIn: Pt, toIn: Pt): { to: Pt; pts: Pt[] | null } => {
+    let from = fromIn;
     let to = toIn;
     const destMass = massAtColumn(Math.round(to.q * COLUMN_LATTICE_STEP),
       Math.round(to.r * COLUMN_LATTICE_STEP));
@@ -6299,6 +6332,19 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
         ((cw.x - aw.x) * vx + (cw.y - aw.y) * vy) / len2)) : 0;
       return Math.hypot(aw.x + vx * u - cw.x, aw.y + vy * u - cw.y);
     };
+    // A road that begins or ends inside a trunk disc
+    // (work ordered at the bastion's heart) stands at
+    // the rim instead — the body works BESIDE the slab,
+    // never inside it. Under-island roads (both ends
+    // below the mass) keep their clear underside road.
+    if (Math.min(from.z, to.z) > segExtremes(from, to).bottomMin) {
+      const discs = model.bastions.map((b) => ({ ...b, radius: OBSTACLE_RADIUS_BASTION, kind: "bastion" }));
+      const freeTo = resolvePointOutside(to, discs, BODY_RADIUS_AWOKIN, from);
+      to = { ...to, q: freeTo.q, r: freeTo.r };
+      const freeFrom = resolvePointOutside(from, discs, BODY_RADIUS_AWOKIN, to);
+      if (freeFrom.q !== from.q || freeFrom.r !== from.r)
+        from = { ...from, q: freeFrom.q, r: freeFrom.r };
+    }
     const bastion = model.bastions.find((b) =>
       segPointDist(from, to, b) < 0.45 && Math.min(from.z, to.z) < 40);
     if (bastion && from.z > segExtremes(from, to).bottomMin) {
@@ -16828,8 +16874,10 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
           }
           if (!victim.dead && shot.projectile === "stone") {
             const len = Math.hypot(victim.q - shot.fromQ, victim.r - shot.fromR) || 1;
-            victim.q += ((victim.q - shot.fromQ) / len) * 0.5;
-            victim.r += ((victim.r - shot.fromR) / len) * 0.5;
+            const knocked = pillarResolvedStep(pillars, victim.q, victim.r,
+              victim.q + ((victim.q - shot.fromQ) / len) * 0.5,
+              victim.r + ((victim.r - shot.fromR) / len) * 0.5, BODY_RADIUS_AWOKIN);
+            victim.q = knocked.q; victim.r = knocked.r;
             victim.row.posQ = victim.q; victim.row.posR = victim.r;
           }
           if (!victim.dead && shot.projectile === "fire") {
@@ -17193,11 +17241,19 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
       // through the gap walks through, as it should.
       if (!flying && buildSegs.length && buildSegs.some(([a, b]) =>
         segmentsCrossProper([d.q, d.r], [nq, nr], a, b))) continue;
-      // A PILLAR bars the step the same way (2026-10-26): a
-      // step whose line passes through a beacon's or a tower's
-      // base is not taken — the dark halts at the pillar and
-      // chews the ground beside it, as it halts at a wall.
-      if (!flying && pillars.length && stepCrossesPillar(pillars, d.q, d.r, nq, nr)) continue;
+      // A STANDING SOLID bars the body's core (2026-10-26
+      // pillars; 2026-12-24 collision law): the step is
+      // resolved against every disc at the body's own
+      // radius — stopped at the face and slid along the
+      // tangent, so a charging mauler rounds the bastion
+      // instead of halting dead or standing inside its
+      // slab. Ghosts are incorporeal; Dougie flies over.
+      if (!flying && !speciesIgnoresSolids(d.species) && pillars.length) {
+        const resolved = pillarResolvedStep(pillars, d.q, d.r, nq, nr,
+          enemyBodyRadius(d.species, d.sizeClass));
+        nq = resolved.q; nr = resolved.r;
+        if (Math.hypot(nq - d.q, nr - d.r) < 1e-9) continue;
+      }
       const cell = axialRound(nq, nr);
       if (!flying && !byKey.has(`${cell.q},${cell.r}`)) continue; // no ground there: the step is not taken (Dougie flies over the rim)
       // FIGHTING light bars the step as a wall does (the
@@ -17349,7 +17405,10 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
         let cell = axialRound(nq, nr);
         if (!byKey.has(`${cell.q},${cell.r}`)) { nq = d.q + ux * 0.5; nr = d.r + ur * 0.5; cell = axialRound(nq, nr); }
         if (byKey.has(`${cell.q},${cell.r}`)) {
-          d.q = nq; d.r = nr;
+          const shovedTo = speciesIgnoresSolids(d.species)
+            ? { q: nq, r: nr }
+            : pillarResolvedStep(pillars, d.q, d.r, nq, nr, enemyBodyRadius(d.species, d.sizeClass));
+          d.q = shovedTo.q; d.r = shovedTo.r;
           const nt = byKey.get(`${cell.q},${cell.r}`);
           if (nt && nt.id !== d.tileId) { d.tileId = nt.id; d.chewTileId = null; d.chewProgress = 0; }
         }

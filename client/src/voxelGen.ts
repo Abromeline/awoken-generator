@@ -1232,21 +1232,42 @@ function reckonMeshDirty(
 }
 
 /** The ground height (world z) a figure stands on at a
- *  fractional axial point: the top of the nearest column. */
-export function seatTopAt(land: GenLand, q: number, r: number): number {
+ *  fractional axial point. COLLISION LAW (2026-12-24):
+ *  the reckoning reads every column near the point —
+ *  neighbouring tiles' columns at a border, and every
+ *  band standing at the same q,r (a floating island over
+ *  ground) — not one rounded tile. With nearZ (the
+ *  body's own height) it seats on the band the body is
+ *  actually travelling in, so a figure under an island
+ *  is not seated on its top; without, the highest
+ *  surface at the point. */
+export function seatTopNear(land: GenLand, q: number, r: number, nearZ?: number): number {
   const w = axialToWorld(q, r);
-  const t = land.tiles.find((g) => g.tile.q === Math.round(q) && g.tile.r === Math.round(r))
-    ?? land.tiles.reduce<GenTile | null>((best, g) => {
-      const d = (g.cx - w.x) ** 2 + (g.cy - w.y) ** 2;
-      return !best || d < (best.cx - w.x) ** 2 + (best.cy - w.y) ** 2 ? g : best;
-    }, null);
-  if (!t) return 0;
-  let best: GenColumn | null = null, bd = Infinity;
-  for (const c of t.columns) {
-    const d = (c.x - w.x) ** 2 + (c.y - w.y) ** 2;
-    if (d < bd) { bd = d; best = c; }
+  const rq = Math.round(q), rr = Math.round(r);
+  let minD = Infinity;
+  const near: { d: number; top: number }[] = [];
+  for (const g of land.tiles) {
+    if (Math.abs(g.tile.q - rq) > 1 || Math.abs(g.tile.r - rr) > 1) continue;
+    for (const c of g.columns) {
+      const d = Math.hypot(c.x - w.x, c.y - w.y);
+      if (d < minD) minD = d;
+      near.push({ d, top: c.top });
+    }
   }
-  return hexZ(best ? best.top : t.crown);
+  if (!near.length) return 0;
+  const cands = near.filter((c) => c.d <= minD + LATTICE_S * 0.75);
+  if (nearZ != null) {
+    let best = cands[0], bd = Infinity;
+    for (const c of cands) {
+      const d = Math.abs(hexZ(c.top) - nearZ);
+      if (d < bd) { bd = d; best = c; }
+    }
+    return hexZ(best.top);
+  }
+  return hexZ(Math.max(...cands.map((c) => c.top)));
+}
+export function seatTopAt(land: GenLand, q: number, r: number): number {
+  return seatTopNear(land, q, r);
 }
 
 /** A deterministic dealing from a tile (grass tufts, trees):
