@@ -115,8 +115,9 @@ await call("getTerritory", {}, token);
 const t0 = Date.now();
 const stone = actions.bendElementDefend(ownerKey,
   { awakenedId, dominant: "stone", tileId: T(0, 0), q: 0, r: 0 }, { heldUntil: 0, dead: false }, t0);
-const bankStone = db.prepare("SELECT bank_stone AS b FROM territory_column_state WHERE owner_key=? AND tile_id=? AND col_i=0 AND col_j=0").get(ownerKey, T(0, 0))?.b;
-check("stone defend lays column bank", stone?.laid === 1 && bankStone === 1, `bank=${bankStone}`);
+check("stone defend raises the bending wall (Nigel 2026-12-23)",
+  stone?.wall?.raised >= 3 && stone?.laid === stone?.wall?.raised,
+  JSON.stringify(stone?.wall && { width: stone.wall.width, raised: stone.wall.raised }));
 const again = actions.bendElementDefend(ownerKey,
   { awakenedId, dominant: "stone", tileId: T(0, 0), q: 0, r: 0 }, { heldUntil: 0, dead: false }, t0 + 1000);
 check("defend bending cooldown holds", again === null);
