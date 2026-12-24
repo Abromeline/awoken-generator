@@ -1011,6 +1011,7 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
   // starfall's meteor, gold completion bursts — and the
   // glowing hexes standing on cursed ground.
   const [worldFx, setWorldFx] = useState<{ id: number; kind: string; tileId: number; q: number; r: number; at: number; burst?: number; colour?: string }[]>([]);
+  const [bendWork, setBendWork] = useState<import("./api").BendWorkEvent[]>([]);
   const [starHexes, setStarHexes] = useState<{ tileId: number; q: number; r: number }[]>([]);
   // WATER (Nigel, 2026-12-22): served water cells, rain
   // orders and falls — one reckoning, every face.
@@ -3001,6 +3002,7 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
     noteWorldEvents(refreshed.worldEvents);
     setIfChanged("starHexes", refreshed.starHexes ?? [], setStarHexes);
     setIfChanged("water", refreshed.water ?? { cells: [], rain: [], falls: [], moisture: [] }, setWater);
+    setIfChanged("bendWork", refreshed.bendWork ?? [], setBendWork);
     noteRainFalls(refreshed.rainFalls);
     if (typeof refreshed.terrainBank === "number") setTerrainBank(refreshed.terrainBank);
     noteFieldLosses(refreshed);
@@ -6801,12 +6803,12 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
                       x={kx - aws / 2} y={ky + baseAhs / 2 - ahs}
                       width={aws} height={ahs} />
                     </g>
-                    {/* ELEMENTAL BENDING, flat face (Nigel,
-                        2026-12-23): the same orbit reckoning
-                        the 3D face draws — stone guard
-                        bodies, root motes, fire embers, sky
-                        vortex — around the figure, mode from
-                        its served whim life. */}
+                    {/* ELEMENTAL BENDING, flat face: drawn
+                        only while the element's own whim is
+                        being worked (bendMode) — never an
+                        idle/defend pose (Nigel, 2026-12-24).
+                        The landed effect draws as bend work
+                        where it changed the ground. */}
                     {(() => {
                       const life = passiveLives.find(l => l.awakenedId === a.id);
                       if (!life) return null;
@@ -11343,7 +11345,7 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
               seeds={seedsQ.data?.seeds ?? []}
               lighthouseLit={beaconBattle?.lighthouseLit ?? false}
               mood={mood}
-              strikes={servedStrikes} worldEvents={worldFx} starHexes={starHexes} water={water}
+              strikes={servedStrikes} worldEvents={worldFx} starHexes={starHexes} water={water} bendWork={bendWork}
               weaponStrikes={servedWeaponStrikes}
               onLandStanding={() => setSeatLandReady(true)}
               selectedIds={selectedAwoken !== null ? [selectedAwoken] : selectedGroup}
@@ -11752,6 +11754,30 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
               </g>;
             });
           })()}
+          {/* BEND WORK on the flat face (Nigel, 2026-12-24):
+              a landed bending effect drawn where it landed —
+              matter streaming down into the columns/tile it
+              changed, in the element's colour. No orbit pose. */}
+          {bendWork.filter(e => marchNow - e.at < 2400).map((e) => {
+            const size = HEX_BASE_SIZE * zoom;
+            const t = Math.min(1, (marchNow - e.at) / 2400);
+            const spots = e.columns.length ? e.columns.map(c => ({ q: c.i / 17, r: c.j / 17 }))
+              : [{ q: e.q, r: e.r }];
+            const tint = ELEMENT_FX[e.element] ?? ELEMENT_FX.neutral;
+            return <g key={`bendwork-${e.id}`} data-bend-work={e.element} pointerEvents="none">
+              {spots.slice(0, 24).map((s, si) => {
+                const { px, py } = isoOffset(s.q, s.r, size);
+                const cx = 250 + px + pan.x, cy = 170 + py + pan.y;
+                return <g key={si}>
+                  <ellipse cx={cx} cy={cy} rx={size * (0.1 + t * 0.16)} ry={size * (0.045 + t * 0.07)}
+                    fill="none" stroke={tint} strokeWidth={2.5} opacity={0.85 * (1 - t)} />
+                  {[0, 1, 2].map(k => { const ph = (t * 1.6 + k / 3 + si * 0.13) % 1;
+                    return <circle key={k} cx={cx + Math.sin((si + k) * 2.4) * size * 0.05}
+                      cy={cy - size * 0.34 * (1 - ph)} r={2.6} fill={tint} opacity={0.95 * (1 - t * 0.6)} />; })}
+                </g>;
+              })}
+            </g>;
+          })}
 
           {/* TIDE BENDING on the flat face (Nigel, 2026-12-23):
               orbs lifted from the pool and thrown, the wave
@@ -11796,7 +11822,7 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
           })}
           {placements.filter((pl: any) => { const el = pl.elements;
               const life = passiveLives.find((l: any) => l.awakenedId === pl.awakenedId);
-              if (life && !["bend", "rain", "wander"].includes(life.intent)) return false;
+              if (life && !["bend", "rain"].includes(life.intent)) return false;
               return el && el.tide > 0 && el.tide >= Math.max(el.root ?? 0, el.sky ?? 0, el.stone ?? 0, el.fire ?? 0); })
             .slice(0, 12).map((pl: any) => {
               const near = water.cells.map(c => ({ c, d: Math.hypot(c.i / 17 - (pl.posQ ?? 0), c.j / 17 - (pl.posR ?? 0)) }))

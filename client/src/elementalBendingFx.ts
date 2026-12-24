@@ -5,8 +5,9 @@
  * bend-stone / bend-sky lay sprigs, imbued fire and column
  * attunement banks; brick work stays real brick entities).
  * This module is the shared reckoning every face draws:
- * which mode an Awokin is in, where its orbiting matter
- * stands, and the particle specs it sheds. Particle
+ * whether an Awokin is working its element (never an
+ * idle/defend pose — Nigel, 2026-12-24), where the
+ * matter it is working stands, and the specs it sheds. Particle
  * physics by element: stone dust falls and settles, root
  * motes rise and settle into grass, fire embers rise and
  * cool (fade), sky air spirals up the vortex. Caps keep
@@ -68,10 +69,19 @@ export const isBendElement = (el?: string | null): el is BendElement =>
  * work; wandering/rest is idle bending. Anything else
  * (orders, march, purify) is not bending — null. */
 export function bendMode(el: string | null | undefined, intent: string | null | undefined,
-    foeNear: boolean): BendMode | null {
+    _foeNear?: boolean): BendMode | null {
+  // NO POSE (Nigel's photo, 2026-12-24): orbiting bodies
+  // while idle/wandering, or merely because a foe stood
+  // near, were the only evidence of bending and effected
+  // nothing he could see. Bending now shows only while
+  // the element's own whim is being worked; the landed
+  // effect itself is served as a bend-work event and
+  // drawn streaming into the columns it changed
+  // (recordBendWork server-side, both faces). Defend
+  // bending effects the world on the landed strike
+  // (wall/sprigs/vine/imbued/bank) and rides that event,
+  // never an orbit pose.
   if (!isBendElement(el)) return null;
-  if (foeNear) return "defend";
-  if (!intent || intent === "wander") return "idle";
   if (intent === BEND_INTENT[el]) return "work";
   if (intent === "mountain" || intent === "raise" || intent === "mine") return "work";
   return null;
