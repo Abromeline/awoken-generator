@@ -334,13 +334,13 @@ export function stampFrontierRelief(ownerKey: string, tileId: number, q: number,
     const CHUNK = 200;
     for (let s = 0; s < cols.length; s += CHUNK) {
       const chunk = cols.slice(s, s + CHUNK);
-      const values = chunk.map(() => "(?, ?, ?, ?, ?, 0, 0, 0, 0, NULL, NULL, ?, NULL, NULL)").join(", ");
+      const values = chunk.map(() => "(?, ?, ?, ?, ?, 0, 0, 0, 0, NULL, NULL, ?, NULL, NULL, 1)").join(", ");
       sqlite.prepare(
         `INSERT INTO territory_column_state
            (owner_key, tile_id, col_i, col_j, offset_cubes,
             bank_root, bank_tide, bank_sky, bank_stone,
             terraform_mark, terraform_order, bottom_offset,
-            placer_power, placer_awakened_id)
+            placer_power, placer_awakened_id, rim_spread)
          VALUES ${values}
          ON CONFLICT (owner_key, tile_id, col_i, col_j) DO NOTHING`,
       ).run(...chunk.flatMap((c) => [ownerKey, tileId, c.i, c.j, c.offset, c.bottom]));
@@ -454,8 +454,13 @@ export function generateCursedFrontier(
         }
         for (const t of here) {
           if (!t.cursed || t.z !== 0) continue;
-          if (t.frontierRelief > 0) continue; // already generated
-          if (shaped.has(t.id)) continue; // a hand's work — never touched
+          if (t.frontierRelief >= FRONTIER_RELIEF_VERSION) continue; // already generated whole
+          // A partially spread rim territory (relief 1, Nigel
+          // 2026-12-24) is the generation line mid-crossing:
+          // completing it fills only its unspread columns
+          // (grouped inserts conflict-do-nothing), never
+          // reshaping the columns already spread.
+          if (t.frontierRelief !== 1 && shaped.has(t.id)) continue; // a hand's work — never touched
           if (t.rubbleHeight > 0 || t.founding || t.buildStage !== 0) continue;
           work.push({ q, r, dist: distTo(q, r), tile: t });
         }
@@ -487,13 +492,13 @@ export function generateCursedFrontier(
     const CHUNK = 200;
     for (let s = 0; s < pendingRows.length; s += CHUNK) {
       const chunk = pendingRows.slice(s, s + CHUNK);
-      const values = chunk.map(() => "(?, ?, ?, ?, ?, 0, 0, 0, 0, NULL, NULL, ?, NULL, NULL)").join(", ");
+      const values = chunk.map(() => "(?, ?, ?, ?, ?, 0, 0, 0, 0, NULL, NULL, ?, NULL, NULL, 1)").join(", ");
       sqlite.prepare(
         `INSERT INTO territory_column_state
            (owner_key, tile_id, col_i, col_j, offset_cubes,
             bank_root, bank_tide, bank_sky, bank_stone,
             terraform_mark, terraform_order, bottom_offset,
-            placer_power, placer_awakened_id)
+            placer_power, placer_awakened_id, rim_spread)
          VALUES ${values}
          ON CONFLICT (owner_key, tile_id, col_i, col_j) DO NOTHING`,
       ).run(...chunk.flat());
@@ -531,4 +536,134 @@ export function generateCursedFrontier(
     flushRows();
   })();
   return { minted, relieved, columnRows, statements, owed };
+}
+
+/* ── cursed rim spread ───────────────────────────────────
+ * CURSED RIM SPREAD (Nigel, 2026-12-24): "as columns lands
+ * are purified corresponding cursed tiles should spread"
+ * at the rim — simply put, one purified column spreads
+ * one new cursed column past the generation line. The
+ * line advances column by column into the next territory
+ * (frontier_relief 1 while it crosses, its spread columns
+ * rim_spread 1 with the field's own relief; unspread
+ * columns are not ground yet), edge nearest the homeland
+ * first, then on into the territory beyond. It never
+ * overwrites purified ground or a beacon's ring (the
+ * caller names the excluded ground), and a partially
+ * spread territory completes whole through
+ * generateCursedFrontier when the seen rim reaches it.
+ * Keeper placement, flagged: nearest-clean territory
+ * first, columns nearest clean ground first. */
+export interface RimSpread {
+  spread: number;
+  mintedTiles: number;
+  completedTiles: number;
+  owed: number;
+}
+
+export function spreadCursedRim(
+  ownerKey: string,
+  count: number,
+  opts: {
+    curseHpForRing: (ring: number) => number;
+    excluded?: Set<string>;
+    nowMs?: number;
+  },
+): RimSpread {
+  const out: RimSpread = { spread: 0, mintedTiles: 0, completedTiles: 0, owed: Math.max(0, Math.floor(count)) };
+  if (out.owed <= 0) return out;
+  const seed = frontierSeedFor(ownerKey);
+  const now = opts.nowMs ?? Date.now();
+  const loadTiles = () => sqlite.prepare(
+    `SELECT id, q, r, cursed, z, frontier_relief AS frontierRelief
+     FROM territory_tiles WHERE owner_key = ?`,
+  ).all(ownerKey) as { id: number; q: number; r: number; cursed: number; z: number; frontierRelief: number }[];
+  sqlite.transaction(() => {
+    while (out.owed > 0) {
+      const tiles = loadTiles();
+      const ground = tiles.filter((t) => (t.z ?? 0) === 0);
+      const clean = ground.filter((t) => !t.cursed);
+      const cursed = ground.filter((t) => t.cursed);
+      if (!clean.length || !cursed.length) return;
+      const distClean = (q: number, r: number) =>
+        Math.min(...clean.map((c) => hexDist(q - c.q, r - c.r)));
+      const shore = shoreKeysOf(tiles as any);
+      // The line mid-crossing finishes its territory first.
+      let target = cursed
+        .filter((t) => t.frontierRelief === 1)
+        .sort((a, b) => distClean(a.q, a.r) - distClean(b.q, b.r) || a.q - b.q || a.r - b.r)[0] ?? null;
+      if (!target) {
+        const standing = new Set(ground.map((t) => `${t.q},${t.r}`));
+        const candidates = new Map<string, { q: number; r: number }>();
+        for (const t of cursed) {
+          for (const [dq, dr] of AXIAL_DIRS) {
+            const q = t.q + dq, r = t.r + dr, key = `${q},${r}`;
+            if (standing.has(key) || opts.excluded?.has(key)) continue;
+            if (distClean(q, r) < 2) continue; // past the cursed rim, never beside clean ground
+            candidates.set(key, { q, r });
+          }
+        }
+        const next = [...candidates.values()]
+          .sort((a, b) => distClean(a.q, a.r) - distClean(b.q, b.r) || a.q - b.q || a.r - b.r)[0];
+        if (!next) return; // nowhere lawful to spread — owed stands, never forced
+        const hp = opts.curseHpForRing(hexDist(next.q, next.r));
+        const info: any = sqlite.prepare(
+          `INSERT INTO territory_tiles
+             (owner_key, q, r, element, cursed, spark, building, created_at,
+              last_passive_at, curse_hp, curse_max_hp, frontier_relief)
+           VALUES (?, ?, ?, ?, 1, 0, NULL, ?, ?, ?, ?, 1)`,
+        ).run(ownerKey, next.q, next.r, frontierElementAt(seed, next.q, next.r), now, now, hp, hp);
+        target = { id: Number(info.lastInsertRowid), q: next.q, r: next.r, cursed: 1, z: 0, frontierRelief: 1 };
+        out.mintedTiles++;
+      }
+      const already = new Set(
+        (sqlite.prepare(
+          "SELECT col_i AS i, col_j AS j FROM territory_column_state WHERE owner_key = ? AND tile_id = ? AND rim_spread = 1",
+        ).all(ownerKey, target.id) as { i: number; j: number }[]).map((c) => `${c.i},${c.j}`),
+      );
+      const relief = new Map(
+        frontierColumnsFor(seed, target.q, target.r, shore).map((c) => [`${c.i},${c.j}`, c]),
+      );
+      const cleanCentres = clean.map((c) => ({ i: COLUMN_LATTICE_STEP * c.q, j: COLUMN_LATTICE_STEP * c.r }));
+      const pending = OWNED_OFFSETS
+        .map((o) => ({
+          i: COLUMN_LATTICE_STEP * target!.q + o.di,
+          j: COLUMN_LATTICE_STEP * target!.r + o.dj,
+        }))
+        .filter((c) => !already.has(`${c.i},${c.j}`))
+        .sort((a, b) =>
+          Math.min(...cleanCentres.map((c) => hexDist(a.i - c.i, a.j - c.j)))
+          - Math.min(...cleanCentres.map((c) => hexDist(b.i - c.i, b.j - c.j)))
+          || a.i - b.i || a.j - b.j);
+      if (!pending.length) {
+        sqlite.prepare("UPDATE territory_tiles SET frontier_relief = ? WHERE id = ?")
+          .run(FRONTIER_RELIEF_VERSION, target.id);
+        out.completedTiles++;
+        continue;
+      }
+      const batch = pending.slice(0, out.owed);
+      const insert = sqlite.prepare(
+        `INSERT INTO territory_column_state
+           (owner_key, tile_id, col_i, col_j, offset_cubes,
+            bank_root, bank_tide, bank_sky, bank_stone,
+            terraform_mark, terraform_order, bottom_offset,
+            placer_power, placer_awakened_id, rim_spread)
+         VALUES (?, ?, ?, ?, ?, 0, 0, 0, 0, NULL, NULL, ?, NULL, NULL, 1)
+         ON CONFLICT (owner_key, tile_id, col_i, col_j)
+         DO UPDATE SET rim_spread = 1`,
+      );
+      for (const c of batch) {
+        const rel = relief.get(`${c.i},${c.j}`);
+        insert.run(ownerKey, target.id, c.i, c.j, rel?.offset ?? 0, rel?.bottom ?? 0);
+      }
+      out.spread += batch.length;
+      out.owed -= batch.length;
+      if (already.size + batch.length >= OWNED_OFFSETS.length) {
+        sqlite.prepare("UPDATE territory_tiles SET frontier_relief = ? WHERE id = ?")
+          .run(FRONTIER_RELIEF_VERSION, target.id);
+        out.completedTiles++;
+      }
+    }
+  })();
+  return out;
 }

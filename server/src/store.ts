@@ -824,6 +824,13 @@ sqlite.exec(`CREATE TABLE IF NOT EXISTS territory_column_state (
   if (!columnCols.some((col) => col.name === "phantom_bricks")) {
     sqlite.exec(`ALTER TABLE territory_column_state ADD COLUMN phantom_bricks INTEGER NOT NULL DEFAULT 0`);
   }
+  // CURSED RIM SPREAD (Nigel, 2026-12-24): generated cursed
+  // columns past the generation line. Standing frontier
+  // relief is generated whole, so its columns backfill 1.
+  if (!columnCols.some((col) => col.name === "rim_spread")) {
+    sqlite.exec(`ALTER TABLE territory_column_state ADD COLUMN rim_spread INTEGER NOT NULL DEFAULT 0`);
+    sqlite.exec(`UPDATE territory_column_state SET rim_spread = 1 WHERE tile_id IN (SELECT id FROM territory_tiles WHERE frontier_relief > 0)`);
+  }
 }
 sqlite.exec(`CREATE TABLE IF NOT EXISTS passive_lives (
   id INTEGER PRIMARY KEY AUTOINCREMENT,

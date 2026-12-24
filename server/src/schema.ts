@@ -801,6 +801,12 @@ export const territoryColumnState = sqliteTable("territory_column_state", {
   paletteElement: text("palette_element"),
   // PHANTOM BRICKS (Nigel, 2026-12-23): Raise layers owed.
   phantomBricks: integer("phantom_bricks").notNull().default(0),
+  // CURSED RIM SPREAD (Nigel, 2026-12-24): 1 = this column
+  // stands generated cursed ground at/past the generation
+  // line. A partially spread territory (frontier_relief 1)
+  // holds only its spread columns; the rest is not ground
+  // yet and counts for nothing until the line reaches it.
+  rimSpread: integer("rim_spread").notNull().default(0),
 });
 
 // BRICK ENTITIES (Nigel, 2026-12-10 21:32): each brick an

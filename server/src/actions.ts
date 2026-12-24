@@ -102,7 +102,7 @@ import {
   segmentClearOfObstacles, type CollisionObstacle,
 } from "./collisionLaw.js";
 import {
-  generateCursedFrontier, frontierVisibleTiles,
+  generateCursedFrontier, frontierVisibleTiles, spreadCursedRim,
   FRONTIER_EVENT_CAP, FRONTIER_TICK_CAP,
 } from "./cursedFrontier.js";
 
@@ -3838,6 +3838,11 @@ async function breakCurseForPurify(ownerKey: string, tile: any, breakerAwakenedI
   // THE SPRIGS FILL: ground the break claims as root is
   // born grassed — the baseline stand, dealt at its birth.
   await grantRootSprigBaseline(tile);
+  // Rim spread for the columns this break cleansed whole
+  // (the column-by-column road already paid per column, so
+  // its uncounted remainder is zero — never double-paid).
+  await spreadRimForPurified(ownerKey,
+    Math.max(0, COLUMN_OWNED_OFFSETS.length - purifiedColumnCount(ownerKey, tile.id)));
   // The breaker advances onto the broken land. FIX THE
   // CLOCKS: the advance leaves the old tile — its press span
   // settles before the move.
@@ -8825,7 +8830,8 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
           touchedTiles.set(m.tile.id, m.tile);
         }
         if (targets.length) {
-          events.push(`${w.aw.name} purifies ${targets.length} column${targets.length > 1 ? "s" : ""} — clean ground stands inside the curse.`);
+          await spreadRimForPurified(ownerKey, targets.length);
+          events.push(`${w.aw.name} purifies ${targets.length} column${targets.length > 1 ? "s" : ""} — clean ground stands inside the curse, and the rim spreads corresponding cursed ground.`);
           changed = true;
         }
         for (const tile of touchedTiles.values()) {
@@ -10005,6 +10011,24 @@ async function frontierTick(ownerKey: string): Promise<void> {
   });
 }
 
+
+/** CURSED RIM SPREAD (Nigel, 2026-12-24): as columns are
+ *  purified, corresponding cursed ground spreads at the
+ *  rim — one purified column, one new cursed column past
+ *  the generation line. Every purify road that cleanses
+ *  columns by work pays it; the house guarantees (safe
+ *  square, beacon ring) do not — they are not purification
+ *  work and a read must never mint. */
+async function spreadRimForPurified(ownerKey: string, columns: number): Promise<void> {
+  if (columns <= 0) return;
+  const rows = sqlite.prepare("SELECT id, q, r FROM territory_tiles WHERE owner_key = ?")
+    .all(ownerKey) as { id: number; q: number; r: number }[];
+  const mood = (await getWorldMood()).mood;
+  spreadCursedRim(ownerKey, columns, {
+    curseHpForRing: (ring) => curseHpFor(ring, mood),
+    excluded: beaconRingKeys(ownerKey, rows),
+  });
+}
 
 /* ── THE FIRST SEED (Nigel via Wake, 2026-10-17; built 2026-10-18) ──
    The Starfall Bastion intro, replacing the old "Face the Unraveler"
@@ -14354,7 +14378,8 @@ async function settleStarHexes(ownerKey: string, tiles?: any[]): Promise<void> {
     }
     const cols = Math.floor((now - Number(row.settledAt)) / STAR_HEX_MS_PER_COLUMN);
     if (cols <= 0) continue;
-    purifyColumnsUnderTender(ownerKey, tile, cols, { q: tile.q, r: tile.r });
+    await spreadRimForPurified(ownerKey,
+      purifyColumnsUnderTender(ownerKey, tile, cols, { q: tile.q, r: tile.r }));
     sqlite.prepare("UPDATE star_hexes SET settled_at = ? WHERE owner_key = ? AND tile_id = ?")
       .run(Number(row.settledAt) + cols * STAR_HEX_MS_PER_COLUMN, ownerKey, row.tileId);
     if (await claimIfAllColumnsPurified(ownerKey, tile)) {
@@ -21104,6 +21129,7 @@ export const handlers = {
         tile, Math.max(1, Math.round(TENDER_PURIFY_COLUMNS_PER_BEAT * beats)),
         posRow?.q != null && posRow?.r != null ? { q: Number(posRow.q), r: Number(posRow.r) } : null);
       if (cleansed > 0) {
+        await spreadRimForPurified(ownerKey, cleansed);
         hp -= maxHp * TENDER_PURIFY_HARM_PER_BEAT * beats;
         if (hp <= 0) {
           hp = 0; wm = null; downUntil = now + TENDER_BLACKOUT_MS;
