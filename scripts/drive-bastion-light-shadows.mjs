@@ -51,6 +51,14 @@ const ok = (name, cond, extra = "") => {
     src.includes("customDepthMaterial") && src.includes("customDistanceMaterial"));
   ok("bastion glow form never casts its own shadow",
     src.includes("mat === rt.glowMat"));
+  // shadow border fade (Nigel's photo, 2026-12-23): the
+  // hard straight line was centre-dealt casters + a far
+  // plane inside the light's reach
+  ok("casters dealt by bounding sphere, not centre alone",
+    src.includes("distanceTo(l.position) - boundR < BASTION_SHADOW_REACH"));
+  ok("shadow far runs to the light's own reach, radius softens",
+    src.includes("l.shadow.camera.far = Math.max(24, l.distance || 36)") &&
+    src.includes("l.shadow.radius = BASTION_SHADOW_RADIUS"));
 }
 
 await import(join(ROOT, "server/dist/index.js"));
@@ -132,6 +140,9 @@ ok("census: 384 shadow maps (iPad budget)", census?.mapSize === 384, String(cens
 ok("census: terrain/entities cast", (census?.casters ?? 0) > 0, String(census?.casters));
 ok("census: land receives", (census?.receivers ?? 0) > 0, String(census?.receivers));
 ok("census: alpha proxies for flat-art figures", (census?.proxies ?? 0) >= 1, String(census?.proxies));
+ok("census: widened cast reach, no flat border in view", (census?.reach ?? 0) >= 34, String(census?.reach));
+ok("census: shadow far at the light's reach", (census?.far ?? []).length >= 1 && census.far.every((f) => f >= 24), JSON.stringify(census?.far));
+ok("census: soft shadow edge radius", (census?.radius ?? 0) >= 1, String(census?.radius));
 {
   const dataUrl = await page.evaluate(() => document.querySelector("canvas")?.toDataURL("image/png") ?? null).catch(() => null);
   if (dataUrl) writeFileSync(join(OUT, "bastion-light-shadows.png"), Buffer.from(dataUrl.split(",")[1], "base64"));

@@ -6239,12 +6239,30 @@ function advancePeaks(rt: Runtime, dt: number) {
    own texture: the shadow is the creature's silhouette, not
    a blob. The low hemisphere wash is all that fills a
    shadow, so shadows read dark. Keeper measures: 2 casting
-   sources, 384 map, 32 sprite proxies, cast reach 20,
+   sources, 384 map, 32 sprite proxies, cast reach 34,
    sync every 1000ms,
-   cube refresh 1Hz. */
+   cube refresh 1Hz.
+
+   SHADOW BORDER FADE (Nigel, 2026-12-23, his photo):
+   "shadows ate cut flat atthe image boarder and it doesnt
+   look very good that way". The hard straight line was the
+   dealing, not the light: a mesh cast only while its
+   bounding-sphere CENTRE stood within 20 of a casting
+   bastion, so a whole terrain tile either cast or did not
+   and its slab shadow ended flat along the tile boundary;
+   the shadow camera also stopped at 24 while the light
+   itself reaches 36-42. Now a mesh casts while any part
+   of its bounding sphere stands within the reach (centre
+   minus radius), the reach and the shadow camera's far
+   plane run to the light's own distance, and PCF radius
+   softens the shadow's edge — no straight border remains
+   in ordinary view, at the same iPad budget (nearest two,
+   384 maps, 1Hz cube refresh). */
 const BASTION_SHADOW_CASTERS = 2;
 const BASTION_SHADOW_MAP = 384;
 const BASTION_SHADOW_PROXIES = 32;
+const BASTION_SHADOW_REACH = 34;
+const BASTION_SHADOW_RADIUS = 4;
 const _shadowCentre = new THREE.Vector3();
 function syncBastionShadows(rt: Runtime, now: number) {
   // sprite proxies ride their figures every frame (cheap:
@@ -6278,7 +6296,10 @@ function syncBastionShadows(rt: Runtime, now: number) {
     if (cast && !l.castShadow) {
       l.shadow.mapSize.set(BASTION_SHADOW_MAP, BASTION_SHADOW_MAP);
       l.shadow.camera.near = 0.8;
-      l.shadow.camera.far = Math.min(24, Math.max(12, l.distance || 36));
+      // far runs to the light's own reach, so the shadow
+      // never ends inside the lit ground it falls on
+      l.shadow.camera.far = Math.max(24, l.distance || 36);
+      l.shadow.radius = BASTION_SHADOW_RADIUS;
       l.shadow.bias = -0.01;
       l.shadow.normalBias = 0.03;
       if (l.shadow.map) { l.shadow.map.dispose(); l.shadow.map = null as unknown as THREE.WebGLRenderTarget; }
@@ -6303,8 +6324,13 @@ function syncBastionShadows(rt: Runtime, now: number) {
       }
       if (!mesh.geometry.boundingSphere) mesh.geometry.computeBoundingSphere();
       _shadowCentre.copy(mesh.geometry.boundingSphere!.center).applyMatrix4(mesh.matrixWorld);
+      // any part of the mesh within reach casts — dealing
+      // by centre alone cut whole tiles' shadows flat at
+      // their boundary (Nigel's photo, 2026-12-23)
+      const boundR = mesh.geometry.boundingSphere!.radius *
+        Math.max(mesh.scale.x, mesh.scale.y, mesh.scale.z);
       mesh.castShadow = casting.some((l) =>
-        _shadowCentre.distanceTo(l.position) < 20);
+        _shadowCentre.distanceTo(l.position) - boundR < BASTION_SHADOW_REACH);
       if (mesh.castShadow) casters++;
     });
   };
@@ -6351,6 +6377,8 @@ function syncBastionShadows(rt: Runtime, now: number) {
   (window as unknown as Record<string, unknown>).__v08BastionShadows = {
     sun: false, sources: sources.length, casting: casting.length,
     mapSize: BASTION_SHADOW_MAP, casters, receivers,
+    reach: BASTION_SHADOW_REACH, radius: BASTION_SHADOW_RADIUS,
+    far: casting.map((l) => Math.round(l.shadow.camera.far)),
     proxies: rt.shadowProxies.size,
     castingAt: casting.map((l) => [Math.round(l.position.x), Math.round(l.position.y), Math.round(l.position.z)]),
     at: Date.now(),
