@@ -8519,9 +8519,9 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
       : w.life.intent === "rain"
         ? `${w.aw.name} of Tide rains where the rim lets water gather.`
         : w.life.intent === "bend-stone"
-          ? `${w.aw.name} of Stone bends earth — guard bricks orbit it, stone gathers in the columns.`
+          ? `${w.aw.name} of Stone bends earth — stone gathers in the columns where it works.`
           : w.life.intent === "bend-sky"
-            ? `${w.aw.name} of Sky bends wind — a slow vortex turns, air gathers in the columns.`
+            ? `${w.aw.name} of Sky bends wind — air gathers in the columns where it works.`
             : `${w.aw.name} of Fire bends embers into the land — warmth, baking, easier floating.`;
     events.push(w.life.note);
     leg(w, "toWhim", { q: tile.q, r: tile.r, z: crownHexesOf(tile) + 2.5 });
@@ -8837,6 +8837,8 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
             const sprigs = Math.min(60, (Number(tgtTile.sprigs) || 0) + 2 + strength);
             sqlite.prepare(`UPDATE territory_tiles SET sprigs=? WHERE id=?`).run(sprigs, tgtTile.id);
             tgtTile.sprigs = sprigs; changed = true;
+            recordBendWork(ownerKey, { element: "root", awakenedId: w.aw.id, kind: "whim",
+              q: tgtTile.q, r: tgtTile.r, tileId: tgtTile.id, columns: [], laid: 2 + strength }, now);
             events.push(`Sprigs thicken where ${w.aw.name} tended.`);
           } else if (l.intent === "bend") {
             const bent = bendTideWater(ownerKey, { awakenedId: w.aw.id, q: tgtTile.q, r: tgtTile.r,
@@ -8865,6 +8867,8 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
             const imbued = Math.min(40, (Number(tgtTile.imbuedFire) || 0) + 2);
             sqlite.prepare(`UPDATE territory_tiles SET imbued_fire=? WHERE id=?`).run(imbued, tgtTile.id);
             tgtTile.imbuedFire = imbued; changed = true;
+            recordBendWork(ownerKey, { element: "fire", awakenedId: w.aw.id, kind: "whim",
+              q: tgtTile.q, r: tgtTile.r, tileId: tgtTile.id, columns: [], laid: 2 }, now);
             events.push(`The land drinks fire — warmth and baking deepen.`);
           } else if (l.intent === "bend-stone" || l.intent === "bend-sky") {
             // BENDING EFFECTS THE WORLD (Nigel, 2026-12-23):
@@ -8879,6 +8883,7 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
             // at the bank's full measure.
             const el = l.intent === "bend-stone" ? "stone" : "sky";
             let laid = 0;
+            const laidColumns: { i: number; j: number }[] = [];
             const spots: [number, number, number][] = [[0, 0, 2],
               ...COLUMN_AXIAL_DIRS.map(([dq, dr]) => [dq, dr, 1] as [number, number, number])];
             for (const [di, dj, amt] of spots) {
@@ -8886,17 +8891,20 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
               if (!c || tgtTile.cursed) continue;
               const before = c.bank[el];
               c.bank[el] = Math.min(RISE_PER_ELEMENT_POINTS, before + amt);
-              if (c.bank[el] > before) { persist(tgtTile.id, c); laid += c.bank[el] - before; }
+              if (c.bank[el] > before) { persist(tgtTile.id, c); laid += c.bank[el] - before;
+                laidColumns.push({ i: (l.target_i ?? 0) + di, j: (l.target_j ?? 0) + dj }); }
             }
             if (laid > 0) {
               changed = true;
+              recordBendWork(ownerKey, { element: el, awakenedId: w.aw.id, kind: "whim",
+                q: tgtTile.q, r: tgtTile.r, tileId: tgtTile.id, columns: laidColumns, laid }, now);
               events.push(el === "stone"
                 ? `Stone gathers in the columns where ${w.aw.name} bent earth — ${laid} laid toward the rise.`
                 : `Air gathers in the columns where ${w.aw.name} bent wind — ${laid} laid toward the rise.`);
             } else {
               events.push(el === "stone"
-                ? `The columns stand full of stone — ${w.aw.name}'s guard bricks settle back.`
-                : `The columns stand full of air — ${w.aw.name}'s vortex eases.`);
+                ? `The columns stand full of stone — ${w.aw.name}'s bending lays nothing more.`
+                : `The columns stand full of air — ${w.aw.name}'s bending lays nothing more.`);
             }
           }
         }
@@ -14584,6 +14592,31 @@ const tideBendingLog = new Map<string, TideBendingEvent[]>();
 const tideBendingCooldown = new Map<string, number>();
 let tideBendingSeq = 0;
 
+/* BEND-WORK EVENTS (Nigel's photo, 2026-12-24): bending
+ * effected the world invisibly (bank/sprigs/imbued laid
+ * on arrival or on a landed strike) while an orbit pose
+ * was its only visible evidence. Every landed bending
+ * effect now records where it landed — element, tile,
+ * the columns changed, how much was laid — and both
+ * faces draw the matter streaming into that ground.
+ * No event, no bending drawn: the pose is gone. */
+export type BendWorkEvent = { id: number; element: string; awakenedId: number;
+  kind: "whim" | "defend"; q: number; r: number; tileId: number;
+  columns: { i: number; j: number }[]; laid: number; at: number };
+const bendWorkLog = new Map<string, BendWorkEvent[]>();
+let bendWorkSeq = 0;
+export function recordBendWork(ownerKey: string, ev: Omit<BendWorkEvent, "id" | "at">,
+    now = Date.now()): BendWorkEvent {
+  const full: BendWorkEvent = { ...ev, id: ++bendWorkSeq, at: now };
+  const log = bendWorkLog.get(ownerKey) ?? [];
+  log.push(full);
+  bendWorkLog.set(ownerKey, log.filter(e => e.at >= now - 30000).slice(-64));
+  return full;
+}
+export function recentBendWork(ownerKey: string): BendWorkEvent[] {
+  return (bendWorkLog.get(ownerKey) ?? []).filter(e => e.at >= Date.now() - 30000);
+}
+
 /* ELEMENTAL DEFEND BENDING (Nigel's facade audit,
  * 2026-12-23): defend mode was drawn but effected
  * nothing — the strike's standing riders (Stone cracked,
@@ -14754,6 +14787,9 @@ export function bendElementDefend(ownerKey: string, f: any, target: any, now: nu
     const wall = raiseStoneBendingWall(ownerKey, f, target, now);
     if (wall) {
       bendDefendCooldown.set(cdKey, now + STONE_WALL_COOLDOWN_MS);
+      recordBendWork(ownerKey, { element: el, awakenedId: f.awakenedId, kind: "defend",
+        q: f.q ?? 0, r: f.r ?? 0, tileId: tile.id,
+        columns: wall.columns.map(c => ({ i: c.i, j: c.j })), laid: wall.raised }, now);
       return { element: el, laid: wall.raised, wall };
     }
     // No column could stand the rise (support law, cursed
@@ -14766,6 +14802,8 @@ export function bendElementDefend(ownerKey: string, f: any, target: any, now: nu
     const before = c.bank.stone;
     c.bank.stone = Math.min(RISE_PER_ELEMENT_POINTS, before + 1);
     if (c.bank.stone > before) { persistColumnState(ownerKey, tile.id, c); laid = c.bank.stone - before; }
+    if (laid > 0) recordBendWork(ownerKey, { element: el, awakenedId: f.awakenedId, kind: "defend",
+      q: f.q ?? 0, r: f.r ?? 0, tileId: tile.id, columns: [{ i: ci, j: cj }], laid }, now);
     return { element: el, laid };
   }
   bendDefendCooldown.set(cdKey, now + BEND_DEFEND_COOLDOWN_MS);
@@ -14787,6 +14825,10 @@ export function bendElementDefend(ownerKey: string, f: any, target: any, now: nu
     laid = imbued - (Number(tile.imbuedFire) || 0);
     if (laid > 0) sqlite.prepare("UPDATE territory_tiles SET imbued_fire = ? WHERE id = ?").run(imbued, tile.id);
   }
+  if (laid > 0) recordBendWork(ownerKey, { element: el, awakenedId: f.awakenedId, kind: "defend",
+    q: f.q ?? 0, r: f.r ?? 0, tileId: tile.id,
+    columns: el === "sky" ? [{ i: Math.round((f.q ?? 0) * COLUMN_LATTICE_STEP),
+      j: Math.round((f.r ?? 0) * COLUMN_LATTICE_STEP) }] : [], laid }, now);
   return { element: el, laid };
 }
 function ensureWaterTables(): void {
@@ -22402,7 +22444,7 @@ export const handlers = {
     // changed rows when they unlock. Generation likewise
     // mints nothing beyond the rim (FRONTIER_DEPTH).
     const wireTiles = territoryTilesForWire(ownerKey, frontierVisibleTiles(tiles as any[]), tilesBaseVersion);
-    return { guestAwoken, tiles: wireTiles.tiles, tilesVersion: wireTiles.tilesVersion, tilesDelta: wireTiles.tilesDelta, removedTileIds: wireTiles.removedTileIds, ...(wireTiles.tileOrder ? { tileOrder: wireTiles.tileOrder } : {}), placements, buildings, mood, workings, islandMarches: this.islandMarchView(ownerKey), islands: islandEntities(ownerKey, tiles as any[]), bricks: brickViews, levitations, peakFlight, tender: tenderView, wanderers: wandererViews, weaponStrike: weaponStrikeView, weaponStrikes: recentHomelandWeaponStrikes(ownerKey), strikes: recentHomelandStrikes(ownerKey), worldEvents: recentWorldEvents(ownerKey), starHexes: starHexView(ownerKey), water: waterView(ownerKey), rainFalls: recentHomelandRainFalls(ownerKey), terrainBank: await terrainBankFor(ownerKey), elsewhere, summoning, battle: await battleStateView(ownerKey),
+    return { guestAwoken, tiles: wireTiles.tiles, tilesVersion: wireTiles.tilesVersion, tilesDelta: wireTiles.tilesDelta, removedTileIds: wireTiles.removedTileIds, ...(wireTiles.tileOrder ? { tileOrder: wireTiles.tileOrder } : {}), placements, buildings, mood, workings, islandMarches: this.islandMarchView(ownerKey), islands: islandEntities(ownerKey, tiles as any[]), bricks: brickViews, levitations, peakFlight, tender: tenderView, wanderers: wandererViews, weaponStrike: weaponStrikeView, weaponStrikes: recentHomelandWeaponStrikes(ownerKey), strikes: recentHomelandStrikes(ownerKey), worldEvents: recentWorldEvents(ownerKey), starHexes: starHexView(ownerKey), water: waterView(ownerKey), bendWork: recentBendWork(ownerKey), rainFalls: recentHomelandRainFalls(ownerKey), terrainBank: await terrainBankFor(ownerKey), elsewhere, summoning, battle: await battleStateView(ownerKey),
       webPatches: (sqlite.prepare("SELECT id, q, r, radius, expires_at AS expiresAt FROM cursed_web_patches WHERE owner_key = ? AND expires_at > ?").all(ownerKey, Date.now()) as any[])
         .map(p => ({ id: Number(p.id), q: Number(p.q), r: Number(p.r), radius: Number(p.radius) || 1.2, expiresAt: Number(p.expiresAt) })), pack: inventoryView(ctx?.room ? actorKeyFor(ctx) : ownerKey), dropNotices: drainDropNotices(ctx?.room ? actorKeyFor(ctx) : ownerKey), loot: homelandPackView(ownerKey), dropEvents: drainDropEvents(ownerKey), buildPieces, moonShrooms, runes, shrubs, purifies, darkGrowth, warding: wardingView(ownerKey, ctx?.room ? actorKeyFor(ctx) : ownerKey, Date.now()), alchemy: alchemyView(ctx?.room ? actorKeyFor(ctx) : ownerKey), defenceWorks: [...(sqlite.prepare("SELECT id, placement_id AS placementId, kind, nodes FROM defence_works WHERE owner_key = ?").all(ownerKey) as any[]).map(w => { let nodes: { q: number; r: number; hp: number; maxHp: number; mote?: number; pq?: number; pr?: number; born?: number; bank?: number }[] = []; try { nodes = JSON.parse(w.nodes ?? "[]"); } catch { nodes = []; } return { id: Number(w.id), placementId: Number(w.placementId), kind: String(w.kind), nodes }; }), ...shrubWorks] };
   },

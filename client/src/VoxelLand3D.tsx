@@ -705,6 +705,9 @@ export interface VoxelLand3DProps {
   /** The fresh served strikes — the projectile feed. */
   strikes: HomelandStrike[];
   worldEvents?: { id: number; kind: string; tileId: number; q: number; r: number; at: number; burst?: number; colour?: string }[];
+  /** Landed bending effects, served (Nigel, 2026-12-24). */
+  bendWork?: { id: number; element: string; awakenedId: number; kind: "whim" | "defend";
+    q: number; r: number; tileId: number; columns: { i: number; j: number }[]; laid: number; at: number }[];
   starHexes?: { tileId: number; q: number; r: number }[];
   /** WATER (Nigel, 2026-12-22): served cells/rain/falls. */
   water?: { cells: { i: number; j: number; tileId: number; level: number; source: boolean; lake: boolean; ground: number }[]; rain: { tileId: number; raining: boolean; q: number; r: number; columns?: { i: number; j: number }[] }[]; falls: { id: number; i: number; j: number; tileId: number; at: number; edge: boolean }[]; moisture?: { tileId: number; avg: number }[]; bending?: { id: number; kind: "orb" | "wave"; awakenedId: number; fromQ: number; fromR: number; poolQ: number; poolR: number; toQ: number; toR: number; volume: number; cells: number; size: number; at: number }[]; emitters?: { i: number; j: number; tileId: number; kind: "spring" | "waterlogged" | "outlet"; dir: number }[]; passiveTide?: { bodies: number; pointsPerHour: number } };
@@ -2105,7 +2108,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     if (!rt || !rt.land) return;
     syncWater(rt, props);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [props.water]);
+  }, [props.water, props.bendWork]);
 
   /* ── CUT AND LEVITATE: the held rocks rebuilt on their
      record's change; a fresh landed flight flown once ── */
@@ -5741,9 +5744,11 @@ function advanceFx(rt: Runtime, now: number) {
  * level; Root wears his bramble flipbook spiralling up;
  * Fire embers (his matter-shard frames, ember-tinted)
  * orbit and cool; Sky air turns in a vortex funnel.
- * Mode from the served life + foe nearness (bendMode):
- * defend first, the element's whim is work, rest is
- * idle. Particles shed into the shared fx pool with
+ * Drawn only while the element's own whim is being
+ * worked (bendMode) — no idle/defend orbit pose
+ * (Nigel, 2026-12-24); the landed effect draws as bend
+ * work where it changed the ground. Particles shed
+ * into the shared fx pool with
  * each element's physics (bendSpecs). Capped bodies. */
 const _brambleTexCache = new Map<string, THREE.Texture>();
 function brambleTexture(src: string): THREE.Texture {
@@ -5765,11 +5770,7 @@ function advanceBending(rt: Runtime, now: number) {
       count: bendOrbitCount(life.element as BendElement, mode, life.power ?? 2),
       power: life.power ?? 2 });
   }
-  // defend first, then work, then idle — the cap never
-  // starves a defender for an idler (iPad budget).
-  const ranked = [...want.entries()].sort((a, b) =>
-    (a[1].mode === "defend" ? 0 : a[1].mode === "work" ? 1 : 2) -
-    (b[1].mode === "defend" ? 0 : b[1].mode === "work" ? 1 : 2));
+  const ranked = [...want.entries()];
   const keep = new Set(ranked.slice(0, BEND_MAX_AWOKIN).map(([id]) => id));
   for (const [id, rec] of rt.bendBodies) {
     if (keep.has(id)) continue;
@@ -5829,10 +5830,10 @@ function advanceBending(rt: Runtime, now: number) {
     (window as any).__v08Bending = { awokin: rt.bendBodies.size,
       stoneBrickR: Math.round(PRISM_R * 1000) / 1000, hexH: Math.round(HEX_HEIGHT * 1000) / 1000,
       orbitRadius: radius, bodySize: BEND_BODY_SIZE[w.el], at: Date.now() };
-    const cadence = w.mode === "defend" ? 130 : w.mode === "work" ? 190 : 280;
+    const cadence = 190;
     if (now - rec.lastEmit > cadence) {
       rec.lastEmit = now;
-      spawnFx(rt, bendSpecs(w.el, id * 31 + Math.floor(now / cadence), w.mode === "idle" ? 2 : 3, w.mode),
+      spawnFx(rt, bendSpecs(w.el, id * 31 + Math.floor(now / cadence), 3, w.mode),
         cx, cy, cz + 0.4, cz - 1.2, ELEMENT_FX[w.el], 1.4);
     }
   }
@@ -6794,9 +6795,12 @@ function syncWater(rt: Runtime, p: VoxelLand3DProps) {
       passiveTideBodies: p.water?.passiveTide?.bodies ?? 0, at: Date.now() };
   }
 
+  // BEND WORK (Nigel, 2026-12-24): landed bending drawn
+  // streaming into the columns it changed.
+  syncBendWork(rt, p);
   // TIDE BENDING (Nigel, 2026-12-23, all three examples):
-  // served bending events draw the orb / wave wall; idle
-  // ribbons stand over pools near resting Tide Awokin.
+  // served bending events draw the orb / wave wall;
+  // ribbons only while a Tide whim is being worked.
   syncTideBending(rt, p);
   syncTideIdle(rt, p);
 }
@@ -6811,6 +6815,33 @@ function syncWater(rt: Runtime, p: VoxelLand3DProps) {
  * Particle droplets obey gravity arcs (fxAt/burstSpecs). */
 function tideDroplets(rt: Runtime, x: number, y: number, z: number, floor: number, n: number, seed: number) {
   spawnFx(rt, burstSpecs(seed, n, 1.5), x, y, z, floor, "#54c8ec", 3.4);
+}
+/* BEND WORK in 3D (Nigel's photo, 2026-12-24): each
+ * served landed effect bursts its element's matter into
+ * the exact columns it changed (bank laid, wall raised)
+ * or over the tile it thickened/imbued, with a ring on
+ * the ground — the visible receipt of the world change,
+ * replacing the idle orbit pose. */
+function syncBendWork(rt: Runtime, p: VoxelLand3DProps) {
+  const land = rt.land; if (!land) return;
+  const seen = ((rt as any).seenBendWork ??= new Set<number>()) as Set<number>;
+  for (const e of p.bendWork ?? []) {
+    if (seen.has(e.id)) continue; seen.add(e.id);
+    const tint = ELEMENT_FX[e.element] ?? ELEMENT_FX.neutral;
+    const spots = e.columns.length ? e.columns.map(c => ({ q: c.i / 17, r: c.j / 17 }))
+      : [{ q: e.q, r: e.r }];
+    for (const s of spots.slice(0, 24)) {
+      const at = axialWorld(s.q, s.r);
+      const z = seatTopAt(land, s.q, s.r);
+      spawnFx(rt, bendSpecs((["stone","root","fire","sky"].includes(e.element)
+          ? e.element : "stone") as BendElement, e.id * 13 + Math.round(s.q * 7 + s.r * 11), 6, "work"),
+        at.x, at.y, z + 1.6, z - 0.6, tint, 1.6);
+      spawnRing(rt, at.x, at.y, z - 0.4, tint, e.columns.length ? 1.6 : 4.5, 0.9);
+    }
+    (window as any).__v08BendWork = { element: e.element, kind: e.kind,
+      columns: e.columns.length, laid: e.laid, at: Date.now() };
+  }
+  if (seen.size > 256) { const keep = [...seen].slice(-128); seen.clear(); for (const id of keep) seen.add(id); }
 }
 function syncTideBending(rt: Runtime, p: VoxelLand3DProps) {
   const land = rt.land; if (!land) return;
@@ -6892,7 +6923,7 @@ function syncTideIdle(rt: Runtime, p: VoxelLand3DProps) {
     // matched to whims: ribbons only while this Awokin's
     // own whim is bending/rain/wandering by the pool
     const life = (p.passiveLives ?? []).find(l => l.awakenedId === pl.awakenedId);
-    if (life && !["bend", "rain", "wander"].includes(life.intent)) continue;
+    if (life && !["bend", "rain"].includes(life.intent)) continue;
     const el = pl.elements; if (!el || !(el.tide > 0 && el.tide >= Math.max(el.root ?? 0, el.sky ?? 0, el.stone ?? 0, el.fire ?? 0))) continue;
     const q = pl.posQ ?? land.byTileId.get(pl.tileId)?.tile.q, r = pl.posR ?? land.byTileId.get(pl.tileId)?.tile.r;
     if (q == null || r == null) continue;
