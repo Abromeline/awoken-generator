@@ -6826,28 +6826,24 @@ function syncWater(rt: Runtime, p: VoxelLand3DProps) {
     const edgeK = [5, 4, 3, 2, 1, 0]; // dir -> shared edge's first corner
     const topZ = new Map<string, number>();
     const baseZ = new Map<string, number>();
-    // One surface height per body segment: cells whose
-    // surfaces stand within half a hex of each other are
-    // one body and draw at its highest surface — a pool
-    // is one flat sheet, never stepped hex tops with
-    // side faces and transparency overlaps between them
-    // (the checkerboard Nigel saw). A cliff drop over
-    // half a hex starts a new segment below, joined by
-    // the waterfall face at the shoreline edge.
+    // EACH CELL DRAWS AT ITS OWN SURFACE (Nigel photo
+    // 2026-12-24): segment-max drawing chained gradual
+    // levels into one body and drew the whole sheet at
+    // its highest surface — a slab spreading far, never
+    // dissipating or dropping to the level below. A pool
+    // at one surface still reads one flat sheet (equal
+    // tops, no internal faces); decaying flow steps down
+    // block by block as its level falls.
     const surfOf = (c: typeof cells[number]) => c.ground + Math.min(c.level, 32) / 8;
-    const seenSeg = new Set<string>();
+    let slabCells = 0;
     for (const c of cells) {
       baseZ.set(`${c.i},${c.j}`, hexZ(c.ground));
-      const k0 = `${c.i},${c.j}`; if (seenSeg.has(k0)) continue;
-      const comp: typeof cells = []; const queue = [c]; seenSeg.add(k0);
-      while (queue.length) { const cur = queue.pop()!; comp.push(cur);
-        for (const [di, dj] of dirs) {
-          const n = byKey.get(`${cur.i + di},${cur.j + dj}`);
-          if (n && !seenSeg.has(`${n.i},${n.j}`) && Math.abs(surfOf(n) - surfOf(cur)) <= 0.5) {
-            seenSeg.add(`${n.i},${n.j}`); queue.push(n); } } }
-      const z = hexZ(Math.max(...comp.map(surfOf))) + 0.05;
-      for (const x of comp) topZ.set(`${x.i},${x.j}`, z);
+      topZ.set(`${c.i},${c.j}`, hexZ(surfOf(c)) + 0.05);
     }
+    (window as any).__v08WaterSurface = { cells: cells.length,
+      ownSurface: true, slabCells,
+      maxSurf: cells.length ? Math.max(...cells.map(surfOf)) : 0,
+      minSurf: cells.length ? Math.min(...cells.map(surfOf)) : 0 };
     const pos: number[] = [];
     const tri = (a: number[], b: number[], c2: number[]) => pos.push(...a, ...b, ...c2);
     for (const c of cells.slice(0, 6000)) {

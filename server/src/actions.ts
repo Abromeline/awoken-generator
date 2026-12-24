@@ -15547,6 +15547,11 @@ async function settleWater(ownerKey: string, tilesIn?: any[]): Promise<void> {
         if (e.n < WATER_SOURCE_NEIGHBOURS) continue;
         const existing = cells.get(key);
         if (existing?.source) continue;
+        // Only a wet flowing block is promoted: a dry hex
+        // between three sources must not mint a source
+        // from nothing and carpet the sheet (Nigel photo
+        // 2026-12-24, slab spreading far).
+        if (!existing || existing.level < WATER_MAX_LEVEL / 2) continue;
         const g = ground.get(key);
         if (!g) continue;
         const supported = e.grounds.every(gr => Math.abs(gr - g.ground) < 0.001);
@@ -15711,7 +15716,13 @@ async function settleWater(ownerKey: string, tilesIn?: any[]): Promise<void> {
       const totalDiff = routed.reduce((a, o) => a + o.diff, 0);
       // 4*diff levels would fully equalize one neighbour;
       // alpha paces it over the flow time-constant.
-      const totalOut = Math.min(c.level * 0.95, flowAlpha * 4 * totalDiff);
+      // A drop to the next level below falls now, not at
+      // the equalizing pace: cliff outflow equalizes to
+      // the lower surface this tick (waterfall), shallow
+      // spread keeps the flow time-constant.
+      const falling = routed.some(o => o.cliff);
+      const totalOut = Math.min(c.level * 0.95,
+        falling ? Math.max(flowAlpha * 4 * totalDiff, 4 * maxDiff) : flowAlpha * 4 * totalDiff);
       if (totalOut <= 0) continue;
       addDelta(`${c.i},${c.j}`, -totalOut);
       for (const o of routed) {
@@ -15759,8 +15770,12 @@ async function settleWater(ownerKey: string, tilesIn?: any[]): Promise<void> {
   {
     const dist = new Map<string, number>();
     const queue: WaterCell[] = [];
+    // Seeds are SOURCES only: seeding every full block
+    // reset the distance wherever flow had equalized a
+    // sheet to full, so decay never bit and the slab
+    // spread far (Nigel photo 2026-12-24).
     for (const c of cells.values())
-      if (c.source || c.level >= WATER_MAX_LEVEL) {
+      if (c.source) {
         dist.set(`${c.i},${c.j}`, 0); queue.push(c);
       }
     while (queue.length) {

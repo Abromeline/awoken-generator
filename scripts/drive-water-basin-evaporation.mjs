@@ -159,10 +159,10 @@ check("contained water stands deep past decay reach",
 // 7. Three neighbouring sources make a source on
 //    supported ground; two do not; a cliff face does not.
 clearAll(); setTidePool(9);
-seedCell(1,0,8,true); seedCell(0,1,8,true); seedCell(-1,1,8,true);
+seedCell(1,0,8,true); seedCell(0,1,8,true); seedCell(-1,1,8,true); seedCell(0,0,6,false);
 settleAgo(60);
 terr=(await call("getTerritory",{},token)).data; cells=cellsOf(terr);
-check("three neighbouring sources make the centre a source",
+check("three neighbouring sources make the wet centre a source",
   cells.some(c=>c.i===0&&c.j===0&&c.source),JSON.stringify(sourcesOf(cells)));
 clearAll();
 seedCell(1,0,8,true); seedCell(0,1,8,true);
