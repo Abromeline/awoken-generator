@@ -11565,6 +11565,9 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
                 the hex's base, nothing at its top, the same
                 stops for every hex so neighbours agree along
                 their shared edge. */}
+            <filter id="shadowFogSoft" x="-60%" y="-60%" width="220%" height="220%">
+              <feGaussianBlur stdDeviation="7" />
+            </filter>
             <linearGradient id="cursedGlowFade" x1="0" y1="1" x2="0" y2="0">
               <stop offset="0%" stopColor="#940e34" stopOpacity={0.34} />
               <stop offset="45%" stopColor="#940e34" stopOpacity={0.19} />
@@ -11572,6 +11575,36 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
               <stop offset="100%" stopColor="#940e34" stopOpacity={0} />
             </linearGradient>
           </defs>
+          {/* SHADOW FOG (Nigel, 2026-12-24): one dark
+              billowy mass tracing the homeland past the
+              cursed generation line — dealt along the
+              outline, never locked to territories, centres
+              outside the land. */}
+          {(() => {
+            const ground = tiles.filter((t: any) => ((t.z ?? 0) < 2));
+            const standing = new Set(ground.map((t: any) => `${t.q},${t.r}`));
+            const DIRS = [[1,0],[1,-1],[0,-1],[-1,0],[-1,1],[0,1]] as const;
+            const edges: any[] = [];
+            for (const t of ground) for (const [dq, dr] of DIRS)
+              if (!standing.has(`${t.q + dq},${t.r + dr}`)) edges.push({ t, dq, dr });
+            const line = edges.some((e) => e.t.cursed) ? edges.filter((e) => e.t.cursed) : edges;
+            const stride = Math.max(1, Math.ceil(line.length / 90));
+            const size = HEX_BASE_SIZE * zoom;
+            return (
+              <g data-shadow-fog={line.length} pointerEvents="none" filter="url(#shadowFogSoft)">
+                {line.filter((_, i) => i % stride === 0).flatMap((e, i) => {
+                  const a = tileCenterScreen(e.t, pan, zoom);
+                  const b = tileCenterScreen({ q: e.t.q + e.dq, r: e.t.r + e.dr }, pan, zoom);
+                  return [0.62, 1.25].map((out, layer) => (
+                    <ellipse key={`fog-${i}-${layer}`}
+                      cx={a.cx + (b.cx - a.cx) * out} cy={a.cy + (b.cy - a.cy) * out}
+                      rx={size * (layer === 0 ? 1.5 : 2.2)} ry={size * (layer === 0 ? 0.85 : 1.2)}
+                      fill="#05070d" opacity={layer === 0 ? 0.5 : 0.36} />
+                  ));
+                })}
+              </g>
+            );
+          })()}
           {renderGrid()}
           {/* THE STRIP (the Token Strip, 2026-10-23): the
               mirror's unit chips stood here — battleUnits with

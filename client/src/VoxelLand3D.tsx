@@ -2972,6 +2972,7 @@ function syncSelectionRings(rt: Runtime) {
   }
   syncTerraformMarkers(rt);
   syncIslandMist(rt);
+  syncShadowFog(rt);
 }
 
 let _mistSig = "";
@@ -3219,6 +3220,116 @@ function syncIslandMist(rt: Runtime) {
       spr.scale.x = base.scale * breathe;
       spr.scale.y = base.scale * (base.squash ?? 0.42) * breathe;
     }
+  }
+}
+
+/* SHADOW FOG (Nigel, 2026-12-24): "a dark billowy
+   atmosphere of dark shadows past the generation line of
+   the cursed territory" — and his correction: "do not
+   lock those shadow [fog of war] to territories make it
+   one mass that traces the homeland." So the fog is dealt
+   along the homeland's own outline: boundary edges where
+   served cursed ground ends and ungenerated dark begins,
+   puffs centred OUTSIDE the land in two billowing layers,
+   one continuous mass following the shape, never dealt
+   per territory and never centred over purified ground.
+   Capped for the iPad: big soft sprites + one Points
+   cloud, both breathing/drifting on the frame clock. */
+let _fogSig = "";
+type FogPuff = { x: number; y: number; z: number; scale: number; opacity: number; seed: number; dx: number; dy: number };
+let _fogPuffs: FogPuff[] = [];
+function syncShadowFog(rt: Runtime) {
+  const p = _propsRef?.current;
+  if (!p || !rt.land) return;
+  const now = performance.now();
+  const ground = p.tiles.filter((t) => ((t as any).z ?? 0) < 2);
+  const standing = new Set(ground.map((t) => `${t.q},${t.r}`));
+  const DIRS = [[1, 0], [1, -1], [0, -1], [-1, 0], [-1, 1], [0, 1]] as const;
+  const edges: { q: number; r: number; dq: number; dr: number; cursed: boolean }[] = [];
+  for (const t of ground) {
+    for (const [dq, dr] of DIRS) {
+      if (!standing.has(`${t.q + dq},${t.r + dr}`))
+        edges.push({ q: t.q, r: t.r, dq, dr, cursed: !!t.cursed });
+    }
+  }
+  const cursedEdges = edges.filter((e) => e.cursed);
+  const line = cursedEdges.length ? cursedEdges : edges;
+  const sig = line.map((e) => `${e.q},${e.r}:${e.dq},${e.dr}`).join("|");
+  if (sig !== _fogSig) {
+    _fogSig = sig;
+    for (const child of [...rt.ringGroup.children]) {
+      if ((child as THREE.Mesh).userData.shadowFog) {
+        rt.ringGroup.remove(child);
+        const m = child as THREE.Mesh;
+        m.geometry?.dispose();
+        ((m.material) as THREE.Material)?.dispose();
+      }
+    }
+    _fogPuffs = [];
+    const tex = mistTexture();
+    const hash = (n: number) => { const x = Math.sin(n * 127.1) * 43758.5453; return x - Math.floor(x); };
+    // Two layers past the line: a near bank hugging the
+    // outline and a farther, larger, fainter bank — one
+    // mass with depth, tracing every bend of the homeland.
+    const stride = Math.max(1, Math.ceil(line.length / 80));
+    line.forEach((e, idx) => {
+      if (idx % stride !== 0) return;
+      const a = axialWorld(e.q, e.r);
+      const b = axialWorld(e.q + e.dq, e.r + e.dr);
+      const ox = b.x - a.x, oy = b.y - a.y;
+      const len = Math.hypot(ox, oy) || 1;
+      const ux = ox / len, uy = oy / len;
+      const tx = -uy, ty = ux; // along the outline
+      for (const layer of [0, 1] as const) {
+        const seed = hash(idx * 7 + layer * 131);
+        const along = (seed - 0.5) * TILE_CENTRE_SPACING * 0.7;
+        const out = TILE_CENTRE_SPACING * (layer === 0 ? 0.62 : 1.25);
+        const puff: FogPuff = {
+          x: a.x + ux * out + tx * along,
+          y: a.y + uy * out + ty * along,
+          z: hexZ(1) + 0.5 + seed * 1.4 + layer * 0.7,
+          scale: TILE_CENTRE_SPACING * (layer === 0 ? 1.5 : 2.3) * (0.85 + seed * 0.4),
+          opacity: layer === 0 ? 0.52 : 0.38,
+          seed: seed * 6.28,
+          dx: tx, dy: ty,
+        };
+        _fogPuffs.push(puff);
+        const mat = new THREE.SpriteMaterial({
+          map: tex, color: 0x070a14, transparent: true,
+          opacity: puff.opacity, depthWrite: false, depthTest: true, rotation: puff.seed,
+        });
+        const spr = new THREE.Sprite(mat);
+        spr.scale.set(puff.scale, puff.scale * 0.55, 1);
+        spr.position.set(puff.x, puff.y, puff.z);
+        spr.renderOrder = 4;
+        spr.userData.shadowFog = true;
+        spr.userData.fogPuff = puff;
+        rt.ringGroup.add(spr);
+      }
+    });
+    (window as unknown as Record<string, unknown>).__v08ShadowFog = {
+      boundaryEdges: line.length,
+      cursedEdges: cursedEdges.length,
+      puffs: _fogPuffs.length,
+      maxOpacity: _fogPuffs.reduce((m, f) => Math.max(m, f.opacity), 0),
+      territoryLocked: false,
+      at: Date.now(),
+    };
+  }
+  // Billow: slow drift along the outline, breathing scale,
+  // turning vapour — the mass lives, the line stays traced.
+  for (const child of rt.ringGroup.children) {
+    const spr = child as THREE.Sprite;
+    if (!spr.userData.shadowFog) continue;
+    const f = spr.userData.fogPuff as FogPuff;
+    const drift = Math.sin(now * 0.00006 + f.seed * 3) * TILE_CENTRE_SPACING * 0.16;
+    spr.position.x = f.x + f.dx * drift;
+    spr.position.y = f.y + f.dy * drift;
+    spr.position.z = f.z + Math.sin(now * 0.00011 + f.seed * 5) * 0.22;
+    const breathe = 1 + Math.sin(now * 0.00009 + f.seed * 4) * 0.10;
+    spr.scale.x = f.scale * breathe;
+    spr.scale.y = f.scale * 0.55 * breathe;
+    (spr.material as THREE.SpriteMaterial).rotation = f.seed + now * 0.000008;
   }
 }
 

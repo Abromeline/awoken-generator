@@ -4074,6 +4074,34 @@ export default function Table({ campaignDoor = false }: { campaignDoor?: boolean
               {/* The land itself, back tiles first: every tile
                   wears its painted face — the curse's face, or
                   the face of the element that holds it. */}
+              {/* SHADOW FOG (Nigel, 2026-12-24): one dark
+                  billowy mass tracing the homeland past the
+                  cursed generation line — along the outline,
+                  never locked to territories. */}
+              {(() => {
+                const ground = sortedTiles.filter((t: any) => ((t.z ?? 0) < 2));
+                const standing = new Set(ground.map((t: any) => `${t.q},${t.r}`));
+                const DIRS = [[1,0],[1,-1],[0,-1],[-1,0],[-1,1],[0,1]] as const;
+                const edges: any[] = [];
+                for (const t of ground) for (const [dq, dr] of DIRS)
+                  if (!standing.has(`${t.q + dq},${t.r + dr}`)) edges.push({ t, dq, dr });
+                const line = edges.some((e) => e.t.cursed) ? edges.filter((e) => e.t.cursed) : edges;
+                const stride = Math.max(1, Math.ceil(line.length / 90));
+                return (
+                  <g data-shadow-fog={line.length} pointerEvents="none" style={{ filter: "blur(9px)" }}>
+                    {line.filter((_, i) => i % stride === 0).flatMap((e, i) => {
+                      const a = tileCenter(e.t);
+                      const b = tilePos(e.t.q + e.dq, e.t.r + e.dr, false);
+                      return [0.62, 1.25].map((out, layer) => (
+                        <ellipse key={`fog-${i}-${layer}`}
+                          cx={a.cx + (b.cx - a.cx) * out} cy={a.cy + (b.cy - a.cy) * out}
+                          rx={TILE_SIZE * (layer === 0 ? 1.5 : 2.2)} ry={TILE_SIZE * (layer === 0 ? 0.85 : 1.2)}
+                          fill="#05070d" opacity={layer === 0 ? 0.5 : 0.36} />
+                      ));
+                    })}
+                  </g>
+                );
+              })()}
               {sortedTiles.map((t) => {
                 const { cx, cy } = tileCenter(t);
                 const isSeed = t.id === SEED_TILE_ID;
