@@ -14538,6 +14538,59 @@ export const WATER_SPRING_FULL_BLOCKS = 7;
  * Nigel's pricing: 1 HP per second, accrued by settled
  * time so frequent reads lose none of it. */
 export const PURIFIED_WATER_DAMAGE_PER_SEC = 1;
+/* BASIN-SIZE EVAPORATION (Nigel, 2026-12-24): flat land
+ * can stand covered sheet-wide because nothing in the
+ * heightfield tells a body it is too large for the Tide
+ * attunement energy available in its area. A joined body
+ * now has a supported area: a base body stands on its
+ * own, the owner's standing Tide pool and the Tide banked
+ * in the body's own columns widen what the land can hold,
+ * and Root grass around it widens it further (grass
+ * already cuts the evaporation rate itself). Water past
+ * the supported area evaporates from the shallow edges
+ * inward — a spring still emits at its core, but its
+ * sheet shrinks back toward what the area can support.
+ * Keeper measures, flagged for Nigel's pricing: base 19
+ * cells, +17 cells per standing Tide pool point, +2 per
+ * locally banked Tide point (local share capped at 50
+ * points), +38 at a full grass stand, excess evaporation
+ * 0.15 levels/minute before grass/hindered reckoning. */
+export const WATER_SUPPORTED_BASE_CELLS = 19;
+export const WATER_SUPPORTED_CELLS_PER_TIDE_POINT = 17;
+export const WATER_SUPPORTED_CELLS_PER_LOCAL_TIDE = 2;
+export const WATER_SUPPORTED_LOCAL_TIDE_CAP = 50;
+export const WATER_SUPPORTED_GRASS_CELLS = 38;
+export const WATER_EXCESS_EVAP_LEVELS_PER_MIN = 0.15;
+/* SOURCE SPREAD DECAY (Nigel, 2026-12-24): water
+ * spreading from a source stands smaller with every
+ * block from it until it dissipates — a source's sheet
+ * has a limited reach on open flat land. Only water
+ * gathered and held within walls escapes the decay:
+ * contained water can stand deep, combine into full
+ * blocks, and enough full blocks make more spring
+ * (the local joined-body rule above). Keeper measure:
+ * flowing level caps at 8 minus blocks from the
+ * nearest source/full block, so open spread dissipates
+ * about seven blocks out. */
+export const WATER_SOURCE_DECAY_PER_BLOCK = 1;
+/* THREE SOURCES MAKE A SOURCE (Nigel, 2026-12-24):
+ * a hex with three neighbouring source blocks becomes
+ * a source itself where the ground supports it — ground
+ * standing at the sources' own level, not a cliff face
+ * or a drop. One reckoning per settle from the sources
+ * standing at its start, so the rule fills a supported
+ * basin hex by hex rather than flashing across a sheet. */
+export const WATER_SOURCE_NEIGHBOURS = 3;
+/* VISIBLE FLOW PROPAGATION (Nigel, 2026-12-24): as
+ * sources form he wants to SEE water blocks move and
+ * spread in real time — propagation is a tick, not an
+ * instant settle. The wet frontier advances at most
+ * one new ring of columns per water settle (the ~2s
+ * poll tick); water already standing still equalizes
+ * and runs downhill within the wet body in the same
+ * tick, so rivers move while their head advances
+ * block by block where the eye can follow it. */
+export const WATER_FRONTIER_RINGS_PER_TICK = 1;
 /* RAIN POOLING / SOAK (Nigel, 2026-12-22): rain over a
  * tile is reckoned per column against soil moisture
  * 0–100. Rain arrives at a rate (moisture points/min);
@@ -15480,6 +15533,32 @@ async function settleWater(ownerKey: string, tilesIn?: any[]): Promise<void> {
   // not exist to the water. A spring then stands as a
   // source block, refilling and pushing flow onward.
   const promoteLocalSprings = (): void => {
+    // Three neighbouring sources make a source on
+    // supported ground (Nigel, 2026-12-24).
+    {
+      const standing = [...cells.values()].filter(c => c.source);
+      const counts = new Map<string, { n: number; grounds: number[] }>();
+      for (const src of standing) for (const [di, dj] of COLUMN_AXIAL_DIRS) {
+        const nk = `${src.i + di},${src.j + dj}`;
+        const e = counts.get(nk) ?? { n: 0, grounds: [] };
+        e.n++; e.grounds.push(src.ground); counts.set(nk, e);
+      }
+      for (const [key, e] of counts) {
+        if (e.n < WATER_SOURCE_NEIGHBOURS) continue;
+        const existing = cells.get(key);
+        if (existing?.source) continue;
+        const g = ground.get(key);
+        if (!g) continue;
+        const supported = e.grounds.every(gr => Math.abs(gr - g.ground) < 0.001);
+        if (!supported) continue;
+        const [i, j] = key.split(",").map(Number);
+        const cell = existing ?? { i, j, tileId: g.tile.id, level: 0, source: false, lake: false, ground: g.ground };
+        cell.source = true;
+        cell.level = Math.max(cell.level, WATER_MAX_LEVEL);
+        cell.tileId = g.tile.id; cell.ground = g.ground;
+        cells.set(key, cell);
+      }
+    }
     const full = new Map([...cells.values()]
       .filter(c => c.level >= WATER_MAX_LEVEL)
       .map(c => [`${c.i},${c.j}`, c]));
@@ -15626,7 +15705,9 @@ async function settleWater(ownerKey: string, tilesIn?: any[]): Promise<void> {
       // directions, so joined water spreads and combines
       // as one body across territory borders.
       const maxDiff = Math.max(...outs.map(o => o.diff));
-      const routed = maxDiff >= 0.25 ? outs.filter(o => o.diff >= maxDiff - 0.001) : outs;
+      const reachable = outs.filter(o => o.edge || cells.has(`${o.i},${o.j}`)
+        || step < WATER_FRONTIER_RINGS_PER_TICK);
+      const routed = maxDiff >= 0.25 ? reachable.filter(o => o.diff >= maxDiff - 0.001) : reachable;
       const totalDiff = routed.reduce((a, o) => a + o.diff, 0);
       // 4*diff levels would fully equalize one neighbour;
       // alpha paces it over the flow time-constant.
@@ -15671,6 +15752,40 @@ async function settleWater(ownerKey: string, tilesIn?: any[]): Promise<void> {
   for (const c of cells.values())
     if (c.source) c.level = Math.max(c.level, WATER_MAX_LEVEL);
 
+  // ── Source spread decay (Nigel): each block from a
+  // source/full block stands smaller until it dissipates,
+  // unless walls contain it — contained water stands
+  // deep and combines toward more spring.
+  {
+    const dist = new Map<string, number>();
+    const queue: WaterCell[] = [];
+    for (const c of cells.values())
+      if (c.source || c.level >= WATER_MAX_LEVEL) {
+        dist.set(`${c.i},${c.j}`, 0); queue.push(c);
+      }
+    while (queue.length) {
+      const cur = queue.shift()!;
+      const d = dist.get(`${cur.i},${cur.j}`) ?? 0;
+      for (const [di, dj] of COLUMN_AXIAL_DIRS) {
+        const nk = `${cur.i + di},${cur.j + dj}`;
+        const n = cells.get(nk);
+        if (n && !dist.has(nk)) { dist.set(nk, d + 1); queue.push(n); }
+      }
+    }
+    for (const c of cells.values()) {
+      if (c.source) continue;
+      const d = dist.get(`${c.i},${c.j}`);
+      if (d == null || d === 0) continue;
+      if (isContained(c.i, c.j)) continue; // walls hold it: deep, combining
+      if (rainingTiles.has(c.tileId)) continue; // rain-fed: the sky is its source
+      const cap = WATER_MAX_LEVEL - d * WATER_SOURCE_DECAY_PER_BLOCK;
+      if (cap <= WATER_MIN_LEVEL) c.level = 0;
+      else if (c.level > cap) c.level = cap;
+    }
+    for (const [k, c] of [...cells])
+      if (c.level <= WATER_MIN_LEVEL && !c.source) cells.delete(k);
+  }
+
   // ── Bodies: no lake ledger, no territory spring ──
   // A joined body is water blocks and, where enough full
   // blocks gathered, a local spring (above). Legacy lake
@@ -15679,6 +15794,18 @@ async function settleWater(ownerKey: string, tilesIn?: any[]): Promise<void> {
   // heightfield carries that flow to least resistance.
   const seen = new Set<string>();
   const lakeKeysNow: string[] = [];
+  // Standing Tide + locally banked Tide, read once for
+  // every body's supported-area reckoning below.
+  const tidePoolPoints = Math.max(0, Number((sqlite.prepare(
+    "SELECT points FROM aspect_attunement WHERE owner_key = ? AND element = 'tide'")
+    .get(ownerKey) as any)?.points) || 0);
+  const tideBankByKey = new Map<string, number>();
+  try {
+    for (const r of sqlite.prepare(
+      "SELECT col_i AS i, col_j AS j, bank_tide AS tide FROM territory_column_state WHERE owner_key = ? AND bank_tide > 0")
+      .all(ownerKey) as any[])
+      tideBankByKey.set(`${r.i},${r.j}`, Number(r.tide) || 0);
+  } catch { /* no column banks read: pool + grass still support */ }
   for (const c of cells.values()) {
     const key = `${c.i},${c.j}`;
     if (seen.has(key)) continue;
@@ -15708,19 +15835,52 @@ async function settleWater(ownerKey: string, tilesIn?: any[]): Promise<void> {
     if (wasLake && breach && throttle("dam_breaks", `tile:${breach.tileId}`, 60000))
       events.push({ kind: "dam_breaks", tile: tileById.get(breach.tileId) });
     // ── Evaporation (Nigel): plants mitigate, large
-    // bodies and springs offset, hindered production fails.
+    // bodies and springs offset within the area the
+    // local Tide attunement can support, hindered
+    // production fails, and a basin too large for its
+    // Tide evaporates from its shallow edges inward.
     const large = comp.length >= WATER_LARGE_BODY;
+    const tidePool = tidePoolPoints;
+    let localTide = 0;
+    for (const x of comp) localTide += tideBankByKey.get(`${x.i},${x.j}`) ?? 0;
+    const grassCover = comp.length
+      ? comp.reduce((a, x) => a + sprigCover(tileById.get(x.tileId)), 0) / comp.length : 0;
+    const supportedCells = Math.floor(
+      WATER_SUPPORTED_BASE_CELLS
+      + tidePool * WATER_SUPPORTED_CELLS_PER_TIDE_POINT
+      + Math.min(WATER_SUPPORTED_LOCAL_TIDE_CAP, localTide) * WATER_SUPPORTED_CELLS_PER_LOCAL_TIDE
+      + grassCover * WATER_SUPPORTED_GRASS_CELLS);
+    const excessCells = new Set<string>();
+    const rainFed = comp.some(x => rainingTiles.has(x.tileId));
+    const containedShare = comp.length
+      ? comp.filter(x => isContained(x.i, x.j)).length / comp.length : 0;
+    if (comp.length > supportedCells && !rainFed && containedShare <= 0.5) {
+      const compKeys2 = new Set(comp.map(x => `${x.i},${x.j}`));
+      const neighbours = (x: WaterCell) => COLUMN_AXIAL_DIRS
+        .filter(([di, dj]) => compKeys2.has(`${x.i + di},${x.j + dj}`)).length;
+      const sources = comp.filter(x => x.source);
+      const distToSource = (x: WaterCell) => sources.length
+        ? Math.min(...sources.map(s2 => (Math.abs(x.i - s2.i) + Math.abs(x.j - s2.j)
+            + Math.abs((x.i + x.j) - (s2.i + s2.j))) / 2)) : 0;
+      const ranked = comp.filter(x => !x.source).sort((a, b) =>
+        neighbours(a) - neighbours(b) || a.level - b.level
+        || distToSource(b) - distToSource(a));
+      for (const x of ranked.slice(0, comp.length - supportedCells))
+        excessCells.add(`${x.i},${x.j}`);
+    }
     for (const x of comp) {
       const tile = tileById.get(x.tileId);
       const hindered = waterHindered(tile);
-      if ((large || x.source) && !hindered) continue;
+      const excess = excessCells.has(`${x.i},${x.j}`);
+      if ((large || x.source) && !hindered && !excess) continue;
       // Grass decreases evaporation (Nigel, 2026-12-22):
       // a full stand cuts pool evaporation by up to 90%,
       // scaled by sprig count; saturated soil mitigates
       // too — wet ground feeds the pool back instead of
       // drinking it.
       const mitigation = Math.min(0.95, sprigCover(tile) * 0.9 + (moistureAt(x.i, x.j) / 100) * 0.5);
-      const rate = (1 / 30) * (1 - mitigation) * (hindered ? 3 : 1); // levels per minute
+      const rate = (excess ? WATER_EXCESS_EVAP_LEVELS_PER_MIN : 1 / 30)
+        * (1 - mitigation) * (hindered ? 3 : 1); // levels per minute
       x.level -= rate * (elapsedMs / 60000);
       if (x.level <= WATER_MIN_LEVEL) { x.level = 0; x.source = false; }
     }

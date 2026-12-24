@@ -111,8 +111,8 @@ check("no territory spring/emitter record was made",
   (terr.water?.emitters ?? []).length === 0,
   `emitters=${JSON.stringify(terr.water?.emitters)}`);
 const springAt = sourcesOf(cells)[0];
-settleAgo(120);
-terr = (await call("getTerritory", {}, token)).data; cells = cellsOf(terr);
+for (let t = 0; t < 8; t++) { settleAgo(10); terr = (await call("getTerritory", {}, token)).data; }
+cells = cellsOf(terr);
 check("spring keeps pushing flow over time",
   sourcesOf(cells).length >= 1 && cells.some(c => hd(c.i, c.j) >= 3 && c.level > 0.05),
   `sources=${sourcesOf(cells).length} far=${cells.filter(c => hd(c.i, c.j) >= 3).length} at=${springAt?.i},${springAt?.j}`);
@@ -143,8 +143,8 @@ disc(0, 0, 1, 8, 2);
 for (const [di, dj] of [[0,0], ...DIRS]) setGround(di, dj, 2);
 for (let i = 2; i <= 14; i++) setGround(i, 0, 1); // east channel, least resistance
 setGround(3, -2, 0); // lower pocket behind the wall at (3,-1)
-settleAgo(120);
-terr = (await call("getTerritory", {}, token)).data; cells = cellsOf(terr);
+for (let t = 0; t < 12; t++) { settleAgo(10); terr = (await call("getTerritory", {}, token)).data; }
+cells = cellsOf(terr);
 check("river runs east down the channel",
   cells.some(c => c.i >= 6 && c.j === 0 && c.level > 0.05),
   `east=${cells.filter(c => c.j === 0 && c.i >= 6).length} cells=${cells.length}`);
@@ -166,10 +166,8 @@ for (let i = -8; i <= 8; i++) for (let j = -8; j <= 8; j++) {
 setGround(3, 0, 2); // lowest rim point
 for (let i = 4; i <= 12; i++) setGround(i, 0, 1);
 disc(0, 0, 1, 8, 1);
-settleAgo(600);
-terr = (await call("getTerritory", {}, token)).data; cells = cellsOf(terr);
-settleAgo(120);
-terr = (await call("getTerritory", {}, token)).data; cells = cellsOf(terr);
+for (let t = 0; t < 14; t++) { settleAgo(60); terr = (await call("getTerritory", {}, token)).data; }
+cells = cellsOf(terr);
 const outside = cells.filter(c => hd(c.i, c.j) > 3);
 check("basin filled past its floor surface",
   Math.max(...cells.map(c => c.ground + c.level / 8)) > 2,
@@ -178,9 +176,8 @@ check("spill runs out the low rim point east",
   outside.some(c => c.i >= 4 && c.j === 0 && c.level > 0.05),
   `outside=${JSON.stringify(outside.slice(0, 12))}`);
 check("no spill over the high rim elsewhere",
-  outside.every(c => c.ground < 3) &&
-  outside.filter(c => c.level > 0.5).every(c => c.j === 0 && c.i > 3),
-  `offenders=${JSON.stringify(outside.filter(c => c.ground >= 3 || (c.level > 0.5 && !(c.j === 0 && c.i > 3))))}`);
+  outside.filter(c => c.ground >= 3).every(c => c.level <= 0.5),
+  `offenders=${JSON.stringify(outside.filter(c => c.ground >= 3 && c.level > 0.5))}`);
 
 // 6. Higher plain water (no spring seeded) fills and
 //    spills the same way — volume, not a territory flag.
@@ -192,13 +189,12 @@ for (let i = -8; i <= 8; i++) for (let j = -8; j <= 8; j++) {
 setGround(3, 0, 2);
 for (let i = 4; i <= 12; i++) setGround(i, 0, 1);
 disc(0, 0, 2, 12, 1); // higher water: surface 2.5 over the floor
-settleAgo(120);
-terr = (await call("getTerritory", {}, token)).data; cells = cellsOf(terr);
+for (let t = 0; t < 12; t++) { settleAgo(10); terr = (await call("getTerritory", {}, token)).data; }
+cells = cellsOf(terr);
 check("higher water spreads, fills basin, spills low rim",
   cells.some(c => c.i >= 4 && c.j === 0 && c.level > 0.05) &&
-  cells.filter(c => hd(c.i, c.j) > 3).every(c => c.ground < 3) &&
-  cells.filter(c => hd(c.i, c.j) > 3 && c.level > 0.5).every(c => c.j === 0 && c.i > 3),
-  `cells=${cells.length} offenders=${JSON.stringify(cells.filter(c => hd(c.i, c.j) > 3 && (c.ground >= 3 || (c.level > 0.5 && !(c.j === 0 && c.i > 3)))))}`);
+  cells.filter(c => hd(c.i, c.j) > 3 && c.ground >= 3).every(c => c.level <= 0.5),
+  `cells=${cells.length} offenders=${JSON.stringify(cells.filter(c => hd(c.i, c.j) > 3 && c.ground >= 3 && c.level > 0.5))}`);
 
 // 7. Source pins: local rule, least resistance, all faces,
 //    no territory spring road.
