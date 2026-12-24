@@ -14433,6 +14433,18 @@ export const WATER_RAIN_TIDE_PER_10S = 1;
 export const WATER_FLOW_TAU_SEC = 4;
 export const WATER_MAX_DEPTH_LEVEL = 32;
 export const WATER_MIN_LEVEL = 0.01;
+/* BASIN FILL / BODY GROWTH (Nigel, 2026-12-23 — his
+ * pond "hasnt grown"): a source/lake body refilled only
+ * to level 8, one hex of depth, so its surface could
+ * never rise past the first inner rim column and the
+ * body never spread to fill its basin. Earned infinity
+ * now fills: a contained source/lake body rises toward
+ * its lowest spill point over time, and the flow below
+ * spreads it over every column the rising surface
+ * reaches, until it stands at the spill and overflows
+ * there. Keeper measure: surface rises 0.25 hex/minute
+ * (2 levels/minute), flagged for Nigel's pricing. */
+export const WATER_BASIN_FILL_HEX_PER_MIN = 0.25;
 /* RAIN POOLING / SOAK (Nigel, 2026-12-22): rain over a
  * tile is reckoned per column against soil moisture
  * 0–100. Rain arrives at a rate (moisture points/min);
@@ -15333,6 +15345,65 @@ async function settleWater(ownerKey: string, tilesIn?: any[]): Promise<void> {
         if (frontGround === undefined) falls.push({ i: i + fdi, j: j + fdj, tileId: 0, edge: true });
         else if (gHere.ground - frontGround >= 1)
           falls.push({ i: i + fdi, j: j + fdj, tileId: ground.get(`${i + fdi},${j + fdj}`)!.tile.id, edge: false });
+      }
+    }
+  }
+
+  // ── BASIN FILL: a contained source/lake body grows ──
+  // (Nigel, 2026-12-23: "this body of water hasnt
+  // grown".) Refill alone capped every source at level
+  // 8 — one hex deep — so a pond in a deeper basin
+  // stood at floor+1 forever and never spread over the
+  // inner rim columns. A body holding a source or lake
+  // cell, bounded on every side by ground (no road to
+  // the world edge), now rises toward its lowest spill
+  // point at the fill rate; the heightfield flow below
+  // spreads the rising surface over each column it
+  // reaches. At the spill it stops rising and overflows
+  // there instead. A plain body with no source still
+  // only moves what rain/emitters gave it — infinity
+  // stays earned.
+  if (elapsedMs > 0 && cells.size) {
+    const surfNow = (c: WaterCell) => c.ground + c.level / WATER_MAX_LEVEL;
+    const seenFill = new Set<string>();
+    for (const c of cells.values()) {
+      const k0 = `${c.i},${c.j}`;
+      if (seenFill.has(k0)) continue;
+      const comp: WaterCell[] = []; const queue = [c]; seenFill.add(k0);
+      while (queue.length) { const cur = queue.pop()!; comp.push(cur);
+        for (const [di, dj] of COLUMN_AXIAL_DIRS) {
+          const nk = `${cur.i + di},${cur.j + dj}`;
+          const n = cells.get(nk);
+          if (n && !seenFill.has(nk)) { seenFill.add(nk); queue.push(n); } } }
+      if (!comp.some(x => x.source || x.lake)) continue;
+      const compKeys = new Set(comp.map(x => `${x.i},${x.j}`));
+      const minGround = Math.min(...comp.map(x => x.ground));
+      const maxSurf = Math.max(...comp.map(surfNow));
+      // The spill is the lowest boundary ground standing
+      // at/above the surface — the rim the body must rise
+      // to. Dry basin-floor columns below the surface are
+      // interior the flow is still spreading over, not
+      // the spill. A boundary road below the body's own
+      // floor, or the world edge, means it drains: no fill.
+      let spill = Infinity, edge = false, drains = false;
+      for (const x of comp) for (const [di, dj] of COLUMN_AXIAL_DIRS) {
+        const nk = `${x.i + di},${x.j + dj}`;
+        if (compKeys.has(nk)) continue;
+        const g = ground.get(nk);
+        if (!g) { edge = true; break; }
+        if (g.ground < minGround) drains = true;
+        if (g.ground >= maxSurf - 0.001 && g.ground < spill) spill = g.ground;
+      }
+      if (edge || drains || !Number.isFinite(spill)) continue;
+      // Every cell rises by the fill measure, capped just
+      // past the spill ground (one level) so the flow can
+      // carry the body onto that column; the next settle
+      // re-reads the new boundary.
+      const deltaLevels = WATER_BASIN_FILL_HEX_PER_MIN * (elapsedMs / 60000) * WATER_MAX_LEVEL;
+      for (const x of comp) {
+        const cap = (spill + 1 / WATER_MAX_LEVEL - x.ground) * WATER_MAX_LEVEL;
+        if (cap <= x.level) continue;
+        x.level = Math.min(WATER_MAX_DEPTH_LEVEL, x.level + deltaLevels, cap);
       }
     }
   }

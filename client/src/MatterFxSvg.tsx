@@ -236,19 +236,23 @@ export function LayeredRain({ tSec, unit, seed = 1, sparse = false }: { tSec: nu
     </g>);
 }
 
-/** RAIN RIPPLES ON STANDING WATER (Nigel, 2026-12-22:
- *  he especially liked the ripples where rain meets
- *  pools): expanding concentric rings on a water
- *  surface, deterministic from seed + face clock.
- *  unit = the water hex's on-screen radius. */
+/** RIPPLES ON STANDING WATER (Nigel, 2026-12-22;
+ *  freed 2026-12-23): expanding concentric rings on a
+ *  water surface. Each ring is born at a free random
+ *  point and reborn at a new random point every cycle —
+ *  never locked to the column it was dealt on. Callers
+ *  sample spots across the whole joined body and stand
+ *  them always, rain or not. unit = on-screen radius. */
 export function RainRipples({ tSec, unit, seed = 1 }: { tSec: number; unit: number; seed?: number }) {
   const rnd = (k: number) => { const x = Math.sin(seed * 269.5 + k * 183.3) * 28001.8384; return x - Math.floor(x); };
   return (
-    <g pointerEvents="none" data-rain-ripples="">
+    <g pointerEvents="none" data-rain-ripples="" data-free-ripples="">
       {Array.from({ length: 3 }, (_, i) => {
-        const phase = (tSec * 0.9 + rnd(i + 40)) % 1;
-        const x = (rnd(i + 50) * 2 - 1) * unit * 0.55;
-        const y = (rnd(i + 60) * 2 - 1) * unit * 0.3;
+        const speed = 0.7 + rnd(i + 40) * 0.6;
+        const cycle = Math.floor(tSec * speed + rnd(i + 41) * 7);
+        const phase = (tSec * speed + rnd(i + 41) * 7) % 1;
+        const x = (rnd(i * 977 + cycle * 131 + 50) * 2 - 1) * unit * 1.5;
+        const y = (rnd(i * 977 + cycle * 131 + 60) * 2 - 1) * unit * 0.85;
         return (
           <g key={i}>
             <ellipse cx={x} cy={y} rx={unit * 0.85 * phase} ry={unit * 0.47 * phase}

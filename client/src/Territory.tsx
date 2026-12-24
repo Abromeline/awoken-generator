@@ -11809,10 +11809,15 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
               </g>;
             })}
 
-          {/* Ripples where rain meets standing water:
-              every pool/lake cell under Create Water rain
-              or the ambient storm (Nigel, 2026-12-22). */}
-          {water.cells.filter(c => mood?.mood === "storm" || water.rain.some(rn => rn.raining && rn.tileId === c.tileId && (!rn.columns?.length || rn.columns.some(col => col.i === c.i && col.j === c.j)))).slice(0, 300).map((c) => {
+          {/* Ripples on standing water (Nigel, 2026-12-23):
+              free and random over the whole joined
+              surface, always — sampled spots spread across
+              every body, denser under rain, never locked
+              to each column. */}
+          {water.cells.filter(c => c.level > 0.01)
+            .filter((c, idx, arr) => idx % Math.max(1, Math.ceil(arr.length /
+              ((mood?.mood === "storm" || water.rain.some(rn => rn.raining)) ? 96 : 48))) === 0)
+            .map((c) => {
             const t = tiles.find(x => x.id === c.tileId); if (!t) return null;
             const size = HEX_BASE_SIZE * zoom;
             const { px, py } = isoOffset(c.i / 17, c.j / 17, size);

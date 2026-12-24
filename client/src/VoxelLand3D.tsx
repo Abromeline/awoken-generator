@@ -6240,12 +6240,30 @@ function advancePeaks(rt: Runtime, dt: number) {
    own texture: the shadow is the creature's silhouette, not
    a blob. The low hemisphere wash is all that fills a
    shadow, so shadows read dark. Keeper measures: 2 casting
-   sources, 384 map, 32 sprite proxies, cast reach 20,
+   sources, 384 map, 32 sprite proxies, cast reach 34,
    sync every 1000ms,
-   cube refresh 1Hz. */
+   cube refresh 1Hz.
+
+   SHADOW BORDER FADE (Nigel, 2026-12-23, his photo):
+   "shadows ate cut flat atthe image boarder and it doesnt
+   look very good that way". The hard straight line was the
+   dealing, not the light: a mesh cast only while its
+   bounding-sphere CENTRE stood within 20 of a casting
+   bastion, so a whole terrain tile either cast or did not
+   and its slab shadow ended flat along the tile boundary;
+   the shadow camera also stopped at 24 while the light
+   itself reaches 36-42. Now a mesh casts while any part
+   of its bounding sphere stands within the reach (centre
+   minus radius), the reach and the shadow camera's far
+   plane run to the light's own distance, and PCF radius
+   softens the shadow's edge — no straight border remains
+   in ordinary view, at the same iPad budget (nearest two,
+   384 maps, 1Hz cube refresh). */
 const BASTION_SHADOW_CASTERS = 2;
 const BASTION_SHADOW_MAP = 384;
 const BASTION_SHADOW_PROXIES = 32;
+const BASTION_SHADOW_REACH = 34;
+const BASTION_SHADOW_RADIUS = 4;
 const _shadowCentre = new THREE.Vector3();
 function syncBastionShadows(rt: Runtime, now: number) {
   // sprite proxies ride their figures every frame (cheap:
@@ -6279,7 +6297,10 @@ function syncBastionShadows(rt: Runtime, now: number) {
     if (cast && !l.castShadow) {
       l.shadow.mapSize.set(BASTION_SHADOW_MAP, BASTION_SHADOW_MAP);
       l.shadow.camera.near = 0.8;
-      l.shadow.camera.far = Math.min(24, Math.max(12, l.distance || 36));
+      // far runs to the light's own reach, so the shadow
+      // never ends inside the lit ground it falls on
+      l.shadow.camera.far = Math.max(24, l.distance || 36);
+      l.shadow.radius = BASTION_SHADOW_RADIUS;
       l.shadow.bias = -0.01;
       l.shadow.normalBias = 0.03;
       if (l.shadow.map) { l.shadow.map.dispose(); l.shadow.map = null as unknown as THREE.WebGLRenderTarget; }
@@ -6304,8 +6325,13 @@ function syncBastionShadows(rt: Runtime, now: number) {
       }
       if (!mesh.geometry.boundingSphere) mesh.geometry.computeBoundingSphere();
       _shadowCentre.copy(mesh.geometry.boundingSphere!.center).applyMatrix4(mesh.matrixWorld);
+      // any part of the mesh within reach casts — dealing
+      // by centre alone cut whole tiles' shadows flat at
+      // their boundary (Nigel's photo, 2026-12-23)
+      const boundR = mesh.geometry.boundingSphere!.radius *
+        Math.max(mesh.scale.x, mesh.scale.y, mesh.scale.z);
       mesh.castShadow = casting.some((l) =>
-        _shadowCentre.distanceTo(l.position) < 20);
+        _shadowCentre.distanceTo(l.position) - boundR < BASTION_SHADOW_REACH);
       if (mesh.castShadow) casters++;
     });
   };
@@ -6352,6 +6378,8 @@ function syncBastionShadows(rt: Runtime, now: number) {
   (window as unknown as Record<string, unknown>).__v08BastionShadows = {
     sun: false, sources: sources.length, casting: casting.length,
     mapSize: BASTION_SHADOW_MAP, casters, receivers,
+    reach: BASTION_SHADOW_REACH, radius: BASTION_SHADOW_RADIUS,
+    far: casting.map((l) => Math.round(l.shadow.camera.far)),
     proxies: rt.shadowProxies.size,
     castingAt: casting.map((l) => [Math.round(l.position.x), Math.round(l.position.y), Math.round(l.position.z)]),
     at: Date.now(),
@@ -6409,10 +6437,15 @@ function buildRain(rt: Runtime): THREE.Group {
   rt.scene.add(group);
   return group;
 }
-/** RAIN RIPPLES ON STANDING WATER in 3D (Nigel,
- *  2026-12-22): expanding rings on every pool/lake
- *  surface while rain falls on it — Create Water rain
- *  over its tile, ambient storm over everything. */
+/** RIPPLES ON STANDING WATER in 3D (Nigel, 2026-12-22;
+ *  freed 2026-12-23: "make ripples free and random over
+ *  the whole waters joined surface" — and his pond
+ *  showed none at all without rain). Expanding rings
+ *  stand on every joined body always, each born at a
+ *  free random point of the whole surface and reborn at
+ *  a new random point when it fades; rain over a body
+ *  (Create Water or storm) densifies its rings. Never
+ *  locked to a column centre again. */
 /** Exact column seat for served water (Nigel, 2026-12-23):
  *  seatTopAt rounds to a tile and takes its nearest column,
  *  so a cell at a tile boundary beside a cliff was seated
@@ -6422,36 +6455,120 @@ function waterColumnTopZ(land: NonNullable<Runtime["land"]>, i: number, j: numbe
   const col = land.columns.get(`${i},${j}`);
   return hexZ(col ? col.top : (ground ?? 0));
 }
+type RippleSpot = { x: number; y: number; z: number };
+type WaterRipple = {
+  mesh: THREE.Mesh; phase: number; speed: number;
+  maxScale: number; baseOpacity: number;
+  spots: RippleSpot[]; rng: () => number;
+};
+/** A free point anywhere on the joined surface: pick a
+ *  cell of the body, then a random point inside its hex
+ *  (triangle fan from the centre, corners 30+60k) — never
+ *  the column centre, never locked to a column. */
+function placeRipple(r: WaterRipple) {
+  const spot = r.spots[Math.floor(r.rng() * r.spots.length)] ?? r.spots[0];
+  if (!spot) return;
+  const k = Math.floor(r.rng() * 6);
+  let a = r.rng(), b = r.rng();
+  if (a + b > 1) { a = 1 - a; b = 1 - b; }
+  const c1 = CORNERS[k], c2 = CORNERS[(k + 1) % 6];
+  r.mesh.position.set(
+    spot.x + (c1[0] * a + c2[0] * b) * PRISM_R * 0.92,
+    spot.y + (c1[1] * a + c2[1] * b) * PRISM_R * 0.92,
+    spot.z);
+  r.speed = 0.55 + r.rng() * 0.7;
+  r.maxScale = 1.1 + r.rng() * 1.5;
+}
 function syncWaterRipples(rt: Runtime) {
-  const old = (rt as any).rippleGroup as THREE.Group | undefined;
-  if (old) { rt.scene.remove(old); old.traverse(o => { const m = o as THREE.Mesh; if (m.geometry) m.geometry.dispose(); }); }
-  (rt as any).rippleGroup = undefined; (rt as any).ripples = [];
   const land = rt.land; if (!land) return;
-  const cells = ((rt as any).lastWaterCells ?? []) as { i: number; j: number; tileId: number; level: number; ground: number }[];
+  const cells = (((rt as any).lastWaterCells ?? []) as
+    { i: number; j: number; tileId: number; level: number; ground: number }[])
+    .filter(c => c.level > 0.01);
   const rainingTiles = new Set<number>(((rt as any).lastRainingTiles ?? []) as number[]);
   const storming = !!(rt as any).storming;
   const rainCols = new Set<string>(((rt as any).lastRainColumns ?? []) as string[]);
-  const wet = cells.filter(c => storming || (rainingTiles.has(c.tileId) && (!rainCols.size || rainCols.has(`${c.i},${c.j}`)))).slice(0, 240);
-  if (!wet.length) return;
+  // Snapshot polls re-serve the same water: keep the
+  // standing ripples (and their phases) rather than
+  // resetting every ring on every poll.
+  const sig = `${storming ? 1 : 0}|${[...rainingTiles].sort().join(",")}|` +
+    cells.map(c => `${c.i},${c.j},${Math.round(c.level * 4)},${c.ground}`).join(";");
+  if ((rt as any).rippleSig === sig && ((rt as any).ripples ?? []).length) return;
+  (rt as any).rippleSig = sig;
+  const old = (rt as any).rippleGroup as THREE.Group | undefined;
+  if (old) { rt.scene.remove(old); old.traverse(o => { const m = o as THREE.Mesh;
+    if (m.geometry) m.geometry.dispose();
+    const mat = m.material as THREE.Material | undefined; if (mat) mat.dispose(); }); }
+  (rt as any).rippleGroup = undefined; (rt as any).ripples = [];
+  if (!cells.length) {
+    (window as any).__v08WaterRipples = { count: 0, bodies: 0, cells: 0,
+      rainingBodies: 0, freeRandom: true, columnLocked: false, points: [], at: Date.now() };
+    return;
+  }
+  // Joined bodies: the same segment law as the merged
+  // surface — neighbours whose surfaces stand within
+  // half a hex are one body, one joined surface.
+  const dirs: [number, number][] = [[1,0],[1,-1],[0,-1],[-1,0],[-1,1],[0,1]];
+  const byKey = new Map(cells.map(c => [`${c.i},${c.j}`, c]));
+  const surfOf = (c: typeof cells[number]) => c.ground + Math.min(c.level, 32) / 8;
+  const seen = new Set<string>();
+  const bodies: { spots: RippleSpot[]; raining: boolean; cells: number }[] = [];
+  for (const c of cells) {
+    const k0 = `${c.i},${c.j}`; if (seen.has(k0)) continue;
+    const comp: typeof cells = []; const queue = [c]; seen.add(k0);
+    while (queue.length) { const cur = queue.pop()!; comp.push(cur);
+      for (const [di, dj] of dirs) {
+        const n = byKey.get(`${cur.i + di},${cur.j + dj}`);
+        if (n && !seen.has(`${n.i},${n.j}`) && Math.abs(surfOf(n) - surfOf(cur)) <= 0.5) {
+          seen.add(`${n.i},${n.j}`); queue.push(n); } } }
+    const raining = storming || comp.some(x =>
+      rainingTiles.has(x.tileId) && (!rainCols.size || rainCols.has(`${x.i},${x.j}`)));
+    bodies.push({ cells: comp.length, raining, spots: comp.map(x => {
+      const at = axialWorld(x.i / 17, x.j / 17);
+      return { x: at.x, y: at.y, z: hexZ(surfOf(x)) + 0.09 };
+    }) });
+  }
+  bodies.sort((a, b) => b.cells - a.cells);
   const group = new THREE.Group(); (rt as any).rippleGroup = group; rt.scene.add(group);
-  const ripples: { mesh: THREE.Mesh; phase: number }[] = [];
-  wet.forEach((c, idx) => {
-    const at = axialWorld(c.i / 17, c.j / 17);
-    const top = waterColumnTopZ(land, c.i, c.j, c.ground);
-    const h = 0.12 + (c.level / 8) * 0.5;
-    for (let k = 0; k < 2; k++) {
-      const geo = new THREE.RingGeometry(0.15, 0.2, 24);
-      const mat = new THREE.MeshBasicMaterial({ color: 0xdff2fb, transparent: true, opacity: 0.6,
-        depthWrite: false, side: THREE.DoubleSide });
-      const mesh = new THREE.Mesh(geo, mat);
-      mesh.position.set(at.x, at.y, top + h + 0.03);
-      mesh.renderOrder = 8;
-      (mesh as any).userData.rainRipple = true;
+  const outerGeo = new THREE.RingGeometry(0.15, 0.2, 28);
+  const innerGeo = new THREE.RingGeometry(0.085, 0.11, 28);
+  const ripples: WaterRipple[] = [];
+  let budget = 180; // Keeper cap, iPad
+  bodies.forEach((body, bi) => {
+    if (budget <= 0) return;
+    // Ambient ripples always stand on the surface (his
+    // pond showed none without rain); rain densifies.
+    const wanted = Math.min(budget, body.raining
+      ? Math.max(4, Math.min(72, Math.round(body.cells / 2)))
+      : Math.max(2, Math.min(36, Math.round(body.cells / 5))));
+    budget -= wanted;
+    const rng = mulberry32(977 + bi * 131 + body.cells * 17 +
+      Math.floor((body.spots[0]?.x ?? 0) * 10) + Math.floor((body.spots[0]?.y ?? 0) * 10));
+    for (let n = 0; n < wanted; n++) {
+      const mat = new THREE.MeshBasicMaterial({ color: 0xdff2fb, transparent: true,
+        opacity: 0.5, depthWrite: false, side: THREE.DoubleSide });
+      const mesh = new THREE.Mesh(outerGeo, mat);
+      const inner = new THREE.Mesh(innerGeo, mat);
+      mesh.add(inner);
+      mesh.renderOrder = 8; inner.renderOrder = 8;
+      (mesh as any).userData.freeWaterRipple = true;
       group.add(mesh);
-      ripples.push({ mesh, phase: ((idx * 37 + k * 53) % 100) / 100 });
+      const r: WaterRipple = { mesh, phase: rng(), speed: 0.8, maxScale: 1.6,
+        baseOpacity: body.raining ? 0.75 : 0.52, spots: body.spots, rng };
+      placeRipple(r);
+      ripples.push(r);
     }
   });
   (rt as any).ripples = ripples;
+  (window as any).__v08WaterRipples = {
+    count: ripples.length, bodies: bodies.length, cells: cells.length,
+    rainingBodies: bodies.filter(b => b.raining).length,
+    freeRandom: true, columnLocked: false,
+    points: ripples.slice(0, 12).map(r => [
+      Math.round(r.mesh.position.x * 100) / 100,
+      Math.round(r.mesh.position.y * 100) / 100,
+      Math.round(r.mesh.position.z * 100) / 100]),
+    at: Date.now(),
+  };
 }
 /** WATER in 3D (Nigel, 2026-12-22): served cells as
  *  translucent hex prisms (corners 30+60k, radius S/√3 —
@@ -7018,13 +7135,17 @@ function advanceRain(rt: Runtime, dt: number) {
     }
     pos.needsUpdate = true;
   }
-  // Ripples expand and fade on the standing water.
-  const ripples = ((rt as any).ripples ?? []) as { mesh: THREE.Mesh; phase: number }[];
+  // Ripples expand and fade on the standing water; when
+  // one fades it is reborn at a new free random point of
+  // its joined surface (Nigel, 2026-12-23).
+  const ripples = ((rt as any).ripples ?? []) as WaterRipple[];
   for (const r of ripples) {
-    r.phase = (r.phase + dt * 0.9) % 1;
-    const sc = 0.35 + r.phase * 1.5;
+    r.phase += dt * r.speed;
+    if (r.phase >= 1) { r.phase -= 1; placeRipple(r); }
+    const sc = 0.3 + r.phase * r.maxScale;
     r.mesh.scale.set(sc, sc, 1);
-    (r.mesh.material as THREE.MeshBasicMaterial).opacity = 0.65 * (1 - r.phase);
+    (r.mesh.material as THREE.MeshBasicMaterial).opacity =
+      r.baseOpacity * Math.sin(Math.PI * Math.min(1, r.phase * 1.12));
   }
   if (!rt.rain) return;
   rt.rain.position.x = rt.cam.tx; rt.rain.position.y = rt.cam.ty;
