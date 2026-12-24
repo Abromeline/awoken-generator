@@ -51,6 +51,7 @@ import seedBeaconArt from "./assets/starseed/beacon.png";
 import { WORKING_FACE } from "./workingFaces";
 import { api, type PackView } from "./api";
 import { playElementSound } from "./elementSounds";
+import { setRainAudio } from "./rainAudio";
 import { BACKPACK_FACE, faceForDrop, filterForDrop, dropSize, type DropLike } from "./dropFaces";
 import bulwarkShieldImg from "./assets/effects/bulwark-shield.png";
 import blackGateImg from "./assets/effects/black-gate.png";
@@ -714,6 +715,13 @@ export default function Table({ campaignDoor = false }: { campaignDoor?: boolean
   const [devMode, setDevMode] = useState(false);
   const [devName, setDevName] = useState("");
   const [shared, setShared] = useState<SharedState | null>(null);
+  // RAIN SOUNDS (Nigel, 2026-12-24): same served rain,
+  // same recordings, on the Table face.
+  useEffect(() => {
+    const rain = ((shared as any)?.water?.rain ?? []) as any[];
+    setRainAudio({ rainingTiles: rain.filter(rn => rn.raining).length, storm: (shared as any)?.sky?.mood === "storm" });
+  }, [shared]);
+  useEffect(() => () => setRainAudio({ rainingTiles: 0, storm: false }), []);
   const [you, setYou] = useState<YouState | null>(null);
   // THE HAND ROW (Nigel, 2026-10-25 — "Remove the satchel
   // and put the backpack ui for inventory locked on the

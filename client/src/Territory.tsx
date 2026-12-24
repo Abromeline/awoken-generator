@@ -101,6 +101,7 @@ import { MATTER_SHARD_FRAMES, SHARD_DRAW_W, SHARD_DRAW_H, shardFlightMsFor, stri
 import { flightMsForPace, sizeScaleForLevel, arcPoint, shotGrowthScale } from "./flightLaw";
 import { brickFrame } from "./brickArt";
 import { playElementSound } from "./elementSounds";
+import { setRainAudio } from "./rainAudio";
 import { BRAMBLE_GROW_MS, BRAMBLE_MOTE_GROW_MS, BRAMBLE_ASPECT, BRAMBLE_DRAW_W, BRAMBLE_CENTRE_OFF, BRAMBLE_BASE_OFF, BRAMBLE_MOTE_SCALE, brambleFrameAt, brambleMoteFrameAt } from "./brambleFx";
 import { GRASS_SEQS, GRASS_DRAW_W, grassFrameAt, grassTuftSeat, grassTuftSeatWide } from "./grassFx";
 import { windLeanDeg, bendDeg, grassThickness } from "./rootGrowthFx";
@@ -2527,6 +2528,13 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
   const [showAspects, setShowAspects] = useState(false);
   const [returnReport, setReturnReport] = useState<{ awakenedId: number; text: string } | null>(null);
   const [mood, setMood] = useState<{ mood: string; description: string; endsAt: string } | null>(null);
+  // RAIN SOUNDS (Nigel, 2026-12-24): his uploaded rain
+  // recordings play while the served water view rains
+  // (flat + 3D seat share this face); storm adds thunder.
+  useEffect(() => {
+    setRainAudio({ rainingTiles: water.rain.filter(rn => rn.raining).length, storm: mood?.mood === "storm" });
+  }, [water.rain, mood?.mood]);
+  useEffect(() => () => setRainAudio({ rainingTiles: 0, storm: false }), []);
   const [showFriends, setShowFriends] = useState(false);
   const [waveTarget, setWaveTarget] = useState<{ tile: { id: number; q: number; r: number } | null; defenderIds: number[] } | null>(null);
   // THE PARTY (Nigel, 2026-10-20; built 2026-10-21): the

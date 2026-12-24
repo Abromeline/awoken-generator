@@ -77,3 +77,16 @@ beside the music credits).
 
 All other sounds are CC0 (public-domain dedication) — no attribution
 required. Provenance of record: `~/workspace/element-sound-real/SOURCES.md`.
+
+## Rain (Nigel, 2026-12-24 — his uploaded recordings)
+- MAIN LOOP — "Rain without thunder" by **lebaston100** —
+  Freesound — **CC BY 4.0** — CREDIT OWED (in About)
+  https://freesound.org/people/lebaston100/sounds/346562/
+  (`346562__lebcraftlp__rain-without-thunder[1].wav`;
+  compressed crossfade-loop excerpt shipped as
+  `rain-main-lebaston100.mp3`, raw 50 MB WAV never ships)
+- STORM LAYER — "Rain and Thunder 4" by **FlatHill** —
+  Freesound — **CC0**
+  https://freesound.org/people/FlatHill/sounds/237729/
+  (`237729__flathill__rain-and-thunder-4.wav`; excerpt
+  shipped as `rain-storm-flathill.mp3`)
