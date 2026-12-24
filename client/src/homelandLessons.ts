@@ -165,7 +165,7 @@ export const HOMELAND_LESSONS = [
   {
     key: "road3fought",
     system: "The beacon lesson — fought in the dark (relight it)",
-    text: "We fight the dark and harvest the Shadow Matter to feed the beacon. The task is in your hands now — balance or defeat the dark, only time will tell.",
+    text: "We fight the dark and earn the minutes that feed the beacon. The task is in your hands now — balance or defeat the dark, only time will tell.",
   },
   {
     key: "road3done",

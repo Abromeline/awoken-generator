@@ -1,18 +1,17 @@
-// drive-beacon-stays-lit — Nigel, 2026-12-23: "the beacons
-// are also not staying lit something is causing them to go
-// out." Root cause: setLighthouse checked banked protection
-// but never the Shadow Matter hoard, so with an empty hoard
-// the light lit by hand and guttered silently at the next
-// settle. This drive proves, against the real server:
-//   §A lighting with bank but NO Shadow Matter is refused
-//      plainly, naming Shadow Matter, and nothing lights.
-//   §B the battle view carries the remaining burn and which
-//      ledger ends it (bank vs Shadow Matter).
-//   §C with fuel standing the beacon lights and stays lit
-//      across a long absence, burning nothing away
-//      (offline-held law).
+// drive-beacon-stays-lit — Nigel, 2026-12-23: beacons
+// were going out; the same day he ruled "remove the dark
+// matter cost from keeping beacons lit until we
+// rebalance the system." This drive proves, real server:
+//   §A lighting with bank but NO Shadow Matter LIGHTS —
+//      no refusal, nothing drinks.
+//   §B the battle view's remaining burn is the banked
+//      minutes alone, whatever the hoard holds.
+//   §C the beacon lights and stays lit across a long
+//      absence, burning nothing away (offline-held law),
+//      hoard untouched.
 //   §D the burn line stands beside the switch on both
-//      faces (source pins).
+//      faces and names banked minutes, never Shadow
+//      Matter (source pins).
 // Run after `npm run build`.
 import { readFileSync, mkdtempSync } from "node:fs";
 import { join, dirname } from "node:path";
@@ -60,36 +59,36 @@ db.prepare("INSERT INTO territory_tiles (owner_key, q, r, element, cursed, creat
 await call("getTerritory", {}, c.token);
 const prog = () => db.prepare("SELECT * FROM tender_progress WHERE owner_key = ?").get(ownerKey);
 
-console.log("§A empty Shadow Matter hoard — plain refusal, nothing lights");
+console.log("§A empty Shadow Matter hoard — lights anyway, no dark matter cost");
 db.prepare("UPDATE tender_progress SET protection_bank_ms = 3600000, shadow_matter = 0, lighthouse_lit = 0 WHERE owner_key = ?").run(ownerKey);
 {
   const r = await call("setLighthouse", { lit: true }, c.token);
-  const msg = JSON.stringify(r.data);
-  ok("lighting refused (not 200)", r.status !== 200, `${r.status} ${msg}`);
-  ok("refusal names Shadow Matter", /Shadow Matter/.test(msg), msg);
-  ok("nothing lit", prog().lighthouse_lit === 0);
+  ok("lighting accepted on an empty hoard", r.status === 200 && r.data.battle?.lighthouseLit === true, `${r.status} ${JSON.stringify(r.data)}`);
+  ok("the switch stands lit", prog().lighthouse_lit === 1);
+  ok("burn is the full banked hour", r.data.battle?.beaconBurnMs === 3600000, JSON.stringify(r.data.battle));
+  await call("setLighthouse", { lit: false }, c.token);
 }
 
-console.log("§B remaining burn served, limiting ledger named");
+console.log("§B remaining burn is the banked minutes alone");
 {
-  // Bank 60 min, fuel 5 Shadow = 20 min of burn: shadow ends first.
+  // Bank 60 min, hoard 5: the hoard does not shorten the burn.
   db.prepare("UPDATE tender_progress SET protection_bank_ms = 3600000, shadow_matter = 5 WHERE owner_key = ?").run(ownerKey);
   const t = (await call("getTerritory", {}, c.token)).data;
-  ok("burn = 20 min (fuel-bound)", t.battle?.beaconBurnMs === 20 * 60000, JSON.stringify(t.battle));
-  ok("limit named shadow", t.battle?.beaconBurnLimit === "shadow", JSON.stringify(t.battle));
-  // Bank 10 min, fuel plenty: bank ends first.
+  ok("burn = 60 min (bank alone, hoard ignored)", t.battle?.beaconBurnMs === 60 * 60000, JSON.stringify(t.battle));
+  ok("limit named bank", t.battle?.beaconBurnLimit === "bank", JSON.stringify(t.battle));
+  // Bank 10 min, hoard plenty: still the bank.
   db.prepare("UPDATE tender_progress SET protection_bank_ms = 600000, shadow_matter = 50 WHERE owner_key = ?").run(ownerKey);
   const t2 = (await call("getTerritory", {}, c.token)).data;
   ok("burn = 10 min (bank-bound)", t2.battle?.beaconBurnMs === 600000, JSON.stringify(t2.battle));
   ok("limit named bank", t2.battle?.beaconBurnLimit === "bank", JSON.stringify(t2.battle));
 }
 
-console.log("§C fuel standing — lights, absence burns nothing, stays lit");
+console.log("§C lights, absence burns nothing, stays lit, hoard untouched");
 {
   db.prepare("UPDATE tender_progress SET protection_bank_ms = 3600000, shadow_matter = 10 WHERE owner_key = ?").run(ownerKey);
   const r = await call("setLighthouse", { lit: true }, c.token);
-  ok("lights with fuel standing", r.status === 200 && r.data.battle?.lighthouseLit === true, JSON.stringify(r.data));
-  ok("answer carries burn (40 min fuel-bound)", r.data.battle?.beaconBurnMs === 40 * 60000, JSON.stringify(r.data.battle));
+  ok("lights", r.status === 200 && r.data.battle?.lighthouseLit === true, JSON.stringify(r.data));
+  ok("answer carries burn (60 min bank)", r.data.battle?.beaconBurnMs === 60 * 60000, JSON.stringify(r.data.battle));
   const before = prog();
   db.prepare("UPDATE tender_progress SET lighthouse_settled_at = ? WHERE owner_key = ?").run(Date.now() - 60 * 60000, ownerKey);
   await call("getTerritory", {}, c.token);
@@ -106,7 +105,7 @@ console.log("§D burn line beside the switch, both faces");
   const api = readFileSync("client/src/api.ts", "utf8");
   ok("flat face shows burn line", app.includes("beaconBurnLine(patrolTerritoryQ.data.battle)"));
   ok("3D seat shows burn line", seat.includes("beaconBurnLine(beaconBattle)"));
-  ok("line names the limiting ledger", api.includes("Shadow Matter ends first") && api.includes("banked minutes end first"));
+  ok("line names banked minutes, never Shadow Matter", api.includes("banked minutes") && !api.includes("Shadow Matter ends first") && !api.includes("Shadow Matter stands empty"));
 }
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

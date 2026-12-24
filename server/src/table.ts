@@ -4009,15 +4009,17 @@ function readDoorAct(msg: any, cur: { privacy: "public" | "password"; passwordHa
  *  Twelve #2): the hosted land's light is the host's ONE
  *  homeland lighthouse — the same tender_progress row, the
  *  same bank, the same Shadow hoard — so its upkeep is the
- *  homeland's own reckoning (LIGHTHOUSE_SHADOW_UPKEEP_PER_MINUTE:
- *  1 Shadow per 4 minutes) and its burn is reckoned only
+ *  homeland's own reckoning (LIGHTHOUSE_SHADOW_UPKEEP_PER_MINUTE,
+ *  standing at zero — the dark matter cost removed until
+ *  the rebalance, Nigel 2026-12-23) and its burn is reckoned only
  *  across the keeper's PRESENCE at this Table: the homeland
  *  settles its burn across presence gaps no longer than five
  *  minutes (PROTECTION_ONLINE_GAP_MS), and the Table keeps
  *  the same measure — while the keeper is away the burn
  *  waits, and a gap longer than five minutes burns nothing
- *  when they return. Bank spent or fuel dry, the light
- *  gutters out, as at home. Unlike the homeland's settle,
+ *  when they return. Bank spent, the light gutters out,
+ *  as at home; an empty Shadow hoard never does. Unlike
+ *  the homeland's settle,
  *  this one never touches wave intensity and never pushes
  *  standing dark back: the light's Table work is the bank,
  *  the timer and spawns held — one Tender's hand does not
@@ -4055,11 +4057,11 @@ function refreshHostedBeacon(room: Room): boolean {
           bankMs -= burnMs;
           shadow = Math.max(0, shadow - Math.floor((burnMs / 60000) * LIGHTHOUSE_SHADOW_UPKEEP_PER_MINUTE));
         }
-        if (bankMs <= 0 || shadow <= 0) { lit = false; // dry: the light gutters out, as at home
+        if (bankMs <= 0) { lit = false; // bank dry: the light gutters out, as at home (no Shadow cost until the rebalance)
           const seedTile = room.map.get(SEED_TILE); if (seedTile) fireTableWorldEvent(room, "beacon_unlit", seedTile); }
       }
       // The reckoning rides the homeland's own columns — bank,
-      // fuel, the lit word and its stamp — and nothing else.
+      // the lit word and its stamp — and nothing else.
       try {
         sqlite.prepare("UPDATE tender_progress SET shadow_matter = ?, protection_bank_ms = ?, lighthouse_lit = ?, lighthouse_settled_at = ? WHERE owner_key = ?")
           .run(shadow, bankMs, lit ? 1 : 0, now, ownerKey);
