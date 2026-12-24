@@ -10,7 +10,7 @@ import { mkdtempSync, mkdirSync } from "node:fs";
 const require = createRequire("/home/hatch/workspace/tools-chrome/package.json");
 const puppeteer = require("puppeteer");
 import Database from "../node_modules/better-sqlite3/lib/index.js";
-const PROOF = join(process.env.HOME, "workspace/waterfall-indicator-proof-2026-12-24");
+const PROOF = join(process.env.HOME, "workspace/waterfall-solid-sheet-proof-2026-12-24");
 mkdirSync(PROOF, { recursive: true });
 const SCRATCH = join(process.env.HOME, "workspace/water-waterfall-scratch");
 mkdirSync(SCRATCH, { recursive: true });
@@ -114,7 +114,7 @@ for (let i = 0; i < 24; i++) {
   await sleep(2500);
   const c = await page.evaluate(() => window.__v08Waterfalls ?? null).catch(() => null);
   if (c && (!census || c.hexTiles > census.hexTiles)) census = c;
-  if (census && census.hexTiles >= 12 && census.maxDrop >= 4) break;
+  if (census && census.tileEquivalents >= 12 && census.maxDrop >= 4) break;
 }
 db.prepare("DELETE FROM water_cells WHERE owner_key=? AND NOT ((col_i BETWEEN 5 AND 8 AND col_j BETWEEN -2 AND 2) OR (col_i=59 AND col_j=0))").run(ownerKey);
 for (let ci = 5; ci <= 8; ci++) for (let cj = -2; cj <= 2; cj++) seedCell(ci, cj, T(0, 0), 8, true, true, 5);
@@ -123,25 +123,25 @@ await page.evaluate(() => window.__v08?.orbit?.(35, 48, 16)).catch(() => {});
 await sleep(2500);
 const c2 = await page.evaluate(() => window.__v08Waterfalls ?? null).catch(() => null);
 if (c2 && c2.hexTiles >= (census?.hexTiles ?? 0)) census = c2;
-check("waterfalls stand as full hex tiles, no sheets", !!census && census.hexTiles >= 12 && census.sheets === 0, JSON.stringify(census));
-check("hex tiles span the cliff drop in stacked columns", !!census && census.maxDrop >= 4 && census.fallColumns >= 3 && census.hexTiles >= census.fallColumns * 3, JSON.stringify(census));
+check("waterfalls stand as solid falling hex sheets, no boxes", !!census && census.solidSheet === true && census.sheets >= 3 && census.streakBoxes === 0 && census.jitter === 0, JSON.stringify(census));
+check("sheets span the cliff drop in full hex columns", !!census && census.maxDrop >= 4 && census.fallColumns >= 3 && census.tileEquivalents >= census.fallColumns * 3, JSON.stringify(census));
 // Past the owned edge the frontier columns are dealt, so
 // the pour lands on cursed ground as cliff tiles; the
 // server edge witness above proves the pour-off road,
 // which stacks the same hex tiles where no column stands.
 check("falls pour past the owned edge (server edge witness + tiles standing)",
-  falls.some(f => f.edge) && !!census && census.hexTiles >= 12, JSON.stringify(census));
-check("emitted tile is an exact hex prism (radius = edge = height)",
-  !!census && census.measured.radius > 0 && Math.abs(census.measured.radius - census.measured.edge) < 1e-6 && Math.abs(census.measured.radius - census.measured.height) < 1e-6,
+  falls.some(f => f.edge) && !!census && census.tileEquivalents >= 12, JSON.stringify(census));
+check("emitted sheet is an exact hex prism (radius = edge, height spans drop)",
+  !!census && census.measured.radius > 0 && Math.abs(census.measured.radius - census.measured.edge) < 1e-6 && census.measured.height > census.measured.radius * 2,
   JSON.stringify(census?.measured));
 check("seamless: internal faces skipped, exposed faces drawn",
   !!census && census.internalFacesSkipped > 0 && census.exposedFaces > 0, JSON.stringify(census));
-check("no wireframe: solid gradient tiles, ribbon streaks, foam fans",
-  !!census && census.wireframe === 0 && census.solidGradient === true && census.streakRibbons > 0 && census.foamFans > 0,
-  JSON.stringify({wireframe:census?.wireframe,ribbons:census?.streakRibbons,foam:census?.foamFans}));
+check("no wireframe/boxes: solid gradient sheet, shader streaks, foam fans",
+  !!census && census.wireframe === 0 && census.solidGradient === true && census.shaderStreaks === true && census.streakBoxes === 0 && census.foamFans > 0 && census.curvedLines > 0 && census.splashParticles > 0,
+  JSON.stringify({wireframe:census?.wireframe,boxes:census?.streakBoxes,foam:census?.foamFans}));
 check("every water cell seated on its own column (none floating)",
   !!census && census.cells > 0 && census.seatedExact === census.cells, JSON.stringify(census));
-await page.screenshot({ path: join(PROOF, "cliff-waterfall-hex-tiles.png") }).catch(() => {});
+await page.screenshot({ path: join(PROOF, "cliff-waterfall-solid-sheet.png") }).catch(() => {});
 await browser.close().catch(() => {});
 console.log(`\nWATERFALL DRIVE: ${pass} pass, ${fail} fail`);
 process.exit(fail ? 1 : 0);

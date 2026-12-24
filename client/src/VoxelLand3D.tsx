@@ -6983,117 +6983,242 @@ function syncWater(rt: Runtime, p: VoxelLand3DProps) {
         let botZ = edge ? hexZ(groundHere - 6) : hexZ(nCol.top) + 0.08;
         const nz = topZ.get(nk);
         if (nz !== undefined) botZ = Math.max(botZ, nz); // fall ends on the lower body
-        if (surfZ - botZ < HEX_HEIGHT * 0.5) continue;
+        if (surfZ - botZ < HEX_HEIGHT * 0.85) continue; // a fall is a real drop, not a shallow step in a pool
         const prev = fallCols.get(nk);
         if (prev) { prev.top = Math.max(prev.top, surfZ); prev.bottom = Math.min(prev.bottom, botZ); prev.edge = prev.edge || edge; }
         else fallCols.set(nk, { i: ni, j: nj, top: surfZ, bottom: botZ, edge });
         if (drop > maxDrop) maxDrop = drop;
       }
     }
-    // Tile stacks: full hex tiles from the top down.
-    type FallTile = { i: number; j: number; top: number; bottom: number; foot: number; edge: boolean; first: boolean; last: boolean };
-    const tiles: FallTile[] = [];
-    for (const col of fallCols.values()) {
-      const n = Math.max(1, Math.ceil((col.top - col.bottom) / HEX_HEIGHT - 1e-6));
-      for (let t = 0; t < n && tiles.length < 3600; t++) { // Keeper cap
-        const top = col.top - t * HEX_HEIGHT;
-        tiles.push({ i: col.i, j: col.j, top, bottom: top - HEX_HEIGHT, foot: col.bottom, edge: col.edge, first: t === 0, last: t === n - 1 });
-      }
-    }
-    const fallPos: number[] = []; const fallCol: number[] = [];
-    // Solid readable falling water (Nigel photo 2026-12-24):
-    // gradient deep at the lip to pale foam at the foot,
-    // vertex-coloured — never pale wireframe.
-    const lip = [0.10, 0.55, 0.82], mid = [0.30, 0.78, 0.94], footC = [0.88, 0.98, 1.0];
-    const colAt = (t: FallTile, z: number) => {
-      const span = Math.max(HEX_HEIGHT, t.top - t.foot);
-      const f = Math.min(1, Math.max(0, (t.top - z) / span));
-      const a = f < 0.55 ? lip : mid, b = f < 0.55 ? mid : footC, k = f < 0.55 ? f / 0.55 : (f - 0.55) / 0.45;
-      return [a[0] + (b[0]-a[0])*k, a[1] + (b[1]-a[1])*k, a[2] + (b[2]-a[2])*k];
-    };
-    let curTile: FallTile | null = null;
-    const ftri = (a: number[], b: number[], c2: number[]) => { fallPos.push(...a, ...b, ...c2);
-      for (const v of [a,b,c2]) fallCol.push(...(curTile ? colAt(curTile, v[2]) : mid)); };
-    const streakPos: number[] = []; const streakMeta: { top: number; bottom: number; len: number }[] = [];
+    // SOLID FALLING HEX SHEET (Nigel photo 2026-12-24:
+    // "these waterfalls currently read as those little
+    // boxes just shaking up and down"): one continuous
+    // full-hex prism per fall column, lip to foot — no
+    // stacked tile boxes, no short white streak quads
+    // wrapping inside a tile. Gradient + falling streaks
+    // live in the fragment shader, scrolling smoothly
+    // down the sheet; foam fans at the foot. Hex law:
+    // corners 30+60k, radius PRISM_R = S/√3, full edges.
+    const fallPos: number[] = []; const fallUv: number[] = [];
+    // Curved falling lines (Nigel, 2026-12-24): randomly
+    // curved translucent strands falling over one another.
+    const strandPos: number[] = []; const strandUv: number[] = []; const strandSeed: number[] = [];
+    let curvedLines = 0;
+    // Splash particles where the lines meet the water
+    // below (Nigel, 2026-12-24): a few dancing droplets
+    // leaping and falling back at each fall's foot.
+    const splashPos: number[] = []; const splashSeed: number[] = [];
+    let splashParticles = 0;
     const foamPos: number[] = []; let foamFans = 0;
-    let exposedFaces = 0, internalFacesSkipped = 0, edgeTiles = 0;
-    for (const t of tiles) {
-      curTile = t;
-      if (t.edge) edgeTiles++;
-      const at = axialWorld(t.i / 17, t.j / 17);
-      const ringTop = CORNERS.map(([cx, cy]) => [at.x + cx * PRISM_R, at.y + cy * PRISM_R, t.top]);
-      const ringBot = ringTop.map(([x, y]) => [x, y, t.bottom]);
-      if (t.first) for (let k = 0; k < 6; k++) ftri([at.x, at.y, t.top], ringTop[k], ringTop[(k + 1) % 6]);
-      if (t.last && t.edge) for (let k = 0; k < 6; k++) ftri([at.x, at.y, t.bottom], ringBot[(k + 1) % 6], ringBot[k]);
+    let exposedFaces = 0, internalFacesSkipped = 0, edgeTiles = 0, tileEquivalents = 0;
+    const hash2 = (i: number, j: number, d: number) => {
+      let h = (i * 374761393 + j * 668265263 + d * 1274126177) | 0;
+      h = (h ^ (h >> 13)) | 0; h = Math.imul(h, 1274126177);
+      return ((h ^ (h >> 16)) >>> 0) / 4294967295;
+    };
+    for (const col of fallCols.values()) {
+      if (col.edge) edgeTiles++;
+      tileEquivalents += Math.max(1, Math.ceil((col.top - col.bottom) / HEX_HEIGHT - 1e-6));
+      const at = axialWorld(col.i / 17, col.j / 17);
+      const ringTop = CORNERS.map(([cx, cy]) => [at.x + cx * PRISM_R, at.y + cy * PRISM_R, col.top]);
+      const ringBot = ringTop.map(([x, y]) => [x, y, col.bottom]);
+      const vtri = (a: number[], b: number[], c2: number[], ua: number[], ub: number[], uc: number[]) => {
+        fallPos.push(...a, ...b, ...c2); fallUv.push(...ua, ...ub, ...uc);
+      };
+      // lip cap flush with the upper surface (v=1)
+      for (let k = 0; k < 6; k++) vtri([at.x, at.y, col.top], ringTop[k], ringTop[(k + 1) % 6],
+        [0.5, 1], [k / 6, 1], [(k + 1) / 6, 1]);
+      if (col.edge) for (let k = 0; k < 6; k++) vtri([at.x, at.y, col.bottom], ringBot[(k + 1) % 6], ringBot[k],
+        [0.5, 0], [(k + 1) / 6, 0], [k / 6, 0]);
       dirs.forEach(([di, dj], d) => {
-        const nk = `${t.i + di},${t.j + dj}`;
-        // seamless: no face against a neighbouring fall
-        // tile standing at this height, a bank at/above
-        // this tile's top, or a water surface at/above it
+        const nk = `${col.i + di},${col.j + dj}`;
         const nFall = fallCols.get(nk);
-        if (nFall && Math.min(t.top, nFall.top) - Math.max(t.bottom, nFall.bottom) > HEX_HEIGHT * 0.5) { internalFacesSkipped++; return; }
+        if (nFall && Math.min(col.top, nFall.top) - Math.max(col.bottom, nFall.bottom) > HEX_HEIGHT * 0.5) { internalFacesSkipped++; return; }
         const nCol = land.columns.get(nk);
-        if (nCol && hexZ(nCol.top) >= t.top - 0.001) { internalFacesSkipped++; return; }
+        if (nCol && hexZ(nCol.top) >= col.top - 0.001) { internalFacesSkipped++; return; }
         const nz = topZ.get(nk);
-        if (nz !== undefined && nz >= t.top - 0.001) { internalFacesSkipped++; return; }
+        if (nz !== undefined && nz >= col.top - 0.001) { internalFacesSkipped++; return; }
         const k = edgeK[d];
         const a = ringTop[k], b = ringTop[(k + 1) % 6];
-        ftri(a, b, ringBot[(k + 1) % 6]);
-        ftri(a, ringBot[(k + 1) % 6], ringBot[k]);
+        const off = hash2(col.i, col.j, d) * 7.0;
+        // one quad the whole fall: u across the full edge,
+        // v 1 at the lip, 0 at the foot
+        vtri(a, b, ringBot[(k + 1) % 6], [off, 1], [off + 1, 1], [off + 1, 0]);
+        vtri(a, ringBot[(k + 1) % 6], ringBot[k], [off, 1], [off + 1, 0], [off, 0]);
         exposedFaces++;
-        // Streak RIBBONS run down this exposed full edge —
-        // filled quads with width, never 1px wire lines.
-        if (streakMeta.length < 2400) {
-          const mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2;
-          const ox = mx - at.x, oy = my - at.y, ol = Math.hypot(ox, oy) || 1;
-          const ex = b[0] - a[0], ey = b[1] - a[1];
-          for (const f of [0.22, 0.5, 0.78]) {
-            const w = 0.09; // half-width along the edge
-            const cx0 = a[0] + ex * f + ox / ol * 0.02, cy0 = a[1] + ey * f + oy / ol * 0.02;
-            const len = HEX_HEIGHT * 0.72;
-            const z0 = t.bottom + ((Math.abs(t.i * 31 + t.j * 17 + d * 7 + Math.round(f * 10)) % 10) / 10) * (HEX_HEIGHT - len);
-            const lx = cx0 - ex * w, ly = cy0 - ey * w, rx = cx0 + ex * w, ry = cy0 + ey * w;
-            streakPos.push(lx, ly, z0 + len, rx, ry, z0 + len, rx, ry, z0, lx, ly, z0 + len, rx, ry, z0, lx, ly, z0);
-            streakMeta.push({ top: t.top, bottom: t.bottom, len });
+        const mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2;
+        const ox = mx - at.x, oy = my - at.y, ol = Math.hypot(ox, oy) || 1;
+        const ex = b[0] - a[0], ey = b[1] - a[1];
+        const SEG = 14, STRANDS = 16;
+        for (let sn = 0; sn < STRANDS && curvedLines < 9000; sn++) {
+          const r1 = hash2(col.i * 3 + sn, col.j - sn, d), r2 = hash2(col.i - sn, col.j * 5 + sn, d + 9);
+          const r3 = hash2(col.i + sn * 7, col.j + sn * 3, d + 20);
+          const f0 = 0.04 + r1 * 0.92;
+          const amp = (r2 - 0.5) * 0.55;
+          const bow = 0.6 + r3 * 1.6;
+          const halfW = 0.012 + r2 * 0.02;
+          const seed = r1 * 17 + r3 * 31;
+          let prevL: number[] | null = null, prevR: number[] | null = null, prevV = 1;
+          for (let sg = 0; sg <= SEG; sg++) {
+            const v = 1 - sg / SEG;
+            const f = Math.min(0.99, Math.max(0.01,
+              f0 + amp * Math.sin((1 - v) * Math.PI * bow + seed)));
+            const z = col.bottom + (col.top - col.bottom) * v;
+            const cxp = a[0] + ex * f + ox / ol * 0.035;
+            const cyp = a[1] + ey * f + oy / ol * 0.035;
+            const L = [cxp - ex * halfW, cyp - ey * halfW, z];
+            const R = [cxp + ex * halfW, cyp + ey * halfW, z];
+            if (prevL && prevR) {
+              strandPos.push(...prevL, ...prevR, ...R, ...prevL, ...R, ...L);
+              strandUv.push(0, prevV, 1, prevV, 1, v, 0, prevV, 1, v, 0, v);
+              for (let q = 0; q < 6; q++) strandSeed.push(seed);
+            }
+            prevL = L; prevR = R; prevV = v;
           }
+          curvedLines++;
         }
       });
-      if (t.last && !t.edge) { foamFans++;
-        // filled splash fan at the foot, wider than the tile
-        const fr = CORNERS.map(([cx, cy]) => [at.x + cx * PRISM_R * 1.45, at.y + cy * PRISM_R * 1.45, t.foot + 0.05]);
-        for (let k = 0; k < 6; k++) foamPos.push(at.x, at.y, t.foot + 0.09, ...fr[k], ...fr[(k + 1) % 6]);
+      if (!col.edge) {
+        const NP = 26;
+        for (let pn = 0; pn < NP && splashParticles < 6000; pn++) {
+          const r1 = hash2(col.i * 11 + pn, col.j - pn * 3, 41);
+          const r2 = hash2(col.i - pn * 7, col.j * 13 + pn, 53);
+          const ang = r1 * Math.PI * 2, rad = Math.sqrt(r2) * PRISM_R * 1.25;
+          splashPos.push(at.x + Math.cos(ang) * rad, at.y + Math.sin(ang) * rad, col.bottom + 0.06);
+          splashSeed.push(r1 * 23 + r2 * 41);
+          splashParticles++;
+        }
+      }
+      if (!col.edge) { foamFans++;
+        const fr = CORNERS.map(([cx, cy]) => [at.x + cx * PRISM_R * 1.5, at.y + cy * PRISM_R * 1.5, col.bottom + 0.04]);
+        for (let k = 0; k < 6; k++) foamPos.push(at.x, at.y, col.bottom + 0.08, ...fr[k], ...fr[(k + 1) % 6]);
       }
     }
-    // Measured from the emitted geometry, not the
-    // constants: first top face's corner radius and edge.
     let measured = { radius: 0, edge: 0, height: 0 };
-    if (tiles.length) {
-      const t0 = tiles[0], at0 = axialWorld(t0.i / 17, t0.j / 17);
-      const v = fallPos.slice(0, 27); // centre + ring corners of top fan
-      const r1 = Math.hypot(v[3] - at0.x, v[4] - at0.y);
-      const e1 = Math.hypot(v[3] - v[6], v[4] - v[7]);
-      measured = { radius: r1, edge: e1, height: t0.top - t0.bottom };
+    if (fallCols.size) {
+      const c0 = [...fallCols.values()][0], at0 = axialWorld(c0.i / 17, c0.j / 17);
+      const v = fallPos.slice(0, 27);
+      measured = { radius: Math.hypot(v[3] - at0.x, v[4] - at0.y),
+        edge: Math.hypot(v[3] - v[6], v[4] - v[7]), height: c0.top - c0.bottom };
     }
-    if (tiles.length) {
+    if (fallCols.size) {
       const fgeo = new THREE.BufferGeometry();
       fgeo.setAttribute("position", new THREE.Float32BufferAttribute(fallPos, 3));
-      fgeo.setAttribute("color", new THREE.Float32BufferAttribute(fallCol, 3));
-      const fallsMesh = new THREE.Mesh(fgeo, new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.88, depthWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 }));
+      fgeo.setAttribute("uv", new THREE.Float32BufferAttribute(fallUv, 2));
+      const fallMat = new THREE.ShaderMaterial({
+        transparent: true, depthWrite: false, side: THREE.DoubleSide,
+        uniforms: { uTime: { value: (performance.now() / 1000) % 3600 } },
+        vertexShader: `varying vec2 vUv; void main(){ vUv = uv;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+        fragmentShader: `varying vec2 vUv; uniform float uTime;
+          float hash(float n){ return fract(sin(n) * 43758.5453); }
+          void main(){
+            float v = clamp(vUv.y, 0.0, 1.0);
+            vec3 lip = vec3(0.04, 0.42, 0.74);
+            vec3 mid = vec3(0.25, 0.74, 0.93);
+            vec3 foot = vec3(0.62, 0.88, 0.98);
+            vec3 col = v > 0.5 ? mix(mid, lip, (v - 0.5) * 2.0)
+                               : mix(foot, mid, v * 2.0);
+            // falling streaks: soft vertical bands scrolling
+            // down the sheet, each band its own speed/phase
+            float band = floor(vUv.x * 5.0);
+            float bx = fract(vUv.x * 5.0);
+            float speed = 0.55 + hash(band + floor(vUv.x)) * 0.5;
+            float flow = fract(v * 2.2 + uTime * speed + hash(band * 3.1));
+            float streak = smoothstep(0.0, 0.35, bx) * smoothstep(1.0, 0.65, bx)
+                         * smoothstep(0.0, 0.25, flow) * smoothstep(1.0, 0.55, flow);
+            col = mix(col, vec3(0.95, 0.99, 1.0), streak * 0.18);
+            // foam churn at the foot
+            float foam = smoothstep(0.16, 0.0, v)
+                       * (0.55 + 0.45 * sin(uTime * 3.0 + vUv.x * 22.0));
+            col = mix(col, vec3(1.0), foam * 0.55);
+            float alpha = mix(0.46, 0.62, v);
+            gl_FragColor = vec4(col, alpha);
+          }`,
+      });
+      const fallsMesh = new THREE.Mesh(fgeo, fallMat);
       fallsMesh.frustumCulled = false; fallsMesh.renderOrder = 4;
-      (fallsMesh as any).userData.waterfallHexTiles = tiles.length; group.add(fallsMesh);
-      const lgeo = new THREE.BufferGeometry();
-      lgeo.setAttribute("position", new THREE.Float32BufferAttribute(streakPos, 3));
-      const streaks = new THREE.Mesh(lgeo, new THREE.MeshBasicMaterial({ color: "#eaf9ff", transparent: true, opacity: 0.75, depthWrite: false, side: THREE.DoubleSide }));
-      streaks.frustumCulled = false; streaks.renderOrder = 5; group.add(streaks);
-      (rt as any).waterfallStreaks = { mesh: streaks, meta: streakMeta };
+      (fallsMesh as any).userData.waterfallHexSheets = fallCols.size; group.add(fallsMesh);
+      (rt as any).waterfallSheet = fallMat;
+      if (strandPos.length) {
+        const sgeo = new THREE.BufferGeometry();
+        sgeo.setAttribute("position", new THREE.Float32BufferAttribute(strandPos, 3));
+        sgeo.setAttribute("uv", new THREE.Float32BufferAttribute(strandUv, 2));
+        sgeo.setAttribute("aSeed", new THREE.Float32BufferAttribute(strandSeed, 1));
+        const strandMat = new THREE.ShaderMaterial({
+          transparent: true, depthWrite: false, side: THREE.DoubleSide,
+          uniforms: { uTime: { value: (performance.now() / 1000) % 3600 } },
+          vertexShader: `attribute float aSeed; varying vec2 vUv; varying float vSeed;
+            void main(){ vUv = uv; vSeed = aSeed;
+              gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+          fragmentShader: `varying vec2 vUv; varying float vSeed; uniform float uTime;
+            float hash(float n){ return fract(sin(n) * 43758.5453); }
+            void main(){
+              // each line falls at its own speed, dashes of
+              // water running down the curve over the others
+              float speed = 0.7 + hash(vSeed) * 0.9;
+              float flow = fract(vUv.y * 1.6 + uTime * speed + hash(vSeed * 2.7));
+              float dash = smoothstep(0.0, 0.30, flow) * smoothstep(1.0, 0.45, flow);
+              float core = sin(3.14159 * clamp(vUv.x, 0.0, 1.0));
+              float ends = smoothstep(0.0, 0.10, vUv.y) * smoothstep(1.0, 0.94, vUv.y);
+              float a = core * core * (0.25 + 0.75 * dash) * ends * 0.75;
+              vec3 col = mix(vec3(0.75, 0.93, 1.0), vec3(1.0), dash);
+              gl_FragColor = vec4(col, a);
+            }`,
+        });
+        const strands = new THREE.Mesh(sgeo, strandMat);
+        strands.frustumCulled = false; strands.renderOrder = 6; group.add(strands);
+        (rt as any).waterfallStrands = strandMat;
+      } else (rt as any).waterfallStrands = undefined;
+      if (splashPos.length) {
+        const pgeo = new THREE.BufferGeometry();
+        pgeo.setAttribute("position", new THREE.Float32BufferAttribute(splashPos, 3));
+        pgeo.setAttribute("aSeed", new THREE.Float32BufferAttribute(splashSeed, 1));
+        const splashMat = new THREE.ShaderMaterial({
+          transparent: true, depthWrite: false,
+          uniforms: { uTime: { value: (performance.now() / 1000) % 3600 } },
+          vertexShader: `attribute float aSeed; uniform float uTime; varying float vA;
+            float hash(float n){ return fract(sin(n) * 43758.5453); }
+            void main(){
+              float speed = 0.9 + hash(aSeed) * 1.1;
+              float t = fract(uTime * speed + hash(aSeed * 3.3));
+              vec3 pos = position;
+              // leap up and fall back, drifting outward as
+              // it dances; each droplet its own arc/phase
+              float leap = (0.25 + hash(aSeed * 5.1) * 0.75) * ${"0.55"};
+              pos.z += sin(3.14159 * t) * leap;
+              float drift = t * (0.10 + hash(aSeed * 7.7) * 0.25);
+              float ang = hash(aSeed * 9.3) * 6.28318;
+              pos.x += cos(ang) * drift; pos.y += sin(ang) * drift;
+              vA = sin(3.14159 * t);
+              vec4 mv = modelViewMatrix * vec4(pos, 1.0);
+              gl_PointSize = (2.0 + hash(aSeed * 4.7) * 3.5) * (140.0 / max(1.0, -mv.z));
+              gl_Position = projectionMatrix * mv;
+            }`,
+          fragmentShader: `varying float vA;
+            void main(){
+              vec2 c = gl_PointCoord - 0.5;
+              float d = length(c);
+              float a = smoothstep(0.5, 0.12, d) * vA * 0.85;
+              gl_FragColor = vec4(vec3(0.92, 0.98, 1.0), a);
+            }`,
+        });
+        const splashes = new THREE.Points(pgeo, splashMat);
+        splashes.frustumCulled = false; splashes.renderOrder = 7; group.add(splashes);
+        (rt as any).waterfallSplashes = splashMat;
+      } else (rt as any).waterfallSplashes = undefined;
+      (rt as any).waterfallStreaks = undefined;
       if (foamPos.length) {
         const foamGeo = new THREE.BufferGeometry();
         foamGeo.setAttribute("position", new THREE.Float32BufferAttribute(foamPos, 3));
-        const foam = new THREE.Mesh(foamGeo, new THREE.MeshBasicMaterial({ color: "#ffffff", transparent: true, opacity: 0.5, depthWrite: false, side: THREE.DoubleSide }));
+        const foam = new THREE.Mesh(foamGeo, new THREE.MeshBasicMaterial({ color: "#ffffff", transparent: true, opacity: 0.38, depthWrite: false, side: THREE.DoubleSide }));
         foam.frustumCulled = false; foam.renderOrder = 5; group.add(foam);
       }
-    } else (rt as any).waterfallStreaks = undefined;
-    (window as any).__v08Waterfalls = { sheets: 0, hexTiles: tiles.length, fallColumns: fallCols.size, edgeTiles, exposedFaces, internalFacesSkipped, measured, maxDrop, cells: cells.length, seatedExact, wireframe: 0, streakRibbons: streakMeta.length, foamFans, solidGradient: true, at: Date.now() };
+    } else { (rt as any).waterfallSheet = undefined; (rt as any).waterfallStrands = undefined; (rt as any).waterfallSplashes = undefined; (rt as any).waterfallStreaks = undefined; }
+    (window as any).__v08Waterfalls = { sheets: fallCols.size, solidSheet: true, streakBoxes: 0, jitter: 0,
+      hexTiles: fallCols.size, tileEquivalents, fallColumns: fallCols.size, edgeTiles, exposedFaces,
+      internalFacesSkipped, measured, maxDrop, cells: cells.length, seatedExact, wireframe: 0,
+      streakRibbons: 0, shaderStreaks: true, curvedLines, translucentLines: true, splashParticles, foamFans, solidGradient: true, at: Date.now() };
   } else {
     (rt as any).waterfallStreaks=undefined;
     (window as any).__v08Waterfalls={sheets:0,hexTiles:0,fallColumns:0,edgeTiles:0,exposedFaces:0,internalFacesSkipped:0,measured:{radius:0,edge:0,height:0},maxDrop:0,cells:0,seatedExact:0,wireframe:0,streakRibbons:0,foamFans:0,solidGradient:true,at:Date.now()};
@@ -7468,19 +7593,14 @@ function advanceTideBending(rt: Runtime, dt: number) {
 }
 
 function advanceRain(rt: Runtime, dt: number) {
-  // Waterfall streaks run down their sheets and wrap.
-  const wf = (rt as any).waterfallStreaks as { mesh: THREE.Mesh; meta: { top: number; bottom: number; len: number }[] } | undefined;
-  if (wf) {
-    const pos = wf.mesh.geometry.getAttribute("position") as THREE.BufferAttribute;
-    for (let sIdx = 0; sIdx < wf.meta.length; sIdx++) {
-      const meta = wf.meta[sIdx], base = sIdx * 6;
-      let zBot = pos.getZ(base + 2) - dt * 2.2;
-      if (zBot < meta.bottom) zBot = meta.top - meta.len;
-      for (const v of [0, 1, 3]) pos.setZ(base + v, zBot + meta.len);
-      for (const v of [2, 4, 5]) pos.setZ(base + v, zBot);
-    }
-    pos.needsUpdate = true;
-  }
+  // Waterfall sheet: streaks scroll in the shader —
+  // geometry never moves, nothing shakes.
+  const wfMat = (rt as any).waterfallSheet as THREE.ShaderMaterial | undefined;
+  if (wfMat) wfMat.uniforms.uTime.value = (performance.now() / 1000) % 3600;
+  const wfStrands = (rt as any).waterfallStrands as THREE.ShaderMaterial | undefined;
+  if (wfStrands) wfStrands.uniforms.uTime.value = (performance.now() / 1000) % 3600;
+  const wfSplash = (rt as any).waterfallSplashes as THREE.ShaderMaterial | undefined;
+  if (wfSplash) wfSplash.uniforms.uTime.value = (performance.now() / 1000) % 3600;
   const wr = (rt as any).waterRain as THREE.LineSegments | undefined;
   if (wr) {
     const pos = wr.geometry.getAttribute("position") as THREE.BufferAttribute;
