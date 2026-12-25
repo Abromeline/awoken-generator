@@ -11766,7 +11766,7 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
             // merge into one body, edge only at shoreline.
             return <polygon key={`water-${c.i}-${c.j}`} data-water-cell={c.source ? "source" : c.lake ? "lake" : "flow"}
               data-purified-water={c.purified ? "" : undefined}
-              points={hexCellPoints(cx, cy, size / 17, 1.16)} fill={c.purified ? "#54c8ec" : "#2e9fd8"} opacity={1} pointerEvents="none" />;
+              points={hexCellPoints(cx, cy, size / 17, 1.16)} fill="#0a6bbd" opacity={1} pointerEvents="none" />;
           })}
 
           {/* LOCAL SPRING MARK, flat face (Nigel,

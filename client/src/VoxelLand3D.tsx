@@ -6919,7 +6919,7 @@ function syncWater(rt: Runtime, p: VoxelLand3DProps) {
     }
     const geo = new THREE.BufferGeometry();
     geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
-    const mat = new THREE.MeshBasicMaterial({ color: "#2e9fd8", transparent: true, opacity: 0.72, depthWrite: false, side: THREE.DoubleSide,
+    const mat = new THREE.MeshBasicMaterial({ color: "#0a6bbd", transparent: true, opacity: 0.82, depthWrite: false, side: THREE.DoubleSide,
       // shoreline depth bias — see waterMat: coplanar bank
       // faces must not z-fight the water's shoreline face.
       polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 });
@@ -6943,7 +6943,7 @@ function syncWater(rt: Runtime, p: VoxelLand3DProps) {
       }
       const pgeo = new THREE.BufferGeometry();
       pgeo.setAttribute("position", new THREE.Float32BufferAttribute(ppos, 3));
-      const pmesh = new THREE.Mesh(pgeo, new THREE.MeshBasicMaterial({ color: "#bdeafb", transparent: true, opacity: 0.38, depthWrite: false, side: THREE.DoubleSide }));
+      const pmesh = new THREE.Mesh(pgeo, new THREE.MeshBasicMaterial({ color: "#0a6bbd", transparent: true, opacity: 0.18, depthWrite: false, side: THREE.DoubleSide }));
       pmesh.frustumCulled = false; pmesh.renderOrder = 4;
       (pmesh as any).userData.purifiedWaterCells = purifiedCells.length;
       group.add(pmesh);
@@ -7009,6 +7009,12 @@ function syncWater(rt: Runtime, p: VoxelLand3DProps) {
     // leaping and falling back at each fall's foot.
     const splashPos: number[] = []; const splashSeed: number[] = [];
     let splashParticles = 0;
+    // Nigel photo 2026-12-25: lines spread across the whole
+    // hex face; splashes 10% of their former size and never
+    // higher than the waterfall brick (one HEX_HEIGHT).
+    const SPLASH_SCALE = 0.1;
+    const SPLASH_MAX_LEAP = 0.55 * SPLASH_SCALE;
+    let strandFaceMin = 1, strandFaceMax = 0;
     const foamPos: number[] = []; let foamFans = 0;
     let exposedFaces = 0, internalFacesSkipped = 0, edgeTiles = 0, tileEquivalents = 0;
     const hash2 = (i: number, j: number, d: number) => {
@@ -7049,20 +7055,25 @@ function syncWater(rt: Runtime, p: VoxelLand3DProps) {
         const mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2;
         const ox = mx - at.x, oy = my - at.y, ol = Math.hypot(ox, oy) || 1;
         const ex = b[0] - a[0], ey = b[1] - a[1];
-        const SEG = 14, STRANDS = 16;
+        const SEG = 14, STRANDS = 28;
         for (let sn = 0; sn < STRANDS && curvedLines < 9000; sn++) {
           const r1 = hash2(col.i * 3 + sn, col.j - sn, d), r2 = hash2(col.i - sn, col.j * 5 + sn, d + 9);
           const r3 = hash2(col.i + sn * 7, col.j + sn * 3, d + 20);
-          const f0 = 0.04 + r1 * 0.92;
-          const amp = (r2 - 0.5) * 0.55;
+          // Stratified across the WHOLE face, edge to edge —
+          // random placement + a wide bow clustered the lines
+          // in the middle of the face (Nigel's photo).
+          const f0 = (sn + 0.15 + r1 * 0.7) / STRANDS;
+          const amp = (r2 - 0.5) * 0.12;
           const bow = 0.6 + r3 * 1.6;
-          const halfW = 0.012 + r2 * 0.02;
+          const halfW = 0.008 + r2 * 0.012;
           const seed = r1 * 17 + r3 * 31;
           let prevL: number[] | null = null, prevR: number[] | null = null, prevV = 1;
           for (let sg = 0; sg <= SEG; sg++) {
             const v = 1 - sg / SEG;
-            const f = Math.min(0.99, Math.max(0.01,
+            const f = Math.min(0.995, Math.max(0.005,
               f0 + amp * Math.sin((1 - v) * Math.PI * bow + seed)));
+            if (f < strandFaceMin) strandFaceMin = f;
+            if (f > strandFaceMax) strandFaceMax = f;
             const z = col.bottom + (col.top - col.bottom) * v;
             const cxp = a[0] + ex * f + ox / ol * 0.035;
             const cyp = a[1] + ey * f + oy / ol * 0.035;
@@ -7090,8 +7101,8 @@ function syncWater(rt: Runtime, p: VoxelLand3DProps) {
         }
       }
       if (!col.edge) { foamFans++;
-        const fr = CORNERS.map(([cx, cy]) => [at.x + cx * PRISM_R * 1.5, at.y + cy * PRISM_R * 1.5, col.bottom + 0.04]);
-        for (let k = 0; k < 6; k++) foamPos.push(at.x, at.y, col.bottom + 0.08, ...fr[k], ...fr[(k + 1) % 6]);
+        const fr = CORNERS.map(([cx, cy]) => [at.x + cx * PRISM_R * 1.02, at.y + cy * PRISM_R * 1.02, col.bottom + 0.004]);
+        for (let k = 0; k < 6; k++) foamPos.push(at.x, at.y, col.bottom + 0.008, ...fr[k], ...fr[(k + 1) % 6]);
       }
     }
     let measured = { radius: 0, edge: 0, height: 0 };
@@ -7115,8 +7126,8 @@ function syncWater(rt: Runtime, p: VoxelLand3DProps) {
           void main(){
             float v = clamp(vUv.y, 0.0, 1.0);
             vec3 lip = vec3(0.04, 0.42, 0.74);
-            vec3 mid = vec3(0.25, 0.74, 0.93);
-            vec3 foot = vec3(0.62, 0.88, 0.98);
+            vec3 mid = vec3(0.07, 0.48, 0.78);
+            vec3 foot = vec3(0.25, 0.62, 0.86);
             vec3 col = v > 0.5 ? mix(mid, lip, (v - 0.5) * 2.0)
                                : mix(foot, mid, v * 2.0);
             // falling streaks: soft vertical bands scrolling
@@ -7131,7 +7142,7 @@ function syncWater(rt: Runtime, p: VoxelLand3DProps) {
             // foam churn at the foot
             float foam = smoothstep(0.16, 0.0, v)
                        * (0.55 + 0.45 * sin(uTime * 3.0 + vUv.x * 22.0));
-            col = mix(col, vec3(1.0), foam * 0.55);
+            col = mix(col, vec3(1.0), foam * 0.18);
             float alpha = mix(0.46, 0.62, v);
             gl_FragColor = vec4(col, alpha);
           }`,
@@ -7185,14 +7196,14 @@ function syncWater(rt: Runtime, p: VoxelLand3DProps) {
               vec3 pos = position;
               // leap up and fall back, drifting outward as
               // it dances; each droplet its own arc/phase
-              float leap = (0.25 + hash(aSeed * 5.1) * 0.75) * ${"0.55"};
+              float leap = (0.25 + hash(aSeed * 5.1) * 0.75) * ${SPLASH_MAX_LEAP.toFixed(4)}; // 10% size, under one brick
               pos.z += sin(3.14159 * t) * leap;
-              float drift = t * (0.10 + hash(aSeed * 7.7) * 0.25);
+              float drift = t * (0.10 + hash(aSeed * 7.7) * 0.25) * 0.1;
               float ang = hash(aSeed * 9.3) * 6.28318;
               pos.x += cos(ang) * drift; pos.y += sin(ang) * drift;
               vA = sin(3.14159 * t);
               vec4 mv = modelViewMatrix * vec4(pos, 1.0);
-              gl_PointSize = (2.0 + hash(aSeed * 4.7) * 3.5) * (140.0 / max(1.0, -mv.z));
+              gl_PointSize = (2.0 + hash(aSeed * 4.7) * 3.5) * 0.1 * (140.0 / max(1.0, -mv.z));
               gl_Position = projectionMatrix * mv;
             }`,
           fragmentShader: `varying float vA;
@@ -7211,14 +7222,15 @@ function syncWater(rt: Runtime, p: VoxelLand3DProps) {
       if (foamPos.length) {
         const foamGeo = new THREE.BufferGeometry();
         foamGeo.setAttribute("position", new THREE.Float32BufferAttribute(foamPos, 3));
-        const foam = new THREE.Mesh(foamGeo, new THREE.MeshBasicMaterial({ color: "#ffffff", transparent: true, opacity: 0.38, depthWrite: false, side: THREE.DoubleSide }));
+        const foam = new THREE.Mesh(foamGeo, new THREE.MeshBasicMaterial({ color: "#ffffff", transparent: true, opacity: 0.12, depthWrite: false, side: THREE.DoubleSide }));
         foam.frustumCulled = false; foam.renderOrder = 5; group.add(foam);
       }
     } else { (rt as any).waterfallSheet = undefined; (rt as any).waterfallStrands = undefined; (rt as any).waterfallSplashes = undefined; (rt as any).waterfallStreaks = undefined; }
     (window as any).__v08Waterfalls = { sheets: fallCols.size, solidSheet: true, streakBoxes: 0, jitter: 0,
       hexTiles: fallCols.size, tileEquivalents, fallColumns: fallCols.size, edgeTiles, exposedFaces,
       internalFacesSkipped, measured, maxDrop, cells: cells.length, seatedExact, wireframe: 0,
-      streakRibbons: 0, shaderStreaks: true, curvedLines, translucentLines: true, splashParticles, foamFans, solidGradient: true, at: Date.now() };
+      streakRibbons: 0, shaderStreaks: true, curvedLines, translucentLines: true, splashParticles, foamFans, solidGradient: true,
+      strandFaceMin, strandFaceMax, strandsPerFace: 28, splashScale: SPLASH_SCALE, splashMaxLeap: SPLASH_MAX_LEAP, hexHeight: HEX_HEIGHT, waterColor: "#0a6bbd", at: Date.now() };
   } else {
     (rt as any).waterfallStreaks=undefined;
     (window as any).__v08Waterfalls={sheets:0,hexTiles:0,fallColumns:0,edgeTiles:0,exposedFaces:0,internalFacesSkipped:0,measured:{radius:0,edge:0,height:0},maxDrop:0,cells:0,seatedExact:0,wireframe:0,streakRibbons:0,foamFans:0,solidGradient:true,at:Date.now()};

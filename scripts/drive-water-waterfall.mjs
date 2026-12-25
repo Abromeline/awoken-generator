@@ -10,7 +10,7 @@ import { mkdtempSync, mkdirSync } from "node:fs";
 const require = createRequire("/home/hatch/workspace/tools-chrome/package.json");
 const puppeteer = require("puppeteer");
 import Database from "../node_modules/better-sqlite3/lib/index.js";
-const PROOF = join(process.env.HOME, "workspace/waterfall-solid-sheet-proof-2026-12-24");
+const PROOF = join(process.env.HOME, "workspace/waterfall-face-splash-proof-2026-12-25");
 mkdirSync(PROOF, { recursive: true });
 const SCRATCH = join(process.env.HOME, "workspace/water-waterfall-scratch");
 mkdirSync(SCRATCH, { recursive: true });
@@ -139,9 +139,17 @@ check("seamless: internal faces skipped, exposed faces drawn",
 check("no wireframe/boxes: solid gradient sheet, shader streaks, foam fans",
   !!census && census.wireframe === 0 && census.solidGradient === true && census.shaderStreaks === true && census.streakBoxes === 0 && census.foamFans > 0 && census.curvedLines > 0 && census.splashParticles > 0,
   JSON.stringify({wireframe:census?.wireframe,boxes:census?.streakBoxes,foam:census?.foamFans}));
+check("lines spread across the whole hex face, edge to edge",
+  !!census && census.strandFaceMin <= 0.05 && census.strandFaceMax >= 0.95 && census.strandsPerFace >= 24,
+  JSON.stringify({min:census?.strandFaceMin,max:census?.strandFaceMax,perFace:census?.strandsPerFace}));
+check("splashes 10% size, never higher than the waterfall brick",
+  !!census && census.splashScale === 0.1 && census.splashMaxLeap > 0 && census.splashMaxLeap < census.hexHeight,
+  JSON.stringify({scale:census?.splashScale,leap:census?.splashMaxLeap,brick:census?.hexHeight}));
+check("all water the darker blue of the waterfall hex tops",
+  census?.waterColor === "#0a6bbd", JSON.stringify({waterColor:census?.waterColor}));
 check("every water cell seated on its own column (none floating)",
   !!census && census.cells > 0 && census.seatedExact === census.cells, JSON.stringify(census));
-await page.screenshot({ path: join(PROOF, "cliff-waterfall-solid-sheet.png") }).catch(() => {});
+await page.screenshot({ path: join(PROOF, "cliff-waterfall-face-splash.png") }).catch(() => {});
 await browser.close().catch(() => {});
 console.log(`\nWATERFALL DRIVE: ${pass} pass, ${fail} fail`);
 process.exit(fail ? 1 : 0);
