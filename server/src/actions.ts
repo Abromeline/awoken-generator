@@ -27556,12 +27556,54 @@ export const handlers = {
     // owed top stream is struck, its marks left standing
     // for the next hand.
     let marchOriginId = placement.tileId as number;
+    // RE-ORDER FROM WHERE IT STANDS (Nigel, 2026-12-25): a
+    // selected Awokin stays selected after an order, and the
+    // next order turns from its CURRENT fractional place on
+    // the road — never snapping back to the hex (or the
+    // original standing point) it set out from. The current
+    // point is reckoned exactly as the movement stream
+    // reckons it (weighted segments, free points at both
+    // ends) and written to pos_q/pos_r, which every reader
+    // now takes as the march's first centre.
+    let marchFromPoint: { q: number; r: number } | null =
+      placement.posQ != null && placement.posR != null ? { q: Number(placement.posQ), r: Number(placement.posR) } : null;
     if (placement.marchPath && placement.marchSince && placement.marchEnds) {
       try {
         const road0 = JSON.parse(placement.marchPath);
         if (Array.isArray(road0) && road0.length > 1) {
-          const frac0 = Math.min(1, Math.max(0, (Date.now() - placement.marchSince) / Math.max(1, placement.marchEnds - placement.marchSince)));
-          marchOriginId = road0[Math.min(road0.length - 1, Math.floor(frac0 * (road0.length - 1)))];
+          const tileRows = sqlite.prepare(
+            `SELECT id, q, r, cursed FROM territory_tiles WHERE owner_key = ? AND id IN (${road0.map(() => "?").join(",")})`
+          ).all(ownerKey, ...road0) as any[];
+          const byId0 = new Map(tileRows.map((t: any) => [t.id, t]));
+          const centres0 = road0.map((id: number) => byId0.get(id)).filter(Boolean)
+            .map((t: any) => ({ q: Number(t.q), r: Number(t.r), cursed: !!t.cursed }));
+          if (centres0.length >= 2) {
+            if (marchFromPoint) centres0[0] = { ...marchFromPoint, cursed: centres0[0].cursed };
+            if (placement.marchPosQ != null && placement.marchPosR != null)
+              centres0[centres0.length - 1] = { q: Number(placement.marchPosQ), r: Number(placement.marchPosR), cursed: centres0[centres0.length - 1].cursed };
+            const segs0: { a: any; b: any; w: number; ai: number }[] = [];
+            let totalW0 = 0;
+            for (let i = 0; i < centres0.length - 1; i++) {
+              const len = Math.hypot(centres0[i + 1].q - centres0[i].q, centres0[i + 1].r - centres0[i].r);
+              const w = len * (centres0[i + 1].cursed ? 2 : 1);
+              segs0.push({ a: centres0[i], b: centres0[i + 1], w, ai: i }); totalW0 += w;
+            }
+            if (totalW0 > 0) {
+              let d0 = Math.min(1, Math.max(0, (Date.now() - placement.marchSince) / Math.max(1, placement.marchEnds - placement.marchSince))) * totalW0;
+              for (const sg of segs0) {
+                if (d0 <= sg.w) {
+                  const k = sg.w ? d0 / sg.w : 0;
+                  marchFromPoint = { q: sg.a.q + (sg.b.q - sg.a.q) * k, r: sg.a.r + (sg.b.r - sg.a.r) * k };
+                  // Origin hex: the nearer end of the segment
+                  // it is truly on, so the new road never
+                  // first walks it backwards.
+                  marchOriginId = road0[k >= 0.5 ? sg.ai + 1 : sg.ai];
+                  break;
+                }
+                d0 -= sg.w;
+              }
+            }
+          }
         }
       } catch { /* a torn road reads as standing home */ }
     }
@@ -27589,6 +27631,7 @@ export const handlers = {
       await endPurifyForAwakened(ownerKey, awakenedId);
       await db.update(schema.fieldPlacements).set({
         tileId: marchOriginId, marchPath: null, marchSince: null, marchEnds: null, marchGoal: null,
+        ...(marchFromPoint ? { posQ: marchFromPoint.q, posR: marchFromPoint.r } : {}),
         marchPosQ: null, marchPosR: null, patrolPath: null, patrolSince: null,
         patrolPosQ: null, patrolPosR: null, follow: 0,
       } as any).where(eq(schema.fieldPlacements.id, placement.id));
@@ -27693,10 +27736,12 @@ export const handlers = {
       tileId: marchOriginId,
       marchPath: JSON.stringify(road), marchSince: now, marchEnds: now + Math.round(seconds * 1000), marchGoal: null,
       // The point this march will stand on (or none — the
-      // destination's centre waits at settlement). The
-      // standing point it leaves is not touched: a march is
-      // answered where it began until it ends, and the
-      // landing writes the new point whole.
+      // destination's centre waits at settlement), and the
+      // point it sets out FROM (pos_q/pos_r): where the
+      // figure truly stands at the order, so a re-order
+      // mid-road turns from there with no snap back. The
+      // landing writes the new standing point whole.
+      ...(marchFromPoint ? { posQ: marchFromPoint.q, posR: marchFromPoint.r } : {}),
       marchPosQ: marchPoint ? marchPoint.q : null, marchPosR: marchPoint ? marchPoint.r : null,
       patrolPath: null, patrolSince: null, patrolPosQ: null, patrolPosR: null,
       // AN ORDER ENDS THE FOLLOW (the marching-orders spec,

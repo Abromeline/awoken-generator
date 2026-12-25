@@ -116,6 +116,11 @@ export function movementPositions(ownerKey: string, now = Date.now()): Map<strin
         const pts = road.map((id) => byId.get(id)).filter(Boolean);
         if (pts.length >= 2) {
           const centres = pts.map((t: any) => ({ q: t.q, r: t.r, cursed: !!t.cursed }));
+          // The march sets out from where the figure truly
+          // stood at the order (pos_q/pos_r), not the origin
+          // hex's centre — a re-order mid-road turns from
+          // its current place, no snap back (2026-12-25).
+          if (p.posQ != null && p.posR != null) centres[0] = { q: p.posQ, r: p.posR, cursed: centres[0].cursed };
           if (p.marchPosQ != null && p.marchPosR != null) {
             centres[centres.length - 1] = { q: p.marchPosQ, r: p.marchPosR, cursed: centres[centres.length - 1].cursed };
           }

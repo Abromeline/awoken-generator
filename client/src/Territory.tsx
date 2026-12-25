@@ -5449,7 +5449,13 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
     const placement = placements.find((p) => p.awakenedId === awakenedId);
     const dest = tiles.find((t) => t.id === tileId);
     const fromTile = placement ? tiles.find((t) => t.id === placement.tileId) : undefined;
-    const from = placement && (placement as any).posQ != null && (placement as any).posR != null
+    // Prediction sets out from where the figure is DRAWN
+    // now (the stream's current place) — a re-order
+    // mid-road never predicts from the original standing
+    // point and snaps the figure back (2026-12-25).
+    const streamed = movementRef.current.at(`aw:${awakenedId}`, Date.now());
+    const from = streamed ? { q: streamed.q, r: streamed.r }
+      : placement && (placement as any).posQ != null && (placement as any).posR != null
       ? { q: (placement as any).posQ as number, r: (placement as any).posR as number }
       : fromTile ? { q: fromTile.q, r: fromTile.r } : null;
     const to = point ?? (dest ? { q: dest.q, r: dest.r } : null);
@@ -6296,6 +6302,15 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
       const mRoad = marchRoadOf(p).map(id => tiles.find(t => t.id === id)).filter(Boolean) as TerritoryTile[];
       if (mRoad.length >= 2 && p.marchSince && p.marchEnds && p.marchEnds > p.marchSince) {
         const centers = mRoad.map(t => tilePos(t));
+        // The march sets out from where the figure truly
+        // stood at the order (posQ/posR) — a re-order
+        // mid-road turns from its current place, never
+        // snapping back to the origin hex (2026-12-25).
+        if (p.posQ != null && p.posR != null) {
+          const dp0 = isoOffset(p.posQ, p.posR, size);
+          const dc0 = isoOffset(mRoad[0].q, mRoad[0].r, size);
+          centers[0] = { cx: centers[0].cx + (dp0.px - dc0.px), cy: centers[0].cy + (dp0.py - dc0.py) };
+        }
         // THE FINAL APPROACH (Nigel, 2026-10-23): a march
         // carrying a free point ends AT the point — the
         // last segment is re-aimed from the destination's
@@ -11419,6 +11434,21 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
                 // (Amendment 24), as every armed order here does.
                 if (attuneElement || purifyTargeting || moveTargeting || patrolSettingFor !== null || pendingMarch || islandMarchFor !== null || moonShroomFor !== null || runeFor !== null || shrubFor !== null || cutFor !== null || peakThrowFor !== null) { void handleHexTap(t, tap); return; }
                 if (readyColumnAt(t, tap)) { void handleHexTap(t, tap); return; }
+                // LEFT CLICK LAW (Nigel, 2026-12-25): the
+                // selection stands after an order, so a ground
+                // tap on a chosen member's own hex is the next
+                // ORDER to that ground — never a re-choosing
+                // that drops the company to one. A tap naming
+                // a NEW Awokin (figure hit, or ground held by
+                // one outside the selection) deselects the
+                // current group and chooses the new target.
+                if (awakenedId == null) {
+                  const chosenIds = selectedAwoken !== null ? [selectedAwoken] : selectedGroup;
+                  const occupant = placements.find((p) => p.tileId === t.id);
+                  if (chosenIds.length && occupant && chosenIds.includes(occupant.awakenedId)) {
+                    void handleHexTap(t, tap); return;
+                  }
+                }
                 // The figure actually clicked, when the ray named
                 // one — never merely the first on its tile.
                 const pl = (awakenedId != null ? placements.find((p) => p.awakenedId === awakenedId) : undefined)
