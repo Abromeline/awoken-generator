@@ -28,6 +28,8 @@ check("one stem per mushroom, centre underside law", law.includes("exactly ONE")
 check("cap grows with stem, tall not giant-capped", law.includes("Math.pow(heightFactor, 0.6)"));
 check("one at a time + curved bulb stem law", law.includes("ONE AT") && law.includes("g * n - i") && law.includes("dreamshroomStemRadius") && law.includes("bulbRadius"));
 check("flat face draws array, not stage image on wedges", terr.includes("DreamshroomArraySvg seed={b.id}"));
+check("true 3D form law, no flat silhouette", law.includes("volumetric-3d") && law.includes("painter-sort") && !law.includes("profile silhouette") && !law.includes("profile projection"));
+check("cap peak + tilt + conical gills in law", law.includes("capPeak") && law.includes("gillDepth") && vox.includes("blade fins") && vox.includes("makeRotationY(s.tilt)"));
 check("3D wedges + moon shrooms grow arrays", vox.includes("growShroomArray(wx, wy") && vox.includes("growShroomArray(cc.x, cc.y"));
 await import("../server/dist/index.js");
 await sleep(2500);
@@ -96,6 +98,7 @@ check("growth sequence one at a time", !!census && census.sequence.every(row => 
 check("curved stems with bulb", !!census && census.specs.every(s => s.curve > 0.05 && s.bulb > 0.02), JSON.stringify(census?.specs));
 check("taller stem variation", !!census && Math.max(...census.specs.map(s=>s.hf)) >= 1.45 && Math.min(...census.specs.map(s=>s.hf)) <= 0.75, JSON.stringify(census?.specs));
 check("cyan gills every mushroom", !!census && census.gills >= 49 && census.specs.every(s => s.gill >= 0.65), JSON.stringify(census?.gills));
+check("3D form census: peak/tilt/gill depth/verts", !!census && census.form === "volumetric-3d" && census.specs.every(s => s.peak > 0.05 && s.tilt > 0.05 && s.gillDepth > 0.05 && s.capH > s.cap * 0.7) && census.capVerts > 5000 && census.stemVerts > 5000, JSON.stringify({form:census?.form,capVerts:census?.capVerts,stemVerts:census?.stemVerts}));
 await page.evaluate(() => window.__v08?.orbit?.(35, 48, 18)).catch(() => {});
 await sleep(2000);
 await page.screenshot({ path: join(PROOF, "dreamshroom-array-3d.png") }).catch(() => {});
@@ -110,6 +113,8 @@ for (let i = 0; i < 90; i++) {
   await sleep(1000);
 }
 check("flat face arrays on wedges", flat >= 6, `arrays=${flat}`);
+const flatForm = await page.evaluate(() => [...document.querySelectorAll("[data-dreamshroom-array]")].map(e => ({ form: e.getAttribute("data-dreamshroom-form"), faces: Number(e.getAttribute("data-dreamshroom-faces")) }))).catch(() => []);
+check("flat face volumetric mesh, thousands of shaded faces", flatForm.length >= 6 && flatForm.every(f => f.form === "volumetric-3d" && f.faces > 1500), JSON.stringify(flatForm));
 await sleep(1500);
 await page.screenshot({ path: join(PROOF, "dreamshroom-array-flat.png") }).catch(() => {});
 await browser.close().catch(() => {});

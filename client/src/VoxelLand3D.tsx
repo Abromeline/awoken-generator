@@ -606,17 +606,18 @@ function growTree(x: number, y: number, z: number, seed: string, trunkLen: numbe
 function growShroom(x: number, y: number, z: number, s: DreamshroomSpec, stems: THREE.BufferGeometry[], caps: THREE.BufferGeometry[], gills: THREE.BufferGeometry[]) {
   const seg = 24, pos: number[] = [], col: number[] = [], uv: number[] = [], idx: number[] = [];
   const topZ = s.stemHeight;
-  for (const [r, h] of DREAMSHROOM_PROFILE) {
+  for (const [r, h] of [[0.97, 0.09], ...DREAMSHROOM_PROFILE.slice(4)] as [number, number][]) { // cap top + rim thickness; gills own the underside
     for (let i = 0; i < seg; i++) {
       const a = i / seg * Math.PI * 2, ca = Math.cos(a), sa = Math.sin(a);
       const rr = r * s.capRadius * (1 + 0.16 * Math.pow(Math.max(0, ca), 3)) * (1 - 0.05 * Math.max(0, -ca));
-      pos.push(rr * ca * 1.02, rr * sa * 0.78, topZ + h / 0.37 * s.capHeight - 0.07 * Math.max(0, -ca) * r * s.capRadius);
-      const tt = Math.pow(Math.min(1, r), 0.55);
-      const ao = 0.55 + 0.45 * (h / 0.37); col.push((1 - tt * 0.98) * ao, (1 - tt * 0.38) * ao, ao); // AO under rim
+      const peak = h > 0.15 ? s.capPeak * Math.exp(-(((rr * ca * 1.02 + 0.18 * s.capRadius) ** 2 + (rr * sa * 0.92) ** 2) / (0.16 * s.capRadius * s.capRadius))) : 0;
+      pos.push(rr * ca * 1.02, rr * sa * 0.92, topZ + h / 0.37 * s.capHeight + peak - 0.07 * Math.max(0, -ca) * r * s.capRadius);
+      const tt = Math.pow(Math.min(1, r), 0.55) * (1 - 0.55 * (h / 0.37)); // white crown core
+      const ao = 0.62 + 0.38 * (h / 0.37); col.push((1 - tt * 0.92) * ao, (1 - tt * 0.32) * ao, ao); // AO under rim
       uv.push(i / seg, h / 0.37);
     }
   }
-  for (let j = 0; j < DREAMSHROOM_PROFILE.length - 1; j++)
+  for (let j = 0; j < DREAMSHROOM_PROFILE.length - 4; j++)
     for (let i = 0; i < seg; i++) {
       const a = j * seg + i, b = j * seg + (i + 1) % seg;
       idx.push(a, b, b + seg, a, b + seg, a + seg);
@@ -626,26 +627,37 @@ function growShroom(x: number, y: number, z: number, s: DreamshroomSpec, stems: 
   cap.setAttribute("color", new THREE.Float32BufferAttribute(col, 3));
   cap.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
   cap.setIndex(idx); cap.computeVertexNormals();
-  // bioluminescent GILLS: cyan underside disc + radial blades
-  // from stem centre to rim, bright core fading to deep edge
+  // bioluminescent GILLS: conical underside with real radial
+  // blade fins hanging below the cone, bright core to deep edge
+  // — true 3D form, never a flat disc (Nigel, 2026-12-25)
   {
     const gp: number[] = [], gc: number[] = [], gu: number[] = [], gi: number[] = [];
-    const blades = 36;
-    for (let i = 0; i <= blades; i++) {
-      const a = i / blades * Math.PI * 2, ca = Math.cos(a), sa = Math.sin(a);
-      const rr = s.capRadius * (1 + 0.16 * Math.pow(Math.max(0, ca), 3)) * 0.96;
-      gp.push(0, 0, topZ + s.capHeight * 0.10, rr * ca * 1.02, rr * sa * 0.78, topZ + s.capHeight * 0.02 - 0.05 * Math.max(0, -ca) * s.capRadius);
-      const bright = (i % 2 ? 1 : 0.55) * s.gillGlow;
-      gc.push(0.75 * bright + 0.25, 1, 1, 0.02, 0.55 * bright, 0.85 * bright);
-      gu.push(0, 0, 1, i / blades);
+    const blades = 40;
+    for (const [rf, zf] of [[0, 0.34], [0.45, 0.20], [0.80, 0.10], [0.985, 0.015]] as [number, number][]) {
+      for (let i = 0; i < blades; i++) {
+        const a = i / blades * Math.PI * 2, ca = Math.cos(a), sa = Math.sin(a);
+        const rr = rf * s.capRadius * (1 + 0.16 * Math.pow(Math.max(0, ca), 3)) * 0.94;
+        const fin = i % 2 === 0 && rf > 0.1 && rf < 0.9;
+        gp.push(rr * ca * 1.02, rr * sa * 0.92,
+          topZ + zf * s.capHeight - (fin ? s.capHeight * 0.20 : 0) - 0.05 * Math.max(0, -ca) * rf * s.capRadius);
+        const bright = (i % 2 ? 0.5 : 1) * s.gillGlow;
+        gc.push(0.05 + 0.2 * bright, 0.55 * bright + 0.2, 0.9 * bright);
+        gu.push(rf, i / blades);
+      }
     }
-    for (let i = 0; i < blades; i++) { const a = i * 2; gi.push(a, a + 2, a + 3, a, a + 3, a + 1); }
+    for (let j = 0; j < 3; j++) for (let i = 0; i < blades; i++) {
+      const a = j * blades + i, b = j * blades + (i + 1) % blades;
+      gi.push(a, a + blades, b + blades, a, b + blades, b);
+    }
     const gill = new THREE.BufferGeometry();
     gill.setAttribute("position", new THREE.Float32BufferAttribute(gp, 3));
     gill.setAttribute("color", new THREE.Float32BufferAttribute(gc, 3));
     gill.setAttribute("uv", new THREE.Float32BufferAttribute(gu, 2));
     gill.setIndex(gi); gill.computeVertexNormals();
-    gill.applyMatrix4(new THREE.Matrix4().makeTranslation(x, y, z).multiply(new THREE.Matrix4().makeRotationZ(s.yaw)));
+    gill.applyMatrix4(new THREE.Matrix4().makeTranslation(x, y, z)
+      .multiply(new THREE.Matrix4().makeRotationZ(s.yaw))
+      .multiply(new THREE.Matrix4().makeRotationY(s.tilt))
+      .multiply(new THREE.Matrix4().makeTranslation(0, 0, -topZ)));
     gills.push(gill);
   }
   // stem: rings along a real CURVE (Nigel, 2026-12-25), top
@@ -675,7 +687,11 @@ function growShroom(x: number, y: number, z: number, s: DreamshroomSpec, stems: 
   stem.setIndex(sidx); stem.computeVertexNormals();
   const m = new THREE.Matrix4().makeTranslation(x, y, z)
     .multiply(new THREE.Matrix4().makeRotationZ(s.yaw));
-  stem.applyMatrix4(m); cap.applyMatrix4(m);
+  stem.applyMatrix4(m);
+  cap.applyMatrix4(new THREE.Matrix4().makeTranslation(x, y, z)
+    .multiply(new THREE.Matrix4().makeRotationZ(s.yaw))
+    .multiply(new THREE.Matrix4().makeRotationY(s.tilt))
+    .multiply(new THREE.Matrix4().makeTranslation(0, 0, -topZ)));
   stems.push(stem); caps.push(cap);
 }
 function growShroomArray(x: number, y: number, z: number, seed: number, growth: number, baseHeight: number, spread: number, stems: THREE.BufferGeometry[], caps: THREE.BufferGeometry[], gills: THREE.BufferGeometry[]) {
@@ -1800,12 +1816,12 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     const shroomCapMat = new THREE.MeshStandardMaterial({
       map: shroomTex, bumpMap: shroomTex, bumpScale: 0.35,
       color: new THREE.Color("#FFFFFF"), roughness: 0.42,
-      emissive: new THREE.Color("#2E9FD8"), emissiveIntensity: 0.38,
+      emissive: new THREE.Color("#2E9FD8"), emissiveIntensity: 0.20,
       vertexColors: true, side: THREE.DoubleSide,
     });
     const shroomGillMat = new THREE.MeshStandardMaterial({
       color: new THREE.Color("#BFFCFF"), roughness: 0.5,
-      emissive: new THREE.Color("#19D8F2"), emissiveIntensity: 1.6,
+      emissive: new THREE.Color("#19D8F2"), emissiveIntensity: 1.15,
       vertexColors: true, side: THREE.DoubleSide,
     });
     const rt: Runtime = {
@@ -4963,7 +4979,7 @@ function updateStills(rt: Runtime, p: VoxelLand3DProps, loader: THREE.TextureLoa
   }
   (rt as any).dreamshroomCount = dreamshroomCount;
   (window as any).__v08Dreamshrooms = { count: dreamshroomCount, arrays: dreamshroomCount / 7,
-    specs: dreamshroomArray(7, 1, 1).map(s => ({ stem: +s.stemHeight.toFixed(3), cap: +s.capRadius.toFixed(3), ratio: +(s.capRadius / s.stemHeight).toFixed(3), order: s.order, local: s.localGrowth, curve: +s.curve.toFixed(3), bulb: +s.bulbRadius.toFixed(3), gill: +s.gillGlow.toFixed(2), hf: +s.heightFactor.toFixed(2) })), gills: shroomGills.length,
+    form: "volumetric-3d", specs: dreamshroomArray(7, 1, 1).map(s => ({ stem: +s.stemHeight.toFixed(3), cap: +s.capRadius.toFixed(3), capH: +s.capHeight.toFixed(3), peak: +s.capPeak.toFixed(3), tilt: +s.tilt.toFixed(3), gillDepth: +s.gillDepth.toFixed(3), ratio: +(s.capRadius / s.stemHeight).toFixed(3), order: s.order, local: s.localGrowth, curve: +s.curve.toFixed(3), bulb: +s.bulbRadius.toFixed(3), gill: +s.gillGlow.toFixed(2), hf: +s.heightFactor.toFixed(2) })), gills: shroomGills.length, capVerts: shroomCaps.reduce((n, g) => n + g.getAttribute("position").count, 0), stemVerts: shroomStems.reduce((n, g) => n + g.getAttribute("position").count, 0),
     sequence: [0, 0.2, 0.4, 0.6, 0.8, 1].map(g => dreamshroomArray(7, g, 1).map(s => +s.localGrowth.toFixed(2))) };
   if (shroomStems.length) {
     rt.stillGroup.add(new THREE.Mesh(mergeGeoms(shroomStems), rt.shroomStemMat));
