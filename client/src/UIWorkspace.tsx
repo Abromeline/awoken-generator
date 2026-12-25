@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { setWheatStageOverride, setDreamWeedStageOverride } from "./BuildingMenu";
+import { setDreamWeedStageOverride } from "./BuildingMenu";
 import { useEnemyArt, ENEMY_ART_QUERY_KEY } from "./enemyArt";
 import { api, GRIMOIRE_ENGINE_FIELDS, GRIMOIRE_HUES, type BetaFreeAccessState, type GrimoireGlyph, type GrimoireSpell, type GrimoireSpellInput, type GrimoireGlyphSort, type GrimoireSpellKind, type ZodiacGraphNode, type ZodiacFxClause } from "./api";
 import { ElementGlyph } from "./glyphs";
@@ -24,10 +24,6 @@ import unravelerImg from "./assets/enemies/unraveler.png";
 import hollowImg from "./assets/enemies/hollow.png";
 import tangleImg from "./assets/enemies/tangle.png";
 import watchtowerImg from "./assets/buildings/watchtower.png";
-import dreamWheatImg from "./assets/buildings/dream-wheat.png";
-import wheatPlantedImg from "./assets/buildings/wheat-planted.png";
-import wheatHalfImg from "./assets/buildings/wheat-half.png";
-import wheatHarvestImg from "./assets/buildings/wheat-harvest.png";
 import attunementShrineImg from "./assets/buildings/attunement-shrine.png";
 import dreamWeedImg from "./assets/buildings/dream-weed.png";
 import dreamWeedHalfImg from "./assets/buildings/dream-weed-half.png";
@@ -48,8 +44,7 @@ import cursedTileImg from "./assets/terrain-iso/cursed-v3-light.png";
 const CURRENT_SPRITES: Record<string, Record<string, string>> = {
   enemy: { fray: frayImg, unraveler: unravelerImg, hollow: hollowImg, tangle: tangleImg },
   building: {
-    watchtower: watchtowerImg, "dream-wheat": dreamWheatImg,
-    "wheat-planted": wheatPlantedImg, "wheat-half": wheatHalfImg, "wheat-harvest": wheatHarvestImg,
+    watchtower: watchtowerImg,
     "attunement-shrine": attunementShrineImg, "dream-weed": dreamWeedImg, "dream-weed-half": dreamWeedHalfImg, "dream-weed-planted": dreamWeedPlantedImg, "sky-bloom": skyBloomImg, "awakening-well": awakeningWellImg,
     "thorn-wall": thornWallImg, "binding-circle": bindingCircleImg, tree: treeImg,
     "hall-of-champions": hallOfChampionsImg,
@@ -135,7 +130,7 @@ const DEFAULTS: Record<string, any> = {
 };
 
 const ENEMIES = ["fray", "unraveler", "hollow", "tangle"];
-const BUILDINGS = ["watchtower", "dream-wheat", "wheat-planted", "wheat-half", "wheat-harvest", "attunement-shrine", "dream-weed", "dream-weed-half", "dream-weed-planted", "sky-bloom", "awakening-well", "thorn-wall", "binding-circle", "tree", "hall-of-champions"];
+const BUILDINGS = ["watchtower", "attunement-shrine", "dream-weed", "dream-weed-half", "dream-weed-planted", "sky-bloom", "awakening-well", "thorn-wall", "binding-circle", "tree", "hall-of-champions"];
 // Real building types get stat knobs; growth-stage entries are sprite slots only.
 const CONFIG_BUILDINGS = new Set(["watchtower", "dream-wheat", "attunement-shrine", "dream-weed", "sky-bloom", "awakening-well", "thorn-wall", "binding-circle", "tree", "hall-of-champions"]);
 const TERRAINS = ["tide", "sky", "stone", "root", "neutral", "cursed"];
@@ -948,9 +943,6 @@ export default function UIWorkspace() {
       setSprites(r.sprites);
       // Apply wheat stage overrides
       for (const s of r.sprites || []) {
-        if (s.category === "building" && s.name.startsWith("wheat-")) {
-          setWheatStageOverride(s.name, s.url);
-        }
         if (s.category === "building" && s.name.startsWith("dream-weed")) {
           setDreamWeedStageOverride(s.name, s.url);
         }

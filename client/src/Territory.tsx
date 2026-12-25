@@ -28,9 +28,6 @@ import meteorGif from "./assets/meteor-rain.gif";
 import glyphTreesImg from "./assets/glyphs/trees.png";
 import seedSaplingArt from "./assets/starseed/sapling.png";
 import seedBeaconArt from "./assets/starseed/beacon.png";
-import moonShroomArt1 from "./assets/moon-shrooms/moon-shroom-1.png";
-import moonShroomArt2 from "./assets/moon-shrooms/moon-shroom-2.png";
-import moonShroomArt3 from "./assets/moon-shrooms/moon-shroom-3.png";
 import runeStoneArt from "./assets/runes/rune-stone.png";
 import shrubArt from "./assets/shrubs/shrub.png";
 
@@ -59,7 +56,7 @@ import Friends from "./Friends";
 import { useCourtMarks } from "./courtMarks";
 import { trackPlayer, type TrackData } from "./trackPlayer";
 import Battleground from "./Battleground";
-import BuildingMenu, { buildingImage, wheatStageImage, dreamWeedStageImage } from "./BuildingMenu";
+import BuildingMenu, { buildingImage, dreamWeedStageImage } from "./BuildingMenu";
 import { DreamshroomArraySvg, dreamshroomGrowth } from "./dreamshroomArray";
 import WarGrounds from "./WarGrounds";
 import type { MapWorking, GrimoireState, PackView, BuildPiece, MoonShroom, RuneStanding, Shrub, DarkGrowth, WardingView, AlchemyView, StarSeed, IncursionColumn, LootEntry, DropEventView, RoomPackMode, BattleStateView } from "./api";
@@ -6559,7 +6556,7 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
                 }}
                 style={{ cursor: demoMode ? "pointer" : (pendingTile !== null || moveTargeting) ? "default" : ["dream-wheat", "dream-weed", "sky-bloom", "hall-of-champions"].includes(b.buildingType) ? "pointer" : "default" }}>
                 <image
-                  href={b.buildingType === "dream-wheat" ? wheatStageImage(b) : b.buildingType === "dream-weed" ? dreamWeedStageImage(b) : buildingImage(b.buildingType)}
+                  href={b.buildingType === "dream-weed" ? dreamWeedStageImage(b) : buildingImage(b.buildingType)}
                   x={place ? bpx.x - place.cx * pW : bpx.x - bs * (b.buildingType === "dream-tree" ? 1 : 0.5)}
                   y={place ? bpx.y - place.cy * pH : bpx.y - bs * (b.buildingType === "dream-tree" ? 1 : 0.5)}
                   width={place ? pW : bs * (b.buildingType === "dream-tree" ? 2 : 1)}
@@ -9618,7 +9615,6 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
       const bastionH = hexWidthAtY(cx, cy, size, base) * (992 / 512);
       const fullH = bastionH * 2;
       const fullW = fullH * (1200 / 2900);
-      const art = ms.variant === 2 ? moonShroomArt2 : ms.variant === 3 ? moonShroomArt3 : moonShroomArt1;
       const sink = (1 - Math.max(0, Math.min(1, ms.growth))) * fullH;
       const clipId = `moon-clip-${ms.id}`;
       const glowId = `moon-glow-${ms.id}`;
@@ -9649,8 +9645,8 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
               <stop offset="100%" stopColor="rgb(150,180,240)" stopOpacity="0" />
             </radialGradient>
           </defs>
-          <g clipPath={`url(#${clipId})`}>
-            <image href={art} x={cx - fullW / 2} y={base - fullH + sink} width={fullW} height={fullH} />
+          <g clipPath={`url(#${clipId})`} transform={`translate(${cx},${base})`}>
+            <DreamshroomArraySvg seed={ms.id * 31 + 7} growth={ms.growth} size={fullH * 0.62} />
           </g>
           <ellipse cx={cx} cy={base + size * 0.02} rx={fullW * 0.34} ry={size * 0.13} fill={`url(#${glowId})`} />
           {gravel}
