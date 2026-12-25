@@ -29,6 +29,18 @@ export const DREAMSHROOM_PROFILE: [number, number][] = [
   [0.02,0],[0.35,0.015],[0.68,0.045],[0.92,0.10],[1,0.16],[0.97,0.20],
   [0.82,0.27],[0.58,0.325],[0.32,0.355],[0.10,0.365],[0,0.37],
 ];
+/** Cap rim underside ring (radius,height in profile units) and
+ *  gill rings (radiusFrac, zFrac of capHeight). EXACT RIM
+ *  ALIGNMENT (Nigel, 2026-12-25, "gills aren't lining up with
+ *  the cap at the edges"): the gill OUTER ring IS the cap rim
+ *  ring — same radius curve (pointed side + droop side), same
+ *  x/y squash, same droop height — never inset or below it.
+ *  Inner rings cone up to the hub; blade fins hang below the
+ *  cone on inner rings only, so the edge itself stays clean. */
+export const DREAMSHROOM_RIM: [number, number] = [0.97, 0.09];
+export const DREAMSHROOM_GILL_RINGS: [number, number][] = [
+  [0, 0.34], [0.45, 0.30], [0.80, 0.26], [DREAMSHROOM_RIM[0], DREAMSHROOM_RIM[1] / 0.37],
+];
 function hash(seed: number, i: number) {
   let h = (seed * 2654435761 + i * 40503) >>> 0;
   h = (h ^ (h >> 13)) * 1274126177 >>> 0;
@@ -132,7 +144,7 @@ function mushroomFaces(s: DreamshroomSpec, ox: number, oy: number, scale: number
   };
   // cap lathe with crown peak, pointed rim, droop
   const seg = 15, capRings: V3[][] = [], capCols: [number, number, number][] = [];
-  for (const [r, h] of [[0.97, 0.09], ...DREAMSHROOM_PROFILE.slice(4)] as [number, number][]) {
+  for (const [r, h] of [DREAMSHROOM_RIM, ...DREAMSHROOM_PROFILE.slice(4)] as [number, number][]) {
     const ring: V3[] = [];
     for (let i = 0; i < seg; i++) {
       const a = i / seg * Math.PI * 2, ca = Math.cos(a), sa = Math.sin(a);
@@ -149,13 +161,14 @@ function mushroomFaces(s: DreamshroomSpec, ox: number, oy: number, scale: number
   ringFaces(capRings, capCols, 0.22, out, s.order * 101);
   // conical gill underside with blade fins hanging below the cone
   const blades = 30, gillRings: V3[][] = [], gillCols: [number, number, number][] = [];
-  for (const [rf, zf] of [[0, 0.34], [0.45, 0.20], [0.80, 0.10], [0.985, 0.015]] as [number, number][]) {
+  for (const [rf, zf] of DREAMSHROOM_GILL_RINGS) {
     const ring: V3[] = [];
     for (let i = 0; i < blades; i++) {
       const a = i / blades * Math.PI * 2, ca = Math.cos(a), sa = Math.sin(a);
-      const rr = rf * s.capRadius * (1 + 0.16 * Math.pow(Math.max(0, ca), 3)) * 0.94;
+      const rr = rf * s.capRadius * (1 + 0.16 * Math.pow(Math.max(0, ca), 3)) * (1 - 0.05 * Math.max(0, -ca));
       const fin = i % 2 === 0 && rf > 0.1 && rf < 0.9;
-      ring.push(capPlace(rr * ca * 1.02, rr * sa * 0.92, zf * s.capHeight - (fin ? s.capHeight * 0.20 : 0)));
+      ring.push(capPlace(rr * ca * 1.02, rr * sa * 0.92,
+        zf * s.capHeight - (fin ? s.capHeight * 0.20 : 0) - 0.07 * Math.max(0, -ca) * rf * s.capRadius));
     }
     gillRings.push(ring);
     gillCols.push([30, 215 * s.gillGlow, 245 * s.gillGlow]);

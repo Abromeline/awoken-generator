@@ -98,7 +98,7 @@ import {
 import { loadImage } from "./wakeShared";
 import { TENDER_CLASSES, tenderPose, tenderDirOf, type TenderClassId, type TenderDir } from "./tenderArt";
 import { buildingImage, dreamWeedStageImage } from "./BuildingMenu";
-import { dreamshroomArray, dreamshroomGrowth, dreamshroomStemOffset, dreamshroomStemRadius, DREAMSHROOM_PROFILE, type DreamshroomSpec } from "./dreamshroomArray";
+import { dreamshroomArray, dreamshroomGrowth, dreamshroomStemOffset, dreamshroomStemRadius, DREAMSHROOM_PROFILE, DREAMSHROOM_RIM, DREAMSHROOM_GILL_RINGS, type DreamshroomSpec } from "./dreamshroomArray";
 import { faceForDrop, orbDiameter } from "./dropFaces";
 import { buildCursedRig, makeShadowPool, makeWebPatch, CURSED_MODEL_SCALE, type CursedRig, type CursedSpeciesName } from "./cursedEnemyRigs";
 import { detailDistance, getDetailLevel, onDetailChange, setDetailLevel } from "./voxelDetail";
@@ -606,7 +606,7 @@ function growTree(x: number, y: number, z: number, seed: string, trunkLen: numbe
 function growShroom(x: number, y: number, z: number, s: DreamshroomSpec, stems: THREE.BufferGeometry[], caps: THREE.BufferGeometry[], gills: THREE.BufferGeometry[]) {
   const seg = 24, pos: number[] = [], col: number[] = [], uv: number[] = [], idx: number[] = [];
   const topZ = s.stemHeight;
-  for (const [r, h] of [[0.97, 0.09], ...DREAMSHROOM_PROFILE.slice(4)] as [number, number][]) { // cap top + rim thickness; gills own the underside
+  for (const [r, h] of [DREAMSHROOM_RIM, ...DREAMSHROOM_PROFILE.slice(4)] as [number, number][]) { // cap top + rim ring; gill outer ring IS this rim ring (exact alignment)
     for (let i = 0; i < seg; i++) {
       const a = i / seg * Math.PI * 2, ca = Math.cos(a), sa = Math.sin(a);
       const rr = r * s.capRadius * (1 + 0.16 * Math.pow(Math.max(0, ca), 3)) * (1 - 0.05 * Math.max(0, -ca));
@@ -633,13 +633,13 @@ function growShroom(x: number, y: number, z: number, s: DreamshroomSpec, stems: 
   {
     const gp: number[] = [], gc: number[] = [], gu: number[] = [], gi: number[] = [];
     const blades = 40;
-    for (const [rf, zf] of [[0, 0.34], [0.45, 0.20], [0.80, 0.10], [0.985, 0.015]] as [number, number][]) {
+    for (const [rf, zf] of DREAMSHROOM_GILL_RINGS) { // outer ring = cap rim ring exactly
       for (let i = 0; i < blades; i++) {
         const a = i / blades * Math.PI * 2, ca = Math.cos(a), sa = Math.sin(a);
-        const rr = rf * s.capRadius * (1 + 0.16 * Math.pow(Math.max(0, ca), 3)) * 0.94;
+        const rr = rf * s.capRadius * (1 + 0.16 * Math.pow(Math.max(0, ca), 3)) * (1 - 0.05 * Math.max(0, -ca));
         const fin = i % 2 === 0 && rf > 0.1 && rf < 0.9;
         gp.push(rr * ca * 1.02, rr * sa * 0.92,
-          topZ + zf * s.capHeight - (fin ? s.capHeight * 0.20 : 0) - 0.05 * Math.max(0, -ca) * rf * s.capRadius);
+          topZ + zf * s.capHeight - (fin ? s.capHeight * 0.20 : 0) - 0.07 * Math.max(0, -ca) * rf * s.capRadius);
         const bright = (i % 2 ? 0.5 : 1) * s.gillGlow;
         gc.push(0.05 + 0.2 * bright, 0.55 * bright + 0.2, 0.9 * bright);
         gu.push(rf, i / blades);

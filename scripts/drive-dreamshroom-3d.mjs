@@ -30,6 +30,7 @@ check("one at a time + curved bulb stem law", law.includes("ONE AT") && law.incl
 check("flat face draws array, not stage image on wedges", terr.includes("DreamshroomArraySvg seed={b.id}"));
 check("true 3D form law, no flat silhouette", law.includes("volumetric-3d") && law.includes("painter-sort") && !law.includes("profile silhouette") && !law.includes("profile projection"));
 check("cap peak + tilt + conical gills in law", law.includes("capPeak") && law.includes("gillDepth") && vox.includes("blade fins") && vox.includes("makeRotationY(s.tilt)"));
+check("gill outer ring IS cap rim ring, exact edge alignment", law.includes("DREAMSHROOM_GILL_RINGS") && law.includes("[DREAMSHROOM_RIM[0], DREAMSHROOM_RIM[1] / 0.37]") && vox.includes("DREAMSHROOM_GILL_RINGS") && !law.includes("* 0.94") && !vox.includes("* 0.94"));
 check("3D wedges + moon shrooms grow arrays", vox.includes("growShroomArray(wx, wy") && vox.includes("growShroomArray(cc.x, cc.y"));
 await import("../server/dist/index.js");
 await sleep(2500);
