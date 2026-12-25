@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { api } from "./api";
 import type { TerritoryTile } from "./api";
 import { buildingImage, buildingMenuImage, wheatStageImage } from "./BuildingMenu";
+import { DreamshroomArraySvg, dreamshroomGrowth } from "./dreamshroomArray";
 
 /**
  * THE WAR-GROUNDS — the fine-edit panel for ONE hex (War-Ground's
@@ -173,7 +174,7 @@ export default function WarGrounds({ tile, standing, tileBuildings, energy, onCl
             {/* The Dream Shrooms, seated at their wedge points */}
             {shroomsByAge.map(b => {
               const c = wedgeCentroid(wedgeOf(b));
-              return <image key={b.id} href={wheatStageImage(b)} x={c.x - 15} y={c.y - 15} width={30} height={30} preserveAspectRatio="xMidYMid meet" opacity={b.status === "building" ? 0.6 : 1} pointerEvents="none" />;
+              return <g key={b.id} transform={`translate(${c.x},${c.y + 10})`} opacity={b.status === "building" ? 0.6 : 1}><DreamshroomArraySvg seed={b.id} growth={dreamshroomGrowth(b)} size={30} /></g>;
             })}
             {seatBuildings.length === 0 && shroomsByAge.length === 0 && (
               <text x={CX} y={CY + 5} textAnchor="middle" fontSize={13} fill="rgba(230,220,190,0.55)" pointerEvents="none">— empty seat —</text>

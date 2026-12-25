@@ -98,6 +98,7 @@ import {
 import { loadImage } from "./wakeShared";
 import { TENDER_CLASSES, tenderPose, tenderDirOf, type TenderClassId, type TenderDir } from "./tenderArt";
 import { buildingImage, wheatStageImage, dreamWeedStageImage } from "./BuildingMenu";
+import { dreamshroomArray, dreamshroomGrowth, DREAMSHROOM_PROFILE, type DreamshroomSpec } from "./dreamshroomArray";
 import { faceForDrop, orbDiameter } from "./dropFaces";
 import { buildCursedRig, makeShadowPool, makeWebPatch, CURSED_MODEL_SCALE, type CursedRig, type CursedSpeciesName } from "./cursedEnemyRigs";
 import { detailDistance, getDetailLevel, onDetailChange, setDetailLevel } from "./voxelDetail";
@@ -597,46 +598,63 @@ function growTree(x: number, y: number, z: number, seed: string, trunkLen: numbe
       proves is his — the seat draws no billboard for that
       building until he rules on it (the flat face, which
       shares the file, is untouched). ──── */
-/** The dreamshroom's cap gradient, sampled from Nigel's
- *  own dream-shroom art (assets/drops/dream-shroom.png) —
- *  the voxel-bastion-study's construction, carried into the
- *  seat whole (Nigel, 2026-12-06: "the example had blue
- *  growing mushrooms for dream shroom — where did those
- *  go?"): a white-hot pole (his art's hottest pixels), pale
- *  ice-cyan, the bright cyan body, and the saturated blue
- *  rim (his art's bluest pixels). Drawn once on a canvas,
- *  as the study drew it, and worn by every dreamshroom cap. */
-function makeShroomCapTexture(): THREE.CanvasTexture {
-  const c = document.createElement("canvas");
-  c.width = 128; c.height = 256;
-  const g = c.getContext("2d")!;
-  const grad = g.createLinearGradient(0, 0, 0, 256);
-  grad.addColorStop(0.0, "#FFFFFF");
-  grad.addColorStop(0.26, "#D9FAFD");
-  grad.addColorStop(0.46, "#54DCEC");
-  grad.addColorStop(0.58, "#16BFFC");
-  grad.addColorStop(1.0, "#16BFFC");
-  g.fillStyle = grad; g.fillRect(0, 0, 128, 256);
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
-}
 
-/** One dreamshroom, the study's form: a tall skinny stem
- *  (1.7 long, radii 0.05/0.085 — twice the old height at
- *  under half the old thickness) under the gradient cap,
- *  grown at scale s. The growth is alive — the seat scales
- *  the form by the shroom's served growth. */
-function growShroom(x: number, y: number, z: number, s: number, yaw: number, stems: THREE.BufferGeometry[], caps: THREE.BufferGeometry[]) {
-  const stem = new THREE.CylinderGeometry(0.05, 0.085, 1.7, 7);
-  stem.translate(0, 0.85, 0); stem.rotateX(Math.PI / 2);
-  const cap = new THREE.SphereGeometry(0.5, 14, 8, 0, Math.PI * 2, 0, 1.85);
-  cap.scale(1, 0.58, 1); cap.translate(0, 1.62, 0); cap.rotateX(Math.PI / 2);
+/** One dreamshroom from Nigel's Blender model (2026-12-25):
+ *  cap lathe on the measured profile, pointed rim, ONE stem
+ *  meeting the CENTRE of the cap underside, radii proportional
+ *  to stem height (dreamshroomArray law). */
+function growShroom(x: number, y: number, z: number, s: DreamshroomSpec, stems: THREE.BufferGeometry[], caps: THREE.BufferGeometry[]) {
+  const seg = 24, pos: number[] = [], col: number[] = [], uv: number[] = [], idx: number[] = [];
+  const topZ = s.stemHeight;
+  for (const [r, h] of DREAMSHROOM_PROFILE) {
+    for (let i = 0; i < seg; i++) {
+      const a = i / seg * Math.PI * 2, ca = Math.cos(a), sa = Math.sin(a);
+      const rr = r * s.capRadius * (1 + 0.16 * Math.pow(Math.max(0, ca), 3)) * (1 - 0.05 * Math.max(0, -ca));
+      pos.push(rr * ca * 1.02, rr * sa * 0.78, topZ + h / 0.37 * s.capHeight - 0.07 * Math.max(0, -ca) * r * s.capRadius);
+      const tt = Math.pow(Math.min(1, r), 0.55);
+      col.push(1 - tt * 0.98, 1 - tt * 0.38, 1);
+      uv.push(i / seg, h / 0.37);
+    }
+  }
+  for (let j = 0; j < DREAMSHROOM_PROFILE.length - 1; j++)
+    for (let i = 0; i < seg; i++) {
+      const a = j * seg + i, b = j * seg + (i + 1) % seg;
+      idx.push(a, b, b + seg, a, b + seg, a + seg);
+    }
+  const cap = new THREE.BufferGeometry();
+  cap.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+  cap.setAttribute("color", new THREE.Float32BufferAttribute(col, 3));
+  cap.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
+  cap.setIndex(idx); cap.computeVertexNormals();
+  // stem: rings along a gentle curve, top centre under cap -> base, neck->thick base
+  const rings = 7, spos: number[] = [], scol: number[] = [], suv: number[] = [], sidx: number[] = [];
+  for (let j = 0; j <= rings; j++) {
+    const f = j / rings; // 0 top, 1 base
+    const cx = s.lean * s.stemHeight * f * f, cz = topZ * (1 - f) + s.capHeight * 0.1 * (1 - f);
+    const rad = s.stemNeck + (s.stemBase - s.stemNeck) * Math.pow(f, 1.6);
+    for (let i = 0; i < 10; i++) {
+      const a = i / 10 * Math.PI * 2;
+      spos.push(cx + Math.cos(a) * rad, Math.sin(a) * rad, cz);
+      scol.push(0.82, 0.98, 1); suv.push(i / 10, f);
+    }
+  }
+  for (let j = 0; j < rings; j++) for (let i = 0; i < 10; i++) {
+    const a = j * 10 + i, b = j * 10 + (i + 1) % 10;
+    sidx.push(a, b, b + 10, a, b + 10, a + 10);
+  }
+  const stem = new THREE.BufferGeometry();
+  stem.setAttribute("position", new THREE.Float32BufferAttribute(spos, 3));
+  stem.setAttribute("color", new THREE.Float32BufferAttribute(scol, 3));
+  stem.setAttribute("uv", new THREE.Float32BufferAttribute(suv, 2));
+  stem.setIndex(sidx); stem.computeVertexNormals();
   const m = new THREE.Matrix4().makeTranslation(x, y, z)
-    .multiply(new THREE.Matrix4().makeRotationZ(yaw))
-    .multiply(new THREE.Matrix4().makeScale(s, s, s));
+    .multiply(new THREE.Matrix4().makeRotationZ(s.yaw));
   stem.applyMatrix4(m); cap.applyMatrix4(m);
-  stems.push(whiteColors(stem)); caps.push(whiteColors(cap));
+  stems.push(stem); caps.push(cap);
+}
+function growShroomArray(x: number, y: number, z: number, seed: number, growth: number, baseHeight: number, spread: number, stems: THREE.BufferGeometry[], caps: THREE.BufferGeometry[]) {
+  for (const s of dreamshroomArray(seed, growth, baseHeight))
+    growShroom(x + s.dx * spread, y + s.dy * spread, z, s, stems, caps);
 }
 /** The seat's building face: the flat face's own treatment,
  *  resolved per building row where the flat face resolves it
@@ -658,7 +676,7 @@ export interface VoxelLand3DProps {
    *  the tile record). The stage fields ride along because
    *  the seat resolves the crops' faces through the flat
    *  face's own stage functions, which read them. */
-  buildings: { tileId: number; buildingType: string; status?: string; readyAt?: string | null; lastHarvestAt?: string | null; growHours?: number }[];
+  buildings: { id?: number; tileId: number; buildingType: string; status?: string; readyAt?: string | null; lastHarvestAt?: string | null; growHours?: number; wedge?: number }[];
   placements: FieldPlacement[];
   /** PASSIVE LIVES (step 4): server-stored roads the Awokin
    *  are travelling at their own whim — drawn, never decided
@@ -1122,7 +1140,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     (props.fallingBricks ?? []).map((f) => `${f.brickId}:${f.startedAt}`).join("|"),
   ].join("#"), [props.placements, props.wanderers, props.tenderStand, props.seeds, props.passiveLives, props.darkMatter, props.lootWaiting, props.telekineticFlights, props.fallingBricks]);
   const stillSig = useMemo(() => [
-    props.buildings.map((b) => `${b.tileId}:${b.buildingType}`).join("|"),
+    props.buildings.map((b) => `${b.tileId}:${b.buildingType}:${b.buildingType === "dream-wheat" ? Math.round(dreamshroomGrowth(b) * 20) : ""}`).join("|"),
     props.seeds.map((s) => `${s.tileId}:${s.stage}:${s.level ?? ""}:${Math.round((s.fedEnergy ?? 0) / 25)}`).join("|"),
     props.moonShrooms.map((s) => `${s.tileId}:${Math.round(s.growth * 20)}`).join("|"),
     props.shrubs.map((s) => `${s.tileId}:${Math.round(s.growth * 20)}`).join("|"),
@@ -1739,14 +1757,13 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     // stems in the dirt matter lifted pale, breathing a
     // little cyan; caps in the gradient sampled from his
     // art, lit from inside at the study's strength
-    const shroomCapTex = makeShroomCapTexture();
     const shroomStemMat = new THREE.MeshStandardMaterial({
       map: mats.dirt.map, color: new THREE.Color(1.35, 1.55, 1.58), roughness: 0.85,
       emissive: new THREE.Color("#6FB7C9"), emissiveIntensity: 0.35, vertexColors: true, side: THREE.DoubleSide,
     });
     const shroomCapMat = new THREE.MeshStandardMaterial({
-      map: shroomCapTex, color: new THREE.Color("#8FA8B8"), roughness: 0.5,
-      emissive: new THREE.Color("#FFFFFF"), emissiveMap: shroomCapTex, emissiveIntensity: 1.5,
+      color: new THREE.Color("#FFFFFF"), roughness: 0.42,
+      emissive: new THREE.Color("#2E9FD8"), emissiveIntensity: 0.38,
       vertexColors: true, side: THREE.DoubleSide,
     });
     const rt: Runtime = {
@@ -4876,16 +4893,33 @@ function updateStills(rt: Runtime, p: VoxelLand3DProps, loader: THREE.TextureLoa
     }
   }
   const shroomStems: THREE.BufferGeometry[] = [], shroomCaps: THREE.BufferGeometry[] = [];
+  let dreamshroomCount = 0;
   for (const ms of p.moonShrooms) {
     const gt = land.byTileId.get(ms.tileId);
     if (!gt) continue;
     const cc = centreTop(gt);
-    const s = 0.35 + ms.growth * 0.85;
-    growShroom(cc.x, cc.y, hexZ(cc.top), s, hash3(cc.x, cc.y, 5) * Math.PI * 2, shroomStems, shroomCaps);
-    if (ms.growth > 0.4) growShroom(cc.x + 0.55, cc.y + 0.3, hexZ(cc.top), s * 0.68, hash3(cc.y, cc.x, 6) * Math.PI * 2, shroomStems, shroomCaps);
-    if (ms.growth > 0.7) growShroom(cc.x - 0.42, cc.y + 0.5, hexZ(cc.top), s * 0.55, hash3(cc.x, cc.y, 7) * Math.PI * 2, shroomStems, shroomCaps);
-    addShroomLight(cc.x, cc.y, hexZ(cc.top) + 1.7 * s);
+    growShroomArray(cc.x, cc.y, hexZ(cc.top), ms.tileId * 31 + 7, ms.growth, 2.0, 2.6, shroomStems, shroomCaps);
+    dreamshroomCount += 7;
+    addShroomLight(cc.x, cc.y, hexZ(cc.top) + 2.2 * (0.3 + ms.growth));
   }
+  // Dream Shroom wedges (dream-wheat): the 2D stage sprite is
+  // retired — an array of the 3D model stands on each wedge,
+  // stems growing on the harvest clock, cap in proportion.
+  for (const b of p.buildings) {
+    if (b.buildingType !== "dream-wheat") continue;
+    const gt = land.byTileId.get(b.tileId);
+    if (!gt) continue;
+    const cc = centreTop(gt);
+    const wedge = typeof b.wedge === "number" ? b.wedge : 0;
+    const a = wedge / 6 * Math.PI * 2 + Math.PI / 6;
+    const wx = cc.x + Math.cos(a) * 1.55, wy = cc.y + Math.sin(a) * 1.55;
+    growShroomArray(wx, wy, hexZ(cc.top), (b.id ?? b.tileId) * 17 + wedge, dreamshroomGrowth(b), 1.45, 1.5, shroomStems, shroomCaps);
+    dreamshroomCount += 7;
+    addShroomLight(wx, wy, hexZ(cc.top) + 1.8);
+  }
+  (rt as any).dreamshroomCount = dreamshroomCount;
+  (window as any).__v08Dreamshrooms = { count: dreamshroomCount, arrays: dreamshroomCount / 7,
+    specs: dreamshroomArray(7, 1, 1).map(s => ({ stem: +s.stemHeight.toFixed(3), cap: +s.capRadius.toFixed(3), ratio: +(s.capRadius / s.stemHeight).toFixed(3) })) };
   if (shroomStems.length) {
     rt.stillGroup.add(new THREE.Mesh(mergeGeoms(shroomStems), rt.shroomStemMat));
     rt.stillGroup.add(new THREE.Mesh(mergeGeoms(shroomCaps), rt.shroomCapMat));

@@ -60,6 +60,7 @@ import { useCourtMarks } from "./courtMarks";
 import { trackPlayer, type TrackData } from "./trackPlayer";
 import Battleground from "./Battleground";
 import BuildingMenu, { buildingImage, wheatStageImage, dreamWeedStageImage } from "./BuildingMenu";
+import { DreamshroomArraySvg, dreamshroomGrowth } from "./dreamshroomArray";
 import WarGrounds from "./WarGrounds";
 import type { MapWorking, GrimoireState, PackView, BuildPiece, MoonShroom, RuneStanding, Shrub, DarkGrowth, WardingView, AlchemyView, StarSeed, IncursionColumn, LootEntry, DropEventView, RoomPackMode, BattleStateView } from "./api";
 import { BACKPACK_FACE, faceForDrop, filterForDrop, dropSize, type DropLike } from "./dropFaces";
@@ -6629,16 +6630,9 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
                   }
                 }}
                 style={{ cursor: demoMode ? "pointer" : (pendingTile !== null || moveTargeting) ? "default" : "pointer" }}>
-                <image
-                  href={wheatStageImage(b)}
-                  x={bpx.x - wSize / 2}
-                  y={bpx.y - wSize / 2}
-                  width={wSize}
-                  height={wSize}
-                  preserveAspectRatio="xMidYMid meet"
-                  opacity={isBuilding ? 0.7 : 1}
-                  style={isBuilding ? { filter: `drop-shadow(0 0 ${12 / zoom}px #ffcc88)` } : undefined}
-                />
+                <g transform={`translate(${bpx.x},${bpx.y + wSize * 0.32})`} opacity={isBuilding ? 0.7 : 1}>
+                  <DreamshroomArraySvg seed={b.id} growth={dreamshroomGrowth(b)} size={wSize} />
+                </g>
                 {isBuilding && (
                   <text x={bpx.x} y={bpx.y + wSize * 0.4} textAnchor="middle" fontSize={8 / zoom} fill="#ffcc88">
                     ⏱ {readyMin >= 60 ? `${Math.floor(readyMin/60)}h${readyMin%60}m` : `${readyMin}m`}
@@ -13361,7 +13355,7 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
                               style={{ cursor: taken ? "default" : "pointer" }}
                               onClick={() => { if (!taken) setPendingWedge(w); }} />
                             {shroom
-                              ? <image href={wheatStageImage(shroom)} x={c.x - 17} y={c.y - 17} width={34} height={34} preserveAspectRatio="xMidYMid meet" pointerEvents="none" />
+                              ? <g transform={`translate(${c.x},${c.y + 11})`}><DreamshroomArraySvg seed={shroom.id} growth={dreamshroomGrowth(shroom)} size={34} /></g>
                               : <text x={c.x} y={c.y + 5} textAnchor="middle" fontSize={15} fill={chosen ? "#ffd700" : "rgba(255,215,0,0.75)"} pointerEvents="none">＋</text>}
                           </g>
                         );
