@@ -72,9 +72,9 @@ export function dreamshroomArray(seed: number, growth: number, baseHeight = 1): 
   const out: DreamshroomSpec[] = [];
   const n = 7;
   for (let i = 0; i < n; i++) {
-    const ring = i === 0 ? 0 : 0.34 + hash(seed, i * 3) * 0.3;
+    const ring = i === 0 ? 0 : 0.9 + hash(seed, i * 3) * 0.55; // larger mushroom ring (Nigel 2026-12-26): caps clear each other, no clump
     const a = i === 0 ? 0 : (i - 1) / (n - 1) * Math.PI * 2 + hash(seed, i) * 0.7;
-    const heightFactor = i === 0 ? 1.5 : 0.38 + Math.pow(hash(seed, i * 7), 1.35) * 1.08; // taller variation
+    const heightFactor = i === 0 ? 1.7 : 0.25 + Math.pow(hash(seed, i * 7), 1.6) * 1.4; // wide size variation, not similar (Nigel 2026-12-26)
     const local = Math.max(0, Math.min(1, g * n - i));
     const eased = local * local * (3 - 2 * local);
     const stemHeight = baseHeight * heightFactor * (0.03 + 0.97 * eased);
