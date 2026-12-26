@@ -32,6 +32,8 @@ check("true 3D form law, no flat silhouette", law.includes("volumetric-3d") && l
 check("cap peak + tilt + conical gills in law", law.includes("capPeak") && law.includes("gillDepth") && vox.includes("blade fins") && vox.includes("makeRotationY(s.tilt)"));
 check("gill outer ring IS cap rim ring, exact edge alignment", law.includes("DREAMSHROOM_GILL_RINGS") && law.includes("[DREAMSHROOM_RIM[0], DREAMSHROOM_RIM[1] / 0.37]") && vox.includes("DREAMSHROOM_GILL_RINGS") && !law.includes("* 0.94") && !vox.includes("* 0.94"));
 check("3D wedges + moon shrooms grow arrays", vox.includes("growShroomArray(wx, wy") && vox.includes("growShroomArray(cc.x, cc.y"));
+check("cap tilt pivots at attachment hub, stem embeds there", law.includes("DREAMSHROOM_HUB_Z_FRAC") && law.includes("tilt pivots at attachment hub") && vox.includes("topZ + s.capHeight * DREAMSHROOM_HUB_Z_FRAC"));
+check("mushrooms saturated cyan, not blue-grey", law.includes("never blue-grey") && vox.includes("#00CFFF") && vox.includes("#00F2FF") && !vox.includes("#2E9FD8"));
 await import("../server/dist/index.js");
 await sleep(2500);
 async function call(action, args, token) {
