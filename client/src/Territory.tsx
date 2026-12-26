@@ -58,6 +58,7 @@ import { trackPlayer, type TrackData } from "./trackPlayer";
 import Battleground from "./Battleground";
 import BuildingMenu, { buildingImage, dreamWeedStageImage } from "./BuildingMenu";
 import { DreamshroomArraySvg, dreamshroomGrowth } from "./dreamshroomArray";
+import { ChampionsHallSvg, CHAMPIONS_HALL_BASE_FRACTION } from "./championsHall";
 import WarGrounds from "./WarGrounds";
 import type { MapWorking, GrimoireState, PackView, BuildPiece, MoonShroom, RuneStanding, Shrub, DarkGrowth, WardingView, AlchemyView, StarSeed, IncursionColumn, LootEntry, DropEventView, RoomPackMode, BattleStateView } from "./api";
 import { BACKPACK_FACE, faceForDrop, filterForDrop, dropSize, type DropLike } from "./dropFaces";
@@ -6570,6 +6571,12 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
                   }
                 }}
                 style={{ cursor: demoMode ? "pointer" : (pendingTile !== null || moveTargeting) ? "default" : ["dream-wheat", "dream-weed", "sky-bloom", "hall-of-champions"].includes(b.buildingType) ? "pointer" : "default" }}>
+                {b.buildingType === "hall-of-champions" ? (
+                  <g transform={`translate(${bpx.x},${bpx.y + s * 0.42})`} opacity={isBuilding ? 0.85 : 1}>
+                    {/* GN hall mesh, base = 90% of territory face width (2.17s) */}
+                    <ChampionsHallSvg seed={b.id * 31 + 7} size={2.17 * s * CHAMPIONS_HALL_BASE_FRACTION} buildFrac={isBuilding ? 0.45 : 1} />
+                  </g>
+                ) : (
                 <image
                   href={b.buildingType === "dream-weed" ? dreamWeedStageImage(b) : buildingImage(b.buildingType)}
                   x={place ? bpx.x - place.cx * pW : bpx.x - bs * (b.buildingType === "dream-tree" ? 1 : 0.5)}
@@ -6580,6 +6587,7 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
                   opacity={isBuilding ? 0.7 : isDormant ? 0.4 : 1}
                   style={isBuilding ? { filter: `drop-shadow(0 0 ${12 / zoom}px #ffcc88)` } : undefined}
                 />
+                )}
                 {isBuilding && (
                   <text x={bpx.x} y={bpx.y + bs * 0.4} textAnchor="middle" fontSize={8 / zoom} fill="#ffcc88">
                     ⏱ {readyMin >= 60 ? `${Math.floor(readyMin/60)}h${readyMin%60}m` : `${readyMin}m`}
