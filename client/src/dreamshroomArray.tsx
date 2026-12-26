@@ -2,7 +2,7 @@
    dreamshrooms with an array of the Blender dreamshroom
    (your_files/dreamshroom-blender/dreamshroom.py, from his
    dream-shroom art). One law every face: wide tilted conical
-   cap, pointed rim, white core to cyan/blue rim, exactly ONE
+   cap, pointed rim, white core to saturated CYAN rim (never blue-grey, Nigel 2026-12-26), exactly ONE
    stem per mushroom meeting the CENTRE of the cap underside,
    stem height varies per mushroom and grows over time ONE AT
    A TIME (Nigel, 2026-12-25), cap and stem radii grow in
@@ -41,6 +41,12 @@ export const DREAMSHROOM_RIM: [number, number] = [0.97, 0.09];
 export const DREAMSHROOM_GILL_RINGS: [number, number][] = [
   [0, 0.34], [0.45, 0.30], [0.80, 0.26], [DREAMSHROOM_RIM[0], DREAMSHROOM_RIM[1] / 0.37],
 ];
+/** Attachment hub: centre of cap underside, as a fraction of
+ *  capHeight. Cap tilt pivots HERE and the stem top embeds to
+ *  HERE — pivoting below the cap shifted the whole cap sideways
+ *  off its stem (Nigel, 2026-12-26: "caps are attached to the
+ *  wrong side of the stem"). */
+export const DREAMSHROOM_HUB_Z_FRAC = 0.34;
 function hash(seed: number, i: number) {
   let h = (seed * 2654435761 + i * 40503) >>> 0;
   h = (h ^ (h >> 13)) * 1274126177 >>> 0;
@@ -66,9 +72,9 @@ export function dreamshroomArray(seed: number, growth: number, baseHeight = 1): 
   const out: DreamshroomSpec[] = [];
   const n = 7;
   for (let i = 0; i < n; i++) {
-    const ring = i === 0 ? 0 : 0.34 + hash(seed, i * 3) * 0.3;
+    const ring = i === 0 ? 0 : 0.9 + hash(seed, i * 3) * 0.55; // larger mushroom ring (Nigel 2026-12-26): caps clear each other, no clump
     const a = i === 0 ? 0 : (i - 1) / (n - 1) * Math.PI * 2 + hash(seed, i) * 0.7;
-    const heightFactor = i === 0 ? 1.5 : 0.38 + Math.pow(hash(seed, i * 7), 1.35) * 1.08; // taller variation
+    const heightFactor = i === 0 ? 1.7 : 0.25 + Math.pow(hash(seed, i * 7), 1.6) * 1.4; // wide size variation, not similar (Nigel 2026-12-26)
     const local = Math.max(0, Math.min(1, g * n - i));
     const eased = local * local * (3 - 2 * local);
     const stemHeight = baseHeight * heightFactor * (0.03 + 0.97 * eased);
@@ -83,7 +89,7 @@ export function dreamshroomArray(seed: number, growth: number, baseHeight = 1): 
       curveDir: hash(seed, i * 19) * Math.PI * 2,
       bulbRadius: capRadius * 0.10, gillGlow: 0.65 + hash(seed, i * 23) * 0.35,
       capPeak: capRadius * 0.30, tilt: 0.10 + hash(seed, i * 29) * 0.12,
-      gillDepth: capRadius * 0.78 * 0.34,
+      gillDepth: capRadius * 0.78 * DREAMSHROOM_HUB_Z_FRAC,
     });
   }
   return out;
@@ -137,8 +143,10 @@ function ringFaces(rings: V3[][], colors: [number, number, number][], emissive: 
 }
 function mushroomFaces(s: DreamshroomSpec, ox: number, oy: number, scale: number, out: MeshFace[]) {
   const ct = Math.cos(s.tilt), st = Math.sin(s.tilt), cy = Math.cos(s.yaw), sy = Math.sin(s.yaw);
+  const hubZ = s.gillDepth;
   const capPlace = (x: number, y: number, z: number): V3 => {
-    const x2 = x * ct + z * st, z2 = -x * st + z * ct;      // tilt about underside centre
+    const zr = z - hubZ;
+    const x2 = x * ct + zr * st, z2 = hubZ - x * st + zr * ct; // tilt pivots at attachment hub, cap stays centred on stem
     return [ox + (x2 * cy - y * sy) * scale, oy + (x2 * sy + y * cy) * scale,
             (s.stemHeight + z2) * scale];
   };
@@ -155,8 +163,8 @@ function mushroomFaces(s: DreamshroomSpec, ox: number, oy: number, scale: number
     }
     capRings.push(ring);
     const t = Math.pow(Math.min(1, r), 0.55) * (1 - 0.55 * (h / 0.37));
-    const ao = 0.62 + 0.38 * (h / 0.37);
-    capCols.push([(240 + (35 - 240) * t) * ao, (255 + (188 - 255) * t) * ao, 255 * ao]);
+    const ao = 0.78 + 0.22 * (h / 0.37);
+    capCols.push([(120 + (0 - 120) * t) * ao, 255 * ao, 255 * ao]); // white core -> saturated cyan, never blue-grey
   }
   ringFaces(capRings, capCols, 0.22, out, s.order * 101);
   // conical gill underside with blade fins hanging below the cone
@@ -171,7 +179,7 @@ function mushroomFaces(s: DreamshroomSpec, ox: number, oy: number, scale: number
         zf * s.capHeight - (fin ? s.capHeight * 0.20 : 0) - 0.07 * Math.max(0, -ca) * rf * s.capRadius));
     }
     gillRings.push(ring);
-    gillCols.push([30, 215 * s.gillGlow, 245 * s.gillGlow]);
+    gillCols.push([0, 255 * s.gillGlow, 255 * s.gillGlow]);
   }
   // alternate blade brightness by splitting emissive shade via jitter seed
   ringFaces(gillRings, gillCols, 0.85, out, s.order * 57 + 3);
@@ -184,11 +192,11 @@ function mushroomFaces(s: DreamshroomSpec, ox: number, oy: number, scale: number
     for (let i = 0; i < sseg; i++) {
       const a = i / sseg * Math.PI * 2;
       ring.push([ox + (cx + Math.cos(a) * rad) * scale, oy + (cyy + Math.sin(a) * rad) * scale,
-                 s.stemHeight * (1 - f) * scale]);
+                 (s.stemHeight + s.gillDepth) * (1 - f) * scale]); // stem top embeds to attachment hub
     }
     stemRings.push(ring);
     const ao = Math.max(0.35, Math.min(1, f < 0.2 ? 0.5 + f * 2.4 : f > 0.82 ? 1 - (f - 0.82) * 1.7 : 1));
-    stemCols.push([205 * ao, 248 * ao, 255 * ao]);
+    stemCols.push([70 * ao, 255 * ao, 255 * ao]);
   }
   ringFaces(stemRings, stemCols, 0.18, out, s.order * 71 + 9);
 }
@@ -234,7 +242,7 @@ export function DreamshroomArraySvg({ seed, growth, size }: { seed: number; grow
           <ellipse cx={project([s.dx * size, s.dy * size, 0])[0]} cy={project([s.dx * size, s.dy * size, 0])[1] + size * 0.012}
                    rx={s.capRadius * 1.15} ry={s.capRadius * 0.34} fill="#02141c" opacity={0.40} />
           <ellipse cx={project([s.dx * size, s.dy * size, s.stemHeight * 0.72])[0]} cy={project([s.dx * size, s.dy * size, s.stemHeight * 0.72])[1]}
-                   rx={s.capRadius * 1.45} ry={s.capRadius * 0.85} fill="#19d8f2"
+                   rx={s.capRadius * 1.45} ry={s.capRadius * 0.85} fill="#00eaff"
                    opacity={0.16 * s.gillGlow} filter={`url(#${gid}-glow)`} />
         </g>
       ))}

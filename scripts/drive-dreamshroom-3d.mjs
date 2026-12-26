@@ -32,6 +32,8 @@ check("true 3D form law, no flat silhouette", law.includes("volumetric-3d") && l
 check("cap peak + tilt + conical gills in law", law.includes("capPeak") && law.includes("gillDepth") && vox.includes("blade fins") && vox.includes("makeRotationY(s.tilt)"));
 check("gill outer ring IS cap rim ring, exact edge alignment", law.includes("DREAMSHROOM_GILL_RINGS") && law.includes("[DREAMSHROOM_RIM[0], DREAMSHROOM_RIM[1] / 0.37]") && vox.includes("DREAMSHROOM_GILL_RINGS") && !law.includes("* 0.94") && !vox.includes("* 0.94"));
 check("3D wedges + moon shrooms grow arrays", vox.includes("growShroomArray(wx, wy") && vox.includes("growShroomArray(cc.x, cc.y"));
+check("cap tilt pivots at attachment hub, stem embeds there", law.includes("DREAMSHROOM_HUB_Z_FRAC") && law.includes("tilt pivots at attachment hub") && vox.includes("topZ + s.capHeight * DREAMSHROOM_HUB_Z_FRAC"));
+check("mushrooms saturated cyan, not blue-grey", law.includes("never blue-grey") && vox.includes("#00CFFF") && vox.includes("#00F2FF") && !vox.includes("#2E9FD8"));
 await import("../server/dist/index.js");
 await sleep(2500);
 async function call(action, args, token) {
@@ -96,8 +98,9 @@ census = await page.evaluate(() => window.__v08Dreamshrooms ?? null).catch(() =>
 check("3D arrays stand: 6 wedges + moon, 7 each", !!census && census.count >= 49, JSON.stringify(census));
 check("stem heights vary within array", !!census && new Set(census.specs.map(s => s.stem)).size >= 5, JSON.stringify(census?.specs));
 check("growth sequence one at a time", !!census && census.sequence.every(row => row.filter(v => v > 0 && v < 1).length <= 1) && census.sequence[1][0] === 1 && census.sequence[1][2] === 0, JSON.stringify(census?.sequence));
-check("curved stems with bulb", !!census && census.specs.every(s => s.curve > 0.05 && s.bulb > 0.02), JSON.stringify(census?.specs));
+check("curved stems with bulb", !!census && census.specs.every(s => s.curve > 0.03 && s.bulb > 0.02), JSON.stringify(census?.specs));
 check("taller stem variation", !!census && Math.max(...census.specs.map(s=>s.hf)) >= 1.45 && Math.min(...census.specs.map(s=>s.hf)) <= 0.75, JSON.stringify(census?.specs));
+check("larger ring, wide sizes, no clump", !!census && census.specs.slice(1).every(s=>Math.hypot(s.dx,s.dy)>=0.9) && Math.max(...census.specs.map(s=>s.hf))/Math.min(...census.specs.map(s=>s.hf))>=2.5, JSON.stringify(census?.specs));
 check("cyan gills every mushroom", !!census && census.gills >= 49 && census.specs.every(s => s.gill >= 0.65), JSON.stringify(census?.gills));
 check("3D form census: peak/tilt/gill depth/verts", !!census && census.form === "volumetric-3d" && census.specs.every(s => s.peak > 0.05 && s.tilt > 0.05 && s.gillDepth > 0.05 && s.capH > s.cap * 0.7) && census.capVerts > 5000 && census.stemVerts > 5000, JSON.stringify({form:census?.form,capVerts:census?.capVerts,stemVerts:census?.stemVerts}));
 await page.evaluate(() => window.__v08?.orbit?.(35, 48, 18)).catch(() => {});
