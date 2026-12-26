@@ -113,7 +113,7 @@ import shrubArt from "./assets/shrubs/shrub.png";
 import { grassFrameAt, GRASS_SEQS } from "./grassFx";
 import { BRAMBLE_FRAMES } from "./brambleFx";
 import { windLeanDeg, bendDeg, grassThickness, seedMote } from "./rootGrowthFx";
-import { bendMode, bendOrbitAt, bendOrbitCount, bendSpecs, bendOrbitRadius, tideOrbRadius, tideWaveDims, BEND_BODY_SIZE, BEND_MAX_AWOKIN, type BendElement, type BendMode } from "./elementalBendingFx";
+import { bendSpecs, tideOrbRadius, tideWaveDims, type BendElement } from "./elementalBendingFx";
 import seedBeaconArt from "./assets/starseed/beacon.png";
 import rockColor from "./assets/voxel/rock-color.jpg";
 import rockNormal from "./assets/voxel/rock-normalgl.jpg";
@@ -6129,17 +6129,6 @@ function advanceFx(rt: Runtime, now: number) {
   }
 }
 
-/** ELEMENTAL BENDING in 3D (Nigel, 2026-12-23): Stone
- * guard bricks (true hex prisms, corners 30+60k) orbit
- * level; Root wears his bramble flipbook spiralling up;
- * Fire embers (his matter-shard frames, ember-tinted)
- * orbit and cool; Sky air turns in a vortex funnel.
- * Drawn only while the element's own whim is being
- * worked (bendMode) — no idle/defend orbit pose
- * (Nigel, 2026-12-24); the landed effect draws as bend
- * work where it changed the ground. Particles shed
- * into the shared fx pool with
- * each element's physics (bendSpecs). Capped bodies. */
 const _brambleTexCache = new Map<string, THREE.Texture>();
 function brambleTexture(src: string): THREE.Texture {
   let t = _brambleTexCache.get(src);
@@ -6147,86 +6136,16 @@ function brambleTexture(src: string): THREE.Texture {
   return t;
 }
 function advanceBending(rt: Runtime, now: number) {
-  const p = _propsRef?.current; if (!p) return;
-  const t = now / 1000;
-  const want = new Map<number, { el: BendElement; mode: BendMode; count: number; power: number }>();
-  for (const life of p.passiveLives ?? []) {
-    const g = rt.glides.get(`aw:${life.awakenedId}`); if (!g) continue;
-    const foeNear = (p.wanderers ?? []).some((wd: any) =>
-      Math.hypot(wd.posQ - g.curQ, wd.posR - g.curR) <= 2.2);
-    const mode = bendMode(life.element, life.intent, foeNear);
-    if (!mode) continue;
-    want.set(life.awakenedId, { el: life.element as BendElement, mode,
-      count: bendOrbitCount(life.element as BendElement, mode, life.power ?? 2),
-      power: life.power ?? 2 });
-  }
-  const ranked = [...want.entries()];
-  const keep = new Set(ranked.slice(0, BEND_MAX_AWOKIN).map(([id]) => id));
-  for (const [id, rec] of rt.bendBodies) {
-    if (keep.has(id)) continue;
-    rt.flightGroup.remove(rec.group); disposeGroup(rec.group); rt.bendBodies.delete(id);
-  }
-  for (const [id, w] of ranked.slice(0, BEND_MAX_AWOKIN)) {
-    const g = rt.glides.get(`aw:${id}`); if (!g) continue;
-    const key = `${w.el}:${w.mode}:${w.count}`;
-    let rec = rt.bendBodies.get(id);
-    if (!rec || rec.key !== key) {
-      if (rec) { rt.flightGroup.remove(rec.group); disposeGroup(rec.group); }
-      const group = new THREE.Group(); group.renderOrder = 8;
-      const bodies: THREE.Object3D[] = [];
-      for (let i = 0; i < w.count; i++) {
-        let body: THREE.Object3D;
-        if (w.el === "stone") {
-          // SCALE TRUTH (Nigel's photo): a guard brick is
-          // ONE map brick — exact lattice radius, one edge
-          // tall, rock skin, the carried-brick road. The
-          // old scaled meteor geometry read as a conjured
-          // cluster 2.85x too large.
-          const topB = new Bucket();
-          addPrism(topB, topB, 0, 0, 1, PRISM_R, MATTER.rock.span);
-          body = topB.build(rt.mats.rock) ?? new THREE.Group();
-        } else if (w.el === "sky") {
-          // Sky has no body art of Nigel's to wear: the
-          // vortex is its tangential air particles alone,
-          // never tinted shard art standing in for wind.
-          body = new THREE.Group();
-        } else {
-          const tex = w.el === "root"
-            ? brambleTexture(BRAMBLE_FRAMES[Math.floor(BRAMBLE_FRAMES.length * 0.7)])
-            : rt.shardFrameTex[i % rt.shardFrameTex.length];
-          const spr = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex,
-            color: new THREE.Color(w.el === "root" ? "#ffffff" : ELEMENT_FX[w.el]),
-            transparent: true, depthWrite: false, fog: false }));
-          const sc = BEND_BODY_SIZE[w.el];
-          spr.scale.set(sc, sc * (w.el === "fire" ? 0.53 : 0.8), 1);
-          body = spr;
-        }
-        group.add(body); bodies.push(body);
-      }
-      rt.flightGroup.add(group);
-      rec = { key, group, bodies, lastEmit: 0 };
-      rt.bendBodies.set(id, rec);
-    }
-    const cx = g.spr.position.x, cy = g.spr.position.y, cz = g.spr.position.z;
-    const radius = bendOrbitRadius(w.mode);
-    rec.bodies.forEach((body, i) => {
-      const at = bendOrbitAt(w.el, i, w.count, t + id * 0.37, w.mode);
-      body.position.set(cx + at.x * radius, cy + at.y * radius, cz - 0.6 + at.z * 1.1);
-      // no spin: a real brick held by mind does not tumble
-      if (body instanceof THREE.Mesh) body.rotation.set(0, 0, 0);
-      const m = (body as THREE.Sprite).material as THREE.SpriteMaterial | undefined;
-      if (m && "opacity" in m) m.opacity = Math.max(0.08, at.alpha);
-    });
-    (window as any).__v08Bending = { awokin: rt.bendBodies.size,
-      stoneBrickR: Math.round(PRISM_R * 1000) / 1000, hexH: Math.round(HEX_HEIGHT * 1000) / 1000,
-      orbitRadius: radius, bodySize: BEND_BODY_SIZE[w.el], at: Date.now() };
-    const cadence = 190;
-    if (now - rec.lastEmit > cadence) {
-      rec.lastEmit = now;
-      spawnFx(rt, bendSpecs(w.el, id * 31 + Math.floor(now / cadence), 3, w.mode),
-        cx, cy, cz + 0.4, cz - 1.2, ELEMENT_FX[w.el], 1.4);
-    }
-  }
+  // NO SPRITES FOLLOWING (Nigel, 2026-12-26): orbiting
+  // bodies were the only evidence of bending and the
+  // terrain showed nothing lasting. Bending now moves
+  // real eighths/water/sprigs/imbued in the land itself
+  // (server bendTerrainLasting); the landed change draws
+  // as bend work at the columns it changed. No body
+  // follows the Awokin.
+  for (const [, rec] of rt.bendBodies) { rt.flightGroup.remove(rec.group); disposeGroup(rec.group); }
+  rt.bendBodies.clear();
+  (window as any).__v08Bending = { awokin: 0, bodies: 0, at: now };
 }
 /** THE NEW HEX BRICK in 3D: a true hex prism, corners
  *  30+60k degrees, radius S/sqrt(3) for its span S (hex

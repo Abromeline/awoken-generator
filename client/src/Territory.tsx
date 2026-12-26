@@ -104,7 +104,7 @@ import { setRainAudio } from "./rainAudio";
 import { BRAMBLE_GROW_MS, BRAMBLE_MOTE_GROW_MS, BRAMBLE_ASPECT, BRAMBLE_DRAW_W, BRAMBLE_CENTRE_OFF, BRAMBLE_BASE_OFF, BRAMBLE_MOTE_SCALE, brambleFrameAt, brambleMoteFrameAt } from "./brambleFx";
 import { GRASS_SEQS, GRASS_DRAW_W, grassFrameAt, grassTuftSeat, grassTuftSeatWide } from "./grassFx";
 import { windLeanDeg, bendDeg, grassThickness } from "./rootGrowthFx";
-import { bendMode, bendOrbitAt, bendOrbitCount } from "./elementalBendingFx";
+import { bendMode } from "./elementalBendingFx";
 import { targetProfilesFor, targetWordsFor, profileAccepts } from "./workingTargets";
 import { useEnemyArt } from "./enemyArt";
 import { EnemyFaceSvgImage } from "./EnemyFace";
@@ -6825,36 +6825,6 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
                       x={kx - aws / 2} y={ky + baseAhs / 2 - ahs}
                       width={aws} height={ahs} />
                     </g>
-                    {/* ELEMENTAL BENDING, flat face: drawn
-                        only while the element's own whim is
-                        being worked (bendMode) — never an
-                        idle/defend pose (Nigel, 2026-12-24).
-                        The landed effect draws as bend work
-                        where it changed the ground. */}
-                    {(() => {
-                      const life = passiveLives.find(l => l.awakenedId === a.id);
-                      if (!life) return null;
-                      const foeNear = wanderers.some((wd: any) =>
-                        Math.hypot(wd.posQ - t.q, wd.posR - t.r) <= 2.2);
-                      const mode = bendMode(life.element, life.intent, foeNear);
-                      if (!mode) return null;
-                      const el = life.element as "stone" | "root" | "fire" | "sky";
-                      const count = bendOrbitCount(el, mode, life.power ?? 2);
-                      const bt = marchNow / 1000 + a.id * 0.37;
-                      const rad = (mode === "defend" ? 17 : 14) * lvlScale / zoom;
-                      return (
-                        <g pointerEvents="none" data-elemental-bending={`${el}-${mode}`}>
-                          {Array.from({ length: count }, (_, i) => {
-                            const at = bendOrbitAt(el, i, count, bt, mode);
-                            return <circle key={i}
-                              cx={kx + at.x * rad}
-                              cy={ky - ahs * 0.32 + at.y * rad * 0.55 - at.z * 7 * lvlScale / zoom}
-                              r={(el === "stone" ? 3.4 : 2.6) * lvlScale / zoom}
-                              fill={ELEMENT_FX[el]} opacity={Math.max(0.15, at.alpha * 0.9)} />;
-                          })}
-                        </g>
-                      );
-                    })()}
                     {/* The posture mark over a figure's head:
                         the ⚔ that named an attack order is
                         struck with the order itself (Nigel,
