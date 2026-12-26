@@ -831,6 +831,11 @@ sqlite.exec(`CREATE TABLE IF NOT EXISTS territory_column_state (
     sqlite.exec(`ALTER TABLE territory_column_state ADD COLUMN rim_spread INTEGER NOT NULL DEFAULT 0`);
     sqlite.exec(`UPDATE territory_column_state SET rim_spread = 1 WHERE tile_id IN (SELECT id FROM territory_tiles WHERE frontier_relief > 0)`);
   }
+  // FINE TERRAIN HEIGHTS (Nigel, 2026-12-26): eighths
+  // default 0 — existing world stands exactly as served.
+  if (!columnCols.some((col) => col.name === "surface_eighths")) {
+    sqlite.exec(`ALTER TABLE territory_column_state ADD COLUMN surface_eighths INTEGER NOT NULL DEFAULT 0`);
+  }
 }
 sqlite.exec(`CREATE TABLE IF NOT EXISTS passive_lives (
   id INTEGER PRIMARY KEY AUTOINCREMENT,

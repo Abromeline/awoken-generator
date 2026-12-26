@@ -455,6 +455,8 @@ export interface GenColumn {
    *  grain attune acts. 0 for every column of an unshaped
    *  tile, which is every column at a world's birth. */
   offset: number;
+  /** Fine surface eighths 0..7 atop whole bricks (2026-12-26). */
+  eighths: number;
   skin: Skin;
   tileId: number;
   /** Distance from the tile centre, in steps. */
@@ -695,10 +697,12 @@ function generateTile(
     // the taper depth — the cursed mirror is the stronger
     // reading of Nigel's word, flagged for his eye.
     const shaped = new Map<string, number>();
+    const shapedEighths = new Map<string, number>();
     const shapedBottom = new Map<string, number>();
     const purifiedCols = new Set<string>();
     if (t.columns) for (const c of t.columns) {
       shaped.set(`${c.i},${c.j}`, c.offset);
+      if (c.eighths) shapedEighths.set(`${c.i},${c.j}`, Math.max(0, Math.min(7, c.eighths)));
       if (typeof c.bottom === "number") shapedBottom.set(`${c.i},${c.j}`, c.bottom);
       if (c.purified) purifiedCols.add(`${c.i},${c.j}`);
     }
@@ -712,10 +716,11 @@ function generateTile(
       const mirror = offset < 0 ? offset
         : Math.max(shapedBottom.get(`${i},${j}`) ?? offset, offset);
       const raise = mirror + rubble;
-      const top = crown + offset + rubble;
-      const bottom = Math.min(crown - taperDepth + 1 - raise, top - 1);
+      const eighths = shapedEighths.get(`${i},${j}`) ?? 0;
+      const top = crown + offset + eighths / 8 + rubble;
+      const bottom = Math.min(crown - taperDepth + 1 - raise, Math.floor(top) - 1);
       cols.push({
-        i, j, x: w.x, y: w.y, top, bottom, offset,
+        i, j, x: w.x, y: w.y, top, bottom, offset, eighths,
         skin: columnSkin(t, i * 131 + j * 17, purifiedCols.has(`${i},${j}`)),
         tileId: t.id, dist: off.dist, rubble, raise, taperDepth, floating: (t.z ?? 0) >= 2,
       });
@@ -730,9 +735,11 @@ function generateTile(
   // column stands at the crown — the list is attunement's
   // stored work, never a dealing of this generator's.
   const shaped = new Map<string, number>();
+  const shapedEighths = new Map<string, number>();
   const shapedBottom = new Map<string, number>();
   if (t.columns) for (const c of t.columns) {
     shaped.set(`${c.i},${c.j}`, c.offset);
+    if (c.eighths) shapedEighths.set(`${c.i},${c.j}`, Math.max(0, Math.min(7, c.eighths)));
     // PASSIVE LIVES: thickness is stored, not derived —
     // the bottom hex an Awokin flew underneath to place.
     if (typeof c.bottom === "number") shapedBottom.set(`${c.i},${c.j}`, c.bottom);
@@ -750,7 +757,7 @@ function generateTile(
       const w = latticeToWorld(c.i, c.j);
       cols.push({
         i: c.i, j: c.j, x: w.x, y: w.y, top: crown, bottom: crown - 1,
-        offset: 0, skin: columnSkin(t, c.i * 131 + c.j * 17),
+        offset: 0, eighths: 0, skin: columnSkin(t, c.i * 131 + c.j * 17),
         tileId: t.id, dist: hexDist(c.i - centre.i, c.j - centre.j),
         rubble: 0, raise: 0, taperDepth: 1, floating: (t.z ?? 0) >= 2,
       });
@@ -791,7 +798,8 @@ function generateTile(
     // attunement's own stored work on that column, served
     // in the tile's difference list.
     const offset = shaped.get(`${i},${j}`) ?? 0;
-    const top = crown + offset + rubble;
+    const eighths = shapedEighths.get(`${i},${j}`) ?? 0;
+    const top = crown + offset + eighths / 8 + rubble;
     // The underside: THE APPROVED FORM (Nigel, 2026-12-10).
     // Straight 2 hexes below the territory surface, then
     // the island's one joined taper stepping down in
@@ -806,9 +814,9 @@ function generateTile(
     const raise = (shapedBottom.get(`${i},${j}`) ?? Math.max(0, offset)) + rubble;
     const taperDepth = taperDepthCubes(
       hexDist(i - island.centre.i, j - island.centre.j), island.maxDist);
-    const bottom = Math.min(crown - taperDepth + 1 - raise, top - 1);
+    const bottom = Math.min(crown - taperDepth + 1 - raise, Math.floor(top) - 1);
     cols.push({
-      i, j, x: w.x, y: w.y, top, bottom, offset,
+      i, j, x: w.x, y: w.y, top, bottom, offset, eighths,
       skin: columnSkin(t, i * 131 + j * 17),
       tileId: t.id, dist: off.dist, rubble, raise, taperDepth, floating: (t.z ?? 0) >= 2,
     });
@@ -938,7 +946,7 @@ export function generateLand(tiles: TerritoryTile[]): GenLand {
 export function tileStructKey(t: TerritoryTile, dark = false): string {
   const cols = t.columns?.length
     ? [...t.columns].sort((a, b) => a.i - b.i || a.j - b.j)
-      .map((c) => `${c.i},${c.j}+${c.offset}/${c.bottom ?? ""}${c.purified ? "p" : ""}`).join(",")
+      .map((c) => `${c.i},${c.j}+${c.offset}.${c.eighths ?? 0}/${c.bottom ?? ""}${c.purified ? "p" : ""}`).join(",")
     : "";
   return `${t.q},${t.r}:${t.cursed}:${t.height ?? ""}:${t.traysSealed ?? ""}:${t.rubbleHeight ?? 0}:${t.element}:${t.building ?? ""}:${t.attuneElement ?? ""}:${t.attunePoints == null ? "" : Math.round(t.attunePoints)}:${t.mix ? `${Math.round(t.mix.sky)}/${Math.round(t.mix.stone)}/${Math.round(t.mix.tide)}/${Math.round(t.mix.root)}` : ""}:${dark ? "dark" : ""}:${t.founding ?? 0}:${t.waterLevel ?? 0}:${t.z ?? 0}:${cols}`;
 }

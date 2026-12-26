@@ -101,6 +101,7 @@ import {
   speciesIgnoresSolids, resolvePointOutside, resolveSegmentOutside,
   segmentClearOfObstacles, type CollisionObstacle,
 } from "./collisionLaw.js";
+import { clampEighths, surfaceHeight, surfaceEighthsTotal, applyEighthsDelta, WALL_EIGHTHS_PER_CAST, MINE_SHAVE_EIGHTHS, SOFT_SLOPE_EIGHTHS, WAVE_PROFILE } from "./fineHeightLaw.js";
 import {
   generateCursedFrontier, frontierVisibleTiles, spreadCursedRim,
   FRONTIER_EVENT_CAP, FRONTIER_TICK_CAP,
@@ -4916,7 +4917,7 @@ async function persistRiseBank(tile: any, bank: RiseBank): Promise<void> {
 // requires +1 bottom). placer*: standing of the last
 // hand that placed a hex here — weaker Awokin tend to
 // leave stronger work alone (Nigel, 2026-12-10).
-type ColumnState = { i: number; j: number; offset: number; bank: RiseBank; ready: boolean; mark: "raise" | "mine" | "purify" | "sprig" | null; markOrder: number | null; markElement: string | null; bottom: number; placerPower: number | null; placerAwakenedId: number | null; purified: boolean; phantom: number };
+type ColumnState = { i: number; j: number; offset: number; bank: RiseBank; ready: boolean; mark: "raise" | "mine" | "purify" | "sprig" | null; markOrder: number | null; markElement: string | null; bottom: number; placerPower: number | null; placerAwakenedId: number | null; purified: boolean; phantom: number; eighths: number };
 // Lower was renamed Mine (Nigel, 2026-12-10 14:45); rows
 // written before the rename read as mine, writes say mine.
 const readMark = (v: unknown): "raise" | "mine" | "purify" | "sprig" | null => v === "raise" ? "raise" : v === "mine" || v === "lower" ? "mine" : v === "purify" ? "purify" : v === "sprig" ? "sprig" : null;
@@ -4926,33 +4927,33 @@ const readMarkElement = (v: unknown): string | null =>
 function columnStateOf(ownerKey: string, tileId: number, colI: number, colJ: number): ColumnState {
   const row = sqlite.prepare(`SELECT offset_cubes AS offset, bank_root AS root, bank_tide AS tide,
       bank_sky AS sky, bank_stone AS stone, terraform_mark AS mark, terraform_order AS markOrder,
-      bottom_offset AS bottom, placer_power AS placerPower, placer_awakened_id AS placerAwakenedId, purified, palette_element AS markElement, phantom_bricks AS phantom FROM territory_column_state
+      bottom_offset AS bottom, placer_power AS placerPower, placer_awakened_id AS placerAwakenedId, purified, palette_element AS markElement, phantom_bricks AS phantom, surface_eighths AS eighths FROM territory_column_state
     WHERE owner_key = ? AND tile_id = ? AND col_i = ? AND col_j = ?`)
     .get(ownerKey, tileId, colI, colJ) as any;
   const bank = emptyRiseBank();
   if (row) for (const el of RISE_BANK_ELEMENTS)
     bank[el] = Math.min(RISE_PER_ELEMENT_POINTS, Math.max(0, Number(row[el]) || 0));
-  return { i: colI, j: colJ, offset: row?.offset ?? 0, bank, ready: riseBankReady(bank), mark: readMark(row?.mark), markOrder: row?.markOrder ?? null, markElement: readMarkElement(row?.markElement), bottom: row?.bottom ?? 0, placerPower: row?.placerPower ?? null, placerAwakenedId: row?.placerAwakenedId ?? null, purified: !!row?.purified, phantom: Math.max(0, Math.floor(Number(row?.phantom) || 0)) };
+  return { i: colI, j: colJ, offset: row?.offset ?? 0, bank, ready: riseBankReady(bank), mark: readMark(row?.mark), markOrder: row?.markOrder ?? null, markElement: readMarkElement(row?.markElement), bottom: row?.bottom ?? 0, placerPower: row?.placerPower ?? null, placerAwakenedId: row?.placerAwakenedId ?? null, purified: !!row?.purified, phantom: Math.max(0, Math.floor(Number(row?.phantom) || 0)), eighths: clampEighths(row?.eighths) };
 }
 function persistColumnState(ownerKey: string, tileId: number, state: ColumnState): void {
   sqlite.prepare(`INSERT INTO territory_column_state
-      (owner_key, tile_id, col_i, col_j, offset_cubes, bank_root, bank_tide, bank_sky, bank_stone, terraform_mark, terraform_order, bottom_offset, placer_power, placer_awakened_id, purified, palette_element, phantom_bricks)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      (owner_key, tile_id, col_i, col_j, offset_cubes, bank_root, bank_tide, bank_sky, bank_stone, terraform_mark, terraform_order, bottom_offset, placer_power, placer_awakened_id, purified, palette_element, phantom_bricks, surface_eighths)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT (owner_key, tile_id, col_i, col_j) DO UPDATE SET
       offset_cubes = excluded.offset_cubes, bank_root = excluded.bank_root,
       bank_tide = excluded.bank_tide, bank_sky = excluded.bank_sky, bank_stone = excluded.bank_stone,
       terraform_mark = excluded.terraform_mark, terraform_order = excluded.terraform_order,
       bottom_offset = excluded.bottom_offset, placer_power = excluded.placer_power,
-      placer_awakened_id = excluded.placer_awakened_id, purified = excluded.purified, palette_element = excluded.palette_element, phantom_bricks = excluded.phantom_bricks`)
+      placer_awakened_id = excluded.placer_awakened_id, purified = excluded.purified, palette_element = excluded.palette_element, phantom_bricks = excluded.phantom_bricks, surface_eighths = excluded.surface_eighths`)
     .run(ownerKey, tileId, state.i, state.j, state.offset,
       roundMix(state.bank.root), roundMix(state.bank.tide), roundMix(state.bank.sky), roundMix(state.bank.stone), state.mark, state.markOrder,
-      state.bottom ?? 0, state.placerPower ?? null, state.placerAwakenedId ?? null, state.purified ? 1 : 0, state.mark === "raise" ? (state.markElement ?? null) : null, state.mark === "raise" ? Math.max(1, Math.floor(state.phantom) || 1) : 0);
+      state.bottom ?? 0, state.placerPower ?? null, state.placerAwakenedId ?? null, state.purified ? 1 : 0, state.mark === "raise" ? (state.markElement ?? null) : null, state.mark === "raise" ? Math.max(1, Math.floor(state.phantom) || 1) : 0, clampEighths(state.eighths));
   state.ready = riseBankReady(state.bank);
 }
 function columnStatesByTile(ownerKey: string): Map<number, ColumnState[]> {
   const rows = sqlite.prepare(`SELECT tile_id AS tileId, col_i AS i, col_j AS j, offset_cubes AS offset,
       bank_root AS root, bank_tide AS tide, bank_sky AS sky, bank_stone AS stone, terraform_mark AS mark, terraform_order AS markOrder,
-      bottom_offset AS bottom, placer_power AS placerPower, placer_awakened_id AS placerAwakenedId, purified, palette_element AS markElement, phantom_bricks AS phantom
+      bottom_offset AS bottom, placer_power AS placerPower, placer_awakened_id AS placerAwakenedId, purified, palette_element AS markElement, phantom_bricks AS phantom, surface_eighths AS eighths
     FROM territory_column_state WHERE owner_key = ? ORDER BY col_i, col_j`).all(ownerKey) as any[];
   const byTile = new Map<number, ColumnState[]>();
   for (const row of rows) {
@@ -4960,7 +4961,7 @@ function columnStatesByTile(ownerKey: string): Map<number, ColumnState[]> {
     for (const el of RISE_BANK_ELEMENTS)
       bank[el] = Math.min(RISE_PER_ELEMENT_POINTS, Math.max(0, Number(row[el]) || 0));
     const list = byTile.get(row.tileId) ?? [];
-    list.push({ i: row.i, j: row.j, offset: row.offset, bank, ready: riseBankReady(bank), mark: readMark(row.mark), markOrder: row.markOrder ?? null, markElement: readMarkElement(row.markElement), bottom: row.bottom ?? 0, placerPower: row.placerPower ?? null, placerAwakenedId: row.placerAwakenedId ?? null, purified: !!row.purified, phantom: Math.max(0, Math.floor(Number(row.phantom) || 0)) });
+    list.push({ i: row.i, j: row.j, offset: row.offset, bank, ready: riseBankReady(bank), mark: readMark(row.mark), markOrder: row.markOrder ?? null, markElement: readMarkElement(row.markElement), bottom: row.bottom ?? 0, placerPower: row.placerPower ?? null, placerAwakenedId: row.placerAwakenedId ?? null, purified: !!row.purified, phantom: Math.max(0, Math.floor(Number(row.phantom) || 0)), eighths: clampEighths(row.eighths) });
     byTile.set(row.tileId, list);
   }
   return byTile;
@@ -4988,12 +4989,13 @@ function columnStatesByTile(ownerKey: string): Map<number, ColumnState[]> {
 type ColumnSnapshotView = {
   i: number; j: number; offset: number; ready: boolean; bottom: number;
   mark?: "raise" | "mine" | "purify" | "sprig"; markOrder?: number | null; markElement?: string;
-  purified?: 1; phantom?: number;
+  purified?: 1; phantom?: number; eighths?: number;
 };
 function columnSnapshotView(c: ColumnState): ColumnSnapshotView {
   const view: ColumnSnapshotView = { i: c.i, j: c.j, offset: c.offset, ready: c.ready, bottom: c.bottom ?? 0 };
   if (c.mark) { view.mark = c.mark; view.markOrder = c.markOrder ?? null; if (c.mark === "raise") { if (c.markElement) view.markElement = c.markElement; view.phantom = Math.max(1, Math.floor(c.phantom) || 1); } }
   if (c.purified) view.purified = 1;
+  if (clampEighths(c.eighths) > 0) view.eighths = clampEighths(c.eighths);
   return view;
 }
 
@@ -5490,7 +5492,7 @@ function supportMapOf(ownerKey: string): SupportMap {
       // Founding ground: only placed base columns stand.
       if (tile.founding && !c) continue;
       owners.set(key, tile.id);
-      tops.set(key, crown + (c?.offset ?? 0));
+      tops.set(key, crown + surfaceHeight(c?.offset ?? 0, c?.eighths ?? 0));
     }
   }
   const topAt = (i: number, j: number) => tops.get(`${i},${j}`) ?? null;
@@ -5721,6 +5723,7 @@ function darkPosAt(row: DarkRow) {
 
 async function passiveLivesTick(ownerKey: string, purse: string) {
   const now = Date.now();
+  try { slumpFineEighths(ownerKey, now); } catch { /* fine skin never stalls the lives */ }
   const events: string[] = [];
   let changed = false;
   // FALLING-BRICK GRAVITY: this tick's shed bricks, served
@@ -8777,6 +8780,25 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
           // the cluster flows home and the hand escorts it.
           if (!(await tryLaunchRetrieval(w, intent, true))) await chooseNext(w);
           return;
+        }
+        // MINING FINE (Nigel, 2026-12-26): a Mine-marked
+        // column wearing fine skin is shaved in eighths
+        // first — spoil to its lowest neighbour, ramps and
+        // channels carved — before any whole brick is dug.
+        if (intent === "mine") {
+          const fineMarks = nearestMarks(w, marks("mine"))
+            .filter((m) => m.c.eighths > 0)
+            .slice(0, Math.max(1, Math.floor(w.power)));
+          let shaved = 0;
+          for (const m of fineMarks)
+            shaved += mineFineEighths(ownerKey, m.tile.id, m.c.i, m.c.j, now,
+              w.standing ?? null, w.aw.id);
+          if (shaved > 0) {
+            events.push(`${w.aw.name} shaves ${shaved} eighths of fine ground from the mine marks — spoil settles downhill.`);
+            changed = true;
+            await chooseNext(w);
+            return;
+          }
         }
         let pairs: BrickPair[] = [];
         if (intent === "raise") pairs = raisePairs(w);
@@ -14826,7 +14848,7 @@ export const stoneWallWidth = (rockAttunement: number, aspectLevel: number): num
 const bendDefendCooldown = new Map<string, number>();
 export type StoneBendingWall = {
   width: number; raised: number; rockAttunement: number; aspectLevel: number;
-  columns: { i: number; j: number; tileId: number; fromOffset: number; toOffset: number; bricksShifted: number }[];
+  columns: { i: number; j: number; tileId: number; fromOffset: number; toOffset: number; bricksShifted: number; fromEighths: number; toEighths: number }[];
 };
 /** The Awokin's rock attunement and aspect level, from
  *  the fighter when it carries them, else read off the
@@ -14848,6 +14870,176 @@ function stoneStandingOf(f: any): { rockAttunement: number; aspectLevel: number 
   }
   return { rockAttunement: Math.max(0, rock || 0),
     aspectLevel: Math.max(0, Math.min(4, aspect || 0)) };
+}
+/* FINE TERRAIN HEIGHTS (Nigel, 2026-12-26): eighths move
+ * between columns, volume conserved. Crossing a whole
+ * brick shifts the column's real brick entities one level
+ * as themselves; no brick is conjured or destroyed, and
+ * whole-brick dig/place elsewhere leaves eighths standing
+ * as the surface skin. */
+export function applyFineEighths(ownerKey: string, tile: any, c: ColumnState,
+    delta: number, now: number, placerPower: number | null = null,
+    placerId: number | null = null): { brickLevels: number; bricksShifted: number } {
+  const next = applyEighthsDelta(c.offset, c.eighths, delta);
+  let bricksShifted = 0;
+  if (next.brickLevels !== 0) {
+    const standing = (sqlite.prepare(`SELECT COUNT(*) AS n FROM brick_entities
+      WHERE owner_key = ? AND tile_id = ? AND col_i = ? AND col_j = ?
+      AND state IN ('placed', 'founding')`).get(ownerKey, tile.id, c.i, c.j) as any).n as number;
+    if (standing === 0) {
+      const top = crownHexesOf(tile) + c.offset;
+      insertBrick(ownerKey, tile.id, c.i, c.j, top, "top", tile.element ?? "neutral",
+        "placed", placerPower, placerId);
+      insertBrick(ownerKey, tile.id, c.i, c.j, top - 1, "side", tile.element ?? "neutral");
+      insertBrick(ownerKey, tile.id, c.i, c.j, top - 2, "side", tile.element ?? "neutral");
+    }
+    bricksShifted = Number(sqlite.prepare(`UPDATE brick_entities
+      SET level = level + ?, updated_at = ?
+      WHERE owner_key = ? AND tile_id = ? AND col_i = ? AND col_j = ?
+      AND state IN ('placed', 'founding')`)
+      .run(next.brickLevels, now, ownerKey, tile.id, c.i, c.j).changes) || 0;
+  }
+  c.offset = next.offset; c.eighths = next.eighths;
+  if (placerPower != null) { c.placerPower = placerPower; c.placerAwakenedId = placerId; }
+  persistColumnState(ownerKey, tile.id, c);
+  return { brickLevels: next.brickLevels, bricksShifted };
+}
+function fineTilesOf(ownerKey: string): Map<number, any> {
+  return new Map((sqlite.prepare(
+    `SELECT id, q, r, cursed, founding, sealed_trays AS sealedTrays, element, sprigs
+     FROM territory_tiles WHERE owner_key = ?`).all(ownerKey) as any[])
+    .map(t => [Number(t.id), t]));
+}
+/** Transfer eighths between two columns; both must stand
+ *  on clean, complete, owned ground. Net zero always. */
+export function transferFineEighths(ownerKey: string, fromI: number, fromJ: number,
+    toI: number, toJ: number, amount: number, now: number,
+    placerPower: number | null = null, placerId: number | null = null): boolean {
+  if (amount <= 0 || (fromI === toI && fromJ === toJ)) return false;
+  const support = supportMapOf(ownerKey);
+  const tiles = fineTilesOf(ownerKey);
+  const fromTileId = support.ownerAt(fromI, fromJ), toTileId = support.ownerAt(toI, toJ);
+  if (fromTileId == null || toTileId == null) return false;
+  const fromTile = tiles.get(fromTileId), toTile = tiles.get(toTileId);
+  if (!fromTile || !toTile || fromTile.cursed || toTile.cursed ||
+      fromTile.founding || toTile.founding) return false;
+  if (!columnOwnedByTile(fromTile, fromI, fromJ) ||
+      !columnOwnedByTile(toTile, toI, toJ)) return false;
+  sqlite.transaction(() => {
+    applyFineEighths(ownerKey, fromTile,
+      columnStateOf(ownerKey, fromTileId, fromI, fromJ), -amount, now);
+    applyFineEighths(ownerKey, toTile,
+      columnStateOf(ownerKey, toTileId, toI, toJ), amount, now, placerPower, placerId);
+  })();
+  return true;
+}
+/** MINING FINE (Nigel, 2026-12-26): shave eighths off a
+ *  Mine-marked column onto its lowest neighbour as spoil,
+ *  carving ramps/basins/channels before the whole-brick
+ *  dig. Returns eighths shaved (0 = no fine skin to mine). */
+export function mineFineEighths(ownerKey: string, tileId: number, i: number, j: number,
+    now: number, placerPower: number | null = null, placerId: number | null = null): number {
+  const tiles = fineTilesOf(ownerKey);
+  const tile = tiles.get(tileId);
+  if (!tile || tile.cursed || tile.founding) return 0;
+  const c = columnStateOf(ownerKey, tileId, i, j);
+  const shave = Math.min(MINE_SHAVE_EIGHTHS, c.eighths);
+  if (shave <= 0) return 0;
+  const support = supportMapOf(ownerKey);
+  const low = support.lowestNeighbour(i, j);
+  if (!low) return 0;
+  return transferFineEighths(ownerKey, i, j, low.i, low.j, shave, now,
+    placerPower, placerId) ? shave : 0;
+}
+/** SLUMP: over-steep fine skin (more than the soft slope
+ *  over its lowest neighbour) sheds one eighth downhill,
+ *  unless a thick Root stand holds it (sprigs >= 30,
+ *  Keeper measure). Throttled, capped, volume conserved. */
+const fineSlumpAt = new Map<string, number>();
+export function slumpFineEighths(ownerKey: string, now: number): number {
+  if (now - (fineSlumpAt.get(ownerKey) ?? 0) < 60000) return 0;
+  fineSlumpAt.set(ownerKey, now);
+  const rows = sqlite.prepare(`SELECT tile_id AS tileId, col_i AS i, col_j AS j,
+      offset_cubes AS offset, surface_eighths AS eighths
+    FROM territory_column_state WHERE owner_key = ? AND surface_eighths > 0
+    LIMIT 400`).all(ownerKey) as any[];
+  if (!rows.length) return 0;
+  const tiles = fineTilesOf(ownerKey);
+  const support = supportMapOf(ownerKey);
+  let moved = 0;
+  for (const row of rows) {
+    if (moved >= 200) break;
+    const tile = tiles.get(Number(row.tileId));
+    if (!tile || tile.cursed || tile.founding) continue;
+    if ((Number(tile.sprigs) || 0) >= 30) continue; // Root holds
+    const low = support.lowestNeighbour(row.i, row.j);
+    const top = support.topAt(row.i, row.j);
+    if (!low || top === null) continue;
+    if ((top - low.top) * 8 <= SOFT_SLOPE_EIGHTHS) continue;
+    if (transferFineEighths(ownerKey, row.i, row.j, low.i, low.j, 1, now)) moved++;
+  }
+  return moved;
+}
+/** TERRAIN WAVE (Nigel, 2026-12-26): a crest of eighths
+ *  travels toward the foe across a width of lanes; the
+ *  trough behind pays for the crest. Net zero per lane. */
+export type TerrainWave = { width: number; columns: { i: number; j: number }[];
+  crestEighths: number; movedEighths: number };
+export function bendTerrainWave(ownerKey: string, f: any, target: any, now: number):
+    TerrainWave | null {
+  const ci = Math.round((Number(f?.q) || 0) * COLUMN_LATTICE_STEP);
+  const cj = Math.round((Number(f?.r) || 0) * COLUMN_LATTICE_STEP);
+  const tq = Number.isFinite(Number(target?.q)) ? Number(target.q) : (Number(f?.q) || 0) + 0.2;
+  const tr = Number.isFinite(Number(target?.r)) ? Number(target.r) : (Number(f?.r) || 0);
+  const ti = Math.round(tq * COLUMN_LATTICE_STEP), tj = Math.round(tr * COLUMN_LATTICE_STEP);
+  const world = (i: number, j: number) => ({ x: i + j / 2, y: (Math.sqrt(3) / 2) * j });
+  const from = world(ci, cj), to = world(ti, tj);
+  const dx = to.x - from.x, dy = to.y - from.y, dist = Math.hypot(dx, dy);
+  const ux = dist > 0.01 ? dx / dist : 1, uy = dist > 0.01 ? dy / dist : 0;
+  let dir = COLUMN_AXIAL_DIRS[0], dirDot = -Infinity;
+  for (const d of COLUMN_AXIAL_DIRS) {
+    const w = world(d[0], d[1]), dot = w.x * ux + w.y * uy;
+    if (dot > dirDot) { dirDot = dot; dir = d; }
+  }
+  let perp = COLUMN_AXIAL_DIRS[0], perpDot = Infinity;
+  for (const d of COLUMN_AXIAL_DIRS) {
+    const w = world(d[0], d[1]), dot = Math.abs(w.x * ux + w.y * uy);
+    if (dot < perpDot) { perpDot = dot; perp = d; }
+  }
+  const { rockAttunement, aspectLevel } = stoneStandingOf(f);
+  const width = Math.max(3, Math.min(9, stoneWallWidth(rockAttunement, aspectLevel)));
+  const support = supportMapOf(ownerKey);
+  const tiles = fineTilesOf(ownerKey);
+  const columns: { i: number; j: number }[] = [];
+  let moved = 0;
+  const start = -Math.floor((width - 1) / 2);
+  sqlite.transaction(() => {
+    for (let k = start; k < start + width; k++) {
+      const bi = ci + dir[0] * 2 + perp[0] * k, bj = cj + dir[1] * 2 + perp[1] * k;
+      // A lane stands only if every profile column is clean owned ground.
+      const lane: { i: number; j: number; tile: any; delta: number }[] = [];
+      let okLane = true;
+      for (const [step, delta] of WAVE_PROFILE) {
+        const i = bi + dir[0] * step, j = bj + dir[1] * step;
+        if (i === ti && j === tj && delta < 0) { okLane = false; break; }
+        const tileId = support.ownerAt(i, j);
+        const tile = tileId == null ? null : tiles.get(tileId);
+        if (!tile || tile.cursed || tile.founding || !columnOwnedByTile(tile, i, j)) {
+          okLane = false; break;
+        }
+        lane.push({ i, j, tile, delta });
+      }
+      if (!okLane) continue;
+      for (const cell of lane) {
+        applyFineEighths(ownerKey, cell.tile,
+          columnStateOf(ownerKey, cell.tile.id, cell.i, cell.j), cell.delta, now,
+          f?.power ?? null, f?.awakenedId ?? null);
+        if (cell.delta > 0) { columns.push({ i: cell.i, j: cell.j }); moved += cell.delta; }
+      }
+    }
+  })();
+  if (!columns.length) return null;
+  return { width, columns, crestEighths: 3, movedEighths: moved };
 }
 /** STONE BENDING WALL (Nigel, 2026-12-23): "wall to raise
  *  the full column all hexs shift up one lvl per column,
@@ -14914,38 +15106,30 @@ export function raiseStoneBendingWall(ownerKey: string, f: any, target: any, now
       const tile = tiles.get(tileId);
       if (!tile || tile.cursed || tile.founding) continue;
       if (!columnOwnedByTile(tile, i, j)) continue;
-      if (!support.canRaise(i, j)) continue;
-      const c = columnStateOf(ownerKey, tileId, i, j);
-      const fromOffset = c.offset;
-      // Census repair, as digBrick keeps it: a drawn column
-      // with no entities standing in it has its shell
-      // restored before the shift, so the hexes that move
-      // are real bricks, never a drawn stand-in.
-      const standing = (sqlite.prepare(`SELECT COUNT(*) AS n FROM brick_entities
-        WHERE owner_key = ? AND tile_id = ? AND col_i = ? AND col_j = ?
-        AND state IN ('placed', 'founding')`).get(ownerKey, tileId, i, j) as any).n as number;
-      if (standing === 0) {
-        const top = crownHexesOf(tile) + c.offset;
-        insertBrick(ownerKey, tileId, i, j, top, "top", tile.element ?? "neutral",
-          "placed", f?.power ?? null, f?.awakenedId ?? null);
-        insertBrick(ownerKey, tileId, i, j, top - 1, "side", tile.element ?? "neutral");
-        insertBrick(ownerKey, tileId, i, j, top - 2, "side", tile.element ?? "neutral");
-        for (let b = 1; b <= (c.bottom ?? 0); b++)
-          insertBrick(ownerKey, tileId, i, j, -b, "bottom", tile.element ?? "neutral",
-            "placed", f?.power ?? null, f?.awakenedId ?? null);
+      if (!support.canRaise(i, j, WALL_EIGHTHS_PER_CAST / 8)) continue;
+      // FINE WALL (Nigel, 2026-12-26): the face grows in
+      // eighths first, drawn from the column behind it
+      // toward the Awokin — volume conserved; crossing a
+      // whole brick shifts its real entities one level.
+      let dir = COLUMN_AXIAL_DIRS[0], dirDot = -Infinity;
+      for (const d of COLUMN_AXIAL_DIRS) {
+        const w = world(d[0], d[1]), dot = w.x * ux + w.y * uy;
+        if (dot > dirDot) { dirDot = dot; dir = d; }
       }
-      // ALL HEXES SHIFT UP ONE LEVEL: every placed brick
-      // entity in the column moves up one as itself.
-      const shifted = sqlite.prepare(`UPDATE brick_entities
-        SET level = level + 1, updated_at = ?
-        WHERE owner_key = ? AND tile_id = ? AND col_i = ? AND col_j = ?
-        AND state IN ('placed', 'founding')`).run(now, ownerKey, tileId, i, j);
-      c.offset += 1;
-      if (f?.power != null) { c.placerPower = f.power; c.placerAwakenedId = f.awakenedId ?? null; }
-      persistColumnState(ownerKey, tileId, c);
-      support.noteRaise(i, j);
+      const si = i - dir[0] * 2, sj = j - dir[1] * 2;
+      const srcTileId = support.ownerAt(si, sj);
+      const srcTile = srcTileId == null ? null : tiles.get(srcTileId);
+      if (!srcTile || srcTile.cursed || srcTile.founding ||
+          !columnOwnedByTile(srcTile, si, sj)) continue;
+      const c = columnStateOf(ownerKey, tileId, i, j);
+      const fromOffset = c.offset, fromEighths = c.eighths;
+      applyFineEighths(ownerKey, srcTile,
+        columnStateOf(ownerKey, srcTileId!, si, sj), -WALL_EIGHTHS_PER_CAST, now);
+      const applied = applyFineEighths(ownerKey, tile, c, WALL_EIGHTHS_PER_CAST, now,
+        f?.power ?? null, f?.awakenedId ?? null);
+      support.noteRaise(i, j, WALL_EIGHTHS_PER_CAST / 8);
       columns.push({ i, j, tileId, fromOffset, toOffset: c.offset,
-        bricksShifted: Number(shifted.changes) || 0 });
+        bricksShifted: applied.bricksShifted, fromEighths, toEighths: c.eighths });
     }
   })();
   if (!columns.length) return null;
@@ -14993,8 +15177,18 @@ export function bendElementDefend(ownerKey: string, f: any, target: any, now: nu
     c.bank[el] = Math.min(RISE_PER_ELEMENT_POINTS, before + 1);
     if (c.bank[el] > before) { persistColumnState(ownerKey, tile.id, c); laid = c.bank[el] - before; }
   } else if (el === "root") {
+    // TERRAIN WAVE (Nigel, 2026-12-26): Root rolls the
+    // ground itself toward the foe in eighths, trough
+    // behind paying for the crest; sprigs/hold stand.
+    const wave = bendTerrainWave(ownerKey, f, target, now);
+    if (wave) {
+      recordBendWork(ownerKey, { element: el, awakenedId: f.awakenedId, kind: "defend",
+        q: f.q ?? 0, r: f.r ?? 0, tileId: tile.id, columns: wave.columns,
+        laid: wave.movedEighths }, now);
+      laid += wave.movedEighths;
+    }
     const sprigs = Math.min(60, (Number(tile.sprigs) || 0) + 2);
-    laid = sprigs - (Number(tile.sprigs) || 0);
+    laid += sprigs - (Number(tile.sprigs) || 0);
     if (laid > 0) sqlite.prepare("UPDATE territory_tiles SET sprigs = ? WHERE id = ?").run(sprigs, tile.id);
     if (target && !target.dead)
       target.heldUntil = Math.max(Number(target.heldUntil) || 0, now + 1500);
@@ -15003,7 +15197,7 @@ export function bendElementDefend(ownerKey: string, f: any, target: any, now: nu
     laid = imbued - (Number(tile.imbuedFire) || 0);
     if (laid > 0) sqlite.prepare("UPDATE territory_tiles SET imbued_fire = ? WHERE id = ?").run(imbued, tile.id);
   }
-  if (laid > 0) recordBendWork(ownerKey, { element: el, awakenedId: f.awakenedId, kind: "defend",
+  if (laid > 0 && el !== "root") recordBendWork(ownerKey, { element: el, awakenedId: f.awakenedId, kind: "defend",
     q: f.q ?? 0, r: f.r ?? 0, tileId: tile.id,
     columns: el === "sky" ? [{ i: Math.round((f.q ?? 0) * COLUMN_LATTICE_STEP),
       j: Math.round((f.r ?? 0) * COLUMN_LATTICE_STEP) }] : [], laid }, now);

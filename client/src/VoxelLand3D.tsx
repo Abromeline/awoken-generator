@@ -344,12 +344,12 @@ const SIDE_DIRS = [[0, 1], [-1, 1], [-1, 0], [0, -1], [1, -1], [1, 0]] as const;
  *  relief still reads through it. The crust's teal emissive
  *  is NOT multiplied: the glow breathes through the shadow. */
 const NO_SHADOW: [number, number, number] = [1, 1, 1];
-function addPrism(topB: Bucket, sideB: Bucket, cx: number, cy: number, z: number, rad: number, span: number, sideMask = 0b111111, top = true, bottom = true, layerH = HEX_HEIGHT, shadow?: CursedShadowFn) {
+function addPrism(topB: Bucket, sideB: Bucket, cx: number, cy: number, z: number, rad: number, span: number, sideMask = 0b111111, top = true, bottom = true, layerH = HEX_HEIGHT, shadow?: CursedShadowFn, heightFrac = 1) {
   // z counts hex layers; the world top face stands at z·layerH
   // and the foot one layer below — a terrain hex is one EDGE
   // tall (Nigel, 2026-12-10); bastion/held-peak prisms keep
   // their old world layer by passing layerH = 1.
-  const zw = z * layerH, zb = (z - 1) * layerH;
+  const zw = z * layerH, zb = (z - heightFrac) * layerH;
   const uOff = hash3(cx * 3.1, cy * 2.3, z) * 3.0, vOff = hash3(cx * 1.7, cy * 4.1, z) * 3.0;
   if (top) {
     const sc = shadow ? shadow(cx, cy) : NO_SHADOW;
@@ -1152,7 +1152,7 @@ const _tileSigCache = new WeakMap<object, string>();
 function tileSigFragment(t: any): string {
   let v = _tileSigCache.get(t);
   if (v === undefined) {
-    v = `${t.id}:${t.q},${t.r}:${t.cursed}:${t.height ?? ""}:${t.traysSealed ?? ""}:${t.rubbleHeight ?? 0}:${t.element}:${t.building ?? ""}:${t.founding ?? 0}:${t.waterLevel ?? 0}:${t.z ?? 0}:${t.mix ? `${Math.round(t.mix.sky)}/${Math.round(t.mix.stone)}/${Math.round(t.mix.tide)}/${Math.round(t.mix.root)}` : ""}:${t.attuneElement ?? ""}${t.attunePoints == null ? "" : Math.round(t.attunePoints)}:${t.columns ? t.columns.map((c: any) => `${c.i},${c.j}+${c.offset}/${c.bottom ?? ""}${c.purified ? "p" : ""}`).join(",") : ""}`;
+    v = `${t.id}:${t.q},${t.r}:${t.cursed}:${t.height ?? ""}:${t.traysSealed ?? ""}:${t.rubbleHeight ?? 0}:${t.element}:${t.building ?? ""}:${t.founding ?? 0}:${t.waterLevel ?? 0}:${t.z ?? 0}:${t.mix ? `${Math.round(t.mix.sky)}/${Math.round(t.mix.stone)}/${Math.round(t.mix.tide)}/${Math.round(t.mix.root)}` : ""}:${t.attuneElement ?? ""}${t.attunePoints == null ? "" : Math.round(t.attunePoints)}:${t.columns ? t.columns.map((c: any) => `${c.i},${c.j}+${c.offset}.${c.eighths ?? 0}/${c.bottom ?? ""}${c.purified ? "p" : ""}`).join(",") : ""}`;
     _tileSigCache.set(t, v);
   }
   return v;
@@ -3834,12 +3834,13 @@ function buildChunk(rt: Runtime, job: TileBuildJob, deadline = Infinity): boolea
       const drawCol: GenColumn = isDark ? { ...col, skin: col.skin.startsWith("crust") ? col.skin : "darkgrowth" } : col;
       const slope = col.skin.startsWith("crust") ? 0 : colSlope(col);
       const cx = col.x, cy = col.y, rad = PRISM_R;
-      for (let z = col.bottom; z <= col.top; z++) {
+      const wholeTop = Math.floor(col.top + 1e-9);
+      for (let z = col.bottom; z <= wholeTop; z++) {
         // the shell rule, per face: the top only where the
         // prism crowns the column, the bottom only where it
         // roots it, and each side only where the neighbour
         // across it leaves this level exposed.
-        const isTop = z === col.top, isBottom = z === col.bottom;
+        const isTop = z === wholeTop && !(col.eighths > 0), isBottom = z === col.bottom;
         let sideMask = 0;
         for (let k = 0; k < 6; k++) {
           const [di, dj] = SIDE_DIRS[k];
@@ -3853,6 +3854,23 @@ function buildChunk(rt: Runtime, job: TileBuildJob, deadline = Infinity): boolea
         // a grass prism wears dirt sides, as the studies drew it
         const sideB = drawCol.skin === "grass" ? bucketFor("dirt") : topB;
         addPrism(topB, sideB, cx, cy, z, rad, def.span, sideMask, isTop, isBottom, HEX_HEIGHT, shadow);
+      }
+      // FINE SKIN (Nigel, 2026-12-26): eighths stand as a
+      // part-height hex prism on the whole stack — same
+      // corners, same radius, only the top height finer.
+      if (col.eighths > 0) {
+        let sideMask = 0;
+        for (let k = 0; k < 6; k++) {
+          const [di, dj] = SIDE_DIRS[k];
+          const n = land.columns.get(`${col.i + di},${col.j + dj}`);
+          if (!n || n.top < col.top - 1e-9) sideMask |= 1 << k;
+        }
+        const m = prismMatter(drawCol, wholeTop, slope);
+        const def = MATTER[m];
+        const topB = bucketFor(m);
+        const sideB = drawCol.skin === "grass" ? bucketFor("dirt") : topB;
+        addPrism(topB, sideB, cx, cy, col.top, rad, def.span, sideMask, true, false,
+          HEX_HEIGHT, shadow, col.eighths / 8);
       }
       // water over the low columns of a basin tile
       if (gt.waterTop !== null && col.top < gt.waterTop) {

@@ -807,6 +807,10 @@ export const territoryColumnState = sqliteTable("territory_column_state", {
   // holds only its spread columns; the rest is not ground
   // yet and counts for nothing until the line reaches it.
   rimSpread: integer("rim_spread").notNull().default(0),
+  // FINE TERRAIN HEIGHTS (Nigel, 2026-12-26): surface
+  // eighths 0..7 atop the column's whole bricks, matching
+  // water's level/8. 0 = born level, world unchanged.
+  surfaceEighths: integer("surface_eighths").notNull().default(0),
 });
 
 // BRICK ENTITIES (Nigel, 2026-12-10 21:32): each brick an

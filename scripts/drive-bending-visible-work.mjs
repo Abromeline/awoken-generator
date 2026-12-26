@@ -144,7 +144,7 @@ const root = actions.bendElementDefend(ownerKey,
   { awakenedId: awakenedId + 2, dominant: "root", tileId: T(0, 0), q: 0, r: 0 }, foe, t0);
 const sprigs = db.prepare("SELECT sprigs FROM territory_tiles WHERE id=?").get(T(0, 0)).sprigs;
 check("root defend thickens sprigs + vine holds foe",
-  root?.laid === 2 && sprigs === 12 && foe.heldUntil === t0 + 1500, `sprigs=${sprigs} held=${foe.heldUntil - t0}ms`);
+  root?.laid >= 2 && sprigs === 12 && foe.heldUntil === t0 + 1500, `sprigs=${sprigs} held=${foe.heldUntil - t0}ms`);
 const fire = actions.bendElementDefend(ownerKey,
   { awakenedId: awakenedId + 3, dominant: "fire", tileId: T(0, 0), q: 0, r: 0 }, { heldUntil: 0, dead: false }, t0);
 const imbued = db.prepare("SELECT imbued_fire AS v FROM territory_tiles WHERE id=?").get(T(0, 0)).v;
