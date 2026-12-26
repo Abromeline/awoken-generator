@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
 import { api } from "./api";
 import type { TerritoryTile } from "./api";
-import { buildingImage, buildingMenuImage, wheatStageImage } from "./BuildingMenu";
-import { DreamshroomArraySvg, dreamshroomGrowth } from "./dreamshroomArray";
+import { buildingImage, buildingMenuImage } from "./BuildingMenu";
+import { DreamshroomArraySvg, DreamshroomThumb, dreamshroomGrowth } from "./dreamshroomArray";
 
 /**
  * THE WAR-GROUNDS — the fine-edit panel for ONE hex (War-Ground's
@@ -236,7 +236,7 @@ export default function WarGrounds({ tile, standing, tileBuildings, energy, onCl
                 const readyMin = b.readyAt ? Math.max(0, Math.ceil((new Date(b.readyAt).getTime() - Date.now()) / 60000)) : 0;
                 return (
                   <div key={b.id} className="wg-building-row">
-                    <img src={wheatStageImage(b)} alt="Dream Shroom" className="building-thumb" />
+                    <DreamshroomThumb seed={b.id} growth={dreamshroomGrowth(b)} className="building-thumb" />
                     <div className="wg-building-info">
                       <strong>🍄 Dream Shroom — wedge {wedgeOf(b) + 1}</strong>
                       <small>{b.status === "building" ? `⏳ Planting — ready in ${readyMin >= 60 ? `${(readyMin / 60).toFixed(1)}h` : `${readyMin}m`}` : "Growing on its own clock — tap it on the map when ripe to harvest"}</small>
@@ -259,7 +259,7 @@ export default function WarGrounds({ tile, standing, tileBuildings, energy, onCl
                 <button key={d.type} className="building-option" disabled={energy < d.cost || seatFull || wedgesFull}
                   onClick={() => onChooseBuilding(d)}
                   title={wedgesFull ? "Every wedge of this hex is planted" : seatFull ? "The building seat is full — the shroom wedges beside it remain" : energy < d.cost ? `Needs ${d.cost}✦` : `Build ${d.name} on this hex`}>
-                  <img src={buildingMenuImage(d.type)} alt={d.name} className="building-thumb" />
+                  {d.type === "dream-wheat" ? <DreamshroomThumb className="building-thumb" /> : <img src={buildingMenuImage(d.type)} alt={d.name} className="building-thumb" />}
                   <div className="building-info">
                     <strong>{d.icon} {d.name}</strong>
                     <small>{d.desc}</small>
