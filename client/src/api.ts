@@ -99,6 +99,7 @@ export interface SnapPiece {
   costWood: number; costStone: number; fillEighths: number; datumEighths: number;
   footprint: { i: number; j: number; top: number; tileId: number }[];
   territories: number[]; builderId: number | null; doorOpen: boolean;
+  stability?: number; stabilityColour?: "green" | "yellow" | "red"; distanceTiles?: number;
 }
 export interface SnapBuilding {
   id: number; name: string; skin: string; datumEighths: number; cells: number;
@@ -114,13 +115,14 @@ export interface SnapBuildState {
   trees: { id: number; i: number; j: number; tileId: number; growth: number; state: string; mature: boolean }[];
   mail: { id: number; senderName: string | null; wood: number; stone: number; note: string; claimed_at: number | null }[];
   party: { awakenedId: number; name: string }[];
+  flatten?: { id: number; mode: string; datumEighths: number; workEighths: number; appliedEighths: number; builderId: number | null; state: string }[];
 }
 export interface SnapQuote {
-  ok: boolean; reason?: string; wood: number; stone: number; fillEighths: number;
+  ok: boolean; reason?: string; wood: number; stone: number; purifiedTouch?: number; fillEighths: number;
   datumEighths: number; gapEighths: number;
   territories: { tileId: number; q: number; r: number; claimed: number }[];
   shortfall: { wood: number; stone: number };
-  support?: { ok: boolean; verdict: string; distanceTiles: number | null; via?: string; reason?: string };
+  support?: { ok: boolean; verdict: string; colour: "green" | "yellow" | "red"; stability: number; distanceTiles: number | null; via?: string; reason?: string };
 }
 export interface BuildPiece {
   id: number;
@@ -1833,6 +1835,10 @@ export const api = {
   placeSnapPiece: (args: { kind: string; skin: string; gx: number; gy: number; level?: number; rot?: number; buildingId?: number | null }) =>
     post<{ ok: true; pieceId: number; buildingId: number | null; quote: SnapQuote }>("placeSnapPiece", args),
   demolishSnapPiece: (args: { pieceId: number }) => post<{ ok: true }>("demolishSnapPiece", args),
+  quoteFlatten: (args: { gx0: number; gy0: number; gx1: number; gy1: number; mode: "highest" | "lowest" }) =>
+    post<{ ok: boolean; reason?: string; datumEighths: number; columns: number; workEighths: number; cutEighths: number; fillEighths: number; stoneNeeded: number; stoneYield: number }>("quoteFlatten", args),
+  orderFlatten: (args: { gx0: number; gy0: number; gx1: number; gy1: number; mode: "highest" | "lowest" }) =>
+    post<{ ok: true; orderId: number }>("orderFlatten", args),
   transmuteDarkMatter: (args: { shrineId: number; dark: number; output: "wood" | "stone" }) =>
     post<{ ok: true; amount: number }>("transmuteDarkMatter", args),
   plantForest: (args: { i: number; j: number }) => post<{ ok: true; treeId: number }>("plantForest", args),

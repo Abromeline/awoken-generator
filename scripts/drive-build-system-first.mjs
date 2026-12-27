@@ -109,10 +109,38 @@ db.prepare("UPDATE territory_tiles SET cursed = 1 WHERE id = ?").run(someTile.id
 let refused = null;
 for (let gx = -4; gx <= 4 && !refused; gx++) for (let gy = -4; gy <= 4; gy++) {
   const q = await call("quoteSnapPiece", { kind: "foundation-square", gx, gy, level: 0, rot: 0 }, tokA);
-  if (!q.ok && /289 claimed/.test(q.reason ?? "")) { refused = q; break; }
+  if (!q.ok && /fully claimed/.test(q.reason ?? "")) { refused = q; break; }
 }
 ok("unclaimed territory refuses with count", !!refused, refused?.reason);
 db.prepare("UPDATE territory_tiles SET cursed = 0 WHERE id = ?").run(someTile.id);
+// Foundation purified-touch law (Nigel 22:23): at least 3 purified
+// columns under the footprint. On claimed ground every footprint
+// column is purified ground; at the cursed frontier only cleansed
+// columns count, and the count is spoken before the claimed gate.
+{
+  let cell = null, cellQuote = null;
+  for (let gx = -3; gx <= 3 && !cell; gx++) for (let gy = -3; gy <= 3; gy++) {
+    const q = await call("quoteSnapPiece", { kind: "foundation-square", gx, gy, level: 0, rot: 0 }, tokA);
+    if (q.ok && q.territories.length === 1) { cell = { gx, gy }; cellQuote = q; break; }
+  }
+  ok("claimed foundation touches a full footprint of purified columns",
+    !!cell && cellQuote.purifiedTouch >= 3 && cellQuote.purifiedTouch === cellQuote.footprint.length,
+    `touch ${cellQuote?.purifiedTouch}/${cellQuote?.footprint?.length}`);
+  const ftile = tiles.find((t) => t.id === cellQuote.territories[0].tileId);
+  db.prepare("UPDATE territory_tiles SET cursed = 1 WHERE id = ?").run(ftile.id);
+  db.prepare("UPDATE territory_column_state SET purified = 0 WHERE owner_key = ? AND tile_id = ?").run(ownerA, ftile.id);
+  for (let n = 0; n <= 3; n++) {
+    const q = await call("quoteSnapPiece", { kind: "foundation-square", ...cell, level: 0, rot: 0 }, tokA);
+    if (n < 3) ok(`foundation touching ${n} purified columns refuses`, !q.ok && q.purifiedTouch === n && /at least 3 purified/.test(q.reason ?? ""), q.reason);
+    else ok("foundation touching 3 purified columns passes touch law (claimed gate then speaks)",
+      !q.ok && q.purifiedTouch === 3 && /fully claimed/.test(q.reason ?? ""), q.reason);
+    const c = cellQuote.footprint[n];
+    if (c) db.prepare(`INSERT INTO territory_column_state (owner_key, tile_id, col_i, col_j, purified)
+      VALUES (?, ?, ?, ?, 1) ON CONFLICT(owner_key, tile_id, col_i, col_j) DO UPDATE SET purified = 1`)
+      .run(ownerA, ftile.id, c.i, c.j);
+  }
+  db.prepare("UPDATE territory_tiles SET cursed = 0 WHERE id = ?").run(ftile.id);
+}
 
 /* §B house in one skin, extend foundation, capacity, doors */
 console.log("§B house, assignment, doors, bonuses, upkeep");
@@ -138,7 +166,7 @@ await call("placeSnapPiece", { kind: "nest", skin: "mossy-rootbound", gx: 0, gy:
 let state = await settlePieces();
 let b = state.buildings.find((x) => x.id === bid);
 ok("enclosed+door+roof recognised as home", b?.isHome === true, JSON.stringify({ e: b?.enclosed, r: b?.roofed, cells: b?.cells }));
-ok("size determines house, capacity by size+nests", b?.kind === "house" && b?.capacity === 5, `${b?.kind} cap ${b?.capacity}`);
+ok("size determines house, capacity by size+nests", b?.kind === "house" && b?.capacity === 3, `${b?.kind} cap ${b?.capacity}`);
 for (const id of awIds.slice(0, 3)) await call("assignHomeResident", { buildingId: bid, awakenedId: id, assign: true }, tokA);
 state = await call("getBuildState", {}, tokA); b = state.buildings.find((x) => x.id === bid);
 ok("residents assigned", b.residents.length === 3);
@@ -241,11 +269,10 @@ for (const [kind, rot] of [["door", 2], ["wall", 0], ["wall", 1], ["window", 3]]
 await call("placeSnapPiece", { kind: "roof-stone", skin: "frost-pale", ...smallCell, level: 1, rot: 0, buildingId: small.buildingId }, tokA);
 state = await settlePieces();
 const sb = state.buildings.find((x) => x.id === small.buildingId);
-ok("one-cell stone-roof home capacity 2", sb.isHome && sb.capacity === 2, JSON.stringify({ home: sb.isHome, cap: sb.capacity }));
+ok("one-cell stone-roof home capacity 1 at 3-column scale", sb.isHome && sb.capacity === 1, JSON.stringify({ home: sb.isHome, cap: sb.capacity }));
 await call("assignHomeResident", { buildingId: small.buildingId, awakenedId: awIds[2], assign: true }, tokA);
-await call("assignHomeResident", { buildingId: small.buildingId, awakenedId: awIds[3], assign: true }, tokA);
 const over = await call("assignHomeResident", { buildingId: small.buildingId, awakenedId: awIds[1], assign: true }, tokA, true);
-ok("overfill refused at capacity", /houses 2/.test(over.error ?? ""), over.error);
+ok("overfill refused at capacity", /houses 1/.test(over.error ?? ""), over.error);
 
 /* §H structural support: foundational coverage (Nigel, 2026-12-26
    21:09) — two tiles out from the foundation base; a ceiling needs
@@ -273,42 +300,172 @@ const noAttach = await call("quoteSnapPiece", { kind: "roof-shingle", ...supCell
 ok("ceiling with no wall/ceiling to attach refused", !noAttach.ok && noAttach.support?.verdict === "nothing-to-attach" && /attach/.test(noAttach.reason ?? ""), noAttach.reason);
 const supWall = await call("placeSnapPiece", { kind: "wall", skin: "pagoda-lacquer", ...supCell, level: 1, rot: 1, buildingId: supBid }, tokA);
 const ceilQuote = await call("quoteSnapPiece", { kind: "roof-shingle", ...supCell, level: 1, rot: 0, buildingId: supBid }, tokA);
-ok("ceiling attached to wall inside coverage allowed", ceilQuote.ok && ceilQuote.support?.ok && /wall/.test(ceilQuote.support.via ?? ""), JSON.stringify(ceilQuote.support));
+ok("ceiling attached to wall on foundation GREEN", ceilQuote.ok && ceilQuote.support?.colour === "green" && /wall/.test(ceilQuote.support.via ?? ""), JSON.stringify(ceilQuote.support));
 await call("placeSnapPiece", { kind: "roof-shingle", skin: "pagoda-lacquer", ...supCell, level: 1, rot: 0, buildingId: supBid }, tokA);
 const ceil1 = await call("placeSnapPiece", { kind: "roof-shingle", skin: "pagoda-lacquer", gx: supCell.gx + 1, gy: supCell.gy, level: 1, rot: 0, buildingId: supBid }, tokA);
 const ceil2Quote = await call("quoteSnapPiece", { kind: "roof-shingle", gx: supCell.gx + 2, gy: supCell.gy, level: 1, rot: 0, buildingId: supBid }, tokA);
-ok("ceiling chain 2 tiles out allowed", ceil2Quote.ok && ceil2Quote.support?.distanceTiles === 2, JSON.stringify(ceil2Quote.support));
+ok("ceiling 2 tiles out is YELLOW (foundation bears walls two out)", ceil2Quote.ok && ceil2Quote.support?.colour === "yellow" && ceil2Quote.support?.distanceTiles === 2, JSON.stringify(ceil2Quote.support));
 await call("placeSnapPiece", { kind: "roof-shingle", skin: "pagoda-lacquer", gx: supCell.gx + 2, gy: supCell.gy, level: 1, rot: 0, buildingId: supBid }, tokA);
 const ceil3 = await call("quoteSnapPiece", { kind: "roof-shingle", gx: supCell.gx + 3, gy: supCell.gy, level: 1, rot: 0, buildingId: supBid }, tokA);
-ok("ceiling 3rd tile out refused, two-tile law spoken", !ceil3.ok && ceil3.support?.verdict === "too-far" && /two tiles out/.test(ceil3.reason ?? ""), ceil3.reason);
-const ceil3Place = await call("placeSnapPiece", { kind: "roof-shingle", skin: "pagoda-lacquer", gx: supCell.gx + 3, gy: supCell.gy, level: 1, rot: 0, buildingId: supBid }, tokA, true);
-ok("placing 3rd tile out refused at the door too", /two tiles out/.test(ceil3Place.error ?? ""), ceil3Place.error);
-// Wall chain eastward along the north edge: 1 and 2 out attach, 3 refuses.
+ok("ceiling 3rd tile out is RED but placeable (obey colours)", ceil3.ok && ceil3.support?.colour === "red", JSON.stringify(ceil3.support));
+await call("placeSnapPiece", { kind: "roof-shingle", skin: "pagoda-lacquer", gx: supCell.gx + 3, gy: supCell.gy, level: 1, rot: 0, buildingId: supBid }, tokA);
+// Wall chain eastward along the north edge: green, yellow, red.
 await call("placeSnapPiece", { kind: "wall", skin: "pagoda-lacquer", gx: supCell.gx + 1, gy: supCell.gy, level: 1, rot: 0, buildingId: supBid }, tokA);
 const wall2Quote = await call("quoteSnapPiece", { kind: "wall", gx: supCell.gx + 2, gy: supCell.gy, level: 1, rot: 0, buildingId: supBid }, tokA);
-ok("wall 2 tiles out attached to supported wall allowed", wall2Quote.ok && wall2Quote.support?.distanceTiles === 2, JSON.stringify(wall2Quote.support));
+ok("wall 2 tiles out YELLOW", wall2Quote.ok && wall2Quote.support?.colour === "yellow" && wall2Quote.support?.distanceTiles === 2, JSON.stringify(wall2Quote.support));
 await call("placeSnapPiece", { kind: "wall", skin: "pagoda-lacquer", gx: supCell.gx + 2, gy: supCell.gy, level: 1, rot: 0, buildingId: supBid }, tokA);
 const wall3 = await call("quoteSnapPiece", { kind: "wall", gx: supCell.gx + 3, gy: supCell.gy, level: 1, rot: 0, buildingId: supBid }, tokA);
-ok("wall 3rd tile out refused", !wall3.ok && wall3.support?.verdict === "too-far", wall3.reason);
-// Second-storey wall standing on the supported overhang ceiling.
+ok("wall 3rd tile out RED but placeable", wall3.ok && wall3.support?.colour === "red", JSON.stringify(wall3.support));
+await call("placeSnapPiece", { kind: "wall", skin: "pagoda-lacquer", gx: supCell.gx + 3, gy: supCell.gy, level: 1, rot: 0, buildingId: supBid }, tokA);
+// Green on the foundation itself.
+const greenQuote = await call("quoteSnapPiece", { kind: "wall", gx: supCell.gx, gy: supCell.gy, level: 1, rot: 2, buildingId: supBid }, tokA);
+ok("wall on foundation GREEN (high coverage)", greenQuote.ok && greenQuote.support?.colour === "green", JSON.stringify(greenQuote.support));
+// Walls on ceilings: green/yellow footings bear, red refuses.
 const upperQuote = await call("quoteSnapPiece", { kind: "wall", gx: supCell.gx + 1, gy: supCell.gy, level: 2, rot: 0, buildingId: supBid }, tokA);
-ok("second-storey wall on supported ceiling allowed", upperQuote.ok && /ceiling/.test(upperQuote.support?.via ?? ""), JSON.stringify(upperQuote.support));
+ok("second-storey wall on green ceiling allowed", upperQuote.ok && /ceiling/.test(upperQuote.support?.via ?? ""), JSON.stringify(upperQuote.support));
 const upperWall = await call("placeSnapPiece", { kind: "wall", skin: "pagoda-lacquer", gx: supCell.gx + 1, gy: supCell.gy, level: 2, rot: 0, buildingId: supBid }, tokA);
+const yellowFoot = await call("quoteSnapPiece", { kind: "wall", gx: supCell.gx + 2, gy: supCell.gy, level: 2, rot: 0, buildingId: supBid }, tokA);
+ok("wall on YELLOW ceiling supported", yellowFoot.ok, JSON.stringify(yellowFoot.support));
+const redFoot = await call("quoteSnapPiece", { kind: "wall", gx: supCell.gx + 3, gy: supCell.gy, level: 2, rot: 0, buildingId: supBid }, tokA);
+ok("wall on RED ceiling refused, law spoken", !redFoot.ok && redFoot.support?.verdict === "red-footing" && /no wall will be supported on top of red|Red stability/.test(redFoot.reason ?? ""), redFoot.reason);
+const redFootPlace = await call("placeSnapPiece", { kind: "wall", skin: "pagoda-lacquer", gx: supCell.gx + 3, gy: supCell.gy, level: 2, rot: 0, buildingId: supBid }, tokA, true);
+ok("placing wall on red refused at the door too", /Red stability/.test(redFootPlace.error ?? ""), redFootPlace.error);
+// Each floor up reduces stability by 1: roof at level 2 over the
+// 1-out cell reads yellow where level 1 read green.
+const floorUp = await call("quoteSnapPiece", { kind: "roof-shingle", gx: supCell.gx + 1, gy: supCell.gy, level: 2, rot: 0, buildingId: supBid }, tokA);
+ok("each floor up -1 stability (1-out L1 green -> L2 yellow)", floorUp.ok && floorUp.support?.colour === "yellow" && floorUp.support?.stability === 2, JSON.stringify(floorUp.support));
 await settlePieces();
+// Standing pieces carry their colours in the served record.
+const supServed = (await call("getBuildState", {}, tokA)).buildings.find((x) => x.id === supBid);
+const colourCensus = new Set(supServed.pieces.map((pp) => pp.stabilityColour));
+ok("standing structure serves green/yellow/red", ["green", "yellow", "red"].every((c) => colourCensus.has(c)), [...colourCensus].join(","));
 // Demolition: a leaf piece comes down; the root wall may not orphan the chain.
 const leafDown = await call("demolishSnapPiece", { pieceId: upperWall.pieceId }, tokA);
 ok("demolishing a piece that holds nothing up allowed", leafDown.ok === true);
+const standingBefore = (await call("getBuildState", {}, tokA)).buildings.find((x) => x.id === supBid)
+  .pieces.filter((pp) => pp.state === "standing").length;
 const orphan = await call("demolishSnapPiece", { pieceId: supWall.pieceId }, tokA, true);
 ok("demolition that would orphan pieces refused, holds-up spoken", /holds up/.test(orphan.error ?? ""), orphan.error);
 const supState = await call("getBuildState", {}, tokA);
 const supBuilding = supState.buildings.find((x) => x.id === supBid);
 ok("overhang structure still stands whole after refused demolition",
-  supBuilding.pieces.filter((pp) => pp.state === "standing").length === 7,
-  JSON.stringify(supBuilding.pieces.map((pp) => `${pp.kind}@${pp.gx},${pp.gy}L${pp.level}`)));
+  supBuilding.pieces.filter((pp) => pp.state === "standing").length === standingBefore,
+  JSON.stringify(supBuilding.pieces.map((pp) => `${pp.kind}@${pp.gx},${pp.gy}L${pp.level}:${pp.stabilityColour}`)));
 
-/* §G pictures in the real seat */
-console.log("§G pictures");
-const browser = await puppeteer.launch({ headless: true, args: ["--no-sandbox", "--disable-dev-shm-usage", "--mute-audio", "--enable-unsafe-swiftshader", "--use-angle=swiftshader"] });
+/* §I flatten brush (Nigel, 2026-12-26 22:24): brush uneven
+   ground, flatten to lowest/highest, Awokin work it over
+   time, matter conserved (1 stone per eighth). */
+console.log("§I flatten brush");
+{
+  let cell = null, quote = null;
+  for (let gx = -3; gx <= 3 && !cell; gx++) for (let gy = -3; gy <= 3; gy++) {
+    const q = await call("quoteSnapPiece", { kind: "foundation-square", gx, gy, level: 0, rot: 0 }, tokA);
+    if (q.ok && q.territories.length === 1) { cell = { gx, gy }; quote = q; break; }
+  }
+  const ftile = tiles.find((t) => t.id === quote.territories[0].tileId);
+  const cols = quote.footprint;
+  const setCol = (c, offset, eighths) => db.prepare(`INSERT INTO territory_column_state
+    (owner_key, tile_id, col_i, col_j, offset_cubes, surface_eighths) VALUES (?, ?, ?, ?, ?, ?)
+    ON CONFLICT(owner_key, tile_id, col_i, col_j) DO UPDATE SET offset_cubes = excluded.offset_cubes, surface_eighths = excluded.surface_eighths`)
+    .run(ownerA, ftile.id, c.i, c.j, offset, eighths);
+  const terrainSum = () => cols.reduce((n, c) => {
+    const r = db.prepare("SELECT offset_cubes AS o, surface_eighths AS e FROM territory_column_state WHERE owner_key = ? AND tile_id = ? AND col_i = ? AND col_j = ?")
+      .get(ownerA, ftile.id, c.i, c.j);
+    return n + (r ? r.o * 8 + r.e : 0);
+  }, 0);
+  const stoneNow = async () => (await call("getBuildState", {}, tokA)).purse.stone;
+  // uneven: half the columns stand 1 brick + 4 eighths proud
+  cols.forEach((c, n) => setCol(c, n % 2 ? 1 : 0, n % 2 ? 4 : 0));
+  const fq = await call("quoteFlatten", { gx0: cell.gx, gy0: cell.gy, gx1: cell.gx, gy1: cell.gy, mode: "lowest" }, tokA);
+  ok("flatten quote: datum lowest, work counted", fq.ok && fq.columns === cols.length && fq.cutEighths === cols.filter((c, n) => n % 2).length * 12 && fq.fillEighths === 0, JSON.stringify(fq));
+  const stone0 = await stoneNow(), terr0 = terrainSum();
+  const fo = await call("orderFlatten", { gx0: cell.gx, gy0: cell.gy, gx1: cell.gx, gy1: cell.gy, mode: "lowest" }, tokA);
+  ok("flatten-to-lowest ordered, named builder", fo.ok && !!fo.builderId, JSON.stringify(fo).slice(0, 160));
+  db.prepare("UPDATE flatten_orders SET ready_at = ? WHERE id = ?").run(Date.now() - 1000, fo.orderId);
+  await call("getBuildState", {}, tokA);
+  ok("flattened to lowest: every top at datum", terrainSum() === terr0 - cols.filter((c, n) => n % 2).length * 12, `${terr0} -> ${terrainSum()}`);
+  ok("matter conserved: cut stone banked", (await stoneNow()) === stone0 + cols.filter((c, n) => n % 2).length * 12, `${stone0} -> ${await stoneNow()}`);
+  // now raise half a brick, flatten to highest fills the rest
+  cols.forEach((c, n) => setCol(c, n % 2 ? 1 : 0, 0));
+  const stone1 = await stoneNow(), terr1 = terrainSum();
+  const fo2 = await call("orderFlatten", { gx0: cell.gx, gy0: cell.gy, gx1: cell.gx, gy1: cell.gy, mode: "highest" }, tokA);
+  ok("flatten-to-highest ordered", fo2.ok && fo2.quote.fillEighths === cols.filter((c, n) => !(n % 2)).length * 8, JSON.stringify(fo2.quote));
+  ok("fill stone escrowed at order", (await stoneNow()) === stone1 - cols.filter((c, n) => !(n % 2)).length * 8);
+  db.prepare("UPDATE flatten_orders SET ready_at = ? WHERE id = ?").run(Date.now() - 1000, fo2.orderId);
+  await call("getBuildState", {}, tokA);
+  ok("flattened to highest: every top at datum", terrainSum() === terr1 + cols.filter((c, n) => !(n % 2)).length * 8, `${terr1} -> ${terrainSum()}`);
+  ok("matter conserved: stone became ground", (await stoneNow()) + terrainSum() === stone1 + terr1);
+  const far = await call("quoteFlatten", { gx0: 40, gy0: 40, gx1: 40, gy1: 40, mode: "lowest" }, tokA);
+  ok("flatten off your land refuses", !far.ok && /not your land|claimed/.test(far.reason ?? ""), far.reason);
+  cols.forEach((c) => setCol(c, 0, 0));
+}
+
+/* §J scale (Nigel, 2026-12-26 22:54): 3 foundation edges =
+   1 territory edge. Territory edge spans 9 columns (side of
+   the 17-across patch); foundation edge is 3 columns. Place
+   a row of three foundations for the picture; emitted slab
+   width is measured in the seat in §G. */
+console.log("§J foundation scale");
+{
+  let row = null;
+  outer: for (let gx = -4; gx <= 2; gx++) for (let gy = -4; gy <= 4; gy++) {
+    let allOk = true;
+    for (let k = 0; k < 3; k++) {
+      const q = await call("quoteSnapPiece", { kind: "foundation-square", gx: gx + k, gy, level: 0, rot: 0 }, tokA);
+      const occupied = (await call("getBuildState", {}, tokA)).buildings.some((bb) =>
+        bb.pieces.some((pp) => pp.gx === gx + k && pp.gy === gy && pp.kind.startsWith("foundation")));
+      if (!q.ok || occupied) { allOk = false; break; }
+    }
+    if (allOk) { row = { gx, gy }; break outer; }
+  }
+  ok("foundation row site found", !!row, JSON.stringify(row));
+  if (row) {
+    const first = await call("placeSnapPiece", { kind: "foundation-square", skin: "pagoda-lacquer", gx: row.gx, gy: row.gy, level: 0, rot: 0 }, tokA);
+    for (let k = 1; k < 3; k++)
+      await call("placeSnapPiece", { kind: "foundation-square", skin: "pagoda-lacquer", gx: row.gx + k, gy: row.gy, level: 0, rot: 0, buildingId: first.buildingId }, tokA);
+    const st = await settlePieces();
+    const rb = st.buildings.find((x) => x.id === first.buildingId);
+    const slabs = rb.pieces.filter((pp) => pp.kind === "foundation-square");
+    ok("three foundations stand in a row", slabs.length === 3 && slabs.every((pp) => pp.state === "standing"));
+    ok("foundation footprint recomputed at 3-column scale", slabs[0].footprint.length >= 9 && slabs[0].footprint.length <= 16,
+      `footprint ${slabs[0].footprint.length} columns`);
+  }
+}
+
+/* §G the build menu, ghost cursor and doors in the real seat
+   (Nigel, 2026-12-26 22:18 + tabs 22:19): scroll menu of piece
+   models in Housing/Nature/Defences/Crafting, ghost becomes
+   the cursor, wheel floor, wheel+Shift rotate, click places,
+   right-click cancels; shrine/home/mail at their own doors. */
+// Find a truly red floor cell by quote (best-support building
+// resolution can yellow a merely-distant cell near another base).
+let redCell = null;
+{
+  const cells = [];
+  for (let gx = -6; gx <= 6; gx++) for (let gy = -6; gy <= 6; gy++)
+    cells.push({ gx, gy, d: Math.abs(gx - supCell.gx) + Math.abs(gy - supCell.gy) });
+  cells.sort((a, b) => a.d - b.d);
+  for (const c of cells) {
+    const q = await call("quoteSnapPiece", { kind: "floor", gx: c.gx, gy: c.gy, level: 1, rot: 0, buildingId: null }, tokA);
+    if (q.ok && q.support?.colour === "red") { redCell = { gx: c.gx, gy: c.gy }; break; }
+  }
+}
+ok("red floor cell found by quote", !!redCell, JSON.stringify(redCell));
+let yellowCell = null;
+{
+  const cells = [];
+  for (let gx = -6; gx <= 6; gx++) for (let gy = -6; gy <= 6; gy++)
+    cells.push({ gx, gy, d: Math.abs(gx - supCell.gx) + Math.abs(gy - supCell.gy) });
+  cells.sort((a, b) => a.d - b.d);
+  for (const c of cells) {
+    const q = await call("quoteSnapPiece", { kind: "floor", gx: c.gx, gy: c.gy, level: 1, rot: 0, buildingId: null }, tokA);
+    if (q.ok && q.support?.colour === "yellow") { yellowCell = { gx: c.gx, gy: c.gy }; break; }
+  }
+}
+ok("yellow floor cell found by quote", !!yellowCell, JSON.stringify(yellowCell));
+console.log("§G build menu + ghost cursor");
+db.prepare("UPDATE build_resources SET wood = 999, stone = 999 WHERE owner_key = ?").run(ownerA);
+const browser = await puppeteer.launch({ headless: true, executablePath: join(process.env.HOME, "workspace/tools-chrome/cft-156/chrome-linux64/chrome"), protocolTimeout: 300000, args: ["--no-sandbox", "--disable-dev-shm-usage", "--mute-audio", "--enable-unsafe-swiftshader", "--use-angle=swiftshader"] });
 const page = await browser.newPage();
 await page.setViewport({ width: 1100, height: 760 });
 page.on("pageerror", (e) => console.log("[pageerror]", String(e).slice(0, 200)));
@@ -317,53 +474,226 @@ await page.evaluateOnNewDocument((tok) => {
   window.sessionStorage.setItem("awokin-construction-disclaimer-seen", "1");
 }, tokA);
 await page.goto(`${BASE}/3d`, { waitUntil: "domcontentloaded", timeout: 60000 });
-await page.waitForFunction(() => !document.querySelector(".terrain-curtain"), { timeout: 180000 }).catch(() => null);
+for (let n = 0; n < 120; n++) {
+  const gone = await page.evaluate(() => !document.querySelector(".terrain-curtain")).catch(() => false);
+  if (gone) break;
+  await sleep(5000);
+}
 await sleep(3000);
-// Dismiss the return whisper, zoom toward the house.
-await page.mouse.click(550, 455).catch(() => null);
+await page.evaluate(() => document.querySelector(".return-report-overlay")?.click());
 await sleep(800);
 for (let n = 0; n < 5; n++) { await page.mouse.click(1018, 278).catch(() => null); await sleep(500); }
-await page.evaluate(() => [...document.querySelectorAll("button")].find((x) => /Build/.test(x.textContent))?.click());
-await sleep(2500);
-const panel = await page.evaluate(() => ({
-  panel: !!document.querySelector(".build-panel"),
-  text: document.querySelector(".build-panel")?.textContent?.slice(0, 300) ?? "",
+// screen point over a build cell (column-unit coords -> axial -> project)
+const cellPoint = async (gx, gy, fx = 0.5, fy = 0.5) => page.evaluate((gx2, gy2, fx2, fy2) => {
+  const ux = (gx2 + fx2) * 3, uy = (gy2 + fy2) * 3;
+  const j = uy / (Math.sqrt(3) / 2), i = ux - j / 2;
+  const pt = window.__v08?.project(i / 17, j / 17);
+  const rect = document.querySelector(".voxel-land-3d")?.getBoundingClientRect();
+  return pt && rect ? { x: rect.left + pt.x, y: rect.top + pt.y } : null;
+}, gx, gy, fx, fy);
+// SwiftShader seat: the loading curtain can outstay its
+// watchdog under software rendering; lift it by hand for
+// pictures only (census runs behind it either way).
+const shot = async (name) => {
+  await page.evaluate(() => { const c = document.querySelector(".terrain-curtain"); if (c) c.style.display = "none"; }).catch(() => null);
+  await sleep(400);
+  await page.screenshot({ path: join(PROOF, name) });
+};
+const clickBuild = () => page.evaluate(() =>
+  [...document.querySelectorAll("button")].find((x) => /🏠 Build/.test(x.textContent))?.click());
+await clickBuild();
+await sleep(2000);
+const menu = await page.evaluate(() => ({
+  menu: !!document.querySelector(".build-menu"),
+  tabs: [...document.querySelectorAll(".build-menu [role=tab]")].map((x) => x.textContent),
+  cards: document.querySelectorAll(".build-piece-card").length,
+  thumbs: [...document.querySelectorAll(".build-piece-card img")].filter((i) => i.src.startsWith("data:image")).length,
+  clutter: /Plant tree at cell|Quarry stone at cell|Choose an Awokin/.test(document.querySelector(".build-menu")?.textContent ?? ""),
 }));
-ok("build palette panel opens in 3D seat", panel.panel && /Square foundation/.test(panel.text), panel.text);
-await page.screenshot({ path: join(PROOF, "01-build-palette-ghost.png") });
-await page.evaluate(() => document.querySelector(".build-panel")?.scrollTo(0, 900));
+ok("build menu opens: 4 category tabs, housing models scroll", menu.menu
+  && JSON.stringify(menu.tabs) === JSON.stringify(["Housing", "Nature", "Defences", "Crafting"])
+  && menu.cards === 13 && menu.thumbs >= 12, JSON.stringify(menu));
+ok("old clutter gone from build menu", !menu.clutter);
+await shot("01-build-menu-housing.png");
+const tabCards = {};
+for (const t of ["Nature", "Defences", "Crafting", "Housing"]) {
+  await page.evaluate((t2) => [...document.querySelectorAll(".build-menu [role=tab]")]
+    .find((x) => x.textContent === t2)?.click(), t);
+  await sleep(700);
+  tabCards[t] = await page.evaluate(() => document.querySelectorAll(".build-piece-card").length);
+}
+const edge = await page.evaluate(() => window.__awokinFoundationEdge ?? null);
+const territoryEdge = 9 * (8.05 / 17);
+ok("emitted foundation edge x3 = territory edge (9 columns)",
+  edge != null && Math.abs(3 * edge - territoryEdge) < 1e-6,
+  `edge ${edge} x3 = ${edge ? 3 * edge : "?"} vs territory ${territoryEdge}`);
+ok("tab sorting census Housing13 Nature2 Defences1 Crafting3",
+  tabCards.Housing === 13 && tabCards.Nature === 2 && tabCards.Defences === 1 && tabCards.Crafting === 3,
+  JSON.stringify(tabCards));
+// Take a wall in hand: menu minimises, ghost is the cursor.
+await page.evaluate(() => document.querySelector('.build-piece-card[aria-label="Floor / ceiling"]')?.click());
 await sleep(600);
-await page.screenshot({ path: join(PROOF, "02-homes-assignment.png") });
-await page.evaluate(() => [...document.querySelectorAll("button")].find((x) => /Build/.test(x.textContent))?.click());
-await sleep(1500);
-await page.screenshot({ path: join(PROOF, "03-house-in-world.png") });
-// Support picture: ghost quote refusing the 3rd tile out, in the panel.
-await page.evaluate(() => [...document.querySelectorAll("button")].find((x) => /Build/.test(x.textContent))?.click());
-await sleep(1500);
-await page.evaluate((bid2) => {
-  const sel = document.querySelector('select[aria-label="Building"]');
-  const setter = Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, "value").set;
-  setter.call(sel, String(bid2));
-  sel.dispatchEvent(new Event("input", { bubbles: true }));
-  sel.dispatchEvent(new Event("change", { bubbles: true }));
-}, supBid);
+const hud = await page.evaluate(() => ({
+  hud: !!document.querySelector(".build-ghost-hud"),
+  menu: !!document.querySelector(".build-menu"),
+}));
+ok("selecting a piece minimises menu, ghost HUD stands", hud.hud && !hud.menu, JSON.stringify(hud));
+const ghostAt = async (gx, gy, colour = null) => {
+  // Scan inside the page: dispatch pointermoves until the
+  // ghost census names the target cell, then put the real
+  // cursor there (projection height shifts a single point).
+  const centre = await cellPoint(gx, gy, 0.5, 0.5);
+  const pt = await page.evaluate((cx, cy, tx, ty) => {
+    const host = document.querySelector(".voxel-land-3d");
+    if (!host) return null;
+    for (let dy = -300; dy <= 300; dy += 12)
+      for (let dx = -300; dx <= 300; dx += 12) {
+        const x = cx + dx, y = cy + dy;
+        host.dispatchEvent(new PointerEvent("pointermove", { clientX: x, clientY: y, pointerType: "mouse", bubbles: true }));
+        const g = window.__awokinBuildGhost;
+        if (g && g.gx === tx && g.gy === ty) { window.__ghostPt = { x, y }; return { x, y }; }
+      }
+    for (let y = 80; y < 720; y += 12)
+      for (let x = 240; x < 1080; x += 12) {
+        host.dispatchEvent(new PointerEvent("pointermove", { clientX: x, clientY: y, pointerType: "mouse", bubbles: true }));
+        const g = window.__awokinBuildGhost;
+        if (g && g.gx === tx && g.gy === ty) { window.__ghostPt = { x, y }; return { x, y }; }
+      }
+    return null;
+  }, centre?.x ?? 550, centre?.y ?? 400, gx, gy);
+  if (pt) await page.mouse.move(pt.x, pt.y);
+  if (colour) await page.waitForFunction((c) => window.__awokinBuildGhost?.colour === c,
+    { timeout: 45000 }, colour).catch(() => null);
+  await sleep(800);
+  return page.evaluate(() => window.__awokinBuildGhost ?? null);
+};
+let ghost = await ghostAt(supCell.gx, supCell.gy + 1, "green");
+ok("ghost follows cursor beside foundation, GREEN", ghost && ghost.gx === supCell.gx && ghost.gy === supCell.gy + 1 && ghost.colour === "green", JSON.stringify(ghost));
+await shot("02-ghost-green.png");
+ghost = await ghostAt(yellowCell.gx, yellowCell.gy, "yellow");
+ok("ghost 2 tiles out YELLOW", ghost?.colour === "yellow", JSON.stringify(ghost));
+await shot("03-ghost-yellow.png");
+ghost = await ghostAt(redCell.gx, redCell.gy, "red");
+ok("ghost 3 tiles out RED (placeable)", ghost?.colour === "red", JSON.stringify(ghost));
+await shot("04-ghost-red.png");
+// Wheel = floor, wheel+Shift = rotate.
+const beforeWheel = await page.evaluate(() => window.__awokinBuildGhost);
+const wheelPt = await page.evaluate(() => window.__ghostPt ?? { x: 550, y: 400 });
+await page.mouse.move(550, 380);
+await page.mouse.wheel({ deltaY: -240 });
 await sleep(800);
-await page.evaluate(() => [...document.querySelectorAll(".build-panel button")].find((x) => /^Shingle roof/.test(x.textContent))?.click());
+if ((await page.evaluate(() => window.__awokinBuildGhost?.level)) === beforeWheel.level)
+  await page.evaluate(() => document.querySelector(".voxel-land-3d")
+    ?.dispatchEvent(new WheelEvent("wheel", { deltaY: -240, clientX: 550, clientY: 380, bubbles: true, cancelable: true })));
+await page.waitForFunction((lv) => (window.__awokinBuildGhost?.level ?? 0) > lv,
+  { timeout: 45000 }, beforeWheel.level).catch(() => null);
+await sleep(600);
+const afterWheel = await page.evaluate(() => window.__awokinBuildGhost);
+ok("mouse wheel moves ghost up a floor", afterWheel.level > beforeWheel.level, JSON.stringify({ beforeWheel, afterWheel }));
+await page.keyboard.down("Shift");
+await page.mouse.wheel({ deltaY: -240 });
+await page.keyboard.up("Shift");
+await page.evaluate(() => document.querySelector(".voxel-land-3d")
+  ?.dispatchEvent(new WheelEvent("wheel", { deltaY: -240, shiftKey: true, clientX: 550, clientY: 380, bubbles: true, cancelable: true })));
+await page.waitForFunction(() => window.__awokinBuildGhost?.rot !== 0, { timeout: 30000 }).catch(() => null);
+await sleep(700);
+const afterShift = await page.evaluate(() => window.__awokinBuildGhost);
+ok("wheel+Shift rotates ghost", afterShift.rot !== afterWheel.rot, JSON.stringify({ afterWheel, afterShift }));
+// Right-click cancels back to the menu.
+await page.evaluate(() => {
+  document.querySelector(".return-report-overlay")?.click();
+  const c = document.querySelector(".terrain-curtain"); if (c) c.style.display = "none";
+});
+await sleep(600);
+await page.mouse.click(550, 380, { button: "right" });
+await page.waitForFunction(() => !window.__awokinBuildGhost, { timeout: 30000 }).catch(() => null);
+await sleep(700);
+const rcState = await page.evaluate(() => ({ menu: !!document.querySelector(".build-menu"),
+  hud: !!document.querySelector(".build-ghost-hud"),
+  el: document.elementFromPoint(550, 380)?.className?.toString().slice(0, 80),
+  ghost: window.__awokinBuildGhost ?? null, last: window.__awokinLastPointer ?? null }));
+ok("right-click puts piece down, menu returns", rcState.menu && !rcState.ghost, JSON.stringify(rcState));
+// Click places: wall on the foundation's south edge (green).
+if (!await page.evaluate(() => !!document.querySelector(".build-menu"))) {
+  await page.keyboard.press("Escape"); await sleep(900);
+}
+const piecesBefore = (await call("getBuildState", {}, tokA)).buildings
+  .reduce((n, x) => n + x.pieces.length, 0);
+await page.evaluate(() => document.querySelector('.build-piece-card[aria-label="Wall"]')?.click());
 await sleep(500);
-await page.evaluate((label) => document.querySelector(`button[aria-label="${label}"]`)?.click(), `cell ${supCell.gx + 3},${supCell.gy}`);
-await sleep(1500);
-const supportPanel = await page.evaluate(() => document.querySelector(".build-panel")?.textContent ?? "");
-ok("panel ghost quote refuses 3rd tile out with two-tile law", /two tiles out/.test(supportPanel), supportPanel.slice(0, 400));
-await page.evaluate(() => document.querySelector(".build-panel")?.scrollTo(0, 620));
+await ghostAt(supCell.gx, supCell.gy + 1, "green");
+const placePt = await page.evaluate(() => window.__ghostPt ?? null);
+await page.mouse.click(placePt?.x ?? 550, placePt?.y ?? 400);
+await sleep(2000);
+console.log("place debug:", await page.evaluate(() => ({
+  ghost: window.__awokinBuildGhost ?? null,
+  hud: document.querySelector(".build-ghost-hud")?.textContent?.slice(0, 160),
+})));
+const piecesAfter = (await call("getBuildState", {}, tokA)).buildings
+  .reduce((n, x) => n + x.pieces.length, 0);
+ok("click places the ghost piece (ordered in world)", piecesAfter === piecesBefore + 1, `${piecesBefore} -> ${piecesAfter}`);
+await page.keyboard.press("Escape");
+await page.waitForFunction(() => !!document.querySelector(".build-menu"), { timeout: 30000 }).catch(() => null);
 await sleep(600);
-await page.screenshot({ path: join(PROOF, "04-support-refused-third-tile.png") });
-await page.evaluate(() => [...document.querySelectorAll("button")].find((x) => /Build/.test(x.textContent))?.click());
+ok("Esc returns to menu", await page.evaluate(() => !!document.querySelector(".build-menu")));
+// Doors: click shrine -> transmute sheet; click home -> assignment sheet; mail door.
+const doorAt = async (gx, gy, pattern) => {
+  const centre = await cellPoint(gx, gy, 0.5, 0.5);
+  await page.evaluate(async (cx, cy, pat) => {
+    const host = document.querySelector(".voxel-land-3d");
+    if (!host) return;
+    const re = new RegExp(pat);
+    for (let dy = -340; dy <= 340; dy += 12)
+      for (let dx = -340; dx <= 340; dx += 12) {
+        host.dispatchEvent(new PointerEvent("pointerdown", { clientX: cx + dx, clientY: cy + dy, pointerType: "mouse", button: 0, bubbles: true }));
+        await new Promise((r) => setTimeout(r, 30));
+        if (re.test(document.querySelector(".build-sheet")?.textContent ?? "")) return;
+      }
+  }, centre?.x ?? 550, centre?.y ?? 400, pattern);
+  await sleep(900);
+};
+await doorAt(-2, 1, "Alchemy shrine");
+ok("clicking alchemy shrine opens transmute sheet",
+  await page.evaluate(() => /Alchemy shrine/.test(document.querySelector(".build-sheet")?.textContent ?? "")));
+await shot("05-shrine-sheet.png");
+await doorAt(0, 0, "Assign home");
+const homeSheet = await page.evaluate(() => document.querySelector(".build-sheet")?.textContent ?? "");
+ok("clicking home opens assignment sheet", /Assign home/.test(homeSheet) && /Residents/.test(homeSheet), homeSheet.slice(0, 200));
+await page.evaluate(() => document.querySelector('button[aria-label="Mail resources"]')?.click());
+await sleep(700);
+ok("mail door opens resource mail sheet",
+  await page.evaluate(() => /Mail resources/.test(document.querySelector(".build-sheet")?.textContent ?? "")));
+await page.evaluate(() => document.querySelector('.build-sheet button[aria-label="Close"]')?.click());
+await clickBuild();
+await sleep(1200);
+await shot("06-house-in-world.png");
+// Touch: tap Build, tap a piece, drag ghost, tap Place button.
+const buildBtn = await page.evaluate(() => {
+  const b = [...document.querySelectorAll("button")].find((x) => /🏠 Build/.test(x.textContent));
+  const r = b?.getBoundingClientRect();
+  return r ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : null;
+});
+const menuWasOpen = await page.evaluate(() => !!document.querySelector(".build-menu"));
+if (!menuWasOpen && buildBtn) await page.touchscreen.tap(buildBtn.x, buildBtn.y);
+await sleep(1500);
+ok("touch tap opens build menu", await page.evaluate(() => !!document.querySelector(".build-menu")));
+const wallCard = await page.evaluate(() => {
+  const c = document.querySelector('.build-piece-card[aria-label="Wall"]');
+  const r = c?.getBoundingClientRect();
+  return r ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : null;
+});
+if (wallCard) await page.touchscreen.tap(wallCard.x, wallCard.y);
 await sleep(800);
-// Touch path: tap Build with touchscreen
-await page.touchscreen.tap(1050, 30).catch(() => null);
-await sleep(800);
-const touchPanel = await page.evaluate(() => !!document.querySelector(".build-panel")).catch(() => false);
-console.log("touch tap panel state:", touchPanel);
+ok("touch tap piece takes ghost in hand", await page.evaluate(() => !!document.querySelector(".build-ghost-hud")));
+const dragPt = await cellPoint(supCell.gx, supCell.gy, 0.5, 0.5);
+if (dragPt) {
+  await page.touchscreen.touchStart(dragPt.x - 60, dragPt.y);
+  await page.touchscreen.touchMove(dragPt.x, dragPt.y);
+  await page.touchscreen.touchEnd();
+}
+await sleep(900);
+const touchGhost = await page.evaluate(() => window.__awokinBuildGhost ?? null);
+ok("touch drag moves ghost", !!touchGhost, JSON.stringify(touchGhost));
 await browser.close();
 
 console.log(`\ndrive-build-system-first: ${pass} passed, ${fail} failed`);

@@ -31467,6 +31467,18 @@ export const handlers = {
     if (!r.ok) badRequest(r.reason);
     return r;
   },
+  async quoteFlatten(args: unknown, ctx?: ActionContext) {
+    const a = z.object({ gx0: z.number().int(), gy0: z.number().int(), gx1: z.number().int(), gy1: z.number().int(),
+      mode: z.enum(["highest", "lowest"]) }).parse(args);
+    return buildSys.quoteFlatten(ownerKeyFor(ctx), a.gx0, a.gy0, a.gx1, a.gy1, a.mode);
+  },
+  async orderFlatten(args: unknown, ctx?: ActionContext) {
+    const a = z.object({ gx0: z.number().int(), gy0: z.number().int(), gx1: z.number().int(), gy1: z.number().int(),
+      mode: z.enum(["highest", "lowest"]) }).parse(args);
+    const r = buildSys.orderFlatten(ownerKeyFor(ctx), a.gx0, a.gy0, a.gx1, a.gy1, a.mode);
+    if (!r.ok) badRequest(r.reason ?? "That ground cannot be flattened.");
+    return r;
+  },
   async transmuteDarkMatter(args: unknown, ctx?: ActionContext) {
     const a = z.object({ shrineId: z.number().int(), dark: z.number().int(), output: z.enum(["wood", "stone"]) }).parse(args);
     const r = buildSys.transmute(ownerKeyFor(ctx), a.shrineId, a.dark, a.output);

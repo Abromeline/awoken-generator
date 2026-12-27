@@ -7,18 +7,22 @@
  * assigned to or permitted in, grind + upkeep as active tending
  * (never absence punishment — anti-Duolingo law stands).
  *
- * STRUCTURAL SUPPORT (Nigel, 2026-12-26 21:09): "a system for
- * foundational coverage that keeps ceilings and walls from being
- * placed to far out without structural support. a ceiling needs a
- * wal of another ceiling to attacth to for support and a
- * foundation only supports two tiles our from its base" — read as:
- * a foundation supports tiles up to TWO tiles out from its base
- * cells; beyond that ceilings and walls refuse. A ceiling
- * (floor/roof) must attach to a supported wall or another
- * supported ceiling. A wall must stand on foundation, on a
- * supported ceiling/floor edge, or attach to a supported wall.
- * Support traces through the structure to the foundation;
- * demolishing a piece that holds others up refuses and says so.
+ * STRUCTURAL SUPPORT (Nigel, 2026-12-26 21:09, refined 22:18
+ * with the obey-physics colours): foundational coverage grades
+ * stability GREEN / YELLOW / RED instead of a flat refusal.
+ * A ceiling needs a wall or another ceiling to attach to; a
+ * foundation supports two tiles out from its base at wall-
+ * bearing strength. RED can be placed, but no wall will be
+ * supported on top of red; YELLOW and GREEN support walls.
+ * Each floor up from the terrain reduces stability by 1 step.
+ * Grammar (stated for Nigel's correction): stability steps =
+ * 4 - tilesOutFromFoundationBase - (level - 1), floored at 0;
+ * >=3 GREEN, 2 YELLOW, <=1 RED. So ground floor: on/1-out
+ * GREEN, 2-out YELLOW, 3-out RED; each floor up shifts one
+ * step weaker. Attachment must still trace to the foundation
+ * (no floating ring of ceilings); demolishing a piece that
+ * would orphan others, or drop a wall's footing to red,
+ * refuses and says what it holds up.
  *
  * Keeper measures (Nigel to price): every cost, rate, time,
  * capacity and bonus below is marked KEEPER.
@@ -35,7 +39,12 @@
  */
 import { sqlite } from "./store.js";
 
-export const CELL_COLUMNS = 6; // KEEPER: foundation cell side, column units
+// Nigel, 2026-12-26 22:54: 3 foundation edges = 1 territory
+// edge. A territory edge spans 9 columns (the side of the
+// 17-across hex patch: 9 columns along the edge), so one
+// foundation edge is 3 columns exactly.
+export const CELL_COLUMNS = 3; // foundation cell side, column units
+export const TERRITORY_EDGE_COLUMNS = 9;
 export const SKINS = [
   "dark-gothic", "mossy-rootbound", "sunbaked-terracotta",
   "pagoda-lacquer", "frost-pale", "ember-obsidian",
@@ -123,6 +132,14 @@ export function ensureBuildTables() {
   CREATE TABLE IF NOT EXISTS awokin_home_state (
     awakened_id INTEGER PRIMARY KEY, rested_charges INTEGER NOT NULL DEFAULT 0,
     inside_building_id INTEGER, last_rest_at INTEGER NOT NULL DEFAULT 0);
+  CREATE TABLE IF NOT EXISTS flatten_orders (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, owner_key TEXT NOT NULL,
+    mode TEXT NOT NULL, datum_eighths INTEGER NOT NULL,
+    columns_json TEXT NOT NULL, work_eighths INTEGER NOT NULL,
+    applied_eighths INTEGER NOT NULL DEFAULT 0,
+    stone_escrow INTEGER NOT NULL DEFAULT 0,
+    builder_id INTEGER, state TEXT NOT NULL DEFAULT 'working',
+    created_at INTEGER NOT NULL, ready_at INTEGER NOT NULL);
   CREATE TABLE IF NOT EXISTS quarry_jobs (
     id INTEGER PRIMARY KEY AUTOINCREMENT, owner_key TEXT NOT NULL, tile_id INTEGER NOT NULL,
     col_i INTEGER NOT NULL, col_j INTEGER NOT NULL, awakened_id INTEGER,
@@ -287,10 +304,11 @@ function attachmentVia(p: PieceLike, supported: PieceLike[], foundationCells: [n
     return "stands on a supported ceiling";
   return null;
 }
-/** Fixpoint: foundations seed support; a piece joins when something
- *  already supported holds it and it stands within coverage.
- *  Ordered (ghost) pieces count, as they did for the old under-check:
- *  a wall ordered a breath ago can carry the roof ordered next. */
+/** Fixpoint: foundations seed groundedness; a piece joins when
+ *  something already grounded holds it — at ANY distance, since
+ *  distance now grades colour instead of refusing. Ordered
+ *  (ghost) pieces count: a wall ordered a breath ago can carry
+ *  the roof ordered next. */
 function supportedPieces(pieces: PieceLike[]): PieceLike[] {
   const foundationCells = pieces.filter((p) => p.kind.startsWith("foundation"))
     .map((p) => [p.gx, p.gy] as [number, number]);
@@ -300,54 +318,115 @@ function supportedPieces(pieces: PieceLike[]): PieceLike[] {
     grew = false;
     for (const p of pieces) {
       if (supported.includes(p)) continue;
-      if (tilesOut(p, foundationCells) > FOUNDATION_COVERAGE_TILES) continue;
       if (attachmentVia(p, supported, foundationCells)) { supported.push(p); grew = true; }
     }
   }
   return supported;
 }
+export type StabilityColour = "green" | "yellow" | "red";
+/** Stability steps: 4 - tiles out - floors above the first.
+ *  >=3 green (high coverage), 2 yellow, <=1 red (placeable,
+ *  but no wall stands on red). Each floor up is -1 (Nigel). */
+export function stabilityOf(distanceTiles: number, level: number): { steps: number; colour: StabilityColour } {
+  const steps = Math.max(0, 4 - distanceTiles - Math.max(0, level - 1));
+  return { steps, colour: steps >= 3 ? "green" : steps === 2 ? "yellow" : "red" };
+}
+function pieceStability(p: PieceLike, foundationCells: [number, number][]) {
+  if (p.kind.startsWith("foundation") || p.kind === "alchemy-shrine")
+    return { distanceTiles: 0, steps: 4, colour: "green" as StabilityColour };
+  const d = foundationCells.length ? tilesOut(p, foundationCells) : 99;
+  return { distanceTiles: d, ...stabilityOf(d, p.level) };
+}
+/** The piece a vertical directly stands on (ceiling edge below,
+ *  or the wall/post stacked below) — the footing whose colour
+ *  decides whether a wall may stand there. */
+function footingPiece(p: PieceLike, pieces: PieceLike[]): PieceLike | null {
+  if (!VERTICAL.includes(p.kind) || p.level <= 1) return null;
+  for (const s of pieces) {
+    if (s.id === p.id) continue;
+    if (isCeiling(s.kind) && s.level === p.level - 1) {
+      if (p.kind === "corner-post") {
+        const [px, py] = postPoint(p);
+        if (px >= s.gx && px <= s.gx + 1 && py >= s.gy && py <= s.gy + 1) return s;
+      } else if (cellEdgeKeys(s.gx, s.gy).includes(segKey(wallSegment(p)))) return s;
+    }
+    if (VERTICAL.includes(s.kind) && s.level === p.level - 1) {
+      const stacked = (p.kind === "corner-post" || s.kind === "corner-post")
+        ? p.gx === s.gx && p.gy === s.gy && p.rot === s.rot && p.kind === s.kind
+        : segKey(wallSegment(p)) === segKey(wallSegment(s));
+      if (stacked) return s;
+    }
+  }
+  return null;
+}
 export interface Support {
-  ok: boolean; verdict: "supported" | "too-far" | "nothing-to-attach" | "no-foundation";
+  ok: boolean; verdict: "supported" | "nothing-to-attach" | "no-foundation" | "red-footing";
+  colour: StabilityColour; stability: number;
   distanceTiles: number | null; via?: string; reason?: string;
 }
 export function supportVerdict(candidate: PieceLike, buildingPieces: PieceLike[]): Support {
   if (candidate.kind.startsWith("foundation") || candidate.kind === "alchemy-shrine")
-    return { ok: true, verdict: "supported", distanceTiles: 0, via: candidate.kind === "alchemy-shrine" ? "its own ground" : "its own foundation base" };
+    return { ok: true, verdict: "supported", colour: "green", stability: 4, distanceTiles: 0, via: candidate.kind === "alchemy-shrine" ? "its own ground" : "its own foundation base" };
   const foundationCells = buildingPieces.filter((p) => p.kind.startsWith("foundation"))
     .map((p) => [p.gx, p.gy] as [number, number]);
   if (!foundationCells.length)
-    return { ok: false, verdict: "no-foundation", distanceTiles: null, reason: "That piece needs a foundation first — place it on a building." };
-  const dist = tilesOut(candidate, foundationCells);
-  if (dist > FOUNDATION_COVERAGE_TILES)
-    return { ok: false, verdict: "too-far", distanceTiles: dist,
-      reason: `Too far from the foundation — a foundation only supports two tiles out from its base, and that stands ${dist} tiles out. Extend the foundation, or build closer in.` };
+    return { ok: false, verdict: "no-foundation", colour: "red", stability: 0, distanceTiles: null, reason: "That piece needs a foundation first." };
+  const stab = pieceStability(candidate, foundationCells);
   const via = attachmentVia(candidate, supportedPieces(buildingPieces), foundationCells);
   if (!via)
-    return { ok: false, verdict: "nothing-to-attach", distanceTiles: dist,
+    return { ok: false, verdict: "nothing-to-attach", colour: stab.colour, stability: stab.steps, distanceTiles: stab.distanceTiles,
       reason: isCeiling(candidate.kind)
-        ? "Nothing to attach to — a ceiling needs a wall or another ceiling to attach to for support."
-        : "Nothing to stand on or attach to — a wall must stand on the foundation, on a supported ceiling or floor edge, or attach to a supported wall." };
-  return { ok: true, verdict: "supported", distanceTiles: dist, via };
+        ? "Nothing to attach to — a ceiling needs a wall or another ceiling."
+        : "Nothing to stand on or attach to." };
+  // RED footing bears no wall on top (Nigel, obey colours).
+  const footing = footingPiece(candidate, buildingPieces);
+  if (footing && pieceStability(footing, foundationCells).colour === "red")
+    return { ok: false, verdict: "red-footing", colour: stab.colour, stability: stab.steps, distanceTiles: stab.distanceTiles, via,
+      reason: "Red stability — no wall will be supported on top of that. Extend the foundation or build closer in." };
+  return { ok: true, verdict: "supported", colour: stab.colour, stability: stab.steps, distanceTiles: stab.distanceTiles, via };
 }
 
 export interface Quote {
   ok: boolean; reason?: string; wood: number; stone: number;
+  /** Foundation only: purified columns the footprint touches
+   *  (Nigel, 2026-12-26 22:23 — at least 3 to be placeable). */
+  purifiedTouch?: number;
   fillEighths: number; datumEighths: number; gapEighths: number;
   territories: { tileId: number; q: number; r: number; claimed: number }[];
   footprint: { i: number; j: number; top: number; tileId: number }[];
   shortfall: { wood: number; stone: number };
   support: Support;
+  buildingId?: number | null;
+}
+/** The building a piece attaches to when none is named: the one
+ *  whose foundation actually supports it best (highest stability),
+ *  so a ghost between two buildings reads the true verdict. */
+export function bestBuildingFor(owner: string, kind: string, gx: number, gy: number, level: number, rot: number): number | null {
+  let best: number | null = null, bestSteps = -1, nearest: number | null = null, nearestD = Infinity;
+  for (const b of all("SELECT id FROM snap_buildings WHERE owner_key = ?", owner)) {
+    const pieces = all("SELECT * FROM snap_pieces WHERE building_id = ?", b.id).map(asPiece);
+    const fnd = pieces.filter((x) => x.kind.startsWith("foundation"));
+    if (!fnd.length) continue;
+    const d = Math.min(...fnd.map((x) => Math.max(Math.abs(x.gx - gx), Math.abs(x.gy - gy))));
+    if (d < nearestD) { nearestD = d; nearest = Number(b.id); }
+    const sup = supportVerdict({ kind, gx, gy, level, rot }, pieces);
+    if (sup.ok && sup.stability > bestSteps) { bestSteps = sup.stability; best = Number(b.id); }
+  }
+  return best ?? nearest;
 }
 export function quotePiece(owner: string, kind: string, gx: number, gy: number, level: number, rot: number, buildingId?: number | null): Quote {
   const base = PIECE_COSTS[kind];
   const p = purse(owner);
   const empty: Quote = { ok: false, wood: 0, stone: 0, fillEighths: 0, datumEighths: 0, gapEighths: 0, territories: [], footprint: [], shortfall: { wood: 0, stone: 0 },
-    support: { ok: false, verdict: "no-foundation", distanceTiles: null } };
+    support: { ok: false, verdict: "no-foundation", colour: "red", stability: 0, distanceTiles: null } };
   if (!base) return { ...empty, reason: `No such piece: ${kind}` };
+  const conflict = slotConflict(owner, kind, gx, gy, level, rot);
+  if (conflict) return { ...empty, reason: conflict };
   const groundKind = kind.startsWith("foundation") || kind === "alchemy-shrine";
   let footprint: Quote["footprint"] = [];
   let territories: Quote["territories"] = [];
   let fill = 0, datum = 0;
+  let foundationPurifiedTouch: number | undefined;
   if (groundKind) {
     const cols = footprintColumns(kind, gx, gy, rot);
     const byTile = new Map<number, Row>();
@@ -358,14 +437,37 @@ export function quotePiece(owner: string, kind: string, gx: number, gy: number, 
       footprint.push({ ...c, top: columnTopEighths(owner, t, c.i, c.j), tileId: t.id });
     }
     territories = [...byTile.values()].map((t) => ({ tileId: t.id, q: t.q, r: t.r, claimed: claimedCount(owner, t) }));
+    if (kind.startsWith("foundation")) {
+      // A foundation must touch at least 3 purified territory
+      // columns (Nigel, 2026-12-26 22:23). "Touch" counted as
+      // footprint columns standing on purified ground: every
+      // column of a claimed (uncursed, founded) territory is
+      // purified ground; on a cursed territory only columns
+      // cleansed column-by-column (purified = 1) count. Both
+      // laws stand: the 289/289 claimed gate below already
+      // implies a full footprint of purified columns, so this
+      // bites first at the frontier and names the count.
+      let purifiedTouch = 0;
+      for (const c of footprint) {
+        const t = byTile.get(c.tileId)!;
+        if (isClaimed(owner, t)) { purifiedTouch++; continue; }
+        const row = one("SELECT purified AS p FROM territory_column_state WHERE owner_key = ? AND tile_id = ? AND col_i = ? AND col_j = ?", owner, c.tileId, c.i, c.j);
+        if (row?.p) purifiedTouch++;
+      }
+      if (purifiedTouch < 3)
+        return { ...empty, territories, footprint, purifiedTouch,
+          reason: `A foundation must touch at least 3 purified columns — that spot touches ${purifiedTouch}.` };
+      foundationPurifiedTouch = purifiedTouch;
+    }
     const unclaimed = territories.find((t) => t.claimed < 289);
-    if (unclaimed) return { ...empty, territories, footprint, reason: `Territory ${unclaimed.q},${unclaimed.r} stands ${unclaimed.claimed}/289 claimed — a territory must be fully claimed to build on it.` };
+    if (unclaimed) return { ...empty, territories, footprint, purifiedTouch: foundationPurifiedTouch, reason: `Territory ${unclaimed.q},${unclaimed.r} stands ${unclaimed.claimed}/289 claimed — a territory must be fully claimed to build on it.` };
     const highest = Math.max(...footprint.map((c) => c.top));
     const building = buildingId ? one("SELECT * FROM snap_buildings WHERE id = ? AND owner_key = ?", buildingId, owner) : undefined;
     datum = building ? Number(building.datum_eighths) : highest;
     if (highest > datum) return { ...empty, territories, footprint, datumEighths: datum, reason: "The ground there stands above this building's flat plane — mine it down, or start the foundation there as its own plane." };
     fill = footprint.reduce((s, c) => s + (datum - c.top), 0);
   } else {
+    if (!buildingId) buildingId = bestBuildingFor(owner, kind, gx, gy, level, rot);
     const building = buildingId ? one("SELECT * FROM snap_buildings WHERE id = ? AND owner_key = ?", buildingId, owner) : undefined;
     if (!building) return { ...empty, reason: "That piece needs a foundation first — place it on a building." };
     datum = Number(building.datum_eighths);
@@ -383,14 +485,15 @@ export function quotePiece(owner: string, kind: string, gx: number, gy: number, 
     if (!support.ok) return { ...empty, territories, datumEighths: datum, support, reason: support.reason };
     return {
       ok: true, wood: base.wood, stone: base.stone, fillEighths: 0, datumEighths: datum,
-      gapEighths: 0, territories, footprint, support,
+      gapEighths: 0, territories, footprint, support, buildingId,
       shortfall: { wood: Math.max(0, base.wood - p.wood), stone: Math.max(0, base.stone - p.stone) },
     };
   }
   const fillStone = Math.ceil((fill / 8) * FILL_STONE_PER_COLUMN_BRICK);
   const wood = base.wood, stone = base.stone + fillStone;
   return {
-    ok: true, wood, stone, fillEighths: fill, datumEighths: datum,
+    ok: true, wood, stone, purifiedTouch: foundationPurifiedTouch,
+    fillEighths: fill, datumEighths: datum,
     gapEighths: 0, territories, footprint,
     support: supportVerdict({ kind, gx, gy, level, rot }, []),
     shortfall: { wood: Math.max(0, wood - p.wood), stone: Math.max(0, stone - p.stone) },
@@ -442,6 +545,7 @@ export function settleBuild(owner: string, now = Date.now()) {
     addRes(owner, homeYield(owner, t.tile_id, TREE_WOOD_YIELD), 0);
     run("UPDATE snap_trees SET state = 'felled' WHERE id = ?", t.id);
   }
+  settleFlatten(owner, now);
   for (const q of all("SELECT * FROM quarry_jobs WHERE owner_key = ? AND state = 'working' AND ready_at <= ?", owner, now)) {
     const c = one("SELECT offset_cubes AS o FROM territory_column_state WHERE owner_key = ? AND tile_id = ? AND col_i = ? AND col_j = ?", owner, q.tile_id, q.col_i, q.col_j);
     if (c && Number(c.o) > -2) {
@@ -478,7 +582,7 @@ export function placePiece(owner: string, a: { kind: string; skin: string; gx: n
     if (adj) buildingId = Number(adj.b);
   }
   if (!a.kind.startsWith("foundation") && a.kind !== "alchemy-shrine" && !buildingId)
-    return { ok: false as const, reason: "That piece needs a foundation first — place it on a building." };
+    buildingId = bestBuildingFor(owner, a.kind, a.gx, a.gy, a.level, a.rot);
   // Structural support (foundational coverage, two tiles out,
   // ceiling/wall attachment) is judged in the quote below and
   // refuses there with its reason spoken.
@@ -512,18 +616,147 @@ export function demolishPiece(owner: string, pieceId: number) {
     // refuse demolition that would orphan pieces, and say what
     // this piece holds up. (Chosen over cascade collapse.)
     const pieces = all("SELECT * FROM snap_pieces WHERE building_id = ?", pc.building_id).map(asPiece);
+    const rest = pieces.filter((p) => p.id !== pieceId);
     const before = new Set(supportedPieces(pieces).map((p) => p.id));
-    const after = new Set(supportedPieces(pieces.filter((p) => p.id !== pieceId)).map((p) => p.id));
-    const orphaned = pieces.filter((p) => p.id !== pieceId && before.has(p.id) && !after.has(p.id));
+    const after = new Set(supportedPieces(rest).map((p) => p.id));
+    const cellsBefore = pieces.filter((p) => p.kind.startsWith("foundation")).map((p) => [p.gx, p.gy] as [number, number]);
+    const cellsAfter = rest.filter((p) => p.kind.startsWith("foundation")).map((p) => [p.gx, p.gy] as [number, number]);
+    // Orphaned = loses its attachment trace to the foundation,
+    // OR is a wall whose footing drops to red by the removal
+    // (a foundation cell going can redden what stands over it).
+    const orphaned = rest.filter((p) => {
+      if (before.has(p.id) && !after.has(p.id)) return true;
+      const footing = footingPiece(p, rest);
+      if (!footing) return false;
+      const wasRed = pieceStability(footing, cellsBefore).colour === "red";
+      const nowRed = pieceStability(footing, cellsAfter).colour === "red";
+      return !wasRed && nowRed;
+    });
     if (orphaned.length) {
       const kinds = [...new Set(orphaned.map((p) => p.kind))].join(", ");
-      return { ok: false as const, reason: `That ${pc.kind} holds up ${orphaned.length} piece${orphaned.length === 1 ? "" : "s"} (${kinds}) — take those down first, or they would stand with no structural support.` };
+      return { ok: false as const, reason: `That ${pc.kind} holds up ${orphaned.length} piece${orphaned.length === 1 ? "" : "s"} (${kinds}) — take those down first, or they would stand unsupported, or on red.` };
     }
   }
   const refundWood = Math.floor(Number(pc.cost_wood) / 2), refundStone = Math.floor(Number(pc.cost_stone) / 2); // KEEPER half
   run("DELETE FROM snap_pieces WHERE id = ?", pieceId);
   addRes(owner, refundWood, refundStone);
   return { ok: true as const, refundWood, refundStone, purse: purse(owner) };
+}
+
+/* ── FLATTEN BRUSH (Nigel, 2026-12-26 22:24): brush an area,
+   flatten to its HIGHEST or LOWEST point; Awokin are ordered
+   to do the work for real over time — mining whole bricks /
+   shaving fine eighths down, carrying stone in and placing
+   bricks / fine skin up. Matter conserved: 1 stone per
+   eighth (8 = one brick = quarry yield); fill stone is
+   escrowed at order, cut stone lands in the purse as the
+   work is done. Terrain law as terraform: cursed, founding
+   or baked ground refuses. No instant terrain edit. */
+export interface FlattenQuote {
+  ok: boolean; reason?: string; mode: "highest" | "lowest";
+  datumEighths: number; columns: number; workEighths: number;
+  cutEighths: number; fillEighths: number; stoneNeeded: number; stoneYield: number;
+}
+function flattenColumns(owner: string, gx0: number, gy0: number, gx1: number, gy1: number) {
+  const cols: { tileId: number; i: number; j: number; top: number; crown: number }[] = [];
+  const seen = new Set<string>();
+  for (let gx = Math.min(gx0, gx1); gx <= Math.max(gx0, gx1); gx++)
+    for (let gy = Math.min(gy0, gy1); gy <= Math.max(gy0, gy1); gy++)
+      for (const c of footprintColumns("foundation-square", gx, gy, 0)) {
+        const key = `${c.i},${c.j}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const t = ownerTileOf(owner, c.i, c.j);
+        if (!t) return { error: "That ground is not your land." };
+        if (!isClaimed(owner, t))
+          return { error: `Territory ${t.q},${t.r} stands ${claimedCount(owner, t)}/289 claimed — flattening waits on claimed ground, as terraform does.` };
+        if (t.baked) return { error: "That ground is baked sealed — no flattening there." };
+        cols.push({ tileId: t.id, i: c.i, j: c.j, top: columnTopEighths(owner, t, c.i, c.j), crown: crownEighths(t) });
+      }
+  if (!cols.length) return { error: "Brush an area first." };
+  const founded = new Set<string>();
+  for (const f of all("SELECT gx, gy, kind, rot FROM snap_pieces WHERE owner_key = ? AND kind LIKE 'foundation%' AND state != 'demolished'", owner))
+    for (const c of footprintColumns(f.kind, f.gx, f.gy, f.rot)) founded.add(`${c.i},${c.j}`);
+  if (cols.some((c) => founded.has(`${c.i},${c.j}`)))
+    return { error: "A foundation stands on that ground — flatten around it, not under it." };
+  if (cols.length > 2400) return { error: "That brush covers too much ground at once." };
+  return { cols };
+}
+export function quoteFlatten(owner: string, gx0: number, gy0: number, gx1: number, gy1: number, mode: "highest" | "lowest"): FlattenQuote {
+  ensureBuildTables(); settleBuild(owner);
+  const empty: FlattenQuote = { ok: false, mode, datumEighths: 0, columns: 0, workEighths: 0, cutEighths: 0, fillEighths: 0, stoneNeeded: 0, stoneYield: 0 };
+  const r = flattenColumns(owner, gx0, gy0, gx1, gy1);
+  if ("error" in r) return { ...empty, reason: r.error };
+  const tops = r.cols.map((c) => c.top);
+  const datum = mode === "highest" ? Math.max(...tops) : Math.min(...tops);
+  let cut = 0, fill = 0;
+  for (const c of r.cols) { if (c.top > datum) cut += c.top - datum; else fill += datum - c.top; }
+  return { ok: true, mode, datumEighths: datum, columns: r.cols.length,
+    workEighths: cut + fill, cutEighths: cut, fillEighths: fill,
+    stoneNeeded: fill, stoneYield: cut };
+}
+export function orderFlatten(owner: string, gx0: number, gy0: number, gx1: number, gy1: number, mode: "highest" | "lowest") {
+  const q = quoteFlatten(owner, gx0, gy0, gx1, gy1, mode);
+  if (!q.ok) return { ok: false as const, reason: q.reason ?? "That ground cannot be flattened." };
+  if (!q.workEighths) return { ok: false as const, reason: "That ground already stands flat at that point." };
+  const builder = fieldedBuilder(owner);
+  if (!builder) return { ok: false as const, reason: "Field an Awokin first — flattening is their work, ordered not instant." };
+  const p = purse(owner);
+  if (p.stone < q.stoneNeeded)
+    return { ok: false as const, reason: `Flattening up wants ${q.stoneNeeded} stone carried in — you hold ${p.stone}.`, quote: q };
+  const r = flattenColumns(owner, gx0, gy0, gx1, gy1);
+  if ("error" in r) return { ok: false as const, reason: r.error };
+  if (q.stoneNeeded) addRes(owner, 0, -q.stoneNeeded);
+  const now = Date.now();
+  const duration = Math.max(4000, q.workEighths * WORK_MS_PER_COST / 4); // KEEPER pace
+  const ins = run(`INSERT INTO flatten_orders (owner_key, mode, datum_eighths, columns_json, work_eighths,
+    stone_escrow, builder_id, created_at, ready_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    owner, mode, q.datumEighths, JSON.stringify(r.cols), q.workEighths, q.stoneNeeded, builder, now, now + duration);
+  return { ok: true as const, orderId: Number(ins.lastInsertRowid), builderId: builder, quote: q, purse: purse(owner) };
+}
+function settleFlatten(owner: string, now: number) {
+  for (const o of all("SELECT * FROM flatten_orders WHERE owner_key = ? AND state = 'working'", owner)) {
+    const cols = JSON.parse(o.columns_json) as { tileId: number; i: number; j: number; top: number; crown: number }[];
+    const span = Math.max(1, Number(o.ready_at) - Number(o.created_at));
+    const frac = Math.max(0, Math.min(1, (now - Number(o.created_at)) / span));
+    const targetApplied = Math.floor(Number(o.work_eighths) * frac);
+    let applied = Number(o.applied_eighths);
+    if (targetApplied <= applied) continue;
+    // Work column by column in brush order; each eighth cut
+    // banks 1 stone, each eighth filled was escrowed at order.
+    let budget = targetApplied - applied;
+    let stoneDelta = 0;
+    for (const c of cols) {
+      if (!budget) break;
+      const delta = Number(o.datum_eighths) - c.top; // signed, from order-time top
+      // how much of this column's work already stands: read live top
+      const live = one("SELECT offset_cubes AS o, surface_eighths AS e FROM territory_column_state WHERE owner_key = ? AND tile_id = ? AND col_i = ? AND col_j = ?", owner, c.tileId, c.i, c.j);
+      const liveTop = c.crown + (live ? Number(live.o) * 8 + Number(live.e) : 0);
+      const remaining = Number(o.datum_eighths) - liveTop;
+      if (!remaining || Math.sign(remaining) !== Math.sign(delta)) continue;
+      const step = Math.sign(remaining) * Math.min(budget, Math.abs(remaining));
+      const total = (liveTop - c.crown) + step;
+      const offset = Math.floor(total / 8), eighths = total - offset * 8;
+      run(`INSERT INTO territory_column_state (owner_key, tile_id, col_i, col_j, offset_cubes, surface_eighths)
+        VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(owner_key, tile_id, col_i, col_j)
+        DO UPDATE SET offset_cubes = excluded.offset_cubes, surface_eighths = excluded.surface_eighths`,
+        owner, c.tileId, c.i, c.j, offset, eighths);
+      if (step < 0) stoneDelta += -step; // cut matter banks as stone
+      budget -= Math.abs(step);
+      applied += Math.abs(step);
+    }
+    if (stoneDelta) addRes(owner, 0, stoneDelta);
+    const done = applied >= Number(o.work_eighths);
+    run("UPDATE flatten_orders SET applied_eighths = ?, state = ? WHERE id = ?",
+      applied, done ? "done" : "working", o.id);
+  }
+}
+export function flattenOrders(owner: string) {
+  ensureBuildTables(); settleBuild(owner);
+  return all("SELECT * FROM flatten_orders WHERE owner_key = ? ORDER BY id DESC LIMIT 20", owner).map((o) => ({
+    id: o.id, mode: o.mode, datumEighths: o.datum_eighths, workEighths: o.work_eighths,
+    appliedEighths: o.applied_eighths, builderId: o.builder_id, state: o.state,
+  }));
 }
 
 /* ── homes ─────────────────────────────────────────────── */
@@ -547,23 +780,25 @@ export function buildingView(owner: string, b: Row) {
   const roofed = cellList.length > 0 && cellList.every((c) => roofCells.has(`${c.gx},${c.gy}`));
   const isHome = enclosed && roofed && doors.length > 0;
   const size = cellList.length;
-  const kind = size <= 4 ? "house" : size <= 12 ? "fort" : "castle"; // KEEPER size bands
+  const kind = size <= 16 ? "house" : size <= 48 ? "fort" : "castle"; // KEEPER size bands, area-equivalent at 3-column cells
   const nests = standing.filter((p) => p.kind === "nest").length;
-  const capacity = isHome ? size * 2 + nests : 0; // KEEPER
+  const capacity = isHome ? size + nests : 0; // KEEPER: one resident per 3-column cell, plus nests
   const residents = all(`SELECT r.awakened_id AS awakenedId, a.name FROM home_residents r
     JOIN awakened a ON a.id = r.awakened_id WHERE r.building_id = ?`, b.id);
   const permitted = all("SELECT awakened_id AS awakenedId FROM home_permissions WHERE building_id = ?", b.id).map((r) => r.awakenedId);
   return {
     id: b.id, name: b.name, skin: b.skin, datumEighths: b.datum_eighths,
-    cells: size, kind, level: 1 + Math.floor(size / 4), enclosed, roofed,
+    cells: size, kind, level: 1 + Math.floor(size / 16), enclosed, roofed,
     isHome, capacity, residents, permitted,
     storeWood: b.store_wood, storeStone: b.store_stone,
     upkeepPaidUntil: b.upkeep_paid_until,
-    upkeepCost: { wood: size, stone: size }, // KEEPER per period
-    pieces: pieces.map(pieceView),
+    upkeepCost: { wood: Math.max(1, Math.ceil(size / 4)), stone: Math.max(1, Math.ceil(size / 4)) }, // KEEPER per period, area-equivalent
+    pieces: pieces.map((p) => pieceView(p, pieces.map(asPiece))),
   };
 }
-function pieceView(p: Row) {
+function pieceView(p: Row, siblings: PieceLike[] = []) {
+  const cells = siblings.filter((s) => s.kind.startsWith("foundation")).map((s) => [s.gx, s.gy] as [number, number]);
+  const stab = pieceStability(asPiece(p), cells);
   const now = Date.now();
   const span = Math.max(1, Number(p.ready_at) - Number(p.placed_at));
   const progress = p.state === "standing" ? 1 : Math.max(0, Math.min(1, (now - Number(p.placed_at)) / span));
@@ -573,12 +808,13 @@ function pieceView(p: Row) {
     costWood: p.cost_wood, costStone: p.cost_stone, fillEighths: p.fill_eighths,
     datumEighths: p.datum_eighths, footprint: JSON.parse(p.footprint || "[]"),
     territories: JSON.parse(p.territories || "[]"), builderId: p.builder_id, doorOpen: !!p.door_open,
+    stability: stab.steps, stabilityColour: stab.colour, distanceTiles: stab.distanceTiles,
   };
 }
 export function buildState(owner: string) {
   ensureBuildTables(); settleBuild(owner);
   const buildings = all("SELECT * FROM snap_buildings WHERE owner_key = ? ORDER BY id", owner).map((b) => buildingView(owner, b));
-  const loose = all("SELECT * FROM snap_pieces WHERE owner_key = ? AND building_id IS NULL ORDER BY id", owner).map(pieceView);
+  const loose = all("SELECT * FROM snap_pieces WHERE owner_key = ? AND building_id IS NULL ORDER BY id", owner).map((p) => pieceView(p));
   const trees = all("SELECT * FROM snap_trees WHERE owner_key = ? AND state != 'felled' ORDER BY id", owner).map((t) => ({
     id: t.id, i: t.col_i, j: t.col_j, tileId: t.tile_id,
     growth: Math.max(0, Math.min(1, (Date.now() - Number(t.planted_at)) / (Number(t.mature_at) - Number(t.planted_at)))),
@@ -588,7 +824,7 @@ export function buildState(owner: string) {
     LEFT JOIN tenders t ON ('tender:' || t.id) = m.sender_key
     WHERE m.receiver_key = ? ORDER BY m.id DESC LIMIT 50`, owner);
   const party = all(`SELECT p.awakened_id AS awakenedId, a.name FROM tender_party p JOIN awakened a ON a.id = p.awakened_id WHERE p.owner_key = ?`, owner);
-  return { purse: purse(owner), skins: SKINS, costs: PIECE_COSTS, buildings, loosePieces: loose, trees, mail, party };
+  return { purse: purse(owner), skins: SKINS, costs: PIECE_COSTS, buildings, loosePieces: loose, trees, mail, party, flatten: flattenOrders(owner) };
 }
 
 function ownAwokin(owner: string, awakenedId: number) {
