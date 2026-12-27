@@ -11851,10 +11851,10 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
                   r={2.4} fill="#bdeafb" opacity={0.95 * (1 - t)} />; })}
             </g>;
           })}
-          {/* TIDE BENDING on the flat face (Nigel, 2026-12-23):
+          {/* TIDE BENDING on the flat face (Nigel, 2026-12-23;
+              idle ribbons struck 2026-12-26, one game):
               orbs lifted from the pool and thrown, the wave
-              wall standing and crashing, idle ribbons over
-              pools near resting Tide Awokin. */}
+              wall standing and crashing. */}
           {((water as any).bending ?? []).filter((b: any) => marchNow - b.at < 2600).map((b: any) => {
             const size = HEX_BASE_SIZE * zoom;
             const at = (q: number, r: number) => { const { px, py } = isoOffset(q, r, size);
@@ -11892,30 +11892,6 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
                 r={2.2} fill="#dff4fc" opacity={0.9} />)}
             </g>;
           })}
-          {placements.filter((pl: any) => { const el = pl.elements;
-              const life = passiveLives.find((l: any) => l.awakenedId === pl.awakenedId);
-              if (life && !["bend", "rain"].includes(life.intent)) return false;
-              return el && el.tide > 0 && el.tide >= Math.max(el.root ?? 0, el.sky ?? 0, el.stone ?? 0, el.fire ?? 0); })
-            .slice(0, 12).map((pl: any) => {
-              const near = water.cells.map(c => ({ c, d: Math.hypot(c.i / 17 - (pl.posQ ?? 0), c.j / 17 - (pl.posR ?? 0)) }))
-                .sort((a, b) => a.d - b.d)[0];
-              if (!near || near.d > 1) return null;
-              const size = HEX_BASE_SIZE * zoom;
-              const { px, py } = isoOffset(near.c.i / 17, near.c.j / 17, size);
-              const cx = 250 + px + pan.x, cy = 170 + py + pan.y;
-              const ph = marchNow / 900 + pl.awakenedId;
-              return <g key={`idle-${pl.awakenedId}`} data-tide-idle="" pointerEvents="none">
-                {[0, 1].map(k => <ellipse key={k} cx={cx} cy={cy - size * (0.32 + k * 0.16) + Math.sin(ph * 1.7 + k) * 3}
-                  rx={size * (0.62 - k * 0.18)} ry={size * (0.2 - k * 0.05)} fill="none"
-                  stroke="#54c8ec" strokeWidth={2.5} opacity={0.65 - k * 0.2}
-                  strokeDasharray={`${size * 0.5} ${size * 0.22}`} strokeDashoffset={ph * (k ? -18 : 18)} />)}
-                {Array.from({ length: 14 }, (_, n) => { const a = ph * 1.4 + n / 14 * 6.28;
-                  const fall = ((marchNow / 1400 + n * 0.37) % 1);
-                  return <circle key={n} cx={cx + Math.cos(a) * size * 0.5}
-                    cy={cy - size * 0.55 + fall * size * 0.5} r={2} fill="#bdeafb" opacity={0.9} />; })}
-              </g>;
-            })}
-
           {/* Ripples on standing water (Nigel, 2026-12-23):
               free and random over the whole joined
               surface, always — sampled spots spread across

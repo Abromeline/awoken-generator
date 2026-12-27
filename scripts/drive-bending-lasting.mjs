@@ -12,6 +12,13 @@ const vox=readFileSync("client/src/VoxelLand3D.tsx","utf8");
 const flat=readFileSync("client/src/Territory.tsx","utf8");
 check("no orbiting bodies follow Awokin in 3D", vox.includes("NO SPRITES FOLLOWING") && !vox.includes("bendOrbitAt"));
 check("no orbiting dots on flat face", !flat.includes("data-elemental-bending") && !flat.includes("bendOrbitAt"));
+// Tide idle ribbons struck (Nigel, 2026-12-26): no hoops,
+// no square droplets, either face; orb/wave work stands.
+check("tide idle ribbons struck in 3D seat", !vox.includes("syncTideIdle") && !vox.includes("tideIdle") && vox.includes("syncTideBending"));
+check("tide idle ribbons struck on flat/Table face", !flat.includes("data-tide-idle") && flat.includes("data-tide-bending"));
+const rigs=readFileSync("client/src/cursedEnemyRigs.ts","utf8");
+const pm=[...vox.matchAll(/PointsMaterial\(\{([^}]*)\}\)/gs),...rigs.matchAll(/PointsMaterial\(\{([^}]*)\}\)/gs)];
+check("no untextured PointsMaterial (square points) anywhere", pm.length>=4 && pm.every(m=>m[1].includes("map:")), `systems=${pm.length} mapped=${pm.filter(m=>m[1].includes("map:")).length}`);
 const PROOF=join(process.env.HOME,"workspace/bending-lasting-proof-2026-12-26"); mkdirSync(PROOF,{recursive:true});
 const SCRATCH=join(process.env.HOME,"workspace/bending-lasting-scratch"); mkdirSync(SCRATCH,{recursive:true});
 process.env.DATA_DIR=mkdtempSync(join(SCRATCH,"run-")); process.env.PORT="39993";
@@ -75,18 +82,30 @@ try{
     `ev=${ev?.kind} shiftedCells=${shifted.length}`);
 }catch(e){check("tide bending shifts water",false,String(e).slice(0,200));}
 // picture seat, census bodies 0
-const browser=await puppeteer.launch({headless:true,executablePath:join(process.env.HOME,"workspace/tools-chrome/cft-156/chrome-linux64/chrome"),protocolTimeout:300000,args:["--no-sandbox","--disable-dev-shm-usage","--mute-audio","--enable-unsafe-swiftshader","--use-angle=swiftshader"]});
-const page=await browser.newPage(); await page.setViewport({width:1024,height:680,deviceScaleFactor:0.75});
+const browser=await puppeteer.launch({headless:true,executablePath:join(process.env.HOME,"workspace/tools-chrome/cft-156/chrome-linux64/chrome"),protocolTimeout:45000,args:["--no-sandbox","--disable-dev-shm-usage","--mute-audio","--enable-unsafe-swiftshader","--use-angle=swiftshader"]});
+const page=await browser.newPage(); await page.setViewport({width:800,height:520,deviceScaleFactor:0.5});
 page.setDefaultTimeout(60000);
+page.on("pageerror",e=>console.log("[pageerror]",String(e).slice(0,300)));
+page.on("framenavigated",f=>{if(f===page.mainFrame())console.log("[nav]",f.url());});
+page.on("error",e=>console.log("[crash]",String(e).slice(0,200)));
+page.on("close",()=>console.log("[page close]"));
+page.on("console",m=>{if(m.type()==="error")console.log("[console]",m.text().slice(0,300));});
 const unlock=await fetch(`${BASE}/api/workshop/unlock`,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({password:"bending-lasting-pw"})}).then(r=>r.json());
 await page.evaluateOnNewDocument((tok,wt)=>{localStorage.setItem("awoken-tender-token",tok);if(wt)localStorage.setItem("awoken-workshop-token",wt);},token,unlock.token??unlock.data?.token);
 await page.goto(`${BASE}/3d`,{waitUntil:"domcontentloaded",timeout:120000}).catch(()=>{});
-for(let i=0;i<90;i++){const ready=await page.evaluate(()=>!document.querySelector(".terrain-curtain:not(.lifting)")&&!!window.__v08?.stats?.()).catch(()=>false);if(ready)break;await sleep(1000);}
-for(let i=0;i<8;i++){await page.evaluate(()=>{const b=[...document.querySelectorAll("button")].find(x=>["Enter the world","Tend on"].includes((x.textContent??"").trim()));b?.click();}).catch(()=>{});await page.keyboard.press("Escape").catch(()=>{});await sleep(700);}
+for(let i=0;i<40;i++){const ready=await page.evaluate(()=>!document.querySelector(".terrain-curtain:not(.lifting)")&&!!window.__v08?.stats?.()).catch(()=>false);if(ready)break;await sleep(1000);}
+for(let i=0;i<4;i++){await page.evaluate(()=>{const b=[...document.querySelectorAll("button")].find(x=>["Enter the world","Tend on"].includes((x.textContent??"").trim()));b?.click();}).catch(()=>{});await page.keyboard.press("Escape").catch(()=>{});await sleep(700);}
 await page.evaluate(()=>window.__v08?.orbit?.(35,28,15)).catch(()=>{});
 await sleep(3000);
-const cen=await page.evaluate(()=>window.__v08Bending??null).catch(()=>null);
+let cen=null; for(let i=0;i<40&&!cen;i++){cen=await page.evaluate(()=>window.__v08Bending??null).catch(()=>null); if(!cen)await sleep(1500);}
 check("seat census: zero following bodies", !!cen && cen.bodies===0, JSON.stringify(cen));
+let idleCen=null; for(let i=0;i<20&&!idleCen;i++){idleCen=await page.evaluate(()=>({hook:window.__v08TideIdle??null,dom:document.querySelectorAll("[data-tide-idle]").length})).catch(()=>null); if(!idleCen)await sleep(1000);}
+check("seat census: tide idle ribbons/rings/points = 0 by pool", !!idleCen && idleCen.hook===null && idleCen.dom===0, JSON.stringify(idleCen));
+await page.screenshot({path:join(PROOF,"tide-pool-no-idle-ribbons.png")}).catch(()=>{});
+actions.bendTideWater(ownerKey,{awakenedId:906,q:0,r:0,elSum:{tide:9}},{q:1,r:0,tileId:T(1,0)},Date.now());
+await sleep(2500);
+let bendCen=null; for(let i=0;i<30&&!bendCen;i++){bendCen=await page.evaluate(()=>window.__v08TideBending??null).catch(()=>null); if(!bendCen)await sleep(1000);}
+check("tide orb/wave work still draws in seat", !!bendCen && ["orb","wave"].includes(bendCen.lastKind), JSON.stringify(bendCen));
 await page.screenshot({path:join(PROOF,"bending-lasting-terrain.png")}).catch(()=>{});
 await browser.close().catch(()=>{});
 console.log(`\n${pass}/${pass+fail} bending-lasting checks`);

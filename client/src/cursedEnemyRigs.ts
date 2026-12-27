@@ -21,6 +21,21 @@ const ease = (k: number) => k * k * (3 - 2 * k);
 const es = (t: number, a: number, b: number) => ease(seg(t, a, b));
 const V = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
 
+/* Soft round point sprite: untextured PointsMaterial
+ * renders literal squares (Nigel's photo, 2026-12-26). */
+let _softDot: THREE.Texture | null = null;
+function softDotTexture(): THREE.Texture {
+  if (_softDot) return _softDot;
+  const cv = document.createElement("canvas"); cv.width = cv.height = 64;
+  const g = cv.getContext("2d")!;
+  const grad = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+  grad.addColorStop(0, "rgba(255,255,255,1)");
+  grad.addColorStop(0.4, "rgba(255,255,255,0.85)");
+  grad.addColorStop(1, "rgba(255,255,255,0)");
+  g.fillStyle = grad; g.fillRect(0, 0, 64, 64);
+  _softDot = new THREE.CanvasTexture(cv);
+  return _softDot;
+}
 export type CursedSpeciesName = "walker" | "mauler" | "worm" | "moth" | "fray" | "creeper" | "ghost" | "dougie";
 export interface CursedPose {
   /** seconds, free-running clock for idle/flap/wave */
@@ -1172,7 +1187,7 @@ function buildDougie(): CursedRig {
   const moteGeo = new THREE.BufferGeometry();
   moteGeo.setAttribute("position", new THREE.BufferAttribute(motePos, 3));
   const motes = new THREE.Points(moteGeo, new THREE.PointsMaterial({
-    color: 0xd8f2e6, size: 0.55, transparent: true, opacity: 0.16, depthWrite: false,
+    color: 0xd8f2e6, size: 0.55, map: softDotTexture(), transparent: true, opacity: 0.16, depthWrite: false,
   }));
   group.add(motes);
   const ring = new THREE.Mesh(new THREE.RingGeometry(0.96, 1, 72),
