@@ -109,6 +109,9 @@ import { MATTER_SHARD_FRAMES } from "./matterShard";
 import starfallMeteorSheet from "./assets/effects/starfall-meteor-sheet.png";
 import { FX_POOL_3D, FX_BURST, FX_DISSOLVE, FX_METEOR, FX_ORBIT_SHARDS, ELEMENT_FX, burstSpecs, dissolveSpecs, purifySpecs, PURIFY_GLOW, fxAt, orbitShardAt, ringAt, clampFx, faceForElement, type FxSpec, webNodeAt, webLinks, ARC_TRACE_BACK } from "./matterFx";
 import type { MovementBuffers } from "./movementStream";
+import type { SnapBuildState } from "./api";
+import { buildSnapGroup, ghostGroup, snapSignature, CELL as BUILD_CELL } from "./snapBuild3d";
+import { buildGhost, buildHands, onBuildGhost } from "./buildGhost";
 import { orderPrediction } from "./orderPrediction";
 import shrubArt from "./assets/shrubs/shrub.png";
 import { grassFrameAt, GRASS_SEQS } from "./grassFx";
@@ -765,6 +768,7 @@ export interface VoxelLand3DProps {
    *  the tile record). The stage fields ride along because
    *  the seat resolves the crops' faces through the flat
    *  face's own stage functions, which read them. */
+  snapBuild?: SnapBuildState;
   buildings: { id?: number; tileId: number; buildingType: string; status?: string; readyAt?: string | null; lastHarvestAt?: string | null; growHours?: number; wedge?: number }[];
   placements: FieldPlacement[];
   /** PASSIVE LIVES (step 4): server-stored roads the Awokin
@@ -1037,6 +1041,8 @@ interface Runtime {
   worldGroup: THREE.Group;
   figureGroup: THREE.Group;
   stillGroup: THREE.Group;
+  buildGhostGroup: THREE.Group;
+  buildGhostSig: string;
   flightGroup: THREE.Group;
   /** CUT AND LEVITATE: the peaks' own group — held rocks,
    *  flights and shatters live here, apart from the figures
@@ -1818,6 +1824,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     const figureGroup = new THREE.Group(); scene.add(figureGroup);
     const ringGroup = new THREE.Group(); scene.add(ringGroup);
     const stillGroup = new THREE.Group(); scene.add(stillGroup);
+    const buildGhostGroup = new THREE.Group(); scene.add(buildGhostGroup);
     const flightGroup = new THREE.Group(); scene.add(flightGroup);
     // MATTER EFFECTS pool: small glowing ember bits (Nigel,
     // 2026-12-21 — not hex shards), one instanced draw,
@@ -1872,7 +1879,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
       vertexColors: true, side: THREE.DoubleSide,
     });
     const rt: Runtime = {
-      renderer, scene, camera, worldGroup, figureGroup, stillGroup, flightGroup, rockGroup,
+      renderer, scene, camera, worldGroup, figureGroup, stillGroup, buildGhostGroup, buildGhostSig: "", flightGroup, rockGroup,
       peaks: new Map(), flownPeaks: new Set(),
       glides: new Map(), remainderMeshes: new Map(), cursedRigs: new Map(), webPatchMeshes: new Map(), scarMeshes: new Map(), telekineticMeshes: new Map(), tenderHold: null, weapon: null, fallingMeshes: new Map(), ringGroup, rings: new Map(), flights: [], glowLights: [], beaconLight, glowMat, glowBarkMat,
       shroomLights: [], shroomStemMat, shroomCapMat, shroomGillMat,
@@ -1922,6 +1929,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
       advanceTenderHold(rt);
       advanceFalling(rt);
       syncSelectionRings(rt);
+      syncBuildGhost(rt);
       advanceFlights(rt, dt);
       advancePeaks(rt, dt);
       advanceFx(rt, now);
@@ -2258,6 +2266,21 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [stillSig]);
 
+  /* ── THE BUILD SYSTEM: snap pieces rebuild on their record,
+        and standing pieces read green/yellow/red while the
+        build menu or ghost stands (Nigel, 2026-12-26 22:18) ── */
+  const snapSig = snapSignature(props.snapBuild);
+  useEffect(() => {
+    const rt = rtRef.current;
+    if (!rt || !rt.land) return;
+    updateStills(rt, propsRef.current, new THREE.TextureLoader());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [snapSig]);
+  useEffect(() => onBuildGhost(() => {
+    const rt = rtRef.current;
+    if (rt?.land) updateStills(rt, propsRef.current, new THREE.TextureLoader());
+  }), []);
+
   /* ── the beacon's switch, answered in the world at once:
         a lighting or dousing lands through the seat's act
         before the next snapshot's light levels arrive, so
@@ -2339,7 +2362,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
   // the left holds the bricks (Nigel, 2026-12-15).
   const terraformLine = useRef<{ a: { q: number; r: number }; b: { q: number; r: number }; sx: number; sy: number } | null>(null);
   const gesture = useRef<{
-    kind: "band" | "orbit" | "right" | "line" | "pinch" | "terraform" | "marchline" | "palette";
+    kind: "band" | "orbit" | "right" | "line" | "pinch" | "terraform" | "marchline" | "palette" | "buildghost";
     /** columns the brush has painted this stroke, by key */
     painted?: Map<string, { tileId: number; i: number; j: number }>;
     downX: number; downY: number; moved: boolean; active: boolean;
@@ -2414,9 +2437,12 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
   };
   const onPointerDown = (e: React.PointerEvent) => {
     e.stopPropagation();
-    (e.target as HTMLElement).setPointerCapture?.(e.pointerId);
+    try { (e.target as HTMLElement).setPointerCapture?.(e.pointerId); } catch { /* synthetic or released pointer */ }
+    if (e.pointerType === "mouse") pointers.current.clear(); // one mouse: stale entries never make a pinch
     pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     const rt = rtRef.current;
+    (window as unknown as Record<string, unknown>).__awokinLastPointer =
+      { button: e.button, pointerType: e.pointerType, active: buildGhost.active, pointers: pointers.current.size, rt: !!rt };
     // THE LINE: right press while the left hand holds bricks
     // begins the drawn line; the hold itself is untouched.
     if (e.pointerType === "mouse" && e.button === 2 && gesture.current?.kind === "terraform"
@@ -2424,6 +2450,13 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
       const hp = hostPoint(e.clientX, e.clientY);
       const axial = groundAxial(rt, hostRef.current, hp.x, hp.y);
       if (axial) terraformLine.current = { a: axial, b: axial, sx: hp.x, sy: hp.y };
+      return;
+    }
+    // Build ghost right-click cancels ahead of pinch bookkeeping:
+    // a stale pointer entry must never swallow the cancel.
+    if (buildGhost.active && e.pointerType === "mouse" && e.button === 2) {
+      pointers.current.delete(e.pointerId);
+      buildHands.cancel?.();
       return;
     }
     if (pointers.current.size === 2) {
@@ -2434,6 +2467,47 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
       return;
     }
     if (pointers.current.size !== 1) return;
+    // THE BUILD GHOST owns the hand while a piece is in it
+    // (Nigel, 2026-12-26 22:18): left click places, right
+    // click cancels; a finger drags the ghost and a tap
+    // places. Middle-drag orbit still looks around. Outside
+    // build mode nothing here fires.
+    if (buildGhost.active && rt && hostRef.current) {
+      const hp = hostPoint(e.clientX, e.clientY);
+      if (e.pointerType === "mouse" && e.button === 2) { buildHands.cancel?.(); return; }
+      if (e.pointerType === "mouse" && e.button === 0) {
+        ghostCellAt(rt, hostRef.current, hp.x, hp.y);
+        if (buildGhost.kind.startsWith("flatten-")) {
+          buildGhost.brush = { gx0: buildGhost.gx, gy0: buildGhost.gy, gx1: buildGhost.gx, gy1: buildGhost.gy };
+          buildGhost.brushing = true;
+          gesture.current = { downX: e.clientX, downY: e.clientY, moved: false, active: true, pinchD: 0, lineA: null, shift: false, ctrl: false, path: [], axialPath: [], kind: "buildghost" };
+          buildHands.changed?.();
+          return;
+        }
+        buildHands.place?.();
+        return;
+      }
+      if (e.pointerType !== "mouse") {
+        ghostCellAt(rt, hostRef.current, hp.x, hp.y);
+        if (buildGhost.kind.startsWith("flatten-")) {
+          buildGhost.brush = { gx0: buildGhost.gx, gy0: buildGhost.gy, gx1: buildGhost.gx, gy1: buildGhost.gy };
+          buildGhost.brushing = true;
+        }
+        gesture.current = { downX: e.clientX, downY: e.clientY, moved: false, active: true, pinchD: 0, lineA: null, shift: false, ctrl: false, path: [], axialPath: [], kind: "buildghost" };
+        return;
+      }
+    }
+    // Build menu open, no piece in hand: a click names the
+    // building / shrine / tree standing there (its door).
+    if (buildGhost.menuOpen && !buildGhost.active && rt && hostRef.current
+        && (e.pointerType !== "mouse" || e.button === 0)) {
+      const hp = hostPoint(e.clientX, e.clientY);
+      const pt = groundPoint(rt, hostRef.current, hp.x, hp.y);
+      if (pt) {
+        buildHands.worldClick?.(Math.floor(pt.x / LATTICE_S / BUILD_CELL), Math.floor(pt.y / LATTICE_S / BUILD_CELL));
+        return;
+      }
+    }
     const base = { downX: e.clientX, downY: e.clientY, moved: false, active: false, pinchD: 0, lineA: null as { q: number; r: number } | null, shift: e.shiftKey, ctrl: e.ctrlKey || e.metaKey, path: [] as { x: number; y: number }[], axialPath: [] as { q: number; r: number }[] };
     // BUILD PALETTE: a tool in hand, the left hand / finger
     // paints columns with the brush.
@@ -2535,6 +2609,19 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
   const onPointerMove = (e: React.PointerEvent) => {
     e.stopPropagation();
     const rt = rtRef.current; if (!rt) return;
+    if (buildGhost.active && hostRef.current && (e.pointerType === "mouse" || gesture.current?.kind === "buildghost")) {
+      const hp = hostPoint(e.clientX, e.clientY);
+      ghostCellAt(rt, hostRef.current, hp.x, hp.y);
+      if (buildGhost.brushing && buildGhost.brush) {
+        buildGhost.brush.gx1 = buildGhost.gx; buildGhost.brush.gy1 = buildGhost.gy;
+        buildHands.changed?.();
+      }
+      if (e.pointerType !== "mouse") {
+        const gst0 = gesture.current;
+        if (gst0 && Math.hypot(e.clientX - gst0.downX, e.clientY - gst0.downY) > 12) gst0.moved = true;
+        return;
+      }
+    }
     const prev = pointers.current.get(e.pointerId);
     pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     const gst = gesture.current; if (!gst || !prev) return;
@@ -2609,6 +2696,16 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
   const endPointer = (e: React.PointerEvent, cancelled = false) => {
     e.stopPropagation();
     const rt = rtRef.current;
+    if (gesture.current?.kind === "buildghost") {
+      const gst0 = gesture.current;
+      gesture.current = null;
+      pointers.current.delete(e.pointerId);
+      if (!cancelled && buildGhost.active && buildGhost.brushing) {
+        buildGhost.brushing = false;
+        buildHands.place?.();
+      } else if (!cancelled && !gst0.moved && buildGhost.active) buildHands.place?.();
+      return;
+    }
     // Right release looses the line: bricks stand evenly
     // across it. The left hand still holds the gesture; its
     // later release finds the bricks settled and drops none.
@@ -2856,6 +2953,21 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     const wheel = (e: WheelEvent) => {
       e.preventDefault();
       const rt = rtRef.current; if (!rt) return;
+      // THE BUILD GHOST: wheel moves the piece up/down a
+      // floor, wheel+Shift rotates it (Nigel, 2026-12-26).
+      // Zoom stands aside only while a piece is in hand.
+      if (buildGhost.active) {
+        const dir = e.deltaY < 0 ? 1 : -1;
+        if (e.shiftKey) {
+          buildGhost.rot = (buildGhost.rot + dir + 4) % 4;
+          buildGhost.manualRot = true;
+        } else if (!buildGhost.kind.startsWith("foundation") && buildGhost.kind !== "alchemy-shrine"
+            && !["plant-tree", "cut-tree", "quarry-stone"].includes(buildGhost.kind)) {
+          buildGhost.level = Math.max(1, Math.min(6, buildGhost.level + dir));
+        }
+        buildHands.changed?.();
+        return;
+      }
       // ZOOM TO THE POINTER (Nigel, 2026-12-11): the camera
       // is freed from centre-zoom — the ground point under
       // the cursor stays under the cursor as radius changes,
@@ -3107,20 +3219,64 @@ function rayAt(rt: Runtime, host: HTMLElement, px: number, py: number): THREE.Ra
  *  ground plane itself — on the flat face a click on empty
  *  sky still names the nearest hex, and the march verbs
  *  reckon that nearness in Territory, not here. */
-function groundAxial(rt: Runtime, host: HTMLElement, px: number, py: number): { q: number; r: number } | null {
+function groundPoint(rt: Runtime, host: HTMLElement, px: number, py: number): THREE.Vector3 | null {
   if (!rt.land) return null;
   const ray = rayAt(rt, host, px, py);
-  // the drawn surface itself, not the territory prism —
-  // a point over a low top names that top, tower or no
   const colHit = pickColumn(rt, ray);
-  if (colHit) return worldToAxialLocal(colHit.point.x, colHit.point.y);
+  if (colHit) return colHit.point;
   if (rt.hitMesh) {
     const hits = ray.intersectObject(rt.hitMesh, false);
-    if (hits.length) return worldToAxialLocal(hits[0].point.x, hits[0].point.y);
+    if (hits.length) return hits[0].point;
   }
   const pt = new THREE.Vector3();
   if (!ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 0, 1), 0), pt)) return null;
-  return worldToAxialLocal(pt.x, pt.y);
+  return pt;
+}
+function groundAxial(rt: Runtime, host: HTMLElement, px: number, py: number): { q: number; r: number } | null {
+  const pt = groundPoint(rt, host, px, py);
+  return pt ? worldToAxialLocal(pt.x, pt.y) : null;
+}
+/* THE BUILD GHOST as cursor (Nigel, 2026-12-26 22:18): the
+   ground point names the build cell; walls face the nearest
+   cell edge and corner posts the nearest corner, until
+   wheel+Shift turns the piece by hand. */
+function ghostCellAt(rt: Runtime, host: HTMLElement, px: number, py: number): boolean {
+  const pt = groundPoint(rt, host, px, py);
+  if (!pt) return false;
+  const ux = pt.x / LATTICE_S / BUILD_CELL, uy = pt.y / LATTICE_S / BUILD_CELL;
+  const gx = Math.floor(ux), gy = Math.floor(uy);
+  const fx = ux - gx, fy = uy - gy;
+  let changed = gx !== buildGhost.gx || gy !== buildGhost.gy;
+  buildGhost.gx = gx; buildGhost.gy = gy;
+  if (!buildGhost.manualRot) {
+    let rot = buildGhost.rot;
+    if (["wall", "door", "window"].includes(buildGhost.kind)) {
+      const d = [1 - fy, 1 - fx, fy, fx]; // north, east, south, west
+      rot = d.indexOf(Math.min(...d));
+    } else if (buildGhost.kind === "corner-post") {
+      rot = fx > 0.5 ? (fy > 0.5 ? 1 : 2) : (fy > 0.5 ? 0 : 3);
+    }
+    if (rot !== buildGhost.rot) { buildGhost.rot = rot; changed = true; }
+  }
+  if (changed) buildHands.changed?.();
+  (window as unknown as Record<string, unknown>).__awokinBuildGhost =
+    { kind: buildGhost.kind, gx, gy, level: buildGhost.level, rot: buildGhost.rot, colour: buildGhost.colour, reason: buildGhost.reason };
+  return true;
+}
+function syncBuildGhost(rt: Runtime) {
+  const g = buildGhost;
+  const sig = g.active ? [g.kind, g.skin, g.gx, g.gy, g.level, g.rot, g.colour, g.datumEighths, g.brush ? `${g.brush.gx0},${g.brush.gy0},${g.brush.gx1},${g.brush.gy1}` : ""].join(":") : "";
+  if (sig === rt.buildGhostSig) return;
+  rt.buildGhostSig = sig;
+  while (rt.buildGhostGroup.children.length) {
+    const ch = rt.buildGhostGroup.children.pop()!;
+    rt.buildGhostGroup.remove(ch);
+    ch.traverse((o) => { if (o instanceof THREE.Mesh) o.geometry.dispose(); });
+  }
+  if (g.active)
+    rt.buildGhostGroup.add(ghostGroup(g.kind, g.skin, g.gx, g.gy, g.level, g.rot, g.datumEighths, g.colour, g.brush));
+  (window as unknown as Record<string, unknown>).__awokinBuildGhost = g.active
+    ? { kind: g.kind, gx: g.gx, gy: g.gy, level: g.level, rot: g.rot, colour: g.colour, reason: g.reason } : null;
 }
 
 function pickFigureKey(rt: Runtime, host: HTMLElement, px: number, py: number): string | null {
@@ -4849,6 +5005,9 @@ function updateStills(rt: Runtime, p: VoxelLand3DProps, loader: THREE.TextureLoa
     rt.stillGroup.remove(ch);
     ch.traverse((o) => { if (o instanceof THREE.Mesh) o.geometry.dispose(); });
   }
+  // THE BUILD SYSTEM (Nigel, 2026-12-26): snap pieces, shrine and
+  // planted trees stand in the world from the served record.
+  rt.stillGroup.add(buildSnapGroup(p.snapBuild, buildGhost.menuOpen || buildGhost.active));
   for (const l of rt.glowLights) rt.scene.remove(l);
   rt.glowLights = [];
   for (const l of rt.shroomLights) rt.scene.remove(l);
@@ -5853,6 +6012,24 @@ function collisionObstacles(rt: Runtime): CollisionObstacle[] {
     if (sd.stage === "sapling") add(t.q, t.r, OBSTACLE_RADIUS_SAPLING, "sapling", 6);
     else if (sd.stage === "bastion") add(t.q, t.r, OBSTACLE_RADIUS_BASTION, "bastion", 15);
     else add(t.q, t.r, OBSTACLE_RADIUS_BEACON, "beacon", 15);
+  }
+  // THE BUILD SYSTEM: standing walls/windows and SHUT doors are
+  // solid — discs along each edge; an open door lets bodies pass.
+  // (Permission itself is the server's law: useHomeDoor.)
+  for (const b of p.snapBuild?.buildings ?? []) for (const pc of b.pieces) {
+    if (pc.state !== "standing" || pc.level !== 1) continue;
+    if (!["wall", "window"].includes(pc.kind) && !(pc.kind === "door" && !pc.doorOpen)) continue;
+    const cx = (pc.gx * 3 + 1.5) * LATTICE_S, cy = (pc.gy * 3 + 1.5) * LATTICE_S;
+    const ex = cx + (pc.rot === 1 ? 1.5 * LATTICE_S : pc.rot === 3 ? -1.5 * LATTICE_S : 0);
+    const ey = cy + (pc.rot === 0 ? 1.5 * LATTICE_S : pc.rot === 2 ? -1.5 * LATTICE_S : 0);
+    for (const f of [-0.66, 0, 0.66]) {
+      const wx = ex + (pc.rot === 0 || pc.rot === 2 ? f * 1.5 * LATTICE_S : 0);
+      const wy = ey + (pc.rot === 1 || pc.rot === 3 ? f * 1.5 * LATTICE_S : 0);
+      const r = wy / (LATTICE_S * 0.8660254 * 17);
+      const q = (wx / LATTICE_S - 8.5 * r) / 17;
+      out.push({ q, r, radius: 0.075, kind: pc.kind === "door" ? "snap-door" : "snap-wall",
+        baseZ: pc.datumEighths / 8, topZ: pc.datumEighths / 8 + 6 });
+    }
   }
   return out;
 }

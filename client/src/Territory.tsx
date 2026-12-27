@@ -1937,6 +1937,7 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
   // menu's seat is the building ability tab on a Stone Awoken's
   // wheel, and pieces laid from it RISE instead of appearing.)
   const [buildPieces, setBuildPieces] = useState<BuildPiece[]>([]);
+  const [snapBuild, setSnapBuild] = useState<any>(undefined);
   // THE MOON SHROOM (Nigel, 2026-11-10): the land's standing
   // shrooms, as the server serves them, and the Awoken whose
   // channel order is armed (its next tap on the land names
@@ -3027,6 +3028,7 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
     setIfChanged("levitations", refreshed.levitations ?? [], setLevitations);
     setIfChanged("peakFlight", refreshed.peakFlight ?? null, setPeakFlight);
     setIfChanged("buildPieces", refreshed.buildPieces ?? [], setBuildPieces);
+    setIfChanged("snapBuild", refreshed.snapBuild, setSnapBuild);
     setIfChanged("moonShrooms", refreshed.moonShrooms ?? [], setMoonShrooms);
     setIfChanged("purifies", refreshed.purifies ?? [], setPurifies);
     setIfChanged("runes", refreshed.runes ?? [], setRunes);
@@ -11422,6 +11424,7 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
           ) : null}
           <Suspense fallback={null}>
             <VoxelLand3D
+              snapBuild={snapBuild}
               tiles={tiles}
               islandMarches={islandMarches}
               buildings={buildings}

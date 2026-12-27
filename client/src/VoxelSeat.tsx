@@ -10,6 +10,7 @@ import { useEffect, useState } from "react";
 import { api, beaconBurnLine, type BattleStateView } from "./api";
 import Territory from "./Territory";
 import Zodiac from "./Zodiac";
+import BuildPanel from "./BuildPanel";
 import { DETAIL_LEVELS, getDetailLevel, setDetailLevel, setDetailOwner, type DetailLevel } from "./voxelDetail";
 
 export interface VoxelSeatProps {
@@ -44,6 +45,7 @@ function ReturnToTenderPageButton() {
 
 export default function VoxelSeat({ tenderItems, assets, tenderName, hasTender, onUpdate }: VoxelSeatProps) {
   const [showZodiac, setShowZodiac] = useState(false);
+  const [showBuild, setShowBuild] = useState(false);
   // A patrol sent from the title screen's First Seed banner
   // rides in through session storage and stands as the
   // land's initial patrol, exactly as it did on the flat
@@ -160,6 +162,11 @@ export default function VoxelSeat({ tenderItems, assets, tenderName, hasTender, 
             </button>
           ))}
         </span>
+        <button type="button" onClick={() => setShowBuild(!showBuild)} aria-pressed={showBuild}
+          style={{ font: "inherit", fontSize: 13, padding: "6px 12px", borderRadius: 999, cursor: "pointer",
+            border: "1px solid rgba(217,164,65,0.8)", background: showBuild ? "rgba(217,164,65,0.35)" : "transparent", color: "inherit" }}>
+          🏠 Build
+        </button>
         <ReturnToTenderPageButton />
       </header>
       {beaconBattle && <><button type="button" className={`beacon-switch${beaconBattle.lighthouseLit ? " lit" : ""}`} disabled={beaconSwitchBusy} onClick={() => void toggleBeaconLight()}>{beaconBattle.lighthouseLit ? "🔆 Douse the beacon" : "🗼 Light the beacon"}</button><div className="beacon-burn" role="status">{beaconBurnLine(beaconBattle)}</div></>}
@@ -167,6 +174,7 @@ export default function VoxelSeat({ tenderItems, assets, tenderName, hasTender, 
       <div className="voxel-seat-body">
         <Territory face3d tenderItems={tenderItems} assets={assets} onUpdate={onUpdate} initialPatrolIds={initialPatrolIds} onOpenZodiac={() => setShowZodiac(true)} onBeaconBattle={(b) => setBeaconBattle(b)} />
       </div>
+      {showBuild && <BuildPanel tenderItems={tenderItems} onClose={() => setShowBuild(false)} />}
       {showZodiac && <Zodiac onClose={() => setShowZodiac(false)} onChooseClass={() => setShowZodiac(false)} />}
     </div>
   );
