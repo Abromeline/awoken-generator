@@ -8916,8 +8916,9 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
             const sprigs = Math.min(60, (Number(tgtTile.sprigs) || 0) + 2 + strength);
             sqlite.prepare(`UPDATE territory_tiles SET sprigs=? WHERE id=?`).run(sprigs, tgtTile.id);
             tgtTile.sprigs = sprigs; changed = true;
+            const mound = bendTerrainLasting(ownerKey, "root", l.target_i ?? 0, l.target_j ?? 0, now, w.power ?? null, w.aw.id);
             recordBendWork(ownerKey, { element: "root", awakenedId: w.aw.id, kind: "whim",
-              q: tgtTile.q, r: tgtTile.r, tileId: tgtTile.id, columns: [], laid: 2 + strength }, now);
+              q: tgtTile.q, r: tgtTile.r, tileId: tgtTile.id, columns: mound?.columns ?? [], laid: 2 + strength + (mound?.movedEighths ?? 0) }, now);
             events.push(`Sprigs thicken where ${w.aw.name} tended.`);
           } else if (l.intent === "bend") {
             const bent = bendTideWater(ownerKey, { awakenedId: w.aw.id, q: tgtTile.q, r: tgtTile.r,
@@ -8946,8 +8947,9 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
             const imbued = Math.min(40, (Number(tgtTile.imbuedFire) || 0) + 2);
             sqlite.prepare(`UPDATE territory_tiles SET imbued_fire=? WHERE id=?`).run(imbued, tgtTile.id);
             tgtTile.imbuedFire = imbued; changed = true;
+            const crater = bendTerrainLasting(ownerKey, "fire", l.target_i ?? 0, l.target_j ?? 0, now, w.power ?? null, w.aw.id);
             recordBendWork(ownerKey, { element: "fire", awakenedId: w.aw.id, kind: "whim",
-              q: tgtTile.q, r: tgtTile.r, tileId: tgtTile.id, columns: [], laid: 2 }, now);
+              q: tgtTile.q, r: tgtTile.r, tileId: tgtTile.id, columns: crater?.columns ?? [], laid: 2 + (crater?.movedEighths ?? 0) }, now);
             events.push(`The land drinks fire — warmth and baking deepen.`);
           } else if (l.intent === "bend-stone" || l.intent === "bend-sky") {
             // BENDING EFFECTS THE WORLD (Nigel, 2026-12-23):
@@ -8973,6 +8975,9 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
               if (c.bank[el] > before) { persist(tgtTile.id, c); laid += c.bank[el] - before;
                 laidColumns.push({ i: (l.target_i ?? 0) + di, j: (l.target_j ?? 0) + dj }); }
             }
+            const lasting = bendTerrainLasting(ownerKey, el, l.target_i ?? 0, l.target_j ?? 0, now, w.power ?? null, w.aw.id);
+            if (lasting) { laid += lasting.movedEighths;
+              for (const c of lasting.columns) if (!laidColumns.some(x => x.i === c.i && x.j === c.j)) laidColumns.push(c); }
             if (laid > 0) {
               changed = true;
               recordBendWork(ownerKey, { element: el, awakenedId: w.aw.id, kind: "whim",
@@ -15049,6 +15054,60 @@ export function bendTerrainWave(ownerKey: string, f: any, target: any, now: numb
   if (!columns.length) return null;
   return { width, columns, crestEighths: 3, movedEighths: moved };
 }
+
+/* LASTING BENDING (Nigel, 2026-12-26): bending was
+ * sprites following the Awokin and invisible banks —
+ * no lasting terrain he could see. Every bending act
+ * now moves real fine eighths between real columns,
+ * volume conserved, and the change stands in the land:
+ * Stone raises a ridge (trough behind), Root raises a
+ * living mound (hollow around), Sky lifts a cluster
+ * (dip around), Fire cracks a crater (centre down, rim
+ * up, imbued stands), Tide shifts its drawn water to
+ * new ground permanently (bendTideWater). Keeper
+ * measures: ridge/mound/lift/crater eighths below. */
+export type LastingBend = { element: string; columns: { i: number; j: number }[];
+  movedEighths: number };
+export function bendTerrainLasting(ownerKey: string, element: string,
+    ci: number, cj: number, now: number,
+    placerPower: number | null = null, placerId: number | null = null): LastingBend | null {
+  const D = COLUMN_AXIAL_DIRS;
+  const pairs: [number, number, number, number, number][] = []; // fromI,fromJ,toI,toJ,amt
+  if (element === "stone") {
+    // ridge across [0,1], trough two behind in [-1,0]
+    for (let k = -2; k <= 2; k++)
+      pairs.push([ci - 2, cj + k, ci, cj + k, 2]);
+  } else if (element === "root") {
+    // mound: centre +3, ring +1, paid by outer ring
+    for (const [di, dj] of D) pairs.push([ci + di * 2, cj + dj * 2, ci, cj, 1]);
+    // (centre receives 6; trim: first three pay centre, rest ring)
+    pairs.length = 0;
+    D.forEach(([di, dj], idx) => {
+      if (idx < 3) pairs.push([ci + di * 2, cj + dj * 2, ci, cj, 1]);
+      else pairs.push([ci + di * 2, cj + dj * 2, ci + D[idx - 3][0], cj + D[idx - 3][1], 1]);
+    });
+  } else if (element === "sky") {
+    // lift: centre +2 and two neighbours +1, dip opposite
+    pairs.push([ci - 2, cj, ci, cj, 2]);
+    pairs.push([ci - 1, cj + 2, ci, cj + 1, 1]);
+    pairs.push([ci - 1, cj - 1, ci + 1, cj - 1, 1]);
+  } else if (element === "fire") {
+    // crater: centre -3 to rim (three rim columns +1)
+    for (let idx = 0; idx < 3; idx++)
+      pairs.push([ci, cj, ci + D[idx * 2][0], cj + D[idx * 2][1], 1]);
+  } else return null;
+  const columns: { i: number; j: number }[] = [];
+  let moved = 0;
+  for (const [fi, fj, ti, tj, amt] of pairs) {
+    if (transferFineEighths(ownerKey, fi, fj, ti, tj, amt, now, placerPower, placerId)) {
+      moved += amt;
+      if (!columns.some(c => c.i === ti && c.j === tj)) columns.push({ i: ti, j: tj });
+      if (!columns.some(c => c.i === fi && c.j === fj)) columns.push({ i: fi, j: fj });
+    }
+  }
+  return moved ? { element, columns, movedEighths: moved } : null;
+}
+
 /** STONE BENDING WALL (Nigel, 2026-12-23): "wall to raise
  *  the full column all hexs shift up one lvl per column,
  *  width of the wall of columns is determined by rock
@@ -15184,6 +15243,10 @@ export function bendElementDefend(ownerKey: string, f: any, target: any, now: nu
     const before = c.bank[el];
     c.bank[el] = Math.min(RISE_PER_ELEMENT_POINTS, before + 1);
     if (c.bank[el] > before) { persistColumnState(ownerKey, tile.id, c); laid = c.bank[el] - before; }
+    const lift = bendTerrainLasting(ownerKey, "sky", ci, cj, now, f?.power ?? null, f.awakenedId);
+    if (lift) { laid += lift.movedEighths;
+      recordBendWork(ownerKey, { element: el, awakenedId: f.awakenedId, kind: "defend",
+        q: f.q ?? 0, r: f.r ?? 0, tileId: tile.id, columns: lift.columns, laid: lift.movedEighths }, now); }
   } else if (el === "root") {
     // TERRAIN WAVE (Nigel, 2026-12-26): Root rolls the
     // ground itself toward the foe in eighths, trough
@@ -15204,8 +15267,14 @@ export function bendElementDefend(ownerKey: string, f: any, target: any, now: nu
     const imbued = Math.min(40, (Number(tile.imbuedFire) || 0) + 1);
     laid = imbued - (Number(tile.imbuedFire) || 0);
     if (laid > 0) sqlite.prepare("UPDATE territory_tiles SET imbued_fire = ? WHERE id = ?").run(imbued, tile.id);
+    const crater = bendTerrainLasting(ownerKey, "fire",
+      Math.round((f.q ?? 0) * COLUMN_LATTICE_STEP), Math.round((f.r ?? 0) * COLUMN_LATTICE_STEP),
+      now, f?.power ?? null, f.awakenedId);
+    if (crater) { laid += crater.movedEighths;
+      recordBendWork(ownerKey, { element: el, awakenedId: f.awakenedId, kind: "defend",
+        q: f.q ?? 0, r: f.r ?? 0, tileId: tile.id, columns: crater.columns, laid: crater.movedEighths }, now); }
   }
-  if (laid > 0 && el !== "root") recordBendWork(ownerKey, { element: el, awakenedId: f.awakenedId, kind: "defend",
+  if (laid > 0 && el !== "root" && el !== "sky" && el !== "fire") recordBendWork(ownerKey, { element: el, awakenedId: f.awakenedId, kind: "defend",
     q: f.q ?? 0, r: f.r ?? 0, tileId: tile.id,
     columns: el === "sky" ? [{ i: Math.round((f.q ?? 0) * COLUMN_LATTICE_STEP),
       j: Math.round((f.r ?? 0) * COLUMN_LATTICE_STEP) }] : [], laid }, now);
@@ -15356,10 +15425,21 @@ export function bendTideWater(ownerKey: string, f: any, target: any, now: number
       }
       // Wave: 90% returns to the basin. Orb: 60% splashes
       // down around the foe (the rest is spray lost to air/soil).
+      // LASTING TIDE (Nigel, 2026-12-26): a share of the
+      // drawn water does not return home — it settles on
+      // new ground toward the target and stands there.
+      const shiftDir = (() => { const ci = Math.round((target.q ?? f.q) * COLUMN_LATTICE_STEP), cj = Math.round((target.r ?? f.r) * COLUMN_LATTICE_STEP);
+        const pi = drawn.reduce((a, d) => a + d.i, 0) / Math.max(1, drawn.length);
+        const pj = drawn.reduce((a, d) => a + d.j, 0) / Math.max(1, drawn.length);
+        let bestD = COLUMN_AXIAL_DIRS[0], bd = -Infinity;
+        for (const d of COLUMN_AXIAL_DIRS) { const dot = d[0] * (ci - pi) + d[1] * (cj - pj); if (dot > bd) { bd = dot; bestD = d; } }
+        return bestD; })();
       const back = whim
-        ? drawn.map(d => ({ ...d, level: d.level * 0.95 }))
+        ? drawn.flatMap(d => [{ ...d, level: d.level * 0.55 },
+            { ...d, i: d.i + shiftDir[0] * 2, j: d.j + shiftDir[1] * 2, level: d.level * 0.4 }])
         : wave
-        ? drawn.map(d => ({ ...d, level: d.level * 0.9 }))
+        ? drawn.flatMap(d => [{ ...d, level: d.level * 0.6 },
+            { ...d, i: d.i + shiftDir[0] * 2, j: d.j + shiftDir[1] * 2, level: d.level * 0.3 }])
         : (() => { const ci = Math.round(target.q * COLUMN_LATTICE_STEP), cj = Math.round(target.r * COLUMN_LATTICE_STEP);
             const spots = [[0,0],[1,0],[1,-1],[0,-1],[-1,0],[-1,1],[0,1]];
             return spots.map(([di, dj]) => ({ i: ci + di, j: cj + dj, tileId: target.tileId, ground: 0, level: volume * 0.6 / spots.length })); })();
