@@ -10525,7 +10525,14 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
     const iv = setInterval(check, 1000);
     return () => clearInterval(iv);
   }, [curtainOn, territoryLoaded, viewStands, face3d]);
-  const facesReady = viewStands || (face3d ? seatLandReady : layersReady && !terrainArtPending);
+  // A brand-new Tender's land is empty until the first seed
+  // is claimed — no tiles, nothing for the voxel land to
+  // build, so its standing signal can never fire. Since
+  // 2026-12-26 every Tender enters the 3D terrain from the
+  // beginning, empty land included: loaded-and-empty IS
+  // ready, or the curtain hangs over a first-day Tender
+  // forever.
+  const facesReady = viewStands || (face3d ? seatLandReady || (territoryLoaded && tiles.length === 0) : layersReady && !terrainArtPending);
   const [firstFramePainted, setFirstFramePainted] = useState(false);
   useEffect(() => {
     if (!curtainOn || firstFramePainted || !territoryLoaded || !facesReady) return;

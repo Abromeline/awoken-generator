@@ -9,8 +9,10 @@ import { api } from "./api";
  *  per sitting, on entry, and put down with one tap.
  *
  *  Beside it, his donate link: a gift to the gamemaker
- *  through the Awokin Stripe, any amount — even $0.00 —
- *  grants access to the next dimension. The link stands on
+ *  through the Awokin Stripe, any amount — even $0.00.
+ *  (It once granted dimension access; since 2026-12-26 the
+ *  3D terrain stands open to every Tender from the
+ *  beginning, so the gift is simply a gift.) The link stands on
  *  the home screen under the Beta door after the disclaimer
  *  is put down, so it can be found again. */
 const SEEN_KEY = "awokin-construction-disclaimer-seen";
@@ -48,8 +50,8 @@ export function ConstructionDisclaimer() {
             window.setTimeout(fetchStatus, 1500);
           } else if (back === "welcome") {
             setNote(s.granted
-              ? "Thank you. The next dimension stands open to you."
-              : "Your gift is in — the door opens within a minute or two. Refresh if it hasn't.");
+              ? "Thank you — truly. Every gift helps build these worlds."
+              : "Your gift is in. Thank you — truly.");
           }
         })
         .catch(() => setGranted(null));
@@ -126,9 +128,9 @@ export function ConstructionDisclaimer() {
             <p>
               Awokin is built by one man, and every gift goes toward building
               these worlds further. Give any amount you like — even $0.00.
-              Whatever you give, it grants you access to the next dimension.
+              The terrain itself stands open to every Tender either way.
             </p>
-            {granted && <p>The next dimension already stands open to you — thank you. A further gift is welcome all the same.</p>}
+            {granted && <p>You have given before — thank you. A further gift is welcome all the same.</p>}
             <div className="beta-redeem">
               <label htmlFor="donate-amount">Your gift (USD)</label>
               <div className="beta-redeem-row">

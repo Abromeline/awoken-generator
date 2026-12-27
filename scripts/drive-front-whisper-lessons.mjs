@@ -174,10 +174,10 @@ check("the banner's appearance is the twenty lesson's touch (through Build 2's f
   // standing map-lock / patrol drives, so the lessons observe the
   // door's first touch from outside (MapDoorLessonWatcher) and the
   // handlers stand byte-for-byte as they did.
-  check("deckDoor stands exactly as the map-lock build left it (claim route for a guest, open for a Tender, close on Return)",
-    /function deckDoor\(\) \{\s*if \(showDeck\) \{ setShowDeck\(false\); return; \}\s*if \(!tender\) \{ needClaim\(\); return; \}\s*setShowDeck\(true\);\s*\}/.test(app));
-  check("patrolDoor stands exactly as it did (claim route, then the patrol sets and the map opens)",
-    /function patrolDoor\(\) \{\s*if \(!tender\) \{ needClaim\(\); return; \}\s*setPatrolIds\(patrolThree\.map\(\(a\) => a\.id\)\);\s*setShowDeck\(true\);\s*\}/.test(app));
+  check("deckDoor leads to the 3D world (claim route for a guest; Nigel 2026-12-26, 2D archived)",
+    app.includes('function deckDoor()') && app.includes('window.location.href = "/3d"') && !app.includes("setShowDeck(true)"));
+  check("patrolDoor sends the patrol to the 3D seat (ids ride in session storage)",
+    app.includes("awokin-patrol-ids") && !app.includes("setPatrolIds"));
   check("the watcher hears the Terrain Map button's first touch (.deck-button) and touches the map lesson",
     whisperSrc.includes('target.closest(".deck-button")') && whisperSrc.includes('onTouch("map")'));
   check("the watcher hears the banner's Send as the same door (.patrol-banner-send)",
