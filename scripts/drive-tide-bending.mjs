@@ -1,7 +1,7 @@
 // DRIVE — TIDE BENDING (Nigel, 2026-12-23, all three
 // examples): orbs draw real volume (pool lowers) and
 // splash at the foe, wave wall draws and returns to the
-// basin, idle ribbons matched to whims. Run after build.
+// basin; idle ribbons struck 2026-12-26. Run after build.
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { mkdtempSync, mkdirSync, readFileSync } from "node:fs";
@@ -127,13 +127,12 @@ check("tide whim chooses bending by standing water",
   acts.includes('w.life.intent = "bend"') && acts.includes("bends the standing water at whim"));
 check("defence strike bends, volume from water_cells",
   acts.includes('if (f.dominant === "tide") bendTideWater') && acts.includes("tide_bending_returns"));
-check("3D orb/wave/idle exact forms + whim gating",
-  vox.includes("syncTideBending") && vox.includes("syncTideIdle") &&
-  vox.includes('["bend", "rain", "wander"]') && vox.includes("advanceTideBending"));
-check("flat face bending + idle",
-  terrSrc.includes('data-tide-bending') && terrSrc.includes('data-tide-idle'));
+check("3D orb/wave forms stand, idle ribbons struck",
+  vox.includes("syncTideBending") && !vox.includes("syncTideIdle") && vox.includes("advanceTideBending"));
+check("flat face bending stands, idle struck",
+  terrSrc.includes('data-tide-bending') && !terrSrc.includes('data-tide-idle'));
 
-// Picture: wave wall + idle ribbons in the real seat.
+// Picture: wave wall in the real seat, no idle ribbons.
 clearWater();
 for (let di = -6; di <= 6; di++) for (let dj = -6; dj <= 6; dj++)
   if (hd(di, dj) <= 6) seedCell(di, dj, T(0, 0), 6);
@@ -170,8 +169,8 @@ actions.bendTideWater(ownerKey, { awakenedId: awakenedId + 3000, q: 0, r: 0, elS
 await sleep(1600);
 const census = await page.evaluate(() => ({ bend: window.__v08TideBending ?? null, idle: window.__v08TideIdle ?? null })).catch(() => null);
 console.log("  census", JSON.stringify(census));
-check("seat witnessed bending + idle ribbons", !!census?.bend && (census?.idle?.ribbons ?? 0) >= 1, JSON.stringify(census));
-await page.screenshot({ path: join(PROOF, "tide-bending-wave-idle.png") }).catch(() => {});
+check("seat witnessed bending, zero idle ribbons", !!census?.bend && census?.idle === null, JSON.stringify(census));
+await page.screenshot({ path: join(PROOF, "tide-bending-wave-no-idle.png") }).catch(() => {});
 await browser.close().catch(() => {});
 console.log(`\nTIDE BENDING DRIVE: ${pass} pass, ${fail} fail`);
 process.exit(fail ? 1 : 0);

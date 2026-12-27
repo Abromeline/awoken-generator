@@ -1621,6 +1621,32 @@ sqlite.exec(`CREATE TABLE IF NOT EXISTS tender_party (
   added_at INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (owner_key, awakened_id)
 )`);
+// A party cleared on purpose (Nigel, 2026-12-26: From Party
+// clears the party so more can be summoned; the party panel
+// moves Awokin out) stays cleared — the first-three standing
+// party fields only for a Tender who never cleared theirs.
+sqlite.exec(`CREATE TABLE IF NOT EXISTS tender_party_cleared (
+  owner_key TEXT PRIMARY KEY,
+  cleared_at INTEGER NOT NULL DEFAULT 0
+)`);
+// SAVED COMPANIES (Nigel, 2026-12-26): named groups of a
+// Tender's Awokin that travel, work and fight together —
+// the ledger both grounds read (server/src/companies.ts).
+// One Awokin stands in one company at a time; the leader's
+// face is the company's mascot on the panel.
+sqlite.exec(`CREATE TABLE IF NOT EXISTS tender_companies (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  owner_key TEXT NOT NULL,
+  name TEXT NOT NULL,
+  leader_awakened_id INTEGER,
+  created_at INTEGER NOT NULL DEFAULT 0
+)`);
+sqlite.exec(`CREATE TABLE IF NOT EXISTS tender_company_members (
+  company_id INTEGER NOT NULL,
+  awakened_id INTEGER NOT NULL,
+  added_at INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (company_id, awakened_id)
+)`);
 try { sqlite.exec(`ALTER TABLE field_placements ADD COLUMN follow INTEGER NOT NULL DEFAULT 0`); } catch {}
 try { sqlite.exec(`ALTER TABLE field_placements ADD COLUMN march_goal TEXT`); } catch {}
 // THE BASTION'S LEDGERS (Station 4, Nigel 2026-10-20): who is

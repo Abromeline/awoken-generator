@@ -1,6 +1,7 @@
 import { useState, useEffect } from "react";
 import { api } from "./api";
 import { DreamshroomThumb } from "./dreamshroomArray";
+import { ChampionsHallThumb } from "./championsHall";
 import watchtowerImg from "./assets/buildings/watchtower.png";
 import attunementShrineImg from "./assets/buildings/attunement-shrine.png";
 import dreamWeedImg from "./assets/buildings/dream-weed.png";
@@ -39,7 +40,7 @@ export function buildingImage(type: string): string {
 
 // Dream Shroom menu face is DreamshroomThumb (3D array), no 2D sprite.
 export function buildingMenuImage(type: string): string {
-  if (type === "dream-wheat") return "";
+  if (type === "dream-wheat" || type === "hall-of-champions") return ""; // GN mesh thumb, no sprite
   return buildingImage(type);
 }
 
@@ -107,7 +108,7 @@ export default function BuildingMenu({ onSelect, selected, energy, alwaysOpen = 
         onClick={() => onSelect(selected?.type === d.type ? null : d)}
         disabled={energy < d.cost}
       >
-        {d.type === "dream-wheat" ? <DreamshroomThumb className="building-thumb" /> : <img src={buildingMenuImage(d.type)} alt={d.name} className="building-thumb" />}
+        {d.type === "dream-wheat" ? <DreamshroomThumb className="building-thumb" /> : d.type === "hall-of-champions" ? <ChampionsHallThumb className="building-thumb" /> : <img src={buildingMenuImage(d.type)} alt={d.name} className="building-thumb" />}
         <div className="building-info">
           <strong>{d.icon} {d.name}</strong>
           <small>{d.desc}</small>

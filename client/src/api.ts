@@ -660,6 +660,29 @@ export interface SpellPointView {
   shadowMatter: number;
 }
 
+
+/** SAVED COMPANIES (Nigel, 2026-12-26): named groups that
+ *  travel, work and fight together. The leader's face is
+ *  the mascot; bonuses are the server's combined-element
+ *  reckoning (Keeper measures), spent by the march, the
+ *  work pace, the strike referee and the shield roll. */
+export interface CompanyFace extends PartyFace {
+  element: string;
+  fielded: boolean;
+}
+export interface CompanyBonusesView {
+  distinct: number; members: number; elements: string[];
+  pace: number; work: number; fight: number; shield: number;
+}
+export interface CompanyView {
+  id: number; name: string; leaderAwakenedId: number | null;
+  members: CompanyFace[]; bonuses: CompanyBonusesView;
+}
+export interface CompaniesView {
+  companies: CompanyView[];
+  deck: CompanyFace[];
+}
+
 export interface PartyView {
   members: PartyFace[];
   deck: PartyFace[];
@@ -1551,6 +1574,22 @@ export const api = {
   addToParty: (args: { awakenedId: number }) => post<PartyView>("addToParty", args),
   removeFromParty: (args: { awakenedId: number }) => post<PartyView>("removeFromParty", args),
   addFieldToParty: (args: { awakenedId: number }) => post<PartyView & { cameOffField: boolean }>("addFieldToParty", args),
+  // SAVED COMPANIES + THE PARTY PANEL (Nigel, 2026-12-26):
+  // form by choosing from the deck hand or from the party
+  // (which then clears), disband, add/remove, appoint the
+  // leader/mascot, merge two into one; summon the whole
+  // party at once, clear the party back to the deck.
+  getCompanies: () => post<CompaniesView>("getCompanies", {}),
+  formCompany: (args: { memberIds?: number[]; fromParty?: boolean; name?: string; leaderAwakenedId?: number }) =>
+    post<CompaniesView & { formed: { id: number; name: string }; movedFrom: string[]; fromParty: boolean }>("formCompany", args),
+  disbandCompany: (args: { companyId: number }) => post<CompaniesView & { disbanded: string }>("disbandCompany", args),
+  addCompanyMember: (args: { companyId: number; awakenedId: number }) => post<CompaniesView & { movedFrom: string[] }>("addCompanyMember", args),
+  removeCompanyMember: (args: { companyId: number; awakenedId: number }) => post<CompaniesView & { emptied: boolean }>("removeCompanyMember", args),
+  setCompanyLeader: (args: { companyId: number; awakenedId: number }) => post<CompaniesView>("setCompanyLeader", args),
+  mergeCompanies: (args: { companyId: number; otherCompanyId: number; name?: string; leaderAwakenedId?: number }) =>
+    post<CompaniesView & { merged: { id: number; name: string } }>("mergeCompanies", args),
+  summonParty: () => post<{ ok: true; results: { awakenedId: number; name: string; summoned: boolean; faltered?: boolean; already?: boolean }[]; stopped: string | null; party: PartyView }>("summonParty", {}),
+  clearParty: () => post<PartyView & { cleared: number }>("clearParty", {}),
   // CALL A REINFORCEMENT (Nigel, 2026-10-23 — Recovery R6):
   // the homeland wheel names a deck Awoken outside the party
   // and calls it in; on the homeland the call lands at once.

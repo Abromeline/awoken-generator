@@ -98,6 +98,7 @@ import {
 import { loadImage } from "./wakeShared";
 import { TENDER_CLASSES, tenderPose, tenderDirOf, type TenderClassId, type TenderDir } from "./tenderArt";
 import { buildingImage, dreamWeedStageImage } from "./BuildingMenu";
+import { championsHallParts, championsHallCensus, CHAMPIONS_HALL_BASE_FRACTION } from "./championsHall";
 import { dreamshroomArray, dreamshroomGrowth, dreamshroomStemOffset, dreamshroomStemRadius, DREAMSHROOM_PROFILE, DREAMSHROOM_RIM, DREAMSHROOM_GILL_RINGS, DREAMSHROOM_HUB_Z_FRAC, type DreamshroomSpec } from "./dreamshroomArray";
 import { faceForDrop, orbDiameter } from "./dropFaces";
 import { buildCursedRig, makeShadowPool, makeWebPatch, CURSED_MODEL_SCALE, type CursedRig, type CursedSpeciesName } from "./cursedEnemyRigs";
@@ -116,7 +117,7 @@ import shrubArt from "./assets/shrubs/shrub.png";
 import { grassFrameAt, GRASS_SEQS } from "./grassFx";
 import { BRAMBLE_FRAMES } from "./brambleFx";
 import { windLeanDeg, bendDeg, grassThickness, seedMote } from "./rootGrowthFx";
-import { bendMode, bendOrbitAt, bendOrbitCount, bendSpecs, bendOrbitRadius, tideOrbRadius, tideWaveDims, BEND_BODY_SIZE, BEND_MAX_AWOKIN, type BendElement, type BendMode } from "./elementalBendingFx";
+import { bendSpecs, tideOrbRadius, tideWaveDims, type BendElement } from "./elementalBendingFx";
 import seedBeaconArt from "./assets/starseed/beacon.png";
 import rockColor from "./assets/voxel/rock-color.jpg";
 import rockNormal from "./assets/voxel/rock-normalgl.jpg";
@@ -480,6 +481,51 @@ function whiteColors(g: THREE.BufferGeometry): THREE.BufferGeometry {
   return g;
 }
 
+
+/* Champions Hall GN mesh (Nigel, 2026-12-26): the Blender
+   Geometry Nodes hall instanced as real geometry in the 3D
+   seat — base diameter 90% of the territory it sits on. */
+function buildChampionsHall(x: number, y: number, z: number, seed: number, level: number, buildFrac: number): THREE.Group {
+  const baseDiameter = TILE_CENTRE_SPACING * CHAMPIONS_HALL_BASE_FRACTION;
+  const solid: THREE.BufferGeometry[] = [], glow: THREE.BufferGeometry[] = [];
+  for (const part of championsHallParts(seed, level, buildFrac)) {
+    let g: THREE.BufferGeometry;
+    const sx = part.sx * baseDiameter, sy = part.sy * baseDiameter, sz = part.sz * baseDiameter;
+    if (part.kind === "cyl") { g = new THREE.CylinderGeometry(sx / 2, sx / 2, sz, 14); g.rotateX(Math.PI / 2); }
+    else if (part.kind === "cone") { g = new THREE.ConeGeometry(sx / 2, sz, 14); g.rotateX(Math.PI / 2); }
+    else if (part.kind === "orb") { g = new THREE.SphereGeometry(sx / 2, 8, 6); }
+    else if (part.kind === "prism") { g = new THREE.ConeGeometry(0.72, 1, 4); g.rotateX(Math.PI / 2); g.rotateZ(Math.PI / 4); g.scale(sx, sy, sz); }
+    else if (part.kind === "arch") {
+      const body = new THREE.BoxGeometry(sx, sy, sz * 0.72); body.translate(0, 0, -sz * 0.14);
+      const point = new THREE.ConeGeometry(sx / 2, sz * 0.34, 4); point.rotateX(Math.PI / 2); point.rotateZ(Math.PI / 4);
+      point.scale(1, sy / Math.max(sx, 0.001) * 0.72, 1); point.translate(0, 0, sz * 0.36);
+      g = mergeGeoms([whiteColors(body), whiteColors(point)]);
+    }
+    else g = new THREE.BoxGeometry(sx, sy, sz);
+    if (part.rotX) g.rotateX(part.rotX);
+    if (part.rotY) g.rotateY(part.rotY);
+    if (part.rotZ) g.rotateZ(part.rotZ);
+    g.translate(x + part.x * baseDiameter, y + part.y * baseDiameter, z + part.z * baseDiameter);
+    const col = new THREE.Color(part.color);
+    const n = g.attributes.position.count, carr = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) { carr[i * 3] = col.r; carr[i * 3 + 1] = col.g; carr[i * 3 + 2] = col.b; }
+    g.setAttribute("color", new THREE.BufferAttribute(carr, 3));
+    (part.emissive ? glow : solid).push(g);
+  }
+  const grp = new THREE.Group();
+  grp.add(new THREE.Mesh(mergeGeoms(solid),
+    new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92, metalness: 0.05, emissive: new THREE.Color("#241c2e"), emissiveIntensity: 0.55 })));
+  if (glow.length) grp.add(new THREE.Mesh(mergeGeoms(glow),
+    new THREE.MeshBasicMaterial({ vertexColors: true })));
+  const hallLight = new THREE.PointLight(0xffb84d, 160, 20, 1.8);
+  hallLight.position.set(x, y - baseDiameter * 0.55, z + baseDiameter * 0.55);
+  grp.add(hallLight);
+  const census = championsHallCensus(seed, level);
+  (window as any).__v08ChampionsHall = { ...census, baseDiameter,
+    territoryWidth: TILE_CENTRE_SPACING, ratio: baseDiameter / TILE_CENTRE_SPACING, sprite: false };
+  return grp;
+}
+
 /* ── grass is grass: modelled blade tufts (the studies') ── */
 function bladeGeometry(): THREE.BufferGeometry {
   const g = new THREE.PlaneGeometry(0.075, 0.62, 1, 2);
@@ -535,6 +581,24 @@ function leafTexture(): THREE.CanvasTexture {
   }
   const t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
   return t;
+}
+/* Soft round point sprite (Nigel, 2026-12-26): an
+   untextured PointsMaterial renders literal squares —
+   the white squares in his Tide-ribbons photo. Every
+   Points cloud in the seat carries this radial falloff
+   so motes/stars read round, never square. */
+let _softDotTex: THREE.Texture | null = null;
+function softDotTexture(): THREE.Texture {
+  if (_softDotTex) return _softDotTex;
+  const cv = document.createElement("canvas"); cv.width = cv.height = 64;
+  const g = cv.getContext("2d")!;
+  const grad = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+  grad.addColorStop(0, "rgba(255,255,255,1)");
+  grad.addColorStop(0.4, "rgba(255,255,255,0.85)");
+  grad.addColorStop(1, "rgba(255,255,255,0)");
+  g.fillStyle = grad; g.fillRect(0, 0, 64, 64);
+  _softDotTex = new THREE.CanvasTexture(cv);
+  return _softDotTex;
 }
 interface TreeOut { bark: THREE.BufferGeometry[]; leaf: THREE.BufferGeometry[] }
 function growTree(x: number, y: number, z: number, seed: string, trunkLen: number, trunkRad: number, maxDepth: number, leafScale: number, out: TreeOut, bare = false) {
@@ -707,6 +771,7 @@ function growShroomArray(x: number, y: number, z: number, seed: number, growth: 
  *  otherwise — minus the one unproven file named above. */
 function seatBuildingArt(type: string, row: { status?: string; readyAt?: string | null; lastHarvestAt?: string | null; growHours?: number; buildingType?: string } | undefined): string {
   if (type === "dream-wheat") return ""; // 3D array stands, no 2D billboard
+  if (type === "hall-of-champions") return ""; // GN mesh stands, no sprite (Nigel, 2026-12-26)
   if (type === "dream-weed") return dreamWeedStageImage(row ?? { status: "active" });
   if (type === "attunement-shrine") return "";
   if (type === "hall-of-champions") return ""; // composed of build-system snap pieces, no sprite
@@ -810,9 +875,9 @@ export interface VoxelLand3DProps {
    *  refusals); this face only names what the hand did. */
   selectedIds?: number[];
   pendingMarchIds?: number[] | null;
-  /** MARCH DEFAULT (Nigel, 2026-12-16): company chosen and
-   *  nothing armed — the left hand orders at once; a left
-   *  drag on open ground free-draws the march line. */
+  /** Retired 2026-12-26 (left chooses, right orders):
+   *  kept in the shape so the seat's wiring stands; the
+   *  left hand never orders now. */
   marchDefaultIds?: number[] | null;
   onMarchFreehand?: (pts: { q: number; r: number }[]) => void;
   onBandSelect?: (ids: number[], clientX: number, clientY: number) => void;
@@ -1722,7 +1787,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
         const g = new THREE.BufferGeometry();
         g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
         const pts = new THREE.Points(g, new THREE.PointsMaterial({
-          color: 0xdfe8ff, size, sizeAttenuation: true, transparent: true, opacity, fog: false, depthWrite: false,
+          color: 0xdfe8ff, size, map: softDotTexture(), sizeAttenuation: true, transparent: true, opacity, fog: false, depthWrite: false,
         }));
         pts.renderOrder = -8;
         skyGroup.add(pts);
@@ -2303,6 +2368,15 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
      build's editing selection (Nigel, 2026-12-10), and
      nothing here may stand in their road. */
   const pointers = useRef(new Map<number, { x: number; y: number }>());
+  // TOUCH ORDER (Nigel, 2026-12-26): iPad has no right
+  // hand — a long-press on the ground (550ms, unmoved)
+  // with Awokin chosen is the right-click order to that
+  // ground. A tap still chooses/deselects; a drag still
+  // bands or moves the camera, exactly as before.
+  const longPress = useRef<{ timer: number; x: number; y: number; fired: boolean } | null>(null);
+  const clearLongPress = () => {
+    if (longPress.current) { window.clearTimeout(longPress.current.timer); longPress.current = null; }
+  };
   // The Terraform line being drawn with the right hand while
   // the left holds the bricks (Nigel, 2026-12-15).
   const terraformLine = useRef<{ a: { q: number; r: number }; b: { q: number; r: number }; sx: number; sy: number } | null>(null);
@@ -2501,9 +2575,13 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
         e.preventDefault(); // a middle press must not wake the browser's autoscroll
         gesture.current = { ...base, kind: "orbit" };
       } else if (e.button === 2) {
-        // With a March armed the right-drag is the line,
-        // drawn freely (Nigel, 2026-12-16).
-        if (propsRef.current.pendingMarchIds?.length && rt && hostRef.current) {
+        // RIGHT-DRAG ORDERS (Nigel, 2026-12-26): with Awokin
+        // chosen — a selected company or any selection — or
+        // a March armed, the right-drag is the line, drawn
+        // freely; the release orders them along it. An
+        // unmoved right press is the click (cast-cancel,
+        // then the chosen march, then the wheel).
+        if ((propsRef.current.pendingMarchIds?.length || propsRef.current.selectedIds?.length) && rt && hostRef.current) {
           const hp = hostPoint(e.clientX, e.clientY);
           const ax = groundAxial(rt, hostRef.current, hp.x, hp.y);
           gesture.current = { ...base, kind: "line", lineA: ax, path: [hp], axialPath: ax ? [ax] : [] };
@@ -2511,23 +2589,11 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
           gesture.current = { ...base, kind: "right" };
         }
       } else if (e.button === 0) {
-        // MARCH DEFAULT (Nigel, 2026-12-16): chosen with
-        // the left, ordered with the left — a left press
-        // on open ground begins the freehand march line
-        // (an unmoved release is the tap that marches
-        // there); a press on an Awokin, or Shift/Ctrl,
-        // still chooses with the band.
-        const hp = hostPoint(e.clientX, e.clientY);
-        const figKey = rt && hostRef.current ? pickFigureKey(rt, hostRef.current, hp.x, hp.y) : null;
-        const onAwokin = !!figKey?.startsWith("aw:");
-        const onTender = figKey === "tender";
-        if (propsRef.current.marchDefaultIds?.length && !propsRef.current.terraformMode
-            && !e.shiftKey && !e.ctrlKey && !e.metaKey && !onAwokin && !onTender && rt && hostRef.current) {
-          const ax = groundAxial(rt, hostRef.current, hp.x, hp.y);
-          gesture.current = { ...base, kind: "marchline", path: [hp], axialPath: ax ? [ax] : [] };
-        } else {
-          gesture.current = { ...base, kind: "band" };
-        }
+        // LEFT CHOOSES (Nigel, 2026-12-26): a left press
+        // begins the choosing band; an unmoved release is
+        // the tap that selects, reselects, or — on the map
+        // — deselects. Orders ride the right hand.
+        gesture.current = { ...base, kind: "band" };
       } else {
         gesture.current = { ...base, kind: "right", moved: true }; // back/forward buttons: spent
       }
@@ -2539,6 +2605,25 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     const hp = hostPoint(e.clientX, e.clientY);
     const onAwokin = !!propsRef.current.terraformMode || !!(rt && hostRef.current && pickFigureKey(rt, hostRef.current, hp.x, hp.y)?.startsWith("aw:"));
     gesture.current = { ...base, kind: onAwokin ? "band" : "orbit" };
+    // Long-press order, armed only while a choosing stands
+    // and no palette/terraform hand is in play.
+    clearLongPress();
+    if ((propsRef.current.selectedIds?.length || propsRef.current.pendingMarchIds?.length)
+        && !propsRef.current.terraformMode && !propsRef.current.paletteArmed
+        && !propsRef.current.tenderTerraformArmed && rt && hostRef.current) {
+      const cx = e.clientX, cy = e.clientY;
+      const timer = window.setTimeout(() => {
+        if (!longPress.current || gesture.current?.moved) return;
+        longPress.current.fired = true;
+        const host = hostRef.current; const r = rtRef.current;
+        if (!host || !r) return;
+        const hp2 = hostPoint(cx, cy);
+        const axial = groundAxial(r, host, hp2.x, hp2.y);
+        (window as unknown as Record<string, unknown>).__v08LastLongPressOrder = { axial, at: Date.now() };
+        if (axial) propsRef.current.onRightClickGround?.(cx, cy, axial);
+      }, 550);
+      longPress.current = { timer, x: cx, y: cy, fired: false };
+    }
   };
   const onPointerMove = (e: React.PointerEvent) => {
     e.stopPropagation();
@@ -2559,6 +2644,8 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     const prev = pointers.current.get(e.pointerId);
     pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     const gst = gesture.current; if (!gst || !prev) return;
+    if (longPress.current && !longPress.current.fired
+        && Math.hypot(e.clientX - longPress.current.x, e.clientY - longPress.current.y) > 9) clearLongPress();
     if (gst.kind === "palette") { gst.moved = true; paintBrush(e.clientX, e.clientY); return; }
     if (gst.kind === "terraform") {
       gst.moved = true;
@@ -2662,13 +2749,15 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     }
     if (e.pointerType === "mouse" && e.button === 2 && gesture.current?.kind === "terraform") { pointers.current.delete(e.pointerId); return; }
     const gst = gesture.current;
+    const longPressFired = !!longPress.current?.fired;
+    clearLongPress();
     const wasSingle = pointers.current.size === 1;
     pointers.current.delete(e.pointerId);
     if (pointers.current.size > 0) return;
     gesture.current = null;
     clearBrushRings();
     setOverlay(null);
-    if (!cancelled && wasSingle && gst && rt && hostRef.current) {
+    if (!cancelled && wasSingle && gst && rt && hostRef.current && !longPressFired) {
       const host = hostRef.current;
       const hp = hostPoint(e.clientX, e.clientY);
       const p = propsRef.current;
@@ -2863,12 +2952,18 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
         const pts = b ? [...gst.axialPath, b] : gst.axialPath;
         if (pts.length > 1 && p.onMarchFreehand) p.onMarchFreehand(pts);
         else if (gst.lineA && b) p.onMarchLine?.(gst.lineA, b);
-      } else if (gst.kind === "right" && !gst.moved) {
-        const axial = groundAxial(rt, host, hp.x, hp.y);
-        if (axial) p.onRightClickGround?.(e.clientX, e.clientY, axial);
+      } else if ((gst.kind === "right" || gst.kind === "line") && !gst.moved) {
+        // An unmoved right press is the right-click: with a
+        // company chosen it orders them there (Nigel,
+        // 2026-12-26); with a March armed from the wheel it
+        // leaves the March armed, as before; with nothing
+        // chosen the wheel opens (Territory's precedence).
+        if (!p.pendingMarchIds?.length) {
+          const axial = groundAxial(rt, host, hp.x, hp.y);
+          if (axial) p.onRightClickGround?.(e.clientX, e.clientY, axial);
+        }
       }
-      // a moved right press is simply spent, as at home; an
-      // unmoved line press leaves the March armed
+      // a moved right press is simply spent, as at home
     }
     if (rt) scheduleTierCheck(rt);
   };
@@ -5018,7 +5113,7 @@ function updateStills(rt: Runtime, p: VoxelLand3DProps, loader: THREE.TextureLoa
     }
     const url = seatBuildingArt(t.building, buildingRowByTile.get(t.id));
     if (!url) continue;
-    const h = t.building === "watchtower" ? 11 : t.building === "hall-of-champions" ? 9.5 : 7.6;
+    const h = t.building === "watchtower" ? 11 : 7.6;
     const spr = makeSprite(h, 0.9);
     spr.position.set(gt.cx, gt.cy, hexZ(gt.crown) - 0.1);
     rt.stillGroup.add(spr);
@@ -5132,7 +5227,7 @@ function updateStills(rt: Runtime, p: VoxelLand3DProps, loader: THREE.TextureLoa
       for (let i = 0; i < 42; i++) { const m = seedMote(i, (t01 + i / 42) % 1, sh.tileId); pts.push(cc.x + m.x, cc.y + m.y, hexZ(cc.top) + m.z); }
       const geo = new THREE.BufferGeometry();
       geo.setAttribute("position", new THREE.Float32BufferAttribute(pts, 3));
-      const motes = new THREE.Points(geo, new THREE.PointsMaterial({ color: 0x9dff7a, size: 0.16, transparent: true, opacity: 0.9, depthWrite: false }));
+      const motes = new THREE.Points(geo, new THREE.PointsMaterial({ color: 0x9dff7a, size: 0.16, map: softDotTexture(), transparent: true, opacity: 0.9, depthWrite: false }));
       motes.userData.rootSeedMotes = true;
       rt.stillGroup.add(motes);
     }
@@ -6314,17 +6409,6 @@ function advanceFx(rt: Runtime, now: number) {
   }
 }
 
-/** ELEMENTAL BENDING in 3D (Nigel, 2026-12-23): Stone
- * guard bricks (true hex prisms, corners 30+60k) orbit
- * level; Root wears his bramble flipbook spiralling up;
- * Fire embers (his matter-shard frames, ember-tinted)
- * orbit and cool; Sky air turns in a vortex funnel.
- * Drawn only while the element's own whim is being
- * worked (bendMode) — no idle/defend orbit pose
- * (Nigel, 2026-12-24); the landed effect draws as bend
- * work where it changed the ground. Particles shed
- * into the shared fx pool with
- * each element's physics (bendSpecs). Capped bodies. */
 const _brambleTexCache = new Map<string, THREE.Texture>();
 function brambleTexture(src: string): THREE.Texture {
   let t = _brambleTexCache.get(src);
@@ -6332,86 +6416,16 @@ function brambleTexture(src: string): THREE.Texture {
   return t;
 }
 function advanceBending(rt: Runtime, now: number) {
-  const p = _propsRef?.current; if (!p) return;
-  const t = now / 1000;
-  const want = new Map<number, { el: BendElement; mode: BendMode; count: number; power: number }>();
-  for (const life of p.passiveLives ?? []) {
-    const g = rt.glides.get(`aw:${life.awakenedId}`); if (!g) continue;
-    const foeNear = (p.wanderers ?? []).some((wd: any) =>
-      Math.hypot(wd.posQ - g.curQ, wd.posR - g.curR) <= 2.2);
-    const mode = bendMode(life.element, life.intent, foeNear);
-    if (!mode) continue;
-    want.set(life.awakenedId, { el: life.element as BendElement, mode,
-      count: bendOrbitCount(life.element as BendElement, mode, life.power ?? 2),
-      power: life.power ?? 2 });
-  }
-  const ranked = [...want.entries()];
-  const keep = new Set(ranked.slice(0, BEND_MAX_AWOKIN).map(([id]) => id));
-  for (const [id, rec] of rt.bendBodies) {
-    if (keep.has(id)) continue;
-    rt.flightGroup.remove(rec.group); disposeGroup(rec.group); rt.bendBodies.delete(id);
-  }
-  for (const [id, w] of ranked.slice(0, BEND_MAX_AWOKIN)) {
-    const g = rt.glides.get(`aw:${id}`); if (!g) continue;
-    const key = `${w.el}:${w.mode}:${w.count}`;
-    let rec = rt.bendBodies.get(id);
-    if (!rec || rec.key !== key) {
-      if (rec) { rt.flightGroup.remove(rec.group); disposeGroup(rec.group); }
-      const group = new THREE.Group(); group.renderOrder = 8;
-      const bodies: THREE.Object3D[] = [];
-      for (let i = 0; i < w.count; i++) {
-        let body: THREE.Object3D;
-        if (w.el === "stone") {
-          // SCALE TRUTH (Nigel's photo): a guard brick is
-          // ONE map brick — exact lattice radius, one edge
-          // tall, rock skin, the carried-brick road. The
-          // old scaled meteor geometry read as a conjured
-          // cluster 2.85x too large.
-          const topB = new Bucket();
-          addPrism(topB, topB, 0, 0, 1, PRISM_R, MATTER.rock.span);
-          body = topB.build(rt.mats.rock) ?? new THREE.Group();
-        } else if (w.el === "sky") {
-          // Sky has no body art of Nigel's to wear: the
-          // vortex is its tangential air particles alone,
-          // never tinted shard art standing in for wind.
-          body = new THREE.Group();
-        } else {
-          const tex = w.el === "root"
-            ? brambleTexture(BRAMBLE_FRAMES[Math.floor(BRAMBLE_FRAMES.length * 0.7)])
-            : rt.shardFrameTex[i % rt.shardFrameTex.length];
-          const spr = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex,
-            color: new THREE.Color(w.el === "root" ? "#ffffff" : ELEMENT_FX[w.el]),
-            transparent: true, depthWrite: false, fog: false }));
-          const sc = BEND_BODY_SIZE[w.el];
-          spr.scale.set(sc, sc * (w.el === "fire" ? 0.53 : 0.8), 1);
-          body = spr;
-        }
-        group.add(body); bodies.push(body);
-      }
-      rt.flightGroup.add(group);
-      rec = { key, group, bodies, lastEmit: 0 };
-      rt.bendBodies.set(id, rec);
-    }
-    const cx = g.spr.position.x, cy = g.spr.position.y, cz = g.spr.position.z;
-    const radius = bendOrbitRadius(w.mode);
-    rec.bodies.forEach((body, i) => {
-      const at = bendOrbitAt(w.el, i, w.count, t + id * 0.37, w.mode);
-      body.position.set(cx + at.x * radius, cy + at.y * radius, cz - 0.6 + at.z * 1.1);
-      // no spin: a real brick held by mind does not tumble
-      if (body instanceof THREE.Mesh) body.rotation.set(0, 0, 0);
-      const m = (body as THREE.Sprite).material as THREE.SpriteMaterial | undefined;
-      if (m && "opacity" in m) m.opacity = Math.max(0.08, at.alpha);
-    });
-    (window as any).__v08Bending = { awokin: rt.bendBodies.size,
-      stoneBrickR: Math.round(PRISM_R * 1000) / 1000, hexH: Math.round(HEX_HEIGHT * 1000) / 1000,
-      orbitRadius: radius, bodySize: BEND_BODY_SIZE[w.el], at: Date.now() };
-    const cadence = 190;
-    if (now - rec.lastEmit > cadence) {
-      rec.lastEmit = now;
-      spawnFx(rt, bendSpecs(w.el, id * 31 + Math.floor(now / cadence), 3, w.mode),
-        cx, cy, cz + 0.4, cz - 1.2, ELEMENT_FX[w.el], 1.4);
-    }
-  }
+  // NO SPRITES FOLLOWING (Nigel, 2026-12-26): orbiting
+  // bodies were the only evidence of bending and the
+  // terrain showed nothing lasting. Bending now moves
+  // real eighths/water/sprigs/imbued in the land itself
+  // (server bendTerrainLasting); the landed change draws
+  // as bend work at the columns it changed. No body
+  // follows the Awokin.
+  for (const [, rec] of rt.bendBodies) { rt.flightGroup.remove(rec.group); disposeGroup(rec.group); }
+  rt.bendBodies.clear();
+  (window as any).__v08Bending = { awokin: 0, bodies: 0, at: now };
 }
 /** THE NEW HEX BRICK in 3D: a true hex prism, corners
  *  30+60k degrees, radius S/sqrt(3) for its span S (hex
@@ -7306,8 +7320,8 @@ function syncWater(rt: Runtime, p: VoxelLand3DProps) {
     // Splash particles where the lines meet the water
     // below (Nigel, 2026-12-24): a few dancing droplets
     // leaping and falling back at each fall's foot.
-    const splashPos: number[] = []; const splashSeed: number[] = [];
-    let splashParticles = 0;
+    const splashPos: number[] = []; const splashSeed: number[] = []; const splashOut: number[] = [];
+    let splashParticles = 0, splashInside = 0, splashOutsideMin = Infinity, splashOutsideMax = 0;
     // Nigel photo 2026-12-25: lines spread across the whole
     // hex face; splashes 10% of their former size and never
     // higher than the waterfall brick (one HEX_HEIGHT).
@@ -7393,8 +7407,21 @@ function syncWater(rt: Runtime, p: VoxelLand3DProps) {
         for (let pn = 0; pn < NP && splashParticles < 6000; pn++) {
           const r1 = hash2(col.i * 11 + pn, col.j - pn * 3, 41);
           const r2 = hash2(col.i - pn * 7, col.j * 13 + pn, 53);
-          const ang = r1 * Math.PI * 2, rad = Math.sqrt(r2) * PRISM_R * 1.25;
+          // Nigel photo 2026-12-26: splash dots belong
+          // OUTSIDE the fall hex, not inside its footprint.
+          // Measure the hex boundary in this direction
+          // (corners 30+60k, apothem PRISM_R*cos30) and
+          // place every droplet beyond that edge.
+          const ang = r1 * Math.PI * 2;
+          const delta = ((ang + Math.PI / 6) % (Math.PI / 3)) - Math.PI / 6;
+          const boundary = PRISM_R * Math.cos(Math.PI / 6) / Math.cos(delta);
+          const outside = 1.08 + r2 * 0.38;
+          const rad = boundary * outside;
+          if (rad <= boundary) splashInside++;
+          splashOutsideMin = Math.min(splashOutsideMin, outside);
+          splashOutsideMax = Math.max(splashOutsideMax, outside);
           splashPos.push(at.x + Math.cos(ang) * rad, at.y + Math.sin(ang) * rad, col.bottom + 0.06);
+          splashOut.push(Math.cos(ang), Math.sin(ang));
           splashSeed.push(r1 * 23 + r2 * 41);
           splashParticles++;
         }
@@ -7484,10 +7511,11 @@ function syncWater(rt: Runtime, p: VoxelLand3DProps) {
         const pgeo = new THREE.BufferGeometry();
         pgeo.setAttribute("position", new THREE.Float32BufferAttribute(splashPos, 3));
         pgeo.setAttribute("aSeed", new THREE.Float32BufferAttribute(splashSeed, 1));
+        pgeo.setAttribute("aOut", new THREE.Float32BufferAttribute(splashOut, 2));
         const splashMat = new THREE.ShaderMaterial({
           transparent: true, depthWrite: false,
           uniforms: { uTime: { value: (performance.now() / 1000) % 3600 } },
-          vertexShader: `attribute float aSeed; uniform float uTime; varying float vA;
+          vertexShader: `attribute float aSeed; attribute vec2 aOut; uniform float uTime; varying float vA;
             float hash(float n){ return fract(sin(n) * 43758.5453); }
             void main(){
               float speed = 0.9 + hash(aSeed) * 1.1;
@@ -7498,8 +7526,8 @@ function syncWater(rt: Runtime, p: VoxelLand3DProps) {
               float leap = (0.25 + hash(aSeed * 5.1) * 0.75) * ${SPLASH_MAX_LEAP.toFixed(4)}; // 10% size, under one brick
               pos.z += sin(3.14159 * t) * leap;
               float drift = t * (0.10 + hash(aSeed * 7.7) * 0.25) * 0.1;
-              float ang = hash(aSeed * 9.3) * 6.28318;
-              pos.x += cos(ang) * drift; pos.y += sin(ang) * drift;
+              // drift further OUTSIDE the hex, never back in
+              pos.x += aOut.x * drift; pos.y += aOut.y * drift;
               vA = sin(3.14159 * t);
               vec4 mv = modelViewMatrix * vec4(pos, 1.0);
               gl_PointSize = (2.0 + hash(aSeed * 4.7) * 3.5) * 0.1 * (140.0 / max(1.0, -mv.z));
@@ -7529,7 +7557,8 @@ function syncWater(rt: Runtime, p: VoxelLand3DProps) {
       hexTiles: fallCols.size, tileEquivalents, fallColumns: fallCols.size, edgeTiles, exposedFaces,
       internalFacesSkipped, measured, maxDrop, cells: cells.length, seatedExact, wireframe: 0,
       streakRibbons: 0, shaderStreaks: true, curvedLines, translucentLines: true, splashParticles, foamFans, solidGradient: true,
-      strandFaceMin, strandFaceMax, strandsPerFace: 28, splashScale: SPLASH_SCALE, splashMaxLeap: SPLASH_MAX_LEAP, hexHeight: HEX_HEIGHT, waterColor: "#0a6bbd", at: Date.now() };
+      strandFaceMin, strandFaceMax, strandsPerFace: 28, splashScale: SPLASH_SCALE, splashMaxLeap: SPLASH_MAX_LEAP, hexHeight: HEX_HEIGHT, waterColor: "#0a6bbd",
+      splashInside, splashOutsideMin: splashParticles ? splashOutsideMin : 0, splashOutsideMax, at: Date.now() };
   } else {
     (rt as any).waterfallStreaks=undefined;
     (window as any).__v08Waterfalls={sheets:0,hexTiles:0,fallColumns:0,edgeTiles:0,exposedFaces:0,internalFacesSkipped:0,measured:{radius:0,edge:0,height:0},maxDrop:0,cells:0,seatedExact:0,wireframe:0,streakRibbons:0,foamFans:0,solidGradient:true,at:Date.now()};
@@ -7692,11 +7721,11 @@ function syncWater(rt: Runtime, p: VoxelLand3DProps) {
   // streaming into the columns it changed.
   syncBendWork(rt, p);
   syncPurifiedWaterHits(rt, p);
-  // TIDE BENDING (Nigel, 2026-12-23, all three examples):
-  // served bending events draw the orb / wave wall;
-  // ribbons only while a Tide whim is being worked.
+  // TIDE BENDING (Nigel, 2026-12-23 orb/wave; idle
+  // ribbons STRUCK 2026-12-26 like every other element's
+  // idle pose): served bending events draw the orb /
+  // wave wall — work that effects the world, no pose.
   syncTideBending(rt, p);
-  syncTideIdle(rt, p);
 }
 
 /* TIDE BENDING in 3D — exact form of the approved
@@ -7704,8 +7733,10 @@ function syncWater(rt: Runtime, p: VoxelLand3DProps) {
  * streams, sized by drawn volume, thrown and bursting
  * as gravity droplets; (2) the pool standing as a
  * curling wave wall, crest shedding spray, crashing
- * toward the foe and settling back; (3) idle ribbons
- * orbiting above the pool with droplets raining in.
+ * toward the foe and settling back. The third form,
+ * idle ribbons orbiting above the pool, was struck
+ * 2026-12-26 (Nigel): an idle pose effecting nothing,
+ * its untextured droplets reading as white squares.
  * Particle droplets obey gravity arcs (fxAt/burstSpecs). */
 function tideDroplets(rt: Runtime, x: number, y: number, z: number, floor: number, n: number, seed: number) {
   spawnFx(rt, burstSpecs(seed, n, 1.5), x, y, z, floor, "#54c8ec", 3.4);
@@ -7821,46 +7852,6 @@ function syncTideBending(rt: Runtime, p: VoxelLand3DProps) {
   }
   if (seen.size > 256) { const keep = [...seen].slice(-128); seen.clear(); for (const id of keep) seen.add(id); }
 }
-function syncTideIdle(rt: Runtime, p: VoxelLand3DProps) {
-  const land = rt.land; if (!land) return;
-  const old = (rt as any).tideIdleGroup as THREE.Group | undefined;
-  if (old) { rt.scene.remove(old); old.traverse(o => { const m = o as THREE.Mesh; if (m.geometry) m.geometry.dispose(); }); }
-  (rt as any).tideIdle = [];
-  const cells = p.water?.cells ?? []; if (!cells.length) return;
-  const group = new THREE.Group(); (rt as any).tideIdleGroup = group; rt.scene.add(group);
-  const idles: any[] = [];
-  for (const pl of p.placements.slice(0, 80)) {
-    // matched to whims: ribbons only while this Awokin's
-    // own whim is bending/rain/wandering by the pool
-    const life = (p.passiveLives ?? []).find(l => l.awakenedId === pl.awakenedId);
-    if (life && !["bend", "rain"].includes(life.intent)) continue;
-    const el = pl.elements; if (!el || !(el.tide > 0 && el.tide >= Math.max(el.root ?? 0, el.sky ?? 0, el.stone ?? 0, el.fire ?? 0))) continue;
-    const q = pl.posQ ?? land.byTileId.get(pl.tileId)?.tile.q, r = pl.posR ?? land.byTileId.get(pl.tileId)?.tile.r;
-    if (q == null || r == null) continue;
-    // nearest standing water within a territory
-    let near: typeof cells[number] | null = null, nd = Infinity;
-    for (const c of cells) { const d = Math.hypot(c.i / 17 - q, c.j / 17 - r); if (d < nd) { nd = d; near = c; } }
-    if (!near || nd > 1) continue;
-    if (idles.length >= 12) break; // iPad budget, Keeper measure
-    const at = axialWorld(near.i / 17, near.j / 17);
-    const z = waterColumnTopZ(land, near.i, near.j, near.ground) + 1.1;
-    const ribbons: THREE.Mesh[] = [];
-    for (let k = 0; k < 2; k++) {
-      const ring = new THREE.Mesh(new THREE.TorusGeometry(1.5 - k * 0.55, 0.06, 8, 48),
-        new THREE.MeshBasicMaterial({ color: "#54c8ec", transparent: true, opacity: 0.65 - k * 0.2, depthWrite: false }));
-      ring.position.set(at.x, at.y, z + k * 0.55); ring.rotation.x = 0.35 + k * 0.22; ring.renderOrder = 8;
-      group.add(ring); ribbons.push(ring);
-    }
-    // droplets orbiting and raining back into the pool
-    const n = 42, pos = new Float32Array(n * 3);
-    const pg = new THREE.BufferGeometry(); pg.setAttribute("position", new THREE.BufferAttribute(pos, 3));
-    const drops = new THREE.Points(pg, new THREE.PointsMaterial({ color: "#bdeafb", size: 0.32, transparent: true, opacity: 0.9, depthWrite: false }));
-    drops.frustumCulled = false; drops.renderOrder = 8; group.add(drops);
-    idles.push({ ribbons, drops, cx: at.x, cy: at.y, cz: z, phase: (pl.awakenedId % 17) / 17 * Math.PI * 2 });
-  }
-  (rt as any).tideIdle = idles;
-  (window as any).__v08TideIdle = { ribbons: idles.length, at: Date.now() };
-}
 function advanceTideBending(rt: Runtime, dt: number) {
   const now = performance.now();
   const bends = ((rt as any).tideBends ?? []) as any[];
@@ -7889,18 +7880,7 @@ function advanceTideBending(rt: Runtime, dt: number) {
         tideDroplets(rt, b.fx + b.ux * d, b.fy + b.uy * d, b.tz + 2.5, b.tz - 1.6, 60, b.seed); }
     }
   }
-  // idle ribbons slowly orbit; droplets circle and fall in
-  for (const idle of ((rt as any).tideIdle ?? []) as any[]) {
-    idle.phase += dt * 0.55;
-    idle.ribbons.forEach((ring: THREE.Mesh, k: number) => {
-      ring.rotation.z = idle.phase * (k ? -0.8 : 1);
-      ring.position.z = idle.cz + k * 0.55 + Math.sin(idle.phase * 1.7 + k) * 0.22; });
-    const pos = idle.drops.geometry.getAttribute("position") as THREE.BufferAttribute;
-    for (let n = 0; n < pos.count; n++) { const a = idle.phase * 1.4 + n / pos.count * Math.PI * 2;
-      const rad = 0.8 + (n % 5) * 0.28, fall = ((now / 1400 + n * 0.37) % 1);
-      pos.setXYZ(n, idle.cx + Math.cos(a) * rad, idle.cy + Math.sin(a) * rad, idle.cz + 1.5 - fall * 1.7); }
-    pos.needsUpdate = true;
-  }
+
 }
 
 function advanceRain(rt: Runtime, dt: number) {

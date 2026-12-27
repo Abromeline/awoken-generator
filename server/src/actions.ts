@@ -25,7 +25,8 @@ import { adoptVisitorState } from "./adopt.js";
 import { refreshGrimoire, saveGrimoire, spellByKey, hpForCast, spendAttunement, attunementPools, attunementLevel, pageAttunementsFor, pageTotalSlots, pageSlotsCastFor, pageHueFor, fillPageSlot, pourLaidFor, PAGE_SLOTS, SLOT_COST, ENGINE_KEYS, type GrimoireState, type GrimoireSpell } from "./grimoire.js";
 import { liveNodes, liveEdges, liveById, liveAdj, zodiacGraph, upsertNode, deleteNode, addEdge, deleteEdge, resetGraph, FX_PALETTE, BESPOKE_IDS } from "./zodiacLive.js";
 import { workingEffects, skillAttunementGrants, attuneReachFor, summonersPowerFor, fxSum, companyAcBonusFor, companyAttackBonusFor, curseReliefFor, bindingHealBonusFor, bindingHealRangeFor, witchCastCostFor, witchMiscastRefundFor } from "./skills.js";
-import { partyIdsFor, partyCapFor, partyCountFor, tryAddPartyMember, removePartyMember, isPartyMember } from "./party.js";
+import { partyIdsFor, partyCapFor, partyCountFor, tryAddPartyMember, removePartyMember, isPartyMember, partyClearedDeliberately, markPartyCleared } from "./party.js";
+import { companiesFor, companyBonuses, companyBonusesFor, dominantElementOf, formCompany, disbandCompany, addCompanyMember, removeCompanyMember, setCompanyLeader, mergeCompanies } from "./companies.js";
 import { registerPlacementDepartureHook } from "./departureHooks.js";
 import * as buildSys from "./buildSystem.js";
 // HOMELAND CASTING (Nigel, 2026-10-20): the homeland rolls
@@ -5781,7 +5782,10 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
       ? Object.entries(sums).reduce((a, [el, n]) => a + n * (MARCH_SECONDS_PER_HEX[el] ?? 3), 0) / paceTotal
       : MARCH_SECONDS_PER_HEX.neutral;
     const lumber = Math.sqrt(Math.pow(1.0848077, Math.max(1, awokenLevelOf(aw.experience ?? 0)) - 1));
-    const paceSpeed = PASSIVE.workSpeed * MARCH_SECONDS_PER_HEX.stone / (paceSec * lumber);
+    // SAVED COMPANIES: combined elements quicken the work
+    // pace itself (terraform, purify and whim roads alike).
+    const paceSpeed = PASSIVE.workSpeed * MARCH_SECONDS_PER_HEX.stone / (paceSec * lumber)
+      * (1 + companyBonusesFor(ownerKey, p.awakenedId).work);
     // POWER, the payload's own reckoning (layer power +
     // stories + bonus; empowerment's family count is not
     // read here — a Keeper reading, flagged): it sizes the
@@ -8912,8 +8916,9 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
             const sprigs = Math.min(60, (Number(tgtTile.sprigs) || 0) + 2 + strength);
             sqlite.prepare(`UPDATE territory_tiles SET sprigs=? WHERE id=?`).run(sprigs, tgtTile.id);
             tgtTile.sprigs = sprigs; changed = true;
+            const mound = bendTerrainLasting(ownerKey, "root", l.target_i ?? 0, l.target_j ?? 0, now, w.power ?? null, w.aw.id);
             recordBendWork(ownerKey, { element: "root", awakenedId: w.aw.id, kind: "whim",
-              q: tgtTile.q, r: tgtTile.r, tileId: tgtTile.id, columns: [], laid: 2 + strength }, now);
+              q: tgtTile.q, r: tgtTile.r, tileId: tgtTile.id, columns: mound?.columns ?? [], laid: 2 + strength + (mound?.movedEighths ?? 0) }, now);
             events.push(`Sprigs thicken where ${w.aw.name} tended.`);
           } else if (l.intent === "bend") {
             const bent = bendTideWater(ownerKey, { awakenedId: w.aw.id, q: tgtTile.q, r: tgtTile.r,
@@ -8942,8 +8947,9 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
             const imbued = Math.min(40, (Number(tgtTile.imbuedFire) || 0) + 2);
             sqlite.prepare(`UPDATE territory_tiles SET imbued_fire=? WHERE id=?`).run(imbued, tgtTile.id);
             tgtTile.imbuedFire = imbued; changed = true;
+            const crater = bendTerrainLasting(ownerKey, "fire", l.target_i ?? 0, l.target_j ?? 0, now, w.power ?? null, w.aw.id);
             recordBendWork(ownerKey, { element: "fire", awakenedId: w.aw.id, kind: "whim",
-              q: tgtTile.q, r: tgtTile.r, tileId: tgtTile.id, columns: [], laid: 2 }, now);
+              q: tgtTile.q, r: tgtTile.r, tileId: tgtTile.id, columns: crater?.columns ?? [], laid: 2 + (crater?.movedEighths ?? 0) }, now);
             events.push(`The land drinks fire — warmth and baking deepen.`);
           } else if (l.intent === "bend-stone" || l.intent === "bend-sky") {
             // BENDING EFFECTS THE WORLD (Nigel, 2026-12-23):
@@ -8969,6 +8975,9 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
               if (c.bank[el] > before) { persist(tgtTile.id, c); laid += c.bank[el] - before;
                 laidColumns.push({ i: (l.target_i ?? 0) + di, j: (l.target_j ?? 0) + dj }); }
             }
+            const lasting = bendTerrainLasting(ownerKey, el, l.target_i ?? 0, l.target_j ?? 0, now, w.power ?? null, w.aw.id);
+            if (lasting) { laid += lasting.movedEighths;
+              for (const c of lasting.columns) if (!laidColumns.some(x => x.i === c.i && x.j === c.j)) laidColumns.push(c); }
             if (laid > 0) {
               changed = true;
               recordBendWork(ownerKey, { element: el, awakenedId: w.aw.id, kind: "whim",
@@ -12152,6 +12161,9 @@ async function rollShieldFor(awakenedId: number, ownerKey?: string): Promise<num
   // flagged in the build report: the star names dice, not
   // parts, and the parts' dice are the only dice a shield
   // is made of).
+  // SAVED COMPANIES: the company's combined elements add
+  // flat shield as the figure takes the field.
+  if (ownerKey) pool += companyBonusesFor(ownerKey, awakenedId).shield;
   const extra = ownerKey ? fxSum(ownerKey, "shieldDice") : 0;
   if (extra > 0 && layers.length > 0) {
     for (let i = 0; i < extra; i++) {
@@ -15042,6 +15054,60 @@ export function bendTerrainWave(ownerKey: string, f: any, target: any, now: numb
   if (!columns.length) return null;
   return { width, columns, crestEighths: 3, movedEighths: moved };
 }
+
+/* LASTING BENDING (Nigel, 2026-12-26): bending was
+ * sprites following the Awokin and invisible banks —
+ * no lasting terrain he could see. Every bending act
+ * now moves real fine eighths between real columns,
+ * volume conserved, and the change stands in the land:
+ * Stone raises a ridge (trough behind), Root raises a
+ * living mound (hollow around), Sky lifts a cluster
+ * (dip around), Fire cracks a crater (centre down, rim
+ * up, imbued stands), Tide shifts its drawn water to
+ * new ground permanently (bendTideWater). Keeper
+ * measures: ridge/mound/lift/crater eighths below. */
+export type LastingBend = { element: string; columns: { i: number; j: number }[];
+  movedEighths: number };
+export function bendTerrainLasting(ownerKey: string, element: string,
+    ci: number, cj: number, now: number,
+    placerPower: number | null = null, placerId: number | null = null): LastingBend | null {
+  const D = COLUMN_AXIAL_DIRS;
+  const pairs: [number, number, number, number, number][] = []; // fromI,fromJ,toI,toJ,amt
+  if (element === "stone") {
+    // ridge across [0,1], trough two behind in [-1,0]
+    for (let k = -2; k <= 2; k++)
+      pairs.push([ci - 2, cj + k, ci, cj + k, 2]);
+  } else if (element === "root") {
+    // mound: centre +3, ring +1, paid by outer ring
+    for (const [di, dj] of D) pairs.push([ci + di * 2, cj + dj * 2, ci, cj, 1]);
+    // (centre receives 6; trim: first three pay centre, rest ring)
+    pairs.length = 0;
+    D.forEach(([di, dj], idx) => {
+      if (idx < 3) pairs.push([ci + di * 2, cj + dj * 2, ci, cj, 1]);
+      else pairs.push([ci + di * 2, cj + dj * 2, ci + D[idx - 3][0], cj + D[idx - 3][1], 1]);
+    });
+  } else if (element === "sky") {
+    // lift: centre +2 and two neighbours +1, dip opposite
+    pairs.push([ci - 2, cj, ci, cj, 2]);
+    pairs.push([ci - 1, cj + 2, ci, cj + 1, 1]);
+    pairs.push([ci - 1, cj - 1, ci + 1, cj - 1, 1]);
+  } else if (element === "fire") {
+    // crater: centre -3 to rim (three rim columns +1)
+    for (let idx = 0; idx < 3; idx++)
+      pairs.push([ci, cj, ci + D[idx * 2][0], cj + D[idx * 2][1], 1]);
+  } else return null;
+  const columns: { i: number; j: number }[] = [];
+  let moved = 0;
+  for (const [fi, fj, ti, tj, amt] of pairs) {
+    if (transferFineEighths(ownerKey, fi, fj, ti, tj, amt, now, placerPower, placerId)) {
+      moved += amt;
+      if (!columns.some(c => c.i === ti && c.j === tj)) columns.push({ i: ti, j: tj });
+      if (!columns.some(c => c.i === fi && c.j === fj)) columns.push({ i: fi, j: fj });
+    }
+  }
+  return moved ? { element, columns, movedEighths: moved } : null;
+}
+
 /** STONE BENDING WALL (Nigel, 2026-12-23): "wall to raise
  *  the full column all hexs shift up one lvl per column,
  *  width of the wall of columns is determined by rock
@@ -15177,6 +15243,10 @@ export function bendElementDefend(ownerKey: string, f: any, target: any, now: nu
     const before = c.bank[el];
     c.bank[el] = Math.min(RISE_PER_ELEMENT_POINTS, before + 1);
     if (c.bank[el] > before) { persistColumnState(ownerKey, tile.id, c); laid = c.bank[el] - before; }
+    const lift = bendTerrainLasting(ownerKey, "sky", ci, cj, now, f?.power ?? null, f.awakenedId);
+    if (lift) { laid += lift.movedEighths;
+      recordBendWork(ownerKey, { element: el, awakenedId: f.awakenedId, kind: "defend",
+        q: f.q ?? 0, r: f.r ?? 0, tileId: tile.id, columns: lift.columns, laid: lift.movedEighths }, now); }
   } else if (el === "root") {
     // TERRAIN WAVE (Nigel, 2026-12-26): Root rolls the
     // ground itself toward the foe in eighths, trough
@@ -15197,8 +15267,14 @@ export function bendElementDefend(ownerKey: string, f: any, target: any, now: nu
     const imbued = Math.min(40, (Number(tile.imbuedFire) || 0) + 1);
     laid = imbued - (Number(tile.imbuedFire) || 0);
     if (laid > 0) sqlite.prepare("UPDATE territory_tiles SET imbued_fire = ? WHERE id = ?").run(imbued, tile.id);
+    const crater = bendTerrainLasting(ownerKey, "fire",
+      Math.round((f.q ?? 0) * COLUMN_LATTICE_STEP), Math.round((f.r ?? 0) * COLUMN_LATTICE_STEP),
+      now, f?.power ?? null, f.awakenedId);
+    if (crater) { laid += crater.movedEighths;
+      recordBendWork(ownerKey, { element: el, awakenedId: f.awakenedId, kind: "defend",
+        q: f.q ?? 0, r: f.r ?? 0, tileId: tile.id, columns: crater.columns, laid: crater.movedEighths }, now); }
   }
-  if (laid > 0 && el !== "root") recordBendWork(ownerKey, { element: el, awakenedId: f.awakenedId, kind: "defend",
+  if (laid > 0 && el !== "root" && el !== "sky" && el !== "fire") recordBendWork(ownerKey, { element: el, awakenedId: f.awakenedId, kind: "defend",
     q: f.q ?? 0, r: f.r ?? 0, tileId: tile.id,
     columns: el === "sky" ? [{ i: Math.round((f.q ?? 0) * COLUMN_LATTICE_STEP),
       j: Math.round((f.r ?? 0) * COLUMN_LATTICE_STEP) }] : [], laid }, now);
@@ -15349,10 +15425,21 @@ export function bendTideWater(ownerKey: string, f: any, target: any, now: number
       }
       // Wave: 90% returns to the basin. Orb: 60% splashes
       // down around the foe (the rest is spray lost to air/soil).
+      // LASTING TIDE (Nigel, 2026-12-26): a share of the
+      // drawn water does not return home — it settles on
+      // new ground toward the target and stands there.
+      const shiftDir = (() => { const ci = Math.round((target.q ?? f.q) * COLUMN_LATTICE_STEP), cj = Math.round((target.r ?? f.r) * COLUMN_LATTICE_STEP);
+        const pi = drawn.reduce((a, d) => a + d.i, 0) / Math.max(1, drawn.length);
+        const pj = drawn.reduce((a, d) => a + d.j, 0) / Math.max(1, drawn.length);
+        let bestD = COLUMN_AXIAL_DIRS[0], bd = -Infinity;
+        for (const d of COLUMN_AXIAL_DIRS) { const dot = d[0] * (ci - pi) + d[1] * (cj - pj); if (dot > bd) { bd = dot; bestD = d; } }
+        return bestD; })();
       const back = whim
-        ? drawn.map(d => ({ ...d, level: d.level * 0.95 }))
+        ? drawn.flatMap(d => [{ ...d, level: d.level * 0.55 },
+            { ...d, i: d.i + shiftDir[0] * 2, j: d.j + shiftDir[1] * 2, level: d.level * 0.4 }])
         : wave
-        ? drawn.map(d => ({ ...d, level: d.level * 0.9 }))
+        ? drawn.flatMap(d => [{ ...d, level: d.level * 0.6 },
+            { ...d, i: d.i + shiftDir[0] * 2, j: d.j + shiftDir[1] * 2, level: d.level * 0.3 }])
         : (() => { const ci = Math.round(target.q * COLUMN_LATTICE_STEP), cj = Math.round(target.r * COLUMN_LATTICE_STEP);
             const spots = [[0,0],[1,0],[1,-1],[0,-1],[-1,0],[-1,1],[0,1]];
             return spots.map(([di, dj]) => ({ i: ci + di, j: cj + dj, tileId: target.tileId, ground: 0, level: volume * 0.6 / spots.length })); })();
@@ -18328,7 +18415,8 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
         }
       }
       const roll = homelandDN(20);
-      const bonus = fateStep(f.level) + ((ELEMENT_HIT_BONUS_MIRROR[f.dominant] ?? 0)) + companyAttackBonusFor(progress.classKey, ownerKey) + zAwokinAb; // THE SAGE'S COMPANY ATTACK (companyAttackBonusFor — its base +2 and the zodiac's deepening in one reckoning) + THE ZODIAC'S AWOKIN ATTACK BONUS (Recovery #1)
+      const savedCompanyFight = companyBonusesFor(ownerKey, f.awakenedId).fight; // SAVED COMPANIES: combined elements lend attack and harm
+      const bonus = fateStep(f.level) + ((ELEMENT_HIT_BONUS_MIRROR[f.dominant] ?? 0)) + companyAttackBonusFor(progress.classKey, ownerKey) + zAwokinAb + savedCompanyFight; // THE SAGE'S COMPANY ATTACK (companyAttackBonusFor — its base +2 and the zodiac's deepening in one reckoning) + THE ZODIAC'S AWOKIN ATTACK BONUS (Recovery #1)
       // THE DISTANCE TOLL (Nigel, 2026-11-10): her element
       // strike pays +1 target AC for each hex beyond the
       // first — strikeTargetAcFor (enemyAC.ts) is the one
@@ -18383,6 +18471,7 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
       // power, summed into raw), so the +2 stands here in
       // the raw harm beside the banners' flat lendings.
       if (f.towerGuard) raw += towerPowerBonus;
+      raw += savedCompanyFight; // the saved company's harm, beside its attack
       const dmg = homelandFateMitigate(raw, targetAC, f.level);
       await hurtDark(target, dmg, f.awakenedId);
       // TIDE BENDING: a landed Tide strike beside real
@@ -18851,6 +18940,7 @@ async function settleHomelandEngines(ownerKey: string): Promise<void> {
 async function fieldFirstThreeParty(ownerKey: string, tiles: any[], standTileId: number): Promise<void> {
   if (!ownerKey.startsWith("tender:")) return;
   if (partyIdsFor(ownerKey).length) return;
+  if (partyClearedDeliberately(ownerKey)) return;
   const roster = sqlite.prepare(
     "SELECT id, dispersed_until AS dispersedUntil FROM awakened WHERE owner_key = ? ORDER BY created_at ASC, id ASC",
   ).all(ownerKey) as { id: number; dispersedUntil: number | null }[];
@@ -18939,6 +19029,44 @@ async function partyViewFor(ownerKey: string) {
   // every party star held, at its deepened grant.
   const count = partyCountFor(ownerKey);
   return { members, deck, cap, size: members.length, level: progress.level, incoming, partyLevel: count.partyLevel, levelBonus: count.levelBonus, musterBonus: count.musterBonus };
+}
+
+
+/** THE SAVED COMPANIES, as the panel reads them (Nigel,
+ *  2026-12-26): each company by its own name (never
+ *  "folder"), its leader whose face is the mascot, its
+ *  members with the faces their cards carry, and the
+ *  combined-element bonuses reckoned server-side — the
+ *  same reckoning the march, the work pace, the strike
+ *  referee and the shield roll spend. The deck hand rides
+ *  along whole, so Choose Awokin and Add Awokin open
+ *  every Awokin the Tender holds. */
+async function companiesViewFor(ownerKey: string) {
+  const face = async (id: number) => {
+    const payload = await awakenedPayloadById(id).catch(() => null);
+    if (!payload) return null;
+    const placed = sqlite.prepare(
+      "SELECT tile_id FROM field_placements WHERE owner_key = ? AND awakened_id = ? LIMIT 1",
+    ).get(ownerKey, id) as { tile_id: number } | undefined;
+    return {
+      awakenedId: payload.id, name: payload.name, imageUrl: payload.image_url,
+      power: payload.power, toughness: payload.toughness, level: payload.level ?? null,
+      element: dominantElementOf(id), fielded: !!placed,
+    };
+  };
+  const companies = [];
+  for (const c of companiesFor(ownerKey)) {
+    const members = [];
+    for (const id of c.memberIds) { const f = await face(id); if (f) members.push(f); }
+    companies.push({
+      id: c.id, name: c.name, leaderAwakenedId: c.leaderAwakenedId,
+      members, bonuses: companyBonuses(c.memberIds),
+    });
+  }
+  const rows = sqlite.prepare("SELECT id FROM awakened WHERE owner_key = ? ORDER BY id").all(ownerKey) as { id: number }[];
+  const deck = [];
+  for (const row of rows) { const f = await face(row.id); if (f) deck.push(f); }
+  return { companies, deck };
 }
 
 /** THE HOMELAND WHEEL'S SUMMON COMPANY (Nigel, 2026-10-22 —
@@ -27906,7 +28034,11 @@ export const handlers = {
     const power = payload?.power ?? layers.reduce((s, l) => s + (l.power ?? 0), 0);
     const energy = steps * (1 + Math.floor((power - 1) / 3));
     const marchCursed = new Map((tiles as any[]).map((t: any) => [t.id, !!t.cursed]));
-    const seconds = marchWeightedSeconds(road, marchSecondsPerHexFor(layers, aw.experience ?? 0), (id) => !!marchCursed.get(id), marchCrowdOf(allPlacements as any[], new Set([awakenedId])));
+    // SAVED COMPANIES (Nigel, 2026-12-26): the company's
+    // combined elements quicken the march — pace bonus
+    // divides the seconds, the road and its prices stand.
+    const companyPace = companyBonusesFor(ownerKey, awakenedId).pace;
+    const seconds = marchWeightedSeconds(road, marchSecondsPerHexFor(layers, aw.experience ?? 0), (id) => !!marchCursed.get(id), marchCrowdOf(allPlacements as any[], new Set([awakenedId]))) / (1 + companyPace);
     if (!(await spendEnergy(actorKeyFor(ctx), energy))) badRequest(`Not enough energy — that march costs ${energy}.`);
     const now = Date.now();
     // THE MARCH'S LANDING, CORRECTED AT THE ORDER (FLOP fix,
@@ -28965,6 +29097,7 @@ export const handlers = {
       badRequest("Your party stands in a running battle at the Table — no member is returned to the deck until the battle ends. Benching is free between battles; mid-battle, only an order given to the creature itself ends its standing.");
     }
     removePartyMember(ownerKey, parsed.data.awakenedId);
+    if (!partyIdsFor(ownerKey).length) markPartyCleared(ownerKey);
     return partyViewFor(ownerKey);
   },
 
@@ -28992,6 +29125,161 @@ export const handlers = {
     const r = await tryAddPartyMember(ownerKey, parsed.data.awakenedId, progress.level);
     if (!r.ok) badRequest(r.reason);
     return { ...(await partyViewFor(ownerKey)), cameOffField: r.cameOffField };
+  },
+
+
+  /** SAVED COMPANIES (Nigel, 2026-12-26): the ledger read
+   *  whole — companies, leaders/mascots, members, bonuses,
+   *  and the deck hand to choose from. */
+  async getCompanies(_args: unknown, ctx?: ActionContext) {
+    if (!ctx?.tender) badRequest("Log in first.");
+    return companiesViewFor(ownerKeyFor(ctx));
+  },
+
+  /** FORM A COMPANY: Choose Awokin names members from the
+   *  whole deck hand; From Party takes the current party
+   *  whole and then CLEARS the party, so more can be
+   *  summoned into a fresh one. No Awokin is lost either
+   *  way — members of another company move, spoken. */
+  async formCompany(args: unknown, ctx?: ActionContext) {
+    if (!ctx?.tender) badRequest("Log in first.");
+    const parsed = z.object({
+      memberIds: z.array(z.number().int().positive()).max(200).optional(),
+      fromParty: z.boolean().optional(),
+      name: z.string().max(60).optional(),
+      leaderAwakenedId: z.number().int().positive().optional(),
+    }).safeParse(args);
+    if (!parsed.success) badRequest("Name the Awokin, or form the company from your party.");
+    const ownerKey = ownerKeyFor(ctx);
+    const memberIds = parsed.data.fromParty ? partyIdsFor(ownerKey) : (parsed.data.memberIds ?? []);
+    if (parsed.data.fromParty && !memberIds.length) {
+      badRequest("Your party stands empty — add Awokin to the party first, or choose them from the deck hand.");
+    }
+    const r = formCompany(ownerKey, memberIds, {
+      name: parsed.data.name, leaderAwakenedId: parsed.data.leaderAwakenedId,
+    });
+    if (!r.ok) badRequest(r.reason);
+    if (parsed.data.fromParty) {
+      // The party clears whole: its members stand in the
+      // company now, and a fresh party can be summoned.
+      sqlite.prepare("DELETE FROM tender_party WHERE owner_key = ?").run(ownerKey);
+      markPartyCleared(ownerKey);
+    }
+    return { ...(await companiesViewFor(ownerKey)), formed: r.company, movedFrom: r.movedFrom ?? [], fromParty: !!parsed.data.fromParty };
+  },
+
+  async disbandCompany(args: unknown, ctx?: ActionContext) {
+    if (!ctx?.tender) badRequest("Log in first.");
+    const parsed = z.object({ companyId: z.number().int().positive() }).safeParse(args);
+    if (!parsed.success) badRequest("Name the company to disband.");
+    const ownerKey = ownerKeyFor(ctx);
+    const r = disbandCompany(ownerKey, parsed.data.companyId);
+    if (!r.ok) badRequest(r.reason);
+    return { ...(await companiesViewFor(ownerKey)), disbanded: r.name };
+  },
+
+  async addCompanyMember(args: unknown, ctx?: ActionContext) {
+    if (!ctx?.tender) badRequest("Log in first.");
+    const parsed = z.object({
+      companyId: z.number().int().positive(), awakenedId: z.number().int().positive(),
+    }).safeParse(args);
+    if (!parsed.success) badRequest("Name the company and the Awokin to add.");
+    const ownerKey = ownerKeyFor(ctx);
+    const r = addCompanyMember(ownerKey, parsed.data.companyId, parsed.data.awakenedId);
+    if (!r.ok) badRequest(r.reason);
+    return { ...(await companiesViewFor(ownerKey)), movedFrom: r.movedFrom ?? [] };
+  },
+
+  async removeCompanyMember(args: unknown, ctx?: ActionContext) {
+    if (!ctx?.tender) badRequest("Log in first.");
+    const parsed = z.object({
+      companyId: z.number().int().positive(), awakenedId: z.number().int().positive(),
+    }).safeParse(args);
+    if (!parsed.success) badRequest("Name the company and the Awokin to remove.");
+    const ownerKey = ownerKeyFor(ctx);
+    const r = removeCompanyMember(ownerKey, parsed.data.companyId, parsed.data.awakenedId);
+    if (!r.ok) badRequest(r.reason);
+    return { ...(await companiesViewFor(ownerKey)), emptied: r.company.memberIds.length === 0 };
+  },
+
+  /** Appoint the leader — the leader's face is the
+   *  company's mascot on the panel. */
+  async setCompanyLeader(args: unknown, ctx?: ActionContext) {
+    if (!ctx?.tender) badRequest("Log in first.");
+    const parsed = z.object({
+      companyId: z.number().int().positive(), awakenedId: z.number().int().positive(),
+    }).safeParse(args);
+    if (!parsed.success) badRequest("Name the company and its leader.");
+    const ownerKey = ownerKeyFor(ctx);
+    const r = setCompanyLeader(ownerKey, parsed.data.companyId, parsed.data.awakenedId);
+    if (!r.ok) badRequest(r.reason);
+    return companiesViewFor(ownerKey);
+  },
+
+  /** MERGE COMPANIES: two become one — members combine,
+   *  the surviving name and leader/mascot are the
+   *  Tender's choosing. */
+  async mergeCompanies(args: unknown, ctx?: ActionContext) {
+    if (!ctx?.tender) badRequest("Log in first.");
+    const parsed = z.object({
+      companyId: z.number().int().positive(), otherCompanyId: z.number().int().positive(),
+      name: z.string().max(60).optional(),
+      leaderAwakenedId: z.number().int().positive().optional(),
+    }).safeParse(args);
+    if (!parsed.success) badRequest("Name the two companies to merge.");
+    const ownerKey = ownerKeyFor(ctx);
+    const r = mergeCompanies(ownerKey, parsed.data.companyId, parsed.data.otherCompanyId, {
+      name: parsed.data.name, leaderAwakenedId: parsed.data.leaderAwakenedId,
+    });
+    if (!r.ok) badRequest(r.reason);
+    return { ...(await companiesViewFor(ownerKey)), merged: r.company };
+  },
+
+  /** SUMMON THE WHOLE PARTY AT ONCE (Nigel, 2026-12-26):
+   *  every party member not already standing is called
+   *  through the one summon road, in party order — each
+   *  cast keeps its own price and its own roll, and the
+   *  answer speaks every landing and every falter. A
+   *  refusal mid-party (the following full, the purse
+   *  empty) stops the calling there and is spoken; those
+   *  already landed stand. */
+  async summonParty(_args: unknown, ctx?: ActionContext) {
+    if (!ctx?.tender) badRequest("Log in first.");
+    const ownerKey = ownerKeyFor(ctx);
+    const ids = partyIdsFor(ownerKey);
+    if (!ids.length) badRequest("Your party stands empty — add Awokin to the party first.");
+    const results: { awakenedId: number; name: string; summoned: boolean; faltered?: boolean; already?: boolean }[] = [];
+    let stopped: string | null = null;
+    for (const id of ids) {
+      const placed = sqlite.prepare(
+        "SELECT id FROM field_placements WHERE owner_key = ? AND awakened_id = ? LIMIT 1",
+      ).get(ownerKey, id) as { id: number } | undefined;
+      const nameRow = sqlite.prepare("SELECT name FROM awakened WHERE id = ?").get(id) as { name: string } | undefined;
+      if (placed) { results.push({ awakenedId: id, name: nameRow?.name ?? "Awokin", summoned: false, already: true }); continue; }
+      try {
+        const r = await this.summonAwoken({ awakenedId: id }, ctx);
+        results.push({ awakenedId: id, name: r.name, summoned: r.summoned, faltered: r.faltered });
+      } catch (e) {
+        stopped = e instanceof Error ? e.message : "The calling stopped.";
+        break;
+      }
+    }
+    return { ok: true as const, results, stopped, party: await partyViewFor(ownerKey) };
+  },
+
+  /** CLEAR THE PARTY: every member returns to the deck.
+   *  Fielded followers keep standing where they stand —
+   *  membership is the ledger, not the ground. */
+  async clearParty(_args: unknown, ctx?: ActionContext) {
+    if (!ctx?.tender) badRequest("Log in first.");
+    const ownerKey = ownerKeyFor(ctx);
+    if (partyBattleSeatFor(ownerKey)) {
+      badRequest("Your party stands in a running battle at the Table — it is not cleared until the battle ends.");
+    }
+    const cleared = partyIdsFor(ownerKey).length;
+    sqlite.prepare("DELETE FROM tender_party WHERE owner_key = ?").run(ownerKey);
+    markPartyCleared(ownerKey);
+    return { ...(await partyViewFor(ownerKey)), cleared };
   },
 
   async uploadGrimoireGlyph(args: unknown) {
@@ -32334,7 +32622,8 @@ async function strikeDarkStructure(
     .sort((a, b) => axialDist(f, a) - axialDist(f, b))[0];
   if (!s) return false;
   const roll = homelandDN(20);
-  const bonus = fateStep(f.level) + (ELEMENT_HIT_BONUS_MIRROR[f.dominant] ?? 0) + companyAttackBonusFor(classKey, ownerKey) + zAwokinAb;
+  const savedCompanyFight = companyBonusesFor(ownerKey, f.awakenedId).fight;
+  const bonus = fateStep(f.level) + (ELEMENT_HIT_BONUS_MIRROR[f.dominant] ?? 0) + companyAttackBonusFor(classKey, ownerKey) + zAwokinAb + savedCompanyFight;
   const targetAC = strikeTargetAcFor(s.ac, strikeHexDistance(f, s));
   const crit = roll >= zCritAt;
   const hit = crit || (roll !== 1 && roll + bonus >= targetAC);
@@ -32347,6 +32636,7 @@ async function strikeDarkStructure(
       if (crit) raw += homelandDN(HOMELAND_FATE_DIE[l.element ?? "neutral"] ?? 6);
     }
     if (crit && zCritHalf > 0) raw = Math.round(raw * (2 + 0.5 * zCritHalf) / 2);
+    raw += savedCompanyFight;
     const dmg = homelandFateMitigate(raw, targetAC, f.level);
     if (dmg > 0) await hurtDarkStructure(ownerKey, s, dmg, f.awakenedId, structDamage);
   }
