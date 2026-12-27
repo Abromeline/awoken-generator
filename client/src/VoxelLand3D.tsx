@@ -108,6 +108,8 @@ import { MATTER_SHARD_FRAMES } from "./matterShard";
 import starfallMeteorSheet from "./assets/effects/starfall-meteor-sheet.png";
 import { FX_POOL_3D, FX_BURST, FX_DISSOLVE, FX_METEOR, FX_ORBIT_SHARDS, ELEMENT_FX, burstSpecs, dissolveSpecs, purifySpecs, PURIFY_GLOW, fxAt, orbitShardAt, ringAt, clampFx, faceForElement, type FxSpec, webNodeAt, webLinks, ARC_TRACE_BACK } from "./matterFx";
 import type { MovementBuffers } from "./movementStream";
+import type { SnapBuildState } from "./api";
+import { buildSnapGroup } from "./snapBuild3d";
 import { orderPrediction } from "./orderPrediction";
 import shrubArt from "./assets/shrubs/shrub.png";
 import { grassFrameAt, GRASS_SEQS } from "./grassFx";
@@ -718,6 +720,7 @@ export interface VoxelLand3DProps {
    *  the tile record). The stage fields ride along because
    *  the seat resolves the crops' faces through the flat
    *  face's own stage functions, which read them. */
+  snapBuild?: SnapBuildState;
   buildings: { id?: number; tileId: number; buildingType: string; status?: string; readyAt?: string | null; lastHarvestAt?: string | null; growHours?: number; wedge?: number }[];
   placements: FieldPlacement[];
   /** PASSIVE LIVES (step 4): server-stored roads the Awokin
@@ -4772,6 +4775,9 @@ function updateStills(rt: Runtime, p: VoxelLand3DProps, loader: THREE.TextureLoa
     rt.stillGroup.remove(ch);
     ch.traverse((o) => { if (o instanceof THREE.Mesh) o.geometry.dispose(); });
   }
+  // THE BUILD SYSTEM (Nigel, 2026-12-26): snap pieces, shrine and
+  // planted trees stand in the world from the served record.
+  rt.stillGroup.add(buildSnapGroup(p.snapBuild));
   for (const l of rt.glowLights) rt.scene.remove(l);
   rt.glowLights = [];
   for (const l of rt.shroomLights) rt.scene.remove(l);
@@ -5770,6 +5776,24 @@ function collisionObstacles(rt: Runtime): CollisionObstacle[] {
     if (sd.stage === "sapling") add(t.q, t.r, OBSTACLE_RADIUS_SAPLING, "sapling", 6);
     else if (sd.stage === "bastion") add(t.q, t.r, OBSTACLE_RADIUS_BASTION, "bastion", 15);
     else add(t.q, t.r, OBSTACLE_RADIUS_BEACON, "beacon", 15);
+  }
+  // THE BUILD SYSTEM: standing walls/windows and SHUT doors are
+  // solid — discs along each edge; an open door lets bodies pass.
+  // (Permission itself is the server's law: useHomeDoor.)
+  for (const b of p.snapBuild?.buildings ?? []) for (const pc of b.pieces) {
+    if (pc.state !== "standing" || pc.level !== 1) continue;
+    if (!["wall", "window"].includes(pc.kind) && !(pc.kind === "door" && !pc.doorOpen)) continue;
+    const cx = (pc.gx * 6 + 3) * LATTICE_S, cy = (pc.gy * 6 + 3) * LATTICE_S;
+    const ex = cx + (pc.rot === 1 ? 3 * LATTICE_S : pc.rot === 3 ? -3 * LATTICE_S : 0);
+    const ey = cy + (pc.rot === 0 ? 3 * LATTICE_S : pc.rot === 2 ? -3 * LATTICE_S : 0);
+    for (const f of [-0.66, 0, 0.66]) {
+      const wx = ex + (pc.rot === 0 || pc.rot === 2 ? f * 3 * LATTICE_S : 0);
+      const wy = ey + (pc.rot === 1 || pc.rot === 3 ? f * 3 * LATTICE_S : 0);
+      const r = wy / (LATTICE_S * 0.8660254 * 17);
+      const q = (wx / LATTICE_S - 8.5 * r) / 17;
+      out.push({ q, r, radius: 0.075, kind: pc.kind === "door" ? "snap-door" : "snap-wall",
+        baseZ: pc.datumEighths / 8, topZ: pc.datumEighths / 8 + 6 });
+    }
   }
   return out;
 }

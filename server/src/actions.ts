@@ -27,6 +27,7 @@ import { liveNodes, liveEdges, liveById, liveAdj, zodiacGraph, upsertNode, delet
 import { workingEffects, skillAttunementGrants, attuneReachFor, summonersPowerFor, fxSum, companyAcBonusFor, companyAttackBonusFor, curseReliefFor, bindingHealBonusFor, bindingHealRangeFor, witchCastCostFor, witchMiscastRefundFor } from "./skills.js";
 import { partyIdsFor, partyCapFor, partyCountFor, tryAddPartyMember, removePartyMember, isPartyMember } from "./party.js";
 import { registerPlacementDepartureHook } from "./departureHooks.js";
+import * as buildSys from "./buildSystem.js";
 // HOMELAND CASTING (Nigel, 2026-10-20): the homeland rolls
 // through the Table's OWN casting reckoning — castModFor is
 // imported, never copied, so the two grounds can never drift
@@ -23090,7 +23091,7 @@ export const handlers = {
     const wireTiles = territoryTilesForWire(ownerKey, frontierVisibleTiles(tiles as any[]), tilesBaseVersion);
     return { guestAwoken, tiles: wireTiles.tiles, tilesVersion: wireTiles.tilesVersion, tilesDelta: wireTiles.tilesDelta, removedTileIds: wireTiles.removedTileIds, ...(wireTiles.tileOrder ? { tileOrder: wireTiles.tileOrder } : {}), placements, buildings, mood, workings, islandMarches: this.islandMarchView(ownerKey), islands: islandEntities(ownerKey, tiles as any[]), bricks: brickViews, levitations, peakFlight, tender: tenderView, wanderers: wandererViews, weaponStrike: weaponStrikeView, weaponStrikes: recentHomelandWeaponStrikes(ownerKey), strikes: recentHomelandStrikes(ownerKey), worldEvents: recentWorldEvents(ownerKey), starHexes: starHexView(ownerKey), water: waterView(ownerKey), bendWork: recentBendWork(ownerKey), rainFalls: recentHomelandRainFalls(ownerKey), terrainBank: await terrainBankFor(ownerKey), elsewhere, summoning, battle: await battleStateView(ownerKey),
       webPatches: (sqlite.prepare("SELECT id, q, r, radius, expires_at AS expiresAt FROM cursed_web_patches WHERE owner_key = ? AND expires_at > ?").all(ownerKey, Date.now()) as any[])
-        .map(p => ({ id: Number(p.id), q: Number(p.q), r: Number(p.r), radius: Number(p.radius) || 1.2, expiresAt: Number(p.expiresAt) })), pack: inventoryView(ctx?.room ? actorKeyFor(ctx) : ownerKey), dropNotices: drainDropNotices(ctx?.room ? actorKeyFor(ctx) : ownerKey), loot: homelandPackView(ownerKey), dropEvents: drainDropEvents(ownerKey), buildPieces, moonShrooms, runes, shrubs, purifies, darkGrowth, warding: wardingView(ownerKey, ctx?.room ? actorKeyFor(ctx) : ownerKey, Date.now()), alchemy: alchemyView(ctx?.room ? actorKeyFor(ctx) : ownerKey), defenceWorks: [...(sqlite.prepare("SELECT id, placement_id AS placementId, kind, nodes FROM defence_works WHERE owner_key = ?").all(ownerKey) as any[]).map(w => { let nodes: { q: number; r: number; hp: number; maxHp: number; mote?: number; pq?: number; pr?: number; born?: number; bank?: number }[] = []; try { nodes = JSON.parse(w.nodes ?? "[]"); } catch { nodes = []; } return { id: Number(w.id), placementId: Number(w.placementId), kind: String(w.kind), nodes }; }), ...shrubWorks] };
+        .map(p => ({ id: Number(p.id), q: Number(p.q), r: Number(p.r), radius: Number(p.radius) || 1.2, expiresAt: Number(p.expiresAt) })), pack: inventoryView(ctx?.room ? actorKeyFor(ctx) : ownerKey), dropNotices: drainDropNotices(ctx?.room ? actorKeyFor(ctx) : ownerKey), loot: homelandPackView(ownerKey), dropEvents: drainDropEvents(ownerKey), buildPieces, snapBuild: buildSys.buildState(ownerKey), moonShrooms, runes, shrubs, purifies, darkGrowth, warding: wardingView(ownerKey, ctx?.room ? actorKeyFor(ctx) : ownerKey, Date.now()), alchemy: alchemyView(ctx?.room ? actorKeyFor(ctx) : ownerKey), defenceWorks: [...(sqlite.prepare("SELECT id, placement_id AS placementId, kind, nodes FROM defence_works WHERE owner_key = ?").all(ownerKey) as any[]).map(w => { let nodes: { q: number; r: number; hp: number; maxHp: number; mote?: number; pq?: number; pr?: number; born?: number; bank?: number }[] = []; try { nodes = JSON.parse(w.nodes ?? "[]"); } catch { nodes = []; } return { id: Number(w.id), placementId: Number(w.placementId), kind: String(w.kind), nodes }; }), ...shrubWorks] };
   },
 
   /** The Tender walks his own land: the client reports the hex
@@ -31438,6 +31439,125 @@ export const handlers = {
     };
   },
 
+
+  /* ── THE BUILD SYSTEM, FIRST PUSH (Nigel, 2026-12-26) ──
+     Snap pieces (3D only), wood/stone, alchemy shrine, forests,
+     mail, claimed gate, homes/assignment/doors/upkeep. The law
+     lives in buildSystem.ts; these doors only name the actor. */
+  async getBuildState(args: unknown, ctx?: ActionContext) {
+    return buildSys.buildState(ownerKeyFor(ctx));
+  },
+  async quoteSnapPiece(args: unknown, ctx?: ActionContext) {
+    const a = z.object({ kind: z.string(), gx: z.number().int(), gy: z.number().int(),
+      level: z.number().int().min(0).max(6).default(0), rot: z.number().int().min(0).max(3).default(0),
+      buildingId: z.number().int().nullable().optional() }).parse(args);
+    return buildSys.quotePiece(ownerKeyFor(ctx), a.kind, a.gx, a.gy, a.level, a.rot, a.buildingId ?? null);
+  },
+  async placeSnapPiece(args: unknown, ctx?: ActionContext) {
+    const a = z.object({ kind: z.string(), skin: z.string().default("dark-gothic"),
+      gx: z.number().int(), gy: z.number().int(), level: z.number().int().min(0).max(6).default(0),
+      rot: z.number().int().min(0).max(3).default(0), buildingId: z.number().int().nullable().optional() }).parse(args);
+    const r = buildSys.placePiece(ownerKeyFor(ctx), { ...a, buildingId: a.buildingId ?? null });
+    if (!r.ok) badRequest(r.reason);
+    return r;
+  },
+  async demolishSnapPiece(args: unknown, ctx?: ActionContext) {
+    const a = z.object({ pieceId: z.number().int() }).parse(args);
+    const r = buildSys.demolishPiece(ownerKeyFor(ctx), a.pieceId);
+    if (!r.ok) badRequest(r.reason);
+    return r;
+  },
+  async transmuteDarkMatter(args: unknown, ctx?: ActionContext) {
+    const a = z.object({ shrineId: z.number().int(), dark: z.number().int(), output: z.enum(["wood", "stone"]) }).parse(args);
+    const r = buildSys.transmute(ownerKeyFor(ctx), a.shrineId, a.dark, a.output);
+    if (!r.ok) badRequest(r.reason);
+    return r;
+  },
+  async plantForest(args: unknown, ctx?: ActionContext) {
+    const a = z.object({ i: z.number().int(), j: z.number().int(), awakenedId: z.number().int().nullable().optional() }).parse(args);
+    const r = buildSys.plantForest(ownerKeyFor(ctx), a.i, a.j, a.awakenedId ?? null);
+    if (!r.ok) badRequest(r.reason);
+    return r;
+  },
+  async cutForest(args: unknown, ctx?: ActionContext) {
+    const a = z.object({ treeId: z.number().int(), awakenedId: z.number().int().nullable().optional() }).parse(args);
+    const r = buildSys.cutForest(ownerKeyFor(ctx), a.treeId, a.awakenedId ?? null);
+    if (!r.ok) badRequest(r.reason);
+    return r;
+  },
+  async quarryStone(args: unknown, ctx?: ActionContext) {
+    const a = z.object({ i: z.number().int(), j: z.number().int(), awakenedId: z.number().int().nullable().optional() }).parse(args);
+    const r = buildSys.quarry(ownerKeyFor(ctx), a.i, a.j, a.awakenedId ?? null);
+    if (!r.ok) badRequest(r.reason);
+    return r;
+  },
+  async sendResourceMail(args: unknown, ctx?: ActionContext) {
+    const a = z.object({ toName: z.string(), wood: z.number().int().min(0).default(0),
+      stone: z.number().int().min(0).default(0), note: z.string().default("") }).parse(args);
+    const r = buildSys.sendResourceMail(ownerKeyFor(ctx), a.toName, a.wood, a.stone, a.note);
+    if (!r.ok) badRequest(r.reason);
+    return r;
+  },
+  async claimResourceMail(args: unknown, ctx?: ActionContext) {
+    const a = z.object({ mailId: z.number().int() }).parse(args);
+    const r = buildSys.claimResourceMail(ownerKeyFor(ctx), a.mailId);
+    if (!r.ok) badRequest(r.reason);
+    return r;
+  },
+  async assignHomeResident(args: unknown, ctx?: ActionContext) {
+    const a = z.object({ buildingId: z.number().int(), awakenedId: z.number().int(), assign: z.boolean().default(true) }).parse(args);
+    const r = buildSys.assignResident(ownerKeyFor(ctx), a.buildingId, a.awakenedId, a.assign);
+    if (!r.ok) badRequest(r.reason);
+    return r;
+  },
+  async assignPartyToHome(args: unknown, ctx?: ActionContext) {
+    const a = z.object({ buildingId: z.number().int() }).parse(args);
+    const r = buildSys.assignParty(ownerKeyFor(ctx), a.buildingId);
+    if (!r.ok) badRequest(r.reason);
+    return r;
+  },
+  async setHomePermission(args: unknown, ctx?: ActionContext) {
+    const a = z.object({ buildingId: z.number().int(), awakenedId: z.number().int(), allow: z.boolean() }).parse(args);
+    const r = buildSys.setPermission(ownerKeyFor(ctx), a.buildingId, a.awakenedId, a.allow);
+    if (!r.ok) badRequest(r.reason);
+    return r;
+  },
+  async useHomeDoor(args: unknown, ctx?: ActionContext) {
+    const a = z.object({ pieceId: z.number().int(), awakenedId: z.number().int().nullable().optional(),
+      act: z.enum(["open", "shut", "enter", "exit"]) }).parse(args);
+    const r = buildSys.useDoor(ownerKeyFor(ctx), a.pieceId, a.awakenedId ?? null, a.act);
+    if (!r.ok) badRequest(r.reason);
+    return r;
+  },
+  async restAtHome(args: unknown, ctx?: ActionContext) {
+    const a = z.object({ awakenedId: z.number().int() }).parse(args);
+    const r = buildSys.restAtHome(ownerKeyFor(ctx), a.awakenedId);
+    if (!r.ok) badRequest(r.reason);
+    return r;
+  },
+  async spendRestedCharge(args: unknown, ctx?: ActionContext) {
+    const a = z.object({ awakenedId: z.number().int() }).parse(args);
+    const r = buildSys.spendRested(ownerKeyFor(ctx), a.awakenedId);
+    if (!r.ok) badRequest(r.reason);
+    return r;
+  },
+  async payHomeUpkeep(args: unknown, ctx?: ActionContext) {
+    const a = z.object({ buildingId: z.number().int() }).parse(args);
+    const r = buildSys.payUpkeep(ownerKeyFor(ctx), a.buildingId);
+    if (!r.ok) badRequest(r.reason);
+    return r;
+  },
+  async homeStoreMove(args: unknown, ctx?: ActionContext) {
+    const a = z.object({ buildingId: z.number().int(), wood: z.number().int().min(0).default(0),
+      stone: z.number().int().min(0).default(0), deposit: z.boolean() }).parse(args);
+    const r = buildSys.homeStore(ownerKeyFor(ctx), a.buildingId, a.wood, a.stone, a.deposit);
+    if (!r.ok) badRequest(r.reason);
+    return r;
+  },
+  async nameSnapBuilding(args: unknown, ctx?: ActionContext) {
+    const a = z.object({ buildingId: z.number().int(), name: z.string() }).parse(args);
+    return buildSys.nameBuilding(ownerKeyFor(ctx), a.buildingId, a.name);
+  },
   /**
    * Passive purification: the slow work of presence. Once every 48 hours, a
    * cursed tile adjacent to purified land may purify on its own if the

@@ -90,6 +90,37 @@ export interface AwokenStory {
  *  coordinates — for walls and doors, the edge's two ends), and
  *  its DERIVED protection: true only while every hex beneath
  *  the footprint is the Tender's own un-cursed ground. */
+
+/* THE BUILD SYSTEM, FIRST PUSH (Nigel, 2026-12-26): snap pieces,
+   wood/stone, alchemy shrine, forests, mail, homes. */
+export interface SnapPiece {
+  id: number; buildingId: number | null; kind: string; skin: string;
+  gx: number; gy: number; level: number; rot: number; state: string; progress: number;
+  costWood: number; costStone: number; fillEighths: number; datumEighths: number;
+  footprint: { i: number; j: number; top: number; tileId: number }[];
+  territories: number[]; builderId: number | null; doorOpen: boolean;
+}
+export interface SnapBuilding {
+  id: number; name: string; skin: string; datumEighths: number; cells: number;
+  kind: string; level: number; enclosed: boolean; roofed: boolean; isHome: boolean;
+  capacity: number; residents: { awakenedId: number; name: string }[]; permitted: number[];
+  storeWood: number; storeStone: number; upkeepPaidUntil: number;
+  upkeepCost: { wood: number; stone: number }; pieces: SnapPiece[];
+}
+export interface SnapBuildState {
+  purse: { wood: number; stone: number; darkMatter: number };
+  skins: string[]; costs: Record<string, { wood: number; stone: number }>;
+  buildings: SnapBuilding[]; loosePieces: SnapPiece[];
+  trees: { id: number; i: number; j: number; tileId: number; growth: number; state: string; mature: boolean }[];
+  mail: { id: number; senderName: string | null; wood: number; stone: number; note: string; claimed_at: number | null }[];
+  party: { awakenedId: number; name: string }[];
+}
+export interface SnapQuote {
+  ok: boolean; reason?: string; wood: number; stone: number; fillEighths: number;
+  datumEighths: number; gapEighths: number;
+  territories: { tileId: number; q: number; r: number; claimed: number }[];
+  shortfall: { wood: number; stone: number };
+}
 export interface BuildPiece {
   id: number;
   kind: "triangle" | "square" | "wall" | "door" | string;
@@ -1462,7 +1493,7 @@ export const api = {
   // moved, tileOrder); no stamp — or one the server no
   // longer knows — and tiles is the whole land, as ever.
   // Callers that do not merge deltas must not send a stamp.
-  getTerritory: (tilesVersion?: string | null) => post<{ tiles: TerritoryTile[]; tilesVersion?: string; tilesDelta?: boolean; removedTileIds?: number[]; tileOrder?: number[]; placements: FieldPlacement[]; buildings: { id: number; type: string }[]; mood: { mood: string; description: string; endsAt: string }; workings: MapWorking[]; tender: { tileId: number; classKey: string; weaponKey: string | null; hp?: number; maxHp?: number; down?: boolean; downUntil?: number | null; fellCount?: number } | null; wanderers: { id: number; tileId: number; kind: string; posQ: number; posR: number; hp: number; maxHp: number; buriedUntil?: number; species?: string | null; sizeClass?: number; mode?: string; modeUntil?: number }[]; webPatches?: { id: number; q: number; r: number; radius: number; expiresAt: number }[]; weaponStrike: { tileId: number; wandererId: number; weaponKey: string; at: number; hit: boolean; dmg: number; felled: boolean } | null; weaponStrikes?: { tileId: number; wandererId: number; weaponKey: string; at: number; hit: boolean; dmg: number; felled: boolean }[]; strikes?: HomelandStrike[]; worldEvents?: { id: number; kind: string; tileId: number; q: number; r: number; at: number; burst?: number; colour?: string }[]; starHexes?: { tileId: number; q: number; r: number }[]; bendWork?: BendWorkEvent[]; water?: { cells: { i: number; j: number; tileId: number; level: number; source: boolean; lake: boolean; ground: number; purified?: boolean }[]; purifiedHits?: { id: number; at: number; wandererId: number | string; kind: string; i: number; j: number; q: number; r: number; dmg: number; felled: boolean }[]; rain: { tileId: number; raining: boolean; q: number; r: number }[]; falls: { id: number; i: number; j: number; tileId: number; at: number; edge: boolean }[]; moisture?: { tileId: number; avg: number }[]; bending?: { id: number; kind: "orb" | "wave"; awakenedId: number; fromQ: number; fromR: number; poolQ: number; poolR: number; toQ: number; toR: number; volume: number; cells: number; size: number; at: number }[] }; rainFalls?: HomelandRainFall[]; battle?: BattleStateView; defenceWorks?: { id: number; placementId: number; kind: string; nodes: { q: number; r: number; hp: number; maxHp: number; mote?: number; pq?: number; pr?: number; born?: number; bank?: number }[] }[]; islandMarches?: IslandMarchView[]; bricks?: BrickStandView[]; levitations?: LevitationView[]; peakFlight?: PeakFlightView | null; terrainBank?: number; elsewhere: { name: string; element: string; where: "fielded" | "staged" }[]; summoning: { company: { awakenedId: number; name: string; imageUrl: string | null; power: number; toughness: number; level: number | null; cost: number }[]; reinforcements: { awakenedId: number; name: string; imageUrl: string | null; power: number; toughness: number; level: number | null; cost: number }[]; summonersPower: number; standCursed: boolean }; pack?: PackView; dropNotices?: string[]; loot?: LootEntry[]; dropEvents?: DropEventView[]; buildPieces?: BuildPiece[]; moonShrooms?: MoonShroom[]; runes?: RuneStanding[]; shrubs?: Shrub[]; darkGrowth?: DarkGrowth; warding?: WardingView; alchemy?: AlchemyView; purifies?: { tileId: number; purifiers: number[] }[] }>("getTerritory", tilesVersion ? { tilesVersion } : {}),
+  getTerritory: (tilesVersion?: string | null) => post<{ tiles: TerritoryTile[]; tilesVersion?: string; tilesDelta?: boolean; removedTileIds?: number[]; tileOrder?: number[]; placements: FieldPlacement[]; buildings: { id: number; type: string }[]; mood: { mood: string; description: string; endsAt: string }; workings: MapWorking[]; tender: { tileId: number; classKey: string; weaponKey: string | null; hp?: number; maxHp?: number; down?: boolean; downUntil?: number | null; fellCount?: number } | null; wanderers: { id: number; tileId: number; kind: string; posQ: number; posR: number; hp: number; maxHp: number; buriedUntil?: number; species?: string | null; sizeClass?: number; mode?: string; modeUntil?: number }[]; webPatches?: { id: number; q: number; r: number; radius: number; expiresAt: number }[]; weaponStrike: { tileId: number; wandererId: number; weaponKey: string; at: number; hit: boolean; dmg: number; felled: boolean } | null; weaponStrikes?: { tileId: number; wandererId: number; weaponKey: string; at: number; hit: boolean; dmg: number; felled: boolean }[]; strikes?: HomelandStrike[]; worldEvents?: { id: number; kind: string; tileId: number; q: number; r: number; at: number; burst?: number; colour?: string }[]; starHexes?: { tileId: number; q: number; r: number }[]; bendWork?: BendWorkEvent[]; water?: { cells: { i: number; j: number; tileId: number; level: number; source: boolean; lake: boolean; ground: number; purified?: boolean }[]; purifiedHits?: { id: number; at: number; wandererId: number | string; kind: string; i: number; j: number; q: number; r: number; dmg: number; felled: boolean }[]; rain: { tileId: number; raining: boolean; q: number; r: number }[]; falls: { id: number; i: number; j: number; tileId: number; at: number; edge: boolean }[]; moisture?: { tileId: number; avg: number }[]; bending?: { id: number; kind: "orb" | "wave"; awakenedId: number; fromQ: number; fromR: number; poolQ: number; poolR: number; toQ: number; toR: number; volume: number; cells: number; size: number; at: number }[] }; rainFalls?: HomelandRainFall[]; battle?: BattleStateView; defenceWorks?: { id: number; placementId: number; kind: string; nodes: { q: number; r: number; hp: number; maxHp: number; mote?: number; pq?: number; pr?: number; born?: number; bank?: number }[] }[]; islandMarches?: IslandMarchView[]; bricks?: BrickStandView[]; levitations?: LevitationView[]; peakFlight?: PeakFlightView | null; terrainBank?: number; elsewhere: { name: string; element: string; where: "fielded" | "staged" }[]; summoning: { company: { awakenedId: number; name: string; imageUrl: string | null; power: number; toughness: number; level: number | null; cost: number }[]; reinforcements: { awakenedId: number; name: string; imageUrl: string | null; power: number; toughness: number; level: number | null; cost: number }[]; summonersPower: number; standCursed: boolean }; pack?: PackView; dropNotices?: string[]; loot?: LootEntry[]; dropEvents?: DropEventView[]; buildPieces?: BuildPiece[]; snapBuild?: SnapBuildState; moonShrooms?: MoonShroom[]; runes?: RuneStanding[]; shrubs?: Shrub[]; darkGrowth?: DarkGrowth; warding?: WardingView; alchemy?: AlchemyView; purifies?: { tileId: number; purifiers: number[] }[] }>("getTerritory", tilesVersion ? { tilesVersion } : {}),
   // THE PACK (the drop table, ruled 2026-10-23; built
   // 2026-10-25): the item screen's own read, and the
   // shard forge — twenty rune shards into one attunement
@@ -1794,6 +1825,34 @@ export const api = {
   ackCreatorGifts: () => post<{ ok: true }>("ackCreatorGifts", {}),
   adminGetTenderDeck: (args: { ownerKey: string }) => post<{ ok: true; field: Awakened[]; hand: Awakened[]; waveNumber: number }>("adminGetTenderDeck", args),
   getBuildingDefs: () => post<{ defs: Array<{ type: string; name: string; cost: number; buildMinutes: number; desc: string; icon: string }> }>("getBuildingDefs", {}),
+
+  getBuildState: () => post<SnapBuildState>("getBuildState", {}),
+  quoteSnapPiece: (args: { kind: string; gx: number; gy: number; level?: number; rot?: number; buildingId?: number | null }) =>
+    post<SnapQuote>("quoteSnapPiece", args),
+  placeSnapPiece: (args: { kind: string; skin: string; gx: number; gy: number; level?: number; rot?: number; buildingId?: number | null }) =>
+    post<{ ok: true; pieceId: number; buildingId: number | null; quote: SnapQuote }>("placeSnapPiece", args),
+  demolishSnapPiece: (args: { pieceId: number }) => post<{ ok: true }>("demolishSnapPiece", args),
+  transmuteDarkMatter: (args: { shrineId: number; dark: number; output: "wood" | "stone" }) =>
+    post<{ ok: true; amount: number }>("transmuteDarkMatter", args),
+  plantForest: (args: { i: number; j: number }) => post<{ ok: true; treeId: number }>("plantForest", args),
+  cutForest: (args: { treeId: number }) => post<{ ok: true }>("cutForest", args),
+  quarryStone: (args: { i: number; j: number }) => post<{ ok: true }>("quarryStone", args),
+  sendResourceMail: (args: { toName: string; wood: number; stone: number; note?: string }) =>
+    post<{ ok: true; to: string }>("sendResourceMail", args),
+  claimResourceMail: (args: { mailId: number }) => post<{ ok: true }>("claimResourceMail", args),
+  assignHomeResident: (args: { buildingId: number; awakenedId: number; assign?: boolean }) =>
+    post<{ ok: true }>("assignHomeResident", args),
+  assignPartyToHome: (args: { buildingId: number }) => post<{ ok: true }>("assignPartyToHome", args),
+  setHomePermission: (args: { buildingId: number; awakenedId: number; allow: boolean }) =>
+    post<{ ok: true }>("setHomePermission", args),
+  useHomeDoor: (args: { pieceId: number; awakenedId?: number | null; act: "open" | "shut" | "enter" | "exit" }) =>
+    post<{ ok: true; doorOpen: boolean }>("useHomeDoor", args),
+  restAtHome: (args: { awakenedId: number }) => post<{ ok: true; restedCharges: number }>("restAtHome", args),
+  spendRestedCharge: (args: { awakenedId: number }) => post<{ ok: true; xp: number }>("spendRestedCharge", args),
+  payHomeUpkeep: (args: { buildingId: number }) => post<{ ok: true }>("payHomeUpkeep", args),
+  homeStoreMove: (args: { buildingId: number; wood: number; stone: number; deposit: boolean }) =>
+    post<{ ok: true }>("homeStoreMove", args),
+  nameSnapBuilding: (args: { buildingId: number; name: string }) => post<{ ok: true }>("nameSnapBuilding", args),
   getBuildings: () => post<{ buildings: Array<{ id: number; tileId: number; buildingType: string; status: string; readyAt: string | null; element: string | null }> }>("getBuildings", {}),
   placeBuilding: (args: { tileId: number; buildingType: string; element?: string; builderIds?: number[]; wedge?: number }) => post<{ ok: true; building: any }>("placeBuilding", args),
   call: (action: string, args: any) => post<any>(action, args),
