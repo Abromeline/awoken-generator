@@ -53,6 +53,8 @@ import { createJumpEngine, jumpPress, jumpPoseInfo, jumpAirborne, jumpApex, jump
 import { Corner, TradingCard, elementForPiece, type Element } from "./App";
 import { randomWhisper, pickReturnReport } from "./whispers";
 import Friends from "./Friends";
+import CompaniesPanel from "./CompaniesPanel";
+import type { CompanyView } from "./api";
 import { useCourtMarks } from "./courtMarks";
 import { trackPlayer, type TrackData } from "./trackPlayer";
 import Battleground from "./Battleground";
@@ -1466,6 +1468,25 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
   // 2026-10-23, the left hand always chooses on a mouse — the
   // middle hand alone moves the screen, the right only clicks.)
   const [selectedGroup, setSelectedGroup] = useState<number[]>([]);
+  // SAVED COMPANIES (Nigel, 2026-12-26): the company whose
+  // members stand chosen for orders, when the choosing came
+  // from the companies panel (tab, mascot, Select company).
+  // Left-click on the map deselects it whole; left-click on
+  // one of its members reselects the same company; left-
+  // click on another Awokin chooses that one instead.
+  const [selectedCompany, setSelectedCompany] = useState<{ id: number; name: string; memberIds: number[] } | null>(null);
+  const selectCompanyForOrders = (company: CompanyView | null) => {
+    if (!company) { setSelectedCompany(null); setSelectedGroup([]); return; }
+    const memberIds = company.members.map(m => m.awakenedId);
+    const fielded = memberIds.filter(id => placements.some(pl => pl.awakenedId === id));
+    setSelectedCompany({ id: company.id, name: company.name, memberIds });
+    setSelectedAwoken(null);
+    setSelectedGroup(fielded);
+    setOrdersWheel(null);
+    showHexNotice(fielded.length
+      ? `${company.name} stands chosen — ${fielded.length} on the field. Right-click to order them, right-drag to draw their line.`
+      : `${company.name} stands chosen, but none of its Awokin stand on the field — summon them first.`);
+  };
   const [band, setBand] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
   const bandRef = useRef<{ cx: number; cy: number; sx: number; sy: number; active: boolean } | null>(null);
   // The band's live rect, mirrored into a ref beside the state:
@@ -1479,6 +1500,10 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
   const bandRectRef = useRef<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
   const completeBandRef = useRef<(clientX: number, clientY: number) => void>(() => {});
   const bandClosedAt = useRef(0);
+  // TOUCH ORDER, flat face (Nigel, 2026-12-26): a long-
+  // press on the ground with Awokin chosen is the right-
+  // click order there, as in the 3D seat.
+  const longPressRef = useRef<{ timer: number; x: number; y: number; fired: boolean } | null>(null);
   // THE 3D MOUSE LAW (Nigel, 2026-12-10): the voxel seat's
   // camera, spoken to by the compass below.
   const camera3dCtlRef = useRef<((act: string) => void) | null>(null);
@@ -5903,24 +5928,23 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
       void (async () => { await fireGroupMarch(ids, destTile); setPendingMarch(null); })();
       return;
     }
-    // MARCH IS THE DEFAULT MOVEMENT (Nigel, 2026-12-16):
-    // chosen with the left hand, ordered with the left
-    // hand — a plain tap on the ground IS the march order,
-    // at once, cancelling every other job. Armed workings
-    // above keep their taps; the wheel still opens from
-    // the figure itself and the right hand.
+    // LEFT-CLICK MAP DESELECTS (Nigel, 2026-12-26): a
+    // plain tap on the ground with a company (or any
+    // choosing) standing and nothing armed deselects it
+    // whole — orders ride the right hand now. The tile's
+    // own card above still stands; armed flows above and
+    // below keep their taps exactly as they stood.
     {
       const chosenIds = selectedAwoken !== null ? [selectedAwoken] : selectedGroup;
       const armed = attuneElement || castMode || purifyTargeting || moveTargeting ||
         patrolSettingFor !== null || islandMarchFor !== null || moonShroomFor !== null ||
         runeFor !== null || shrubFor !== null || cutFor !== null || peakThrowFor !== null ||
-        potionFor !== null || terraformMode || tenderTerraformArmed;
-      if (chosenIds.length && !armed) {
-        const destTile = tiles.find(t => t.id === tile.id);
-        if (destTile) {
-          const point = pt && pt.q !== undefined ? { q: pt.q, r: pt.r } : { q: destTile.q, r: destTile.r };
-          if (orderRightClickMarch(chosenIds, axialSvgPoint(point))) { setOrdersWheel(null); return; }
-        }
+        potionFor !== null || terraformMode || tenderTerraformArmed || selectedBuilding;
+      if ((chosenIds.length || selectedCompany) && !armed) {
+        setSelectedAwoken(null);
+        setSelectedGroup([]);
+        setSelectedCompany(null);
+        setOrdersWheel(null);
       }
     }
     // THE BUILDING SYSTEM: a tap on a work under construction
@@ -6794,9 +6818,22 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
                       // taught works and doors — where the
                       // orders bar and the under-figure picker
                       // used to stand.
+                      // LEFT CHOOSES (Nigel, 2026-12-26): a
+                      // member of the selected company
+                      // reselects the company whole; another
+                      // Awokin is chosen alone.
+                      if (selectedCompany && selectedCompany.memberIds.includes(a.id)) {
+                        const fielded = selectedCompany.memberIds.filter(id => placements.some(pl => pl.awakenedId === id));
+                        setSelectedAwoken(null);
+                        setSelectedGroup(fielded);
+                        setOrbInfo({ kind: "awoken", awakenedId: a.id });
+                        setOrdersWheel({ ids: fielded.length ? fielded : [a.id], x: e.clientX, y: e.clientY });
+                        return;
+                      }
                       setSelectedAwoken(a.id);
                       setOrbInfo({ kind: "awoken", awakenedId: a.id }); // its card stands over the energy orb (Nigel, 2026-11-12)
                       setSelectedGroup([]); // a single choosing ends the company's
+                      setSelectedCompany(null);
                       setPurifyTargeting(false);
                       setMoveTargeting(false);
                       setOrdersWheel({ ids: [a.id], x: e.clientX, y: e.clientY });
@@ -10299,6 +10336,7 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
       }
       if (anchor.cx >= x0 && anchor.cx <= x1 && anchor.cy >= y0 && anchor.cy <= y1) chosen.push(p.awakenedId);
     }
+    if (chosen.length) setSelectedCompany(null);
     if (chosen.length === 1) {
       // One caught: ITS orders wheel, where the band's
       // release falls (Nigel, 2026-10-22).
@@ -10346,6 +10384,7 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
   };
   const completeBand3d = (ids: number[], clientX: number, clientY: number) => {
     bandClosedAt.current = Date.now();
+    if (ids.length) setSelectedCompany(null);
     // An empty band changes nothing, exactly as at home.
     if (ids.length === 1) {
       setSelectedGroup([]);
@@ -10393,17 +10432,15 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
     setOrdersWheel(null);
     void fireFreehandMarch(ids, pts.map(axialSvgPoint));
   };
-  // The left hand orders at once while a company stands
-  // chosen and nothing else is armed (Nigel, 2026-12-16).
-  const marchDefaultIds = (() => {
-    const armed = attuneElement || castMode || purifyTargeting || moveTargeting ||
-      patrolSettingFor !== null || islandMarchFor !== null || moonShroomFor !== null ||
-      runeFor !== null || shrubFor !== null || cutFor !== null || peakThrowFor !== null ||
-      potionFor !== null || terraformMode || tenderTerraformArmed;
-    if (armed) return null;
-    const ids = pendingMarch?.ids ?? (selectedAwoken !== null ? [selectedAwoken] : selectedGroup);
-    return ids.length ? ids : null;
-  })();
+  // LEFT CHOOSES, RIGHT ORDERS (Nigel, 2026-12-26,
+  // superseding the 2026-12-16 march-default): the left
+  // hand selects and reselects, left-click on the map
+  // deselects any selected company, and orders are given
+  // with the right hand — right-click, or right-drag a
+  // line for them to stand along. The armed March from
+  // the orders wheel keeps its tap, as every armed order
+  // keeps its tap; a plain left tap never marches anyone.
+  const marchDefaultIds: number[] | null = null;
 
   // ── THE TERRAIN CURTAIN (Nigel, 2026-12-05) ─────────────
   // "create a loading screen for awokin that shows my little
@@ -11256,8 +11293,27 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
           } else {
             panDragRef.current = { cx: e.clientX, cy: e.clientY, panX: pan.x, panY: pan.y, moved: false };
           }
+          if (longPressRef.current) window.clearTimeout(longPressRef.current.timer);
+          longPressRef.current = null;
+          const chosenTouch = selectedAwoken !== null ? [selectedAwoken] : selectedGroup;
+          if (p && chosenTouch.length && !terraformMode && !paletteOpen) {
+            const pt = p;
+            const timer = window.setTimeout(() => {
+              if (!longPressRef.current) return;
+              longPressRef.current.fired = true;
+              bandClosedAt.current = Date.now(); // the order's release is not a tap
+              if (castMode) { endMapCastRunRef.current(); return; }
+              orderRightClickMarch(chosenTouch, pt);
+            }, 550);
+            longPressRef.current = { timer, x: e.clientX, y: e.clientY, fired: false };
+          }
         }}
         onPointerMove={(e) => {
+          if (longPressRef.current && !longPressRef.current.fired
+              && Math.hypot(e.clientX - longPressRef.current.x, e.clientY - longPressRef.current.y) > 9) {
+            window.clearTimeout(longPressRef.current.timer);
+            longPressRef.current = null;
+          }
           const lp = linePathRef.current;
           if (lp) {
             if (!lp.active && Math.hypot(e.clientX - lp.cx, e.clientY - lp.cy) < 9) return;
@@ -11290,6 +11346,12 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
           }
         }}
         onPointerUp={(e) => {
+          if (longPressRef.current) {
+            window.clearTimeout(longPressRef.current.timer);
+            const fired = longPressRef.current.fired;
+            longPressRef.current = null;
+            if (fired) { bandRef.current = null; panDragRef.current = null; return; }
+          }
           const lp = linePathRef.current;
           if (lp) {
             linePathRef.current = null;
@@ -11316,10 +11378,13 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
         }}
         onClick={() => {
         if (bandJustClosed()) return; // the band's own click is not a dismissal
-        // Clicking empty map dismisses the choosing
+        // Clicking empty map dismisses the choosing —
+        // left-click on the map deselects any selected
+        // company (Nigel, 2026-12-26).
         setSelectedAwoken(null);
         setOrbInfo(null); // the card over the orb closes with the choosing (Nigel, 2026-11-12)
         setSelectedGroup([]);
+        setSelectedCompany(null);
         setPurifyTargeting(false);
         setMoveTargeting(false);
         setTargetHexId(null);
@@ -11437,19 +11502,23 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
                 // (Amendment 24), as every armed order here does.
                 if (attuneElement || purifyTargeting || moveTargeting || patrolSettingFor !== null || pendingMarch || islandMarchFor !== null || moonShroomFor !== null || runeFor !== null || shrubFor !== null || cutFor !== null || peakThrowFor !== null) { void handleHexTap(t, tap); return; }
                 if (readyColumnAt(t, tap)) { void handleHexTap(t, tap); return; }
-                // LEFT CLICK LAW (Nigel, 2026-12-25): the
-                // selection stands after an order, so a ground
-                // tap on a chosen member's own hex is the next
-                // ORDER to that ground — never a re-choosing
-                // that drops the company to one. A tap naming
-                // a NEW Awokin (figure hit, or ground held by
-                // one outside the selection) deselects the
-                // current group and chooses the new target.
-                if (awakenedId == null) {
-                  const chosenIds = selectedAwoken !== null ? [selectedAwoken] : selectedGroup;
-                  const occupant = placements.find((p) => p.tileId === t.id);
-                  if (chosenIds.length && occupant && chosenIds.includes(occupant.awakenedId)) {
-                    void handleHexTap(t, tap); return;
+                // LEFT CHOOSES (Nigel, 2026-12-26, over the
+                // 2026-12-25 ground-tap order): a left tap on
+                // a member of the selected company reselects
+                // the same company whole — never dropping it
+                // to one, never ordering it. A tap naming a
+                // NEW Awokin deselects the company and
+                // chooses that one. Orders ride the right
+                // hand; the selection stands after an order.
+                {
+                  const namedId = awakenedId ?? placements.find((p) => p.tileId === t.id)?.awakenedId;
+                  if (selectedCompany && namedId != null && selectedCompany.memberIds.includes(namedId)) {
+                    const fielded = selectedCompany.memberIds.filter(id => placements.some(pl => pl.awakenedId === id));
+                    setSelectedAwoken(null);
+                    setSelectedGroup(fielded);
+                    setOrbInfo({ kind: "awoken", awakenedId: namedId });
+                    setOrdersWheel({ ids: fielded.length ? fielded : [namedId], x: cx, y: cy });
+                    return;
                   }
                 }
                 // The figure actually clicked, when the ray named
@@ -11460,6 +11529,7 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
                 setSelectedAwoken(pl.awakenedId);
                 setOrbInfo({ kind: "awoken", awakenedId: pl.awakenedId });
                 setSelectedGroup([]);
+                setSelectedCompany(null);
                 setPurifyTargeting(false);
                 setMoveTargeting(false);
                 setOrdersWheel({ ids: [pl.awakenedId], x: cx, y: cy });
@@ -11481,7 +11551,7 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
               }}
               onTileTap={(t, pt) => { void handleHexTap(t, pt); }}
               onEmptyTap={() => {
-                setSelectedAwoken(null); setOrbInfo(null); setSelectedGroup([]);
+                setSelectedAwoken(null); setOrbInfo(null); setSelectedGroup([]); setSelectedCompany(null);
                 setPurifyTargeting(false); setMoveTargeting(false); setTargetHexId(null);
                 clearHexConfirm();
               }}
@@ -11498,7 +11568,12 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
               // draws the line the selection will stand along.
               // No tab gates the gesture — the armed order is
               // the gate, as on every ground.
-              if (pendingMarch) {
+              // RIGHT-DRAG ORDERS (Nigel, 2026-12-26): with
+              // Awokin chosen — a company or any selection —
+              // the right-drag draws their line, March armed
+              // or not; the release is the order.
+              const chosenForLine = pendingMarch?.ids ?? (selectedAwoken !== null ? [selectedAwoken] : selectedGroup);
+              if (chosenForLine.length) {
                 const p = svgPoint(e.clientX, e.clientY);
                 if (p) {
                   lineDragRef.current = { sx: p.x, sy: p.y };
@@ -11542,12 +11617,17 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
                 linePressRef.current = null;
                 linePathRef.current = null;
                 setLinePath(null);
-                if (wasMoved && pts.length > 1 && pendingMarch) {
-                  const ids = pendingMarch.ids;
+                const lineIds = pendingMarch?.ids ?? (selectedAwoken !== null ? [selectedAwoken] : selectedGroup);
+                if (wasMoved && pts.length > 1 && lineIds.length) {
+                  const ids = lineIds;
                   setPendingMarch(null);
                   void fireFreehandMarch(ids, pts);
+                  return;
                 }
-                return;
+                if (wasMoved) return; // a moved right press with no line taken is spent
+                // Unmoved: fall through to the click law below
+                // (cast-cancel, then the chosen march, then the wheel).
+                rightPressRef.current = { x: e.clientX, y: e.clientY, moved: false };
               }
               // A right CLICK — pressed and released unmoved.
               // THE CLICK LAW (Nigel, 2026-10-23): the right
@@ -12875,6 +12955,19 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
             onClick={() => { setTerraformMode(false); setPaletteOpen(false); setTfSelection([]); }}>✕</button>
         </div>
       )}
+      {/* SAVED COMPANIES + PARTY (Nigel, 2026-12-26): the
+          party panel above the Companies button, right side;
+          the ledger panel opens over it. */}
+      <CompaniesPanel
+        party={partyQ.data}
+        fieldedIds={placements.map(pl => pl.awakenedId)}
+        selectedCompanyId={selectedCompany?.id ?? null}
+        onSelectCompany={selectCompanyForOrders}
+        onStats={(id) => setOrbInfo({ kind: "awoken", awakenedId: id })}
+        onNotice={showHexNotice}
+        onPartyChange={async () => { await partyQ.refetch(); }}
+        onWorldChange={async () => { await refreshTerritory(); await refreshEnergy(); }}
+      />
       <div className="nav-compass">
         <button className="compass-btn north" onClick={() => face3d ? camera3dCtlRef.current?.("north") : setPan(p => ({ ...p, y: p.y + 40 }))} aria-label="Pan up">▲</button>
         <button className="compass-btn west" onClick={() => face3d ? camera3dCtlRef.current?.("west") : setPan(p => ({ ...p, x: p.x + 40 }))} aria-label="Pan left">◀</button>

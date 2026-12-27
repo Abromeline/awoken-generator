@@ -46,6 +46,7 @@ import { frontierSeedFor, frontierElementAt, stampFrontierRelief } from "./curse
 export { summonersPowerFor } from "./skills.js";
 export { attuneReachFor } from "./skills.js";
 import { partyIdsFor, partyCapFor, isPartyMember, tryAddPartyMember, removePartyMember } from "./party.js";
+import { companyBonusesFor } from "./companies.js";
 import { entranceSpellKeyFor } from "./entrance.js";
 import { tutorialHomeWaitingFor } from "./entranceRoad.js";
 import { spellUnlocked as spellUnlockedSync } from "./spellPoints.js";
@@ -8273,7 +8274,11 @@ function handleConnection(ws: WebSocket, req?: { headers?: Record<string, string
         ? removePartyMember(player.expKey, unit.card.awokenId)
         : false;
       unit.target = { ...tileCenter(to)! };
-      unit.speedPx = Math.max(34, 69 / marchSecondsPerHexFor(unit.card));
+      // SAVED COMPANIES (Nigel, 2026-12-26): the company's
+      // combined elements quicken the march here exactly as
+      // on the homeland — one ledger, one reckoning.
+      unit.speedPx = Math.max(34, 69 / marchSecondsPerHexFor(unit.card))
+        * (1 + (player.expKey && unit.card.awokenId ? companyBonusesFor(player.expKey, unit.card.awokenId).pace : 0));
       tell(room, `🚶 ${player.name} marches ${unit.card.name} — ${hexes} hex${hexes === 1 ? "" : "es"} of road (✦${cost}).`);
       if (leftParty) tell(room, `${unit.card.name} leaves ${player.name}'s party — an Awokin under orders stands outside it.`);
       sendState(room);
@@ -8541,7 +8546,11 @@ function handleConnection(ws: WebSocket, req?: { headers?: Record<string, string
         ? removePartyMember(player.expKey, unit.card.awokenId)
         : false;
       unit.target = { ...tileCenter(dest.id)! };
-      unit.speedPx = Math.max(34, 69 / marchSecondsPerHexFor(unit.card));
+      // SAVED COMPANIES (Nigel, 2026-12-26): the company's
+      // combined elements quicken the march here exactly as
+      // on the homeland — one ledger, one reckoning.
+      unit.speedPx = Math.max(34, 69 / marchSecondsPerHexFor(unit.card))
+        * (1 + (player.expKey && unit.card.awokenId ? companyBonusesFor(player.expKey, unit.card.awokenId).pace : 0));
       const orders = purifyOrdersOf(room).filter(o => o.unitKey !== unitKeyOf(unit));
       orders.push({ tileId: targetId, unitKey: unitKeyOf(unit), seatKey: player.key, settledAt: now });
       room.purifies = orders;
