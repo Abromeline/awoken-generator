@@ -163,6 +163,11 @@ for (const [kind, gx, gy, rot] of walls) {
 await call("placeSnapPiece", { kind: "roof-shingle", skin: "mossy-rootbound", gx: 0, gy: 0, level: 1, rot: 0, buildingId: bid }, tokA);
 await call("placeSnapPiece", { kind: "roof-triangle-shingle", skin: "mossy-rootbound", gx: 1, gy: 0, level: 1, rot: 1, buildingId: bid }, tokA);
 await call("placeSnapPiece", { kind: "nest", skin: "mossy-rootbound", gx: 0, gy: 0, level: 1, rot: 0, buildingId: bid }, tokA);
+// Furniture grants function (Nigel, 2026-12-27): hearth for rest,
+// storage chest for the store, mailbox for mail.
+await call("placeSnapPiece", { kind: "hearth", skin: "mossy-rootbound", gx: 1, gy: 0, level: 1, rot: 2, buildingId: bid }, tokA);
+await call("placeSnapPiece", { kind: "storage-chest", skin: "mossy-rootbound", gx: 0, gy: 0, level: 1, rot: 2, buildingId: bid }, tokA);
+await call("placeSnapPiece", { kind: "mailbox", skin: "mossy-rootbound", gx: 1, gy: 0, level: 1, rot: 0, buildingId: bid }, tokA);
 let state = await settlePieces();
 let b = state.buildings.find((x) => x.id === bid);
 ok("enclosed+door+roof recognised as home", b?.isHome === true, JSON.stringify({ e: b?.enclosed, r: b?.roofed, cells: b?.cells }));
@@ -512,7 +517,7 @@ const menu = await page.evaluate(() => ({
 }));
 ok("build menu opens: 4 category tabs, housing models scroll", menu.menu
   && JSON.stringify(menu.tabs) === JSON.stringify(["Housing", "Nature", "Defences", "Crafting"])
-  && menu.cards === 13 && menu.thumbs >= 12, JSON.stringify(menu));
+  && menu.cards === 25 && menu.thumbs >= 24, JSON.stringify(menu));
 ok("old clutter gone from build menu", !menu.clutter);
 await shot("01-build-menu-housing.png");
 const tabCards = {};
@@ -527,8 +532,8 @@ const territoryEdge = 9 * (8.05 / 17);
 ok("emitted foundation edge x3 = territory edge (9 columns)",
   edge != null && Math.abs(3 * edge - territoryEdge) < 1e-6,
   `edge ${edge} x3 = ${edge ? 3 * edge : "?"} vs territory ${territoryEdge}`);
-ok("tab sorting census Housing13 Nature2 Defences1 Crafting3",
-  tabCards.Housing === 13 && tabCards.Nature === 2 && tabCards.Defences === 1 && tabCards.Crafting === 3,
+ok("tab sorting census Housing25 Nature3 Defences2 Crafting5",
+  tabCards.Housing === 25 && tabCards.Nature === 3 && tabCards.Defences === 2 && tabCards.Crafting === 5,
   JSON.stringify(tabCards));
 // Take a wall in hand: menu minimises, ghost is the cursor.
 await page.evaluate(() => document.querySelector('.build-piece-card[aria-label="Floor / ceiling"]')?.click());
@@ -679,6 +684,7 @@ await sleep(1500);
 ok("touch tap opens build menu", await page.evaluate(() => !!document.querySelector(".build-menu")));
 const wallCard = await page.evaluate(() => {
   const c = document.querySelector('.build-piece-card[aria-label="Wall"]');
+  c?.scrollIntoView({ block: "center" });
   const r = c?.getBoundingClientRect();
   return r ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : null;
 });

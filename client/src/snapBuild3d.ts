@@ -20,7 +20,7 @@ const U = CELL / 6; // piece detail scale vs the first 6-column module
 const LEVEL_H = 1.5 * U;
 
 export const SKIN_PALETTES: Record<string, { wall: string; mortar: string; timber: string; roof: string; stone: string; glow: string; door: string }> = {
-  "dark-gothic": { wall: "#4a4250", mortar: "#241f2b", timber: "#3a2c22", roof: "#39445c", stone: "#5a5566", glow: "#ffd98a", door: "#4c3524" },
+  "dark-gothic": { wall: "#3f3b4e", mortar: "#1f1c2a", timber: "#33261c", roof: "#33415e", stone: "#555262", glow: "#ffd98a", door: "#4c3524" },
   "mossy-rootbound": { wall: "#5c6650", mortar: "#33402e", timber: "#4a3826", roof: "#5d4a33", stone: "#6b7560", glow: "#b6ff9e", door: "#543d28" },
   "sunbaked-terracotta": { wall: "#c08a5e", mortar: "#8a5f3d", timber: "#7a5230", roof: "#b45f3c", stone: "#cbb59a", glow: "#ffe6b0", door: "#6e4526" },
   "pagoda-lacquer": { wall: "#e8dcc4", mortar: "#b8a888", timber: "#9e2b25", roof: "#1f6f6b", stone: "#a89a80", glow: "#ffd98a", door: "#7e1f1a" },
@@ -94,7 +94,7 @@ function mat(skin: string, kind: "brick" | "shingle" | "flag" | "timber" | "glow
   else if (kind === "slate" || kind === "slate2")
     m = new THREE.MeshStandardMaterial({ color: shade(pal.roof, kind === "slate" ? 1.15 : 0.85), roughness: 0.9 });
   else if (kind === "root")
-    m = new THREE.MeshStandardMaterial({ color: "#2e2118", roughness: 1 });
+    m = new THREE.MeshStandardMaterial({ color: "#41301f", roughness: 1 });
   else if (kind === "cyan")
     m = new THREE.MeshStandardMaterial({ color: "#19e6f2", emissive: "#19e6f2", emissiveIntensity: 1.8, roughness: 0.4 });
   else if (kind === "gold")
@@ -113,7 +113,83 @@ function box(w: number, d: number, h: number, material: THREE.Material, x: numbe
 }
 const cellCentre = (gx: number, gy: number) => ({ x: (gx * CELL + CELL / 2) * LATTICE_S, y: (gy * CELL + CELL / 2) * LATTICE_S });
 
+/* ── ROUND ROOMS FROM 6 TRIANGLES (Nigel, 2026-12-27: "we can
+   make 'round' rooms with 6 triangles"). Six equilateral
+   triangle cells meet at a centre hub; their outer edges are
+   the 6 walls of a hexagonal room. Hub = build-cell centre,
+   corners one cell out at 60-degree steps, rot 0..5 names the
+   sector / outer edge / corner. One piece library: the Hall's
+   towers and a player's round room are the same pieces. ── */
+export const DRUM_RADIUS_CELLS = 2.3;
+export function rotCountFor(kind: string): number {
+  if (kind.endsWith("-triangle-round")) return 6;
+  if (kind === "root-tendril") return 8;
+  return 4;
+}
+const roundCornerXY = (k: number): [number, number] => {
+  const a = (((k % 6) + 6) % 6) * Math.PI / 3;
+  return [Math.cos(a) * CELL_W, Math.sin(a) * CELL_W];
+};
+function sectorShape(rot: number): THREE.Shape {
+  const [ax, ay] = roundCornerXY(rot), [bx, by] = roundCornerXY(rot + 1);
+  const shape = new THREE.Shape();
+  shape.moveTo(0, 0); shape.lineTo(ax, ay); shape.lineTo(bx, by); shape.closePath();
+  return shape;
+}
+/** A tapered limb between two points — root segments, toes,
+ *  corbel timbers. Cylinder axis turned onto the point pair, so
+ *  segments truly join end to end (the old tendril placed loose
+ *  stubs and the roots read messed up). */
+function limb(a: THREE.Vector3, b: THREE.Vector3, r0: number, r1: number,
+  material: THREE.Material, role = ""): THREE.Mesh {
+  const dir = b.clone().sub(a), len = dir.length();
+  const m = new THREE.Mesh(new THREE.CylinderGeometry(r1, r0, len, 8), material);
+  m.position.copy(a).add(b).multiplyScalar(0.5);
+  m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize());
+  m.castShadow = true; m.receiveShadow = true;
+  if (role) m.userData.role = role;
+  return m;
+}
+const V3 = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
+
+function drumGroup(p: SnapPiece): THREE.Group {
+  // The traction-city drum: dark brick courses, teal-lit lower
+  // band, iron rim with cyan rivet orbs, flat flag top the
+  // building stands on. Body hangs below the datum plane, top
+  // disc at wall-base height, so walls stand on it true.
+  const g = new THREE.Group();
+  const { x, y } = cellCentre(p.gx, p.gy);
+  const datumZ = hexZ(p.datumEighths / 8);
+  const R = DRUM_RADIUS_CELLS * CELL_W, H = 0.78;
+  const brickTex = patternTexture(p.skin, "brick").clone();
+  brickTex.repeat.set(14, 1); brickTex.needsUpdate = true;
+  const drumMat = new THREE.MeshStandardMaterial({ map: brickTex, roughness: 0.92 });
+  const body = new THREE.Mesh(new THREE.CylinderGeometry(R, R * 1.02, H, 36, 1, true), drumMat);
+  body.rotation.x = Math.PI / 2; body.position.set(x, y, datumZ - H / 2);
+  body.castShadow = true; body.receiveShadow = true; g.add(body);
+  const teal = new THREE.Mesh(new THREE.CylinderGeometry(R * 1.005, R * 1.025, H * 0.42, 36, 1, true),
+    new THREE.MeshStandardMaterial({ color: "#17454e", emissive: "#0d6e7d", emissiveIntensity: 0.38, roughness: 0.85 }));
+  teal.rotation.x = Math.PI / 2; teal.position.set(x, y, datumZ - H + H * 0.21);
+  teal.receiveShadow = true; g.add(teal);
+  for (const f of [0.42, 0.98]) { // iron course bands
+    const band = new THREE.Mesh(new THREE.TorusGeometry(R * (f > 0.5 ? 1.0 : 1.012), 0.035, 6, 48),
+      new THREE.MeshStandardMaterial({ color: "#26262e", roughness: 0.55, metalness: 0.55 }));
+    band.position.set(x, y, datumZ - H + H * f); band.castShadow = true; g.add(band);
+  }
+  const top = new THREE.Mesh(new THREE.CylinderGeometry(R, R, 0.16 * U, 36), mat(p.skin, "brick"));
+  top.rotation.x = Math.PI / 2; top.position.set(x, y, datumZ + 0.08 * U);
+  top.castShadow = true; top.receiveShadow = true; g.add(top);
+  for (let i = 0; i < 16; i++) { // cyan rivet orbs on the rim
+    const a = (i / 16) * Math.PI * 2;
+    const orb = new THREE.Mesh(new THREE.SphereGeometry(0.045, 8, 6), mat(p.skin, "cyan"));
+    orb.position.set(x + Math.cos(a) * R * 1.01, y + Math.sin(a) * R * 1.01, datumZ - 0.07);
+    g.add(orb);
+  }
+  return g;
+}
+
 function foundationGroup(p: SnapPiece): THREE.Group {
+  if (p.kind === "foundation-drum-round") return drumGroup(p);
   const g = new THREE.Group();
   const datumZ = hexZ(p.datumEighths / 8);
   // Stepped fill: one hex prism per footprint column, from its own
@@ -130,7 +206,28 @@ function foundationGroup(p: SnapPiece): THREE.Group {
     g.add(m);
   }
   const { x, y } = cellCentre(p.gx, p.gy);
-  if (p.kind === "foundation-triangle") {
+  if (p.kind === "foundation-triangle-round") {
+    // One equilateral sixth of a round room: hub to two corners.
+    const geo = new THREE.ExtrudeGeometry(sectorShape(p.rot), { depth: 0.16 * U, bevelEnabled: false });
+    const m = new THREE.Mesh(geo, mat(p.skin, "flag"));
+    m.position.set(x, y, datumZ); m.castShadow = true; m.receiveShadow = true;
+    m.userData.role = "round-triangle";
+    m.userData.hub = [x, y];
+    m.userData.corners = [roundCornerXY(p.rot), roundCornerXY(p.rot + 1)];
+    g.add(m);
+    // Radial seam stones hub->corner, so the 6 triangles read
+    // in plan and the hub junction is visible, not implied.
+    for (const k of [p.rot, p.rot + 1]) {
+      const [cx2, cy2] = roundCornerXY(k);
+      const seam = box(CELL_W, 0.055, 0.035, mat(p.skin, "stone"),
+        x + cx2 / 2, y + cy2 / 2, datumZ + 0.16 * U + 0.017);
+      seam.rotation.z = Math.atan2(cy2, cx2);
+      g.add(seam);
+    }
+    const hubCap = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.11, 0.05, 6), mat(p.skin, "stone"));
+    hubCap.rotation.x = Math.PI / 2; hubCap.position.set(x, y, datumZ + 0.16 * U + 0.025);
+    hubCap.castShadow = true; g.add(hubCap);
+  } else if (p.kind === "foundation-triangle") {
     const shape = new THREE.Shape();
     const hw = CELL_W / 2;
     const corners: [number, number][][] = [
@@ -149,65 +246,135 @@ function foundationGroup(p: SnapPiece): THREE.Group {
   return g;
 }
 
+/** One wall panel in local frame: x along the wall, +y outward,
+ *  z up from the floor. Square edges and round-triangle outer
+ *  edges share this panel — same window, same door, one library.
+ *  Windows are pointed-arch, see-through glass with the interior
+ *  glow behind it and mullions in front — never a yellow block.
+ *  The door is a real arched doorway with a plank leaf. */
+function wallPanel(kind: string, skin: string, doorOpen: boolean): THREE.Group {
+  const g = new THREE.Group();
+  const W = CELL_W, H = LEVEL_H, t = 0.2 * U;
+  const wallMat = mat(skin, "brick");
+  const archPath = (aw: number, sill: number, spring: number, apex: number, PathClass: typeof THREE.Path) => {
+    const path = new PathClass();
+    path.moveTo(-aw / 2, sill); path.lineTo(-aw / 2, spring);
+    path.quadraticCurveTo(-aw / 2, apex - 0.03, 0, apex);
+    path.quadraticCurveTo(aw / 2, apex - 0.03, aw / 2, spring);
+    path.lineTo(aw / 2, sill); path.closePath();
+    return path;
+  };
+  if (kind === "wall" || kind === "wall-triangle-round") {
+    g.add(box(W, t, H, wallMat, 0, 0, H / 2));
+  } else {
+    const isDoor = kind.includes("door");
+    const aw = isDoor ? 0.64 : 0.54, sill = isDoor ? 0 : 0.17;
+    const spring = isDoor ? 0.5 : 0.5, apex = isDoor ? 0.7 : 0.68;
+    const shape = new THREE.Shape();
+    shape.moveTo(-W / 2, 0); shape.lineTo(W / 2, 0); shape.lineTo(W / 2, H); shape.lineTo(-W / 2, H); shape.closePath();
+    shape.holes.push(archPath(aw, sill, spring, apex, THREE.Path));
+    const panel = new THREE.Mesh(new THREE.ExtrudeGeometry(shape, { depth: t, bevelEnabled: false }), wallMat);
+    panel.rotation.x = Math.PI / 2; // shape y -> world z, extrude -> -y
+    panel.position.y = t / 2;
+    panel.castShadow = true; panel.receiveShadow = true;
+    g.add(panel);
+    if (!isDoor) {
+      const glowShape = archPath(aw - 0.05, sill + 0.02, spring, apex - 0.03, THREE.Shape) as THREE.Shape;
+      const glow = new THREE.Mesh(new THREE.ExtrudeGeometry(glowShape, { depth: 0.02, bevelEnabled: false }), mat(skin, "glow"));
+      glow.rotation.x = Math.PI / 2; glow.position.y = -t / 2 - 0.055; // interior glow behind glass
+      g.add(glow);
+      const glassShape = archPath(aw - 0.02, sill + 0.01, spring, apex - 0.015, THREE.Shape) as THREE.Shape;
+      const glass = new THREE.Mesh(new THREE.ExtrudeGeometry(glassShape, { depth: 0.015, bevelEnabled: false }), mat(skin, "glass"));
+      glass.rotation.x = Math.PI / 2; glass.position.y = 0.01; // see-through pane
+      g.add(glass);
+      g.add(box(0.045, 0.05, apex - sill - 0.04, mat(skin, "timber"), 0, t / 2 + 0.005, (sill + apex) / 2)); // mullions
+      g.add(box(aw - 0.04, 0.05, 0.045, mat(skin, "timber"), 0, t / 2 + 0.005, sill + (spring - sill) * 0.55));
+      g.add(box(aw + 0.18, t + 0.1, 0.07, mat(skin, "stone"), 0, 0.02, sill - 0.035)); // sill ledge
+    } else {
+      // Plank leaf on its hinge, swung open into the room when
+      // the door stands open — a real doorway you can see through.
+      const hinge = new THREE.Group();
+      hinge.position.set(-aw / 2, 0, 0);
+      const leafShape = new THREE.Shape();
+      leafShape.moveTo(0, 0); leafShape.lineTo(aw, 0); leafShape.lineTo(aw, spring);
+      leafShape.quadraticCurveTo(aw, apex - 0.03, aw / 2, apex);
+      leafShape.quadraticCurveTo(0, apex - 0.03, 0, spring); leafShape.closePath();
+      const leaf = new THREE.Mesh(new THREE.ExtrudeGeometry(leafShape, { depth: 0.055, bevelEnabled: false }), mat(skin, "door"));
+      leaf.rotation.x = Math.PI / 2; leaf.position.y = 0.028;
+      leaf.castShadow = true; hinge.add(leaf);
+      for (let i = 1; i < 4; i++) // plank grooves
+        hinge.add(box(0.018, 0.02, spring + 0.08, mat(skin, "timber"), (i * aw) / 4, 0.04, (spring + 0.08) / 2));
+      for (const bz of [0.16, 0.46]) // iron bands
+        hinge.add(box(aw - 0.04, 0.025, 0.055,
+          new THREE.MeshStandardMaterial({ color: "#33333a", roughness: 0.6, metalness: 0.5 }),
+          aw / 2, 0.045, bz));
+      const knob = new THREE.Mesh(new THREE.SphereGeometry(0.04, 10, 8), mat(skin, "gold"));
+      knob.position.set(aw - 0.1, 0.07, 0.34); hinge.add(knob);
+      if (doorOpen) hinge.rotation.z = -1.85;
+      g.add(hinge);
+      g.add(box(aw + 0.3, t + 0.16, 0.08, mat(skin, "stone"), 0, 0.03, -0.04)); // threshold step
+    }
+  }
+  // Timber band along the top of every wall piece.
+  g.add(box(W, 0.24 * U, 0.14 * U, mat(skin, "timber"), 0, 0, H - 0.02 * U));
+  return g;
+}
+
 function wallGroup(p: SnapPiece): THREE.Group {
   const g = new THREE.Group();
   const { x, y } = cellCentre(p.gx, p.gy);
   const baseZ = hexZ(p.datumEighths / 8) + 0.16 * U + (p.level - 1) * LEVEL_H;
-  const horiz = p.rot === 0 || p.rot === 2;
+  if (p.kind.endsWith("-triangle-round")) {
+    // Outer edge rot of the hexagonal room: midpoint one apothem
+    // from the hub, panel turned so +y faces outward.
+    const phi = (30 + 60 * p.rot) * Math.PI / 180;
+    const apothem = CELL_W * Math.cos(Math.PI / 6);
+    const panel = wallPanel(p.kind, p.skin, p.doorOpen);
+    panel.position.set(x + Math.cos(phi) * apothem, y + Math.sin(phi) * apothem, baseZ);
+    panel.rotation.z = phi - Math.PI / 2;
+    g.add(panel);
+    return g;
+  }
   const ex = x + (p.rot === 1 ? CELL_W / 2 : p.rot === 3 ? -CELL_W / 2 : 0);
   const ey = y + (p.rot === 0 ? CELL_W / 2 : p.rot === 2 ? -CELL_W / 2 : 0);
-  const t = 0.18 * U;
-  const wallMat = mat(p.skin, "brick");
-  if (p.kind === "wall") {
-    g.add(box(horiz ? CELL_W : t, horiz ? t : CELL_W, LEVEL_H, wallMat, ex, ey, baseZ + LEVEL_H / 2));
-  } else if (p.kind === "window") {
-    // Sill, lintel and side cheeks around a glowing arch window.
-    const seg = (w: number, d: number, h: number, ox: number, oy: number, oz: number, material = wallMat) =>
-      g.add(box(w, d, h, material, ex + ox, ey + oy, baseZ + oz));
-    if (horiz) {
-      seg(CELL_W, t, 0.45 * U, 0, 0, 0.225 * U); seg(CELL_W, t, 0.35 * U, 0, 0, LEVEL_H - 0.175 * U);
-      seg(0.8 * U, t, LEVEL_H - 0.8 * U, -CELL_W / 2 + 0.4 * U, 0, LEVEL_H / 2); seg(0.8 * U, t, LEVEL_H - 0.8 * U, CELL_W / 2 - 0.4 * U, 0, LEVEL_H / 2);
-      seg(CELL_W - 2.1 * U, 0.03 * U, LEVEL_H - 1.05 * U, 0, 0.05 * U, LEVEL_H / 2, mat(p.skin, "glow")); // interior glow behind glass
-      seg(CELL_W - 1.6 * U, 0.05 * U, LEVEL_H - 0.8 * U, 0, -0.02 * U, LEVEL_H / 2, mat(p.skin, "glass"));
-      seg(0.07 * U, 0.1 * U, LEVEL_H - 0.8 * U, 0, -0.03 * U, LEVEL_H / 2, mat(p.skin, "timber")); // mullions
-      seg(CELL_W - 1.6 * U, 0.1 * U, 0.07 * U, 0, -0.03 * U, LEVEL_H / 2, mat(p.skin, "timber"));
-    } else {
-      seg(t, CELL_W, 0.45 * U, 0, 0, 0.225 * U); seg(t, CELL_W, 0.35 * U, 0, 0, LEVEL_H - 0.175 * U);
-      seg(t, 0.8 * U, LEVEL_H - 0.8 * U, 0, -CELL_W / 2 + 0.4 * U, LEVEL_H / 2); seg(t, 0.8 * U, LEVEL_H - 0.8 * U, 0, CELL_W / 2 - 0.4 * U, LEVEL_H / 2);
-      seg(0.03 * U, CELL_W - 2.1 * U, LEVEL_H - 1.05 * U, 0.05 * U, 0, LEVEL_H / 2, mat(p.skin, "glow"));
-      seg(0.05 * U, CELL_W - 1.6 * U, LEVEL_H - 0.8 * U, -0.02 * U, 0, LEVEL_H / 2, mat(p.skin, "glass"));
-      seg(0.1 * U, 0.07 * U, LEVEL_H - 0.8 * U, -0.03 * U, 0, LEVEL_H / 2, mat(p.skin, "timber"));
-      seg(0.1 * U, CELL_W - 1.6 * U, 0.07 * U, -0.03 * U, 0, LEVEL_H / 2, mat(p.skin, "timber"));
-    }
-  } else if (p.kind === "door") {
-    const seg = (w: number, d: number, h: number, ox: number, oy: number, oz: number, material = wallMat) =>
-      g.add(box(w, d, h, material, ex + ox, ey + oy, baseZ + oz));
-    if (horiz) {
-      seg(CELL_W, t, 0.3 * U, 0, 0, LEVEL_H - 0.15 * U);
-      seg(0.85 * U, t, LEVEL_H, -CELL_W / 2 + 0.425 * U, 0, LEVEL_H / 2); seg(0.85 * U, t, LEVEL_H, CELL_W / 2 - 0.425 * U, 0, LEVEL_H / 2);
-    } else {
-      seg(t, CELL_W, 0.3 * U, 0, 0, LEVEL_H - 0.15 * U);
-      seg(t, 0.85 * U, LEVEL_H, 0, -CELL_W / 2 + 0.425 * U, LEVEL_H / 2); seg(t, 0.85 * U, LEVEL_H, 0, CELL_W / 2 - 0.425 * U, LEVEL_H / 2);
-    }
-    // The door leaf itself, hinged: shut in its frame, open swung in.
-    const leafW = CELL_W - 1.7 * U;
-    const hinge = new THREE.Group();
-    for (let i = 0; i < 4; i++) { // plank door, not a slab
-      const at = (i + 0.5) * leafW / 4;
-      hinge.add(box(horiz ? leafW / 4 - 0.015 : 0.09 * U, horiz ? 0.09 * U : leafW / 4 - 0.015,
-        LEVEL_H - 0.3 * U, mat(p.skin, i % 2 ? "timber" : "door"),
-        horiz ? at : 0, horiz ? 0 : at, (LEVEL_H - 0.3 * U) / 2));
-    }
-    for (const bz of [0.28, 0.72]) // iron bands
-      hinge.add(box(horiz ? leafW : 0.12 * U, horiz ? 0.12 * U : leafW, 0.07 * U,
-        new THREE.MeshStandardMaterial({ color: "#33333a", roughness: 0.6, metalness: 0.5 }),
-        horiz ? leafW / 2 : 0, horiz ? 0 : leafW / 2, (LEVEL_H - 0.3 * U) * bz));
-    hinge.position.set(horiz ? ex - leafW / 2 : ex, horiz ? ey : ey - leafW / 2, baseZ);
-    if (p.doorOpen) hinge.rotation.z = horiz ? -1.9 : 1.9;
-    g.add(hinge);
+  const panel = wallPanel(p.kind, p.skin, p.doorOpen);
+  panel.position.set(ex, ey, baseZ);
+  panel.rotation.z = [0, -Math.PI / 2, Math.PI, Math.PI / 2][p.rot];
+  g.add(panel);
+  return g;
+}
+
+function stepsGroup(p: SnapPiece): THREE.Group {
+  // Stone steps descending outward from the cell edge, drum
+  // height in three treads. rot faces outward like a wall.
+  const g = new THREE.Group();
+  const { x, y } = cellCentre(p.gx, p.gy);
+  const baseZ = hexZ(p.datumEighths / 8);
+  const local = new THREE.Group();
+  for (let i = 0; i < 3; i++) {
+    const top = 0.78 - i * 0.26;
+    local.add(box(0.95, 0.3, top, mat(p.skin, "stone"), 0, 0.15 + i * 0.29, top / 2));
   }
-  // Timber band along the top of every wall piece.
-  g.add(box(horiz ? CELL_W : 0.24 * U, horiz ? 0.24 * U : CELL_W, 0.14 * U, mat(p.skin, "timber"), ex, ey, baseZ + LEVEL_H - 0.02 * U));
+  local.position.set(x, y, baseZ);
+  local.rotation.z = [0, -Math.PI / 2, Math.PI, Math.PI / 2][p.rot];
+  g.add(local);
+  return g;
+}
+function corbelGroup(p: SnapPiece): THREE.Group {
+  // Diagonal corbel timber: bites the wall low, carries the
+  // overhanging floor edge high and outward. rot faces outward.
+  const g = new THREE.Group();
+  const { x, y } = cellCentre(p.gx, p.gy);
+  const baseZ = hexZ(p.datumEighths / 8) + 0.16 * U + (p.level - 1) * LEVEL_H;
+  const ex = x + (p.rot === 1 ? CELL_W / 2 : p.rot === 3 ? -CELL_W / 2 : 0);
+  const ey = y + (p.rot === 0 ? CELL_W / 2 : p.rot === 2 ? -CELL_W / 2 : 0);
+  const local = new THREE.Group();
+  local.add(limb(V3(0, -0.05, 0.02), V3(0, 0.52, 0.62), 0.075, 0.06, mat(p.skin, "timber")));
+  local.add(box(0.16, 0.14, 0.2, mat(p.skin, "timber"), 0, -0.02, 0.08));
+  local.add(box(0.18, 0.5, 0.09, mat(p.skin, "timber"), 0, 0.3, 0.66));
+  local.position.set(ex, ey, baseZ);
+  local.rotation.z = [0, -Math.PI / 2, Math.PI, Math.PI / 2][p.rot];
+  g.add(local);
   return g;
 }
 
@@ -281,7 +448,7 @@ function spireGroup(p: SnapPiece): THREE.Group {
   const g = new THREE.Group();
   const { x, y } = cellCentre(p.gx, p.gy);
   const baseZ = hexZ(p.datumEighths / 8) + 0.16 * U + p.level * LEVEL_H;
-  const R = CELL_W * 0.82, H = 3.2;
+  const R = CELL_W * 0.87, H = 3.2; // to the hex apothem, centred on the hub
   // crenellated crown ring the spire stands in
   for (let i = 0; i < 14; i++) {
     const a = (i / 14) * Math.PI * 2;
@@ -295,11 +462,11 @@ function spireGroup(p: SnapPiece): THREE.Group {
   // staggered, width following circumference (Blender law):
   // tile length axis up-slope, thickness on the surface normal,
   // length 1.55x course spacing, slight kick bottom-edge proud.
-  const slopeLen = Math.hypot(R, H), rows = 13, tileLen = (slopeLen / rows) * 1.55, KICK = 0.055;
+  const slopeLen = Math.hypot(R, H), rows = 12, tileLen = (slopeLen / rows) * 1.55, KICK = 0.055;
   let seed = 11; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
   for (let row = 0; row < rows; row++) {
     const t = (row + 0.5) / rows, rr = R * (1 - t), zc = baseZ + t * H;
-    const around = Math.max(6, Math.round((2 * Math.PI * Math.max(rr, 0.05)) / 0.21));
+    const around = Math.max(6, Math.round((2 * Math.PI * Math.max(rr, 0.05)) / 0.26));
     const len = Math.min(tileLen, (slopeLen * (1 - t) + 0.04) * 1.35);
     for (let i = 0; i < around; i++) {
       const a = ((i + (row % 2) * 0.5) / around) * Math.PI * 2;
@@ -325,99 +492,156 @@ function spireGroup(p: SnapPiece): THREE.Group {
   orb.position.set(x, y, baseZ + H + 0.24); g.add(orb);
   return g;
 }
+/* THE ROOT TENDRIL, repaired to the Blender form (Nigel,
+   2026-12-27: "the tree roots got messed up"). The fault: loose
+   stub segments placed inside the foundation rim, disconnected,
+   toes floating short of the ground, nothing to emerge from.
+   Now one chained leg: hip embedded in the drum/base rim,
+   leaning outward-down through knee and ankle with a segmented
+   taper thick at the hip to thin at the ankle, four toes
+   splaying fanwise from the ankle with tips on the ground,
+   cyan orbs at the toes. rot 0..7 faces outward in 45-degree
+   steps (rot 0 = front, -y), so eight legs ring a drum. The
+   player piece and the Hall's legs are this same piece. */
+export const TENDRIL_FORM = {
+  hip: [-0.42, 0, 0.8], knee: [-0.05, 0.03, 0.58],
+  mid: [0.22, -0.02, 0.34], ankle: [0.42, 0, 0.15],
+  radii: [0.28, 0.215, 0.155, 0.105], // hip -> ankle taper
+  toeAngles: [-0.42, -0.14, 0.14, 0.42], toeReach: 0.72, toeTipZ: 0.015,
+};
 function tendrilGroup(p: SnapPiece): THREE.Group {
   const g = new THREE.Group();
   const { x, y } = cellCentre(p.gx, p.gy);
   const baseZ = hexZ(p.datumEighths / 8);
-  const a = p.rot * Math.PI / 2 - Math.PI / 2; // rot 0 faces +y, 1 +x, 2 -y, 3 -x
-  const ca = Math.cos(a), sa = Math.sin(a);
-  for (let sIdx = 0; sIdx < 4; sIdx++) {
-    const f = sIdx / 3, r = -0.25 + f * 0.75, z = baseZ + 0.62 - f * 0.5;
-    const seg = new THREE.Mesh(new THREE.CylinderGeometry(0.13 - f * 0.05, 0.16 - f * 0.05, 0.42, 7), mat(p.skin, "root"));
-    seg.rotation.x = Math.PI / 2;
-    const holder = new THREE.Group(); holder.add(seg);
-    holder.rotation.y = 0; holder.rotation.z = a + Math.PI / 2;
-    seg.position.set(0, 0, 0);
-    holder.position.set(x + ca * r, y + sa * r, z);
-    holder.rotateY(0.85); // lean outward-down
-    seg.castShadow = true;
-    g.add(holder);
+  const local = new THREE.Group();
+  const root = mat(p.skin, "root");
+  const root2 = new THREE.MeshStandardMaterial({ color: "#5a4230", roughness: 1 });
+  const F = TENDRIL_FORM;
+  const pts = [F.hip, F.knee, F.mid, F.ankle].map((q) => V3(q[0], q[1], q[2]));
+  // Root crown the leg emerges from — buried in the drum wall
+  // on the Hall, a root flare mound when a player plants one.
+  const crown = new THREE.Mesh(new THREE.SphereGeometry(0.34, 10, 8), root);
+  crown.scale.set(1.15, 0.95, 1.45); crown.position.set(-0.3, 0, 0.46);
+  crown.castShadow = true; crown.receiveShadow = true; local.add(crown);
+  for (let i = 0; i < 3; i++) {
+    local.add(limb(pts[i], pts[i + 1], F.radii[i], F.radii[i + 1], i % 2 ? root2 : root,
+      i === 0 ? "root-hip" : ""));
+    const knuckle = new THREE.Mesh(new THREE.SphereGeometry(F.radii[i + 1] * 1.04, 9, 7), i % 2 ? root : root2);
+    knuckle.position.copy(pts[i + 1]); knuckle.castShadow = true; local.add(knuckle);
   }
-  for (let tIdx = -1; tIdx <= 1; tIdx++) {
-    const ta = a + tIdx * 0.3;
-    const toe = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.06, 0.42, 6), mat(p.skin, "root"));
-    toe.rotation.x = Math.PI / 2;
-    const holder = new THREE.Group(); holder.add(toe);
-    holder.rotation.z = ta + Math.PI / 2; holder.rotateY(1.25);
-    holder.position.set(x + Math.cos(ta) * 0.55, y + Math.sin(ta) * 0.55, baseZ + 0.06);
-    g.add(holder);
-  }
-  const orb = new THREE.Mesh(new THREE.SphereGeometry(0.07, 10, 8), mat(p.skin, "cyan"));
-  orb.position.set(x + ca * 0.62, y + sa * 0.62, baseZ + 0.16); g.add(orb);
+  const ankle = pts[3];
+  F.toeAngles.forEach((ta, ti) => {
+    const dir = V3(Math.cos(ta), Math.sin(ta), 0);
+    const toeMid = ankle.clone().add(dir.clone().multiplyScalar(0.28)); toeMid.z = 0.07;
+    const tip = ankle.clone().add(dir.clone().multiplyScalar(F.toeReach)); tip.z = F.toeTipZ;
+    local.add(limb(ankle, toeMid, 0.085, 0.055, ti % 2 ? root2 : root));
+    const tipMesh = limb(toeMid, tip, 0.055, 0.02, ti % 2 ? root : root2, "root-toe-tip");
+    tipMesh.userData.tip = [tip.x, tip.y, tip.z];
+    local.add(tipMesh);
+    if (ti === 1 || ti === 2) { // cyan orbs nestled at the toes
+      const orb = new THREE.Mesh(new THREE.SphereGeometry(ti === 1 ? 0.058 : 0.042, 10, 8), mat(p.skin, "cyan"));
+      orb.position.copy(tip).add(V3(0.05, ti === 1 ? -0.09 : 0.09, 0.075));
+      local.add(orb);
+    }
+  });
+  local.position.set(x, y, baseZ);
+  local.rotation.z = -Math.PI / 2 + p.rot * Math.PI / 4;
+  g.add(local);
   return g;
 }
 
 /* ── THE CHAMPIONS HALL, composed of build-system snap pieces
-   (Nigel, 2026-12-27). One piece library: foundations, walls,
-   window walls (see-through glass), door wall, corner posts,
-   floors, shingle roofs + triangle pieces, spires, tendrils —
-   dark gothic skin, base 90% of its territory, overhanging
-   room tiers, level rooms, height reveal while rising. ── */
+   (Nigel, 2026-12-27). Round towers of 6 triangle cells with
+   walls/windows on the 6 outer edges and shingle spires centred
+   on the hub; rectangular overhanging room tiers where the form
+   wants square; the whole standing in a round drum base 90% of
+   its territory, eight root-tendril legs emerging from the drum
+   rim, toes gripping the ground, stone steps to the open plank
+   door. Dark gothic skin, height reveal while rising. ── */
 export function championsHallGroup(cx: number, cy: number, crown: number, level = 4, buildFrac = 1): THREE.Group {
-  const skin = "dark-gothic", datumEighths = Math.round(crown * 8);
+  const skin = "dark-gothic";
+  const groundEighths = Math.round(crown * 8);
+  const drumEighths = groundEighths + 23; // drum top plane, 0.78 above ground
   const pieces: SnapPiece[] = [];
   let id = -1000;
-  const add = (kind: string, gx: number, gy: number, lvl: number, rot = 0, doorOpen = false) =>
+  const add = (kind: string, gx: number, gy: number, lvl: number, rot = 0, doorOpen = false, datum = drumEighths) =>
     pieces.push({ id: id--, buildingId: null, kind, skin, gx, gy, level: lvl, rot, state: "standing",
-      progress: 1, costWood: 0, costStone: 0, fillEighths: 0, datumEighths, footprint: [],
+      progress: 1, costWood: 0, costStone: 0, fillEighths: 0, datumEighths: datum, footprint: [],
       territories: [], builderId: null, doorOpen });
-  // foundation disc: 5 cells across = 88% of territory, scaled to 90%
-  for (let gy = -2; gy <= 2; gy++) {
-    const half = Math.abs(gy) === 2 ? 1 : 2;
-    for (let gx = -half; gx <= half; gx++) add("foundation-square", gx, gy, 0);
+  add("foundation-drum-round", 0, 0, 0);
+  // Eight root legs ring the drum, flanking the front steps:
+  // origins on the rim so each hip is embedded in the drum wall.
+  const drumR = DRUM_RADIUS_CELLS * CELL_W;
+  for (let k = 0; k < 8; k++) {
+    const theta = (22.5 + 45 * k) * Math.PI / 180;
+    const ox = Math.cos(theta) * (drumR - 0.12), oy = Math.sin(theta) * (drumR - 0.12);
+    const rot = ((Math.round((theta + Math.PI / 2) / (Math.PI / 4)) % 8) + 8) % 8;
+    add("root-tendril", ox / CELL_W, oy / CELL_W, 0, rot, false, groundEighths);
   }
-  // root tendrils gripping the base rim
-  for (const [gx, gy, rot] of [[-2, -1, 3], [2, -1, 1], [-2, 1, 3], [2, 1, 1], [-1, -2, 2], [1, -2, 2], [-1, 2, 0], [1, 2, 0]] as const)
-    add("root-tendril", gx, gy, 0, rot);
-  const tiers = Math.min(4, 1 + Math.floor(Math.max(1, Math.min(10, level)) / 3));
-  const tower = (gx: number, gy: number, topLevel: number) => {
+  add("steps", 0, -2.02, 0, 2, false, groundEighths);
+  const tiers = Math.min(4, 2 + Math.floor(Math.max(1, Math.min(10, level)) / 2));
+  // A round tower: 6 triangle foundations at the hub, each
+  // storey a ring of 6 outer-edge pieces, corner posts on the
+  // front corners, triangle floors capping it, spire on the hub.
+  const roundTower = (gx: number, gy: number, topLevel: number, windowEdges: number[]) => {
+    for (let rot = 0; rot < 6; rot++) add("foundation-triangle-round", gx, gy, 0, rot);
     for (let lvl = 1; lvl <= topLevel; lvl++) {
-      add("window", gx, gy, lvl, 2);       // front
-      add(lvl % 2 ? "wall" : "window", gx, gy, lvl, 1);       // east
-      add("wall", gx, gy, lvl, 0); add("wall", gx, gy, lvl, 3);
-      if (lvl % 2 === 1) for (let r = 0; r < 4; r++) add("corner-post", gx, gy, lvl, r);
+      for (let rot = 0; rot < 6; rot++)
+        add(windowEdges.includes(rot) ? "window-triangle-round" : "wall-triangle-round", gx, gy, lvl, rot);
+      if (lvl % 2 === 1) for (const rot of [3, 4, 5, 0]) add("corner-post-triangle-round", gx, gy, lvl, rot);
     }
+    for (let rot = 0; rot < 6; rot++) add("floor-triangle-round", gx, gy, topLevel, rot);
     add("roof-spire-shingle", gx, gy, topLevel);
   };
-  tower(1, 1, 7 + Math.floor(level / 3));   // east, tallest
-  tower(-1, 1, 6);                          // west
-  tower(0, 1, 6);                           // keep between them
-  // ground floor front: real door centre, windows beside
+  const mainTop = 6 + Math.floor(level / 4);   // east, tallest
+  const secondTop = 5 + Math.floor(level / 4); // behind, west
+  roundTower(1, 0, mainTop, [3, 4, 5]);
+  roundTower(-1, 1, secondTop, [4, 5]);
+  // Ground floor front: open plank door centre, window beside.
   add("door", 0, -1, 1, 2, true);
-  add("window", -1, -1, 1, 2); add("window", 1, -1, 1, 2);
-  add("wall", -1, -1, 1, 3); add("wall", 1, -1, 1, 1);
-  add("wall", -1, -1, 1, 0); add("wall", 0, -1, 1, 0); add("wall", 1, -1, 1, 0);
-  // overhanging room tiers up the front
+  add("window", -1, -1, 1, 2);
+  add("wall", -1, -1, 1, 3); add("wall", -1, -1, 1, 0); add("wall", 0, -1, 1, 0);
+  // West stack between second tower and tiers.
+  for (let lvl = 1; lvl <= 4; lvl++) {
+    add("window", -1, 0, lvl, 3);
+    add("wall", -1, 0, lvl, 2); add("wall", -1, 0, lvl, 0); add("wall", -1, 0, lvl, 1);
+  }
+  add("roof-shingle", -1, 0, 4, 1);
+  // Overhanging rectangular room tiers up the front, corbels
+  // under each floor, balcony slabs at the middle tiers.
   for (let t = 0; t < tiers; t++) {
     const lvl = 2 + t;
-    for (const gx of [-1, 0, 1]) {
+    for (const gx of [-1, 0]) {
       add("floor", gx, -1, lvl - 1);
       add("window", gx, -1, lvl, 2);
       add("wall", gx, -1, lvl, 0);
+      add("corbel", gx - 0.3, -1, lvl - 1, 2);
+      add("corbel", gx + 0.3, -1, lvl - 1, 2);
+      if (t === 1 || t === 2) {
+        add("floor", gx, -2, lvl - 1); // balcony slab
+        add("corner-post", gx, -2, lvl, 2);
+        add("corner-post", gx, -2, lvl, 3);
+        add("corbel", gx - 0.3, -2, lvl - 1, 2);
+        add("corbel", gx + 0.3, -2, lvl - 1, 2);
+      }
     }
-    add("wall", -1, -1, lvl, 3); add("wall", 1, -1, lvl, 1);
-    add("corner-post", -1, -1, lvl, 2); add("corner-post", 1, -1, lvl, 3);
+    add("wall", -1, -1, lvl, 3); add("wall", 0, -1, lvl, 1);
+    add("corner-post", -1, -1, lvl, 2); add("corner-post", 0, -1, lvl, 3);
     if (t === tiers - 1) {
-      for (const gx of [-1, 0, 1]) add("roof-shingle", gx, -1, lvl);
+      for (const gx of [-1, 0]) add("roof-shingle", gx, -1, lvl);
       add("roof-triangle-shingle", -1, -1, lvl, 3);
-      add("roof-triangle-shingle", 1, -1, lvl, 1);
+      add("roof-triangle-shingle", 0, -1, lvl, 1);
     }
   }
-  // side rooms jutting at odd heights, shingle roofs
-  add("window", 2, -1, 3, 2); add("wall", 2, -1, 3, 1); add("wall", 2, -1, 3, 0); add("wall", 2, -1, 3, 3);
-  add("roof-shingle", 2, -1, 3);
-  add("window", -2, 0, 4, 3); add("wall", -2, 0, 4, 2); add("wall", -2, 0, 4, 0); add("wall", -2, 0, 4, 1);
-  add("roof-shingle", -2, 0, 4, 1);
+  // Side rooms jutting at odd heights, shingle roofs, corbels.
+  add("window", 2, 0, 5, 1); add("window", 2, 0, 5, 2);
+  add("wall", 2, 0, 5, 0); add("wall", 2, 0, 5, 3);
+  add("roof-shingle", 2, 0, 5, 1);
+  add("corbel", 2, -0.3, 4, 1); add("corbel", 2, 0.3, 4, 1); add("corbel", 1.7, 0, 4, 2);
+  add("window", -2, -1, 5, 2); add("window", -2, -1, 5, 3);
+  add("wall", -2, -1, 5, 0); add("wall", -2, -1, 5, 1);
+  add("roof-shingle", -2, -1, 5);
+  add("corbel", -2.3, -1, 4, 2); add("corbel", -1.7, -1, 4, 2);
   const maxLevel = Math.max(...pieces.map((p) => p.level));
   const shown = buildFrac >= 1 ? pieces : pieces.filter((p) => p.level <= Math.max(1, maxLevel * buildFrac));
   const g = new THREE.Group();
@@ -427,28 +651,206 @@ export function championsHallGroup(cx: number, cy: number, crown: number, level 
     if (piece) { piece.traverse((o) => { if ((o as THREE.Mesh).isMesh) meshes++; }); g.add(piece); }
   }
   const centre = cellCentre(0, 0);
-  const baseDiameter = 5 * CELL_W;
-  const scale = (8.05 * 0.90) / baseDiameter; // base = 90% of territory
+  const baseDiameter = 2 * drumR;
+  const scale = (8.05 * 0.90) / baseDiameter; // drum base = 90% of territory
   g.scale.set(scale, scale, 1);
   g.position.set(cx - centre.x * scale, cy - centre.y * scale, 0);
-  const light = new THREE.PointLight(0xffb84d, 55, 20, 1.8);
-  light.position.set(cx, cy - 4, hexZ(crown) + 4);
+  const light = new THREE.PointLight(0xffb84d, 38, 20, 1.8);
+  light.position.set(cx, cy - 4, hexZ(crown) + 4.2);
   g.add(light);
+  const cyanLight = new THREE.PointLight(0x19c8d8, 16, 10, 1.9);
+  cyanLight.position.set(cx + 3.4, cy - 3.6, hexZ(crown) + 0.8);
+  g.add(cyanLight);
+  // Census measured from the emitted geometry, not the constants.
+  g.updateMatrixWorld(true);
   const kinds: Record<string, number> = {};
   for (const p of shown) kinds[p.kind] = (kinds[p.kind] ?? 0) + 1;
+  const hubs = new Map<string, number>();
+  for (const p of shown) if (p.kind === "foundation-triangle-round")
+    hubs.set(p.gx + "," + p.gy, (hubs.get(p.gx + "," + p.gy) ?? 0) + 1);
+  let hubDeviation = 0, toeGroundDeviation = 0, toeCount = 0, hipEmbedded = Infinity;
+  const groundZ = hexZ(crown), tmp = new THREE.Vector3();
+  g.traverse((o) => {
+    const m = o as THREE.Mesh;
+    if (!m.isMesh) return;
+    if (m.userData.role === "round-triangle") {
+      const [hx, hy] = m.userData.hub as number[];
+      for (const [ox, oy] of m.userData.corners as number[][]) {
+        tmp.set(hx + ox, hy + oy, 0).applyMatrix4(g.matrixWorld);
+        const ex = cx + (hx + ox - centre.x) * scale, ey = cy + (hy + oy - centre.y) * scale;
+        hubDeviation = Math.max(hubDeviation, Math.hypot(tmp.x - ex, tmp.y - ey));
+      }
+    }
+    if (m.userData.role === "root-toe-tip") {
+      const [tx, ty, tz] = m.userData.tip as number[];
+      tmp.set(tx, ty, tz).applyMatrix4(m.parent!.matrixWorld);
+      toeGroundDeviation = Math.max(toeGroundDeviation, Math.abs(tmp.z - groundZ - TENDRIL_FORM.toeTipZ));
+      toeCount++;
+    }
+    if (m.userData.role === "root-hip") {
+      tmp.set(TENDRIL_FORM.hip[0], TENDRIL_FORM.hip[1], TENDRIL_FORM.hip[2]).applyMatrix4(m.parent!.matrixWorld);
+      const radial = Math.hypot(tmp.x - cx, tmp.y - cy);
+      hipEmbedded = Math.min(hipEmbedded, drumR * scale - radial);
+    }
+  });
+  const ringAt = (gx: number, gy: number, lvl: number) => shown.filter((p) =>
+    (p.kind === "wall-triangle-round" || p.kind === "window-triangle-round" || p.kind === "door-triangle-round")
+    && p.gx === gx && p.gy === gy && p.level === lvl).length;
   (window as unknown as Record<string, unknown>).__v08ChampionsHall = {
     form: "snap-pieces", pieces: shown.length, meshes, kinds,
     baseDiameter: baseDiameter * scale, territoryWidth: 8.05, ratio: 0.90, sprite: false,
     spires: kinds["roof-spire-shingle"] ?? 0, tendrils: kinds["root-tendril"] ?? 0,
-    windows: kinds["window"] ?? 0, doors: kinds["door"] ?? 0, tiers,
+    windows: (kinds["window"] ?? 0) + (kinds["window-triangle-round"] ?? 0), doors: kinds["door"] ?? 0, tiers,
+    roundRooms: [...hubs.values()].filter((n) => n === 6).length,
+    triangleCellsPerRoom: [...hubs.values()],
+    outerEdgePiecesMainStorey: ringAt(1, 0, 1), outerEdgePiecesSecondStorey: ringAt(-1, 1, 1),
+    hubDeviation, toeCount, toeGroundDeviation,
+    hipEmbeddedInDrum: hipEmbedded === Infinity ? 0 : hipEmbedded,
+    taperRatio: TENDRIL_FORM.radii[0] / TENDRIL_FORM.radii[3],
   };
   return g;
 }
 
+/* ── FURNITURE & CRAFTING TABLES (Nigel, 2026-12-27): a house's
+   functions come from what stands inside it. Real forms, no
+   yellow blocks: hearth with living fire and smoke, attunement
+   shrine with element orbs on a rune ring (distinct from the
+   alchemy shrine's standing stones), Awokin forge with anvil
+   and bellows, storage chest, mailbox. ── */
+function flameGroup(scale = 1): THREE.Group {
+  const g = new THREE.Group();
+  const cols = ["#ff7a26", "#ffb03a", "#ffe08a"];
+  for (let i = 0; i < 3; i++) {
+    const cone = new THREE.Mesh(new THREE.ConeGeometry((0.16 - i * 0.04) * scale, (0.52 - i * 0.1) * scale, 7),
+      new THREE.MeshStandardMaterial({ color: cols[i], emissive: cols[i], emissiveIntensity: 1.7 - i * 0.3, roughness: 0.6 }));
+    cone.rotation.x = Math.PI / 2;
+    cone.position.set((i - 1) * 0.07 * scale, (i % 2 ? 0.05 : -0.04) * scale, (0.26 - i * 0.03) * scale);
+    cone.rotation.z = (i - 1) * 0.16;
+    g.add(cone);
+  }
+  const light = new THREE.PointLight(0xff9a3d, 7, 4.5, 1.9);
+  light.position.z = 0.45 * scale; g.add(light);
+  return g;
+}
+function smokeGroup(x: number, y: number, z: number): THREE.Group {
+  const g = new THREE.Group();
+  for (let i = 0; i < 4; i++) {
+    const puff = new THREE.Mesh(new THREE.SphereGeometry(0.09 + i * 0.045, 8, 6),
+      new THREE.MeshStandardMaterial({ color: "#cfd4de", transparent: true, opacity: 0.34 - i * 0.06, roughness: 1, depthWrite: false }));
+    puff.position.set(x + i * 0.07, y - i * 0.03, z + i * 0.22);
+    g.add(puff);
+  }
+  return g;
+}
+function furnitureGroup(p: SnapPiece): THREE.Group {
+  const g = new THREE.Group();
+  const { x, y } = cellCentre(p.gx, p.gy);
+  const baseZ = hexZ(p.datumEighths / 8) + 0.16 * U + (p.level - 1) * LEVEL_H;
+  const local = new THREE.Group();
+  const stone = mat(p.skin, "stone"), timber = mat(p.skin, "timber"), brick = mat(p.skin, "brick");
+  if (p.kind === "hearth") {
+    local.add(box(1.05, 0.62, 0.12, stone, 0, 0, 0.06)); // hearth stone
+    local.add(box(0.18, 0.55, 0.85, brick, -0.44, 0, 0.48));
+    local.add(box(0.18, 0.55, 0.85, brick, 0.44, 0, 0.48));
+    local.add(box(1.06, 0.58, 0.16, brick, 0, 0, 0.93)); // lintel
+    local.add(box(1.16, 0.68, 0.09, timber, 0, 0, 1.05)); // mantel shelf
+    local.add(box(0.5, 0.42, 0.75, brick, 0, -0.04, 1.45)); // chimney breast
+    local.add(box(0.72, 0.1, 0.8, brick, 0, -0.24, 0.46)); // fireback
+    for (let i = 0; i < 3; i++) { // logs
+      const log = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.065, 0.52, 7), mat(p.skin, "root"));
+      log.rotation.z = Math.PI / 2; log.rotation.y = (i - 1) * 0.35;
+      log.position.set(0, (i - 1) * 0.09, 0.17 + (i === 1 ? 0.07 : 0));
+      log.castShadow = true; local.add(log);
+    }
+    const fire = flameGroup(1); fire.position.set(0, 0, 0.14); local.add(fire);
+    local.add(smokeGroup(0, -0.04, 1.95));
+    const kettle = new THREE.Mesh(new THREE.SphereGeometry(0.11, 10, 8),
+      new THREE.MeshStandardMaterial({ color: "#2c2c33", roughness: 0.5, metalness: 0.6 }));
+    kettle.scale.z = 0.85; kettle.position.set(0.34, 0.18, 0.2); local.add(kettle);
+  } else if (p.kind === "attunement-shrine") {
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.52, 0.045, 8, 36),
+      new THREE.MeshStandardMaterial({ color: "#8a7a4a", emissive: "#c9a227", emissiveIntensity: 0.55, roughness: 0.5, metalness: 0.5 }));
+    ring.position.z = 0.1; local.add(ring);
+    const plinth = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.44, 0.3, 6), stone);
+    plinth.rotation.x = Math.PI / 2; plinth.position.z = 0.15; plinth.castShadow = true; local.add(plinth);
+    const crystal = new THREE.Mesh(new THREE.OctahedronGeometry(0.24),
+      new THREE.MeshStandardMaterial({ color: "#bfefff", emissive: "#57c8e8", emissiveIntensity: 1.15, roughness: 0.2, transparent: true, opacity: 0.92 }));
+    crystal.scale.z = 1.7; crystal.position.z = 0.72; crystal.castShadow = true; local.add(crystal);
+    const elementCols = ["#6a8a4e", "#4e8a9b", "#8d9fd6", "#9c7c4c", "#b8542e"]; // root tide sky stone fire
+    elementCols.forEach((c, i) => {
+      const a = (i / 5) * Math.PI * 2 + 0.4;
+      const orb = new THREE.Mesh(new THREE.SphereGeometry(0.085, 10, 8),
+        new THREE.MeshStandardMaterial({ color: c, emissive: c, emissiveIntensity: 1.25, roughness: 0.35 }));
+      orb.position.set(Math.cos(a) * 0.52, Math.sin(a) * 0.52, 0.34);
+      local.add(orb);
+      const post = box(0.07, 0.07, 0.26, stone, Math.cos(a) * 0.52, Math.sin(a) * 0.52, 0.13);
+      local.add(post);
+    });
+    const light = new THREE.PointLight(0x57c8e8, 6, 4, 1.9);
+    light.position.z = 0.85; local.add(light);
+  } else if (p.kind === "awokin-forge") {
+    local.add(box(1.1, 0.8, 0.5, brick, -0.12, -0.08, 0.25)); // forge body
+    local.add(box(0.9, 0.62, 0.14, stone, -0.12, -0.08, 0.57)); // forge table
+    const hood = new THREE.Mesh(new THREE.ConeGeometry(0.62, 0.75, 4),
+      new THREE.MeshStandardMaterial({ color: "#33333c", roughness: 0.55, metalness: 0.55 }));
+    hood.rotation.x = Math.PI / 2; hood.rotation.y = Math.PI / 4;
+    hood.position.set(-0.12, -0.08, 1.15); hood.castShadow = true; local.add(hood);
+    local.add(box(0.3, 0.3, 0.6, brick, -0.12, -0.08, 1.75)); // chimney
+    const coals = new THREE.Mesh(new THREE.SphereGeometry(0.3, 10, 7),
+      new THREE.MeshStandardMaterial({ color: "#3a1408", emissive: "#ff5a1a", emissiveIntensity: 1.5, roughness: 1 }));
+    coals.scale.set(1.25, 0.95, 0.42); coals.position.set(-0.12, -0.08, 0.66); local.add(coals);
+    const fire = flameGroup(0.8); fire.position.set(-0.12, -0.08, 0.68); local.add(fire);
+    local.add(smokeGroup(-0.12, -0.08, 2.15));
+    // anvil on its stump, horn pointing out
+    const stump = new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.2, 0.34, 9), mat(p.skin, "root"));
+    stump.rotation.x = Math.PI / 2; stump.position.set(0.52, 0.34, 0.17); stump.castShadow = true; local.add(stump);
+    const iron = new THREE.MeshStandardMaterial({ color: "#3d4149", roughness: 0.4, metalness: 0.75 });
+    local.add(box(0.34, 0.16, 0.12, iron, 0.52, 0.34, 0.42));
+    const horn = new THREE.Mesh(new THREE.ConeGeometry(0.075, 0.3, 8), iron);
+    horn.rotation.z = -Math.PI / 2; horn.position.set(0.82, 0.34, 0.42); local.add(horn);
+    const work = box(0.3, 0.05, 0.035,
+      new THREE.MeshStandardMaterial({ color: "#ff8a3a", emissive: "#ff6a1a", emissiveIntensity: 1.6, roughness: 0.5 }),
+      0.52, 0.34, 0.5);
+    work.rotation.z = 0.3; local.add(work); // glowing workpiece
+    // bellows beside the forge
+    const bellows = box(0.5, 0.16, 0.3, mat(p.skin, "door"), -0.62, 0.36, 0.42);
+    bellows.rotation.y = 0.18; local.add(bellows);
+    local.add(box(0.54, 0.05, 0.34, timber, -0.62, 0.36, 0.6));
+    local.add(limb(V3(-0.4, 0.3, 0.42), V3(-0.24, 0.05, 0.55), 0.035, 0.025, iron));
+  } else if (p.kind === "storage-chest") {
+    local.add(box(0.95, 0.55, 0.5, mat(p.skin, "door"), 0, 0, 0.25));
+    const lid = new THREE.Mesh(new THREE.CylinderGeometry(0.29, 0.29, 0.95, 12, 1, false, 0, Math.PI), mat(p.skin, "timber"));
+    lid.rotation.z = Math.PI / 2; lid.rotation.y = Math.PI / 2;
+    lid.position.z = 0.5; lid.castShadow = true; local.add(lid);
+    for (const bx of [-0.32, 0.32]) local.add(box(0.09, 0.58, 0.56,
+      new THREE.MeshStandardMaterial({ color: "#33333a", roughness: 0.5, metalness: 0.6 }), bx, 0, 0.28));
+    local.add(box(0.16, 0.06, 0.2, mat(p.skin, "gold"), 0, 0.3, 0.42)); // lock plate
+    const seam = box(0.9, 0.02, 0.03, mat(p.skin, "glow"), 0, 0.285, 0.5);
+    local.add(seam);
+  } else if (p.kind === "mailbox") {
+    local.add(box(0.12, 0.12, 0.85, timber, 0, 0, 0.42));
+    local.add(box(0.62, 0.42, 0.42, mat(p.skin, "door"), 0, 0, 1.05));
+    const roof = box(0.72, 0.52, 0.08, mat(p.skin, "shingle"), 0, 0, 1.3);
+    roof.rotation.x = 0.0; local.add(roof);
+    local.add(box(0.4, 0.03, 0.07, mat(p.skin, "gold"), 0, 0.22, 1.14)); // letter slot
+    const flag = box(0.04, 0.04, 0.34, new THREE.MeshStandardMaterial({ color: "#c23b2e", roughness: 0.6 }), 0.36, 0, 1.28);
+    local.add(flag);
+    local.add(box(0.2, 0.03, 0.12, new THREE.MeshStandardMaterial({ color: "#c23b2e", roughness: 0.6 }), 0.44, 0, 1.42));
+    const letter = box(0.3, 0.02, 0.2, new THREE.MeshStandardMaterial({ color: "#e8dcc4", roughness: 0.9 }), -0.08, 0.24, 1.02);
+    letter.rotation.x = -0.25; local.add(letter);
+  }
+  local.position.set(x, y, baseZ);
+  local.rotation.z = [0, -Math.PI / 2, Math.PI, Math.PI / 2][p.rot] ?? 0;
+  g.add(local);
+  return g;
+}
 export function snapPieceGroup(p: SnapPiece): THREE.Group | null {
   let piece: THREE.Group | null = null;
   if (p.kind.startsWith("foundation")) piece = foundationGroup(p);
-  else if (["wall", "door", "window"].includes(p.kind)) piece = wallGroup(p);
+  else if (["wall", "door", "window", "wall-triangle-round", "door-triangle-round", "window-triangle-round"].includes(p.kind)) piece = wallGroup(p);
+  else if (["hearth", "attunement-shrine", "awokin-forge", "storage-chest", "mailbox"].includes(p.kind)) piece = furnitureGroup(p);
+  else if (p.kind === "steps") piece = stepsGroup(p);
+  else if (p.kind === "corbel") piece = corbelGroup(p);
   else if (p.kind === "roof-spire-shingle") piece = spireGroup(p);
   else if (p.kind.startsWith("roof")) piece = roofGroup(p);
   else if (p.kind === "alchemy-shrine") piece = shrineGroup(p);
@@ -458,6 +860,24 @@ export function snapPieceGroup(p: SnapPiece): THREE.Group | null {
     piece = new THREE.Group();
     piece.add(box(CELL_W, CELL_W, 0.14 * U, mat(p.skin, "timber"), x, y,
       hexZ(p.datumEighths / 8) + 0.16 * U + p.level * LEVEL_H));
+  } else if (p.kind === "floor-triangle-round") {
+    const { x, y } = cellCentre(p.gx, p.gy);
+    piece = new THREE.Group();
+    const geo = new THREE.ExtrudeGeometry(sectorShape(p.rot), { depth: 0.14 * U, bevelEnabled: false });
+    const m = new THREE.Mesh(geo, mat(p.skin, "timber"));
+    m.position.set(x, y, hexZ(p.datumEighths / 8) + 0.16 * U + p.level * LEVEL_H - 0.07 * U);
+    m.castShadow = true; m.receiveShadow = true;
+    piece.add(m);
+  } else if (p.kind === "corner-post-triangle-round") {
+    const { x, y } = cellCentre(p.gx, p.gy);
+    const [ox, oy] = roundCornerXY(p.rot);
+    piece = new THREE.Group();
+    const post = box(0.2 * U, 0.2 * U, LEVEL_H, mat(p.skin, "timber"), x + ox, y + oy,
+      hexZ(p.datumEighths / 8) + 0.16 * U + (p.level - 1) * LEVEL_H + LEVEL_H / 2);
+    post.rotation.z = p.rot * Math.PI / 3;
+    piece.add(post);
+    piece.add(box(0.34 * U, 0.34 * U, 0.16 * U, mat(p.skin, "stone"), x + ox, y + oy,
+      hexZ(p.datumEighths / 8) + 0.16 * U + (p.level - 1) * LEVEL_H + 0.08 * U));
   } else if (p.kind === "corner-post") {
     const { x, y } = cellCentre(p.gx, p.gy);
     const cx = x + (p.rot === 1 || p.rot === 2 ? CELL_W / 2 : -CELL_W / 2);
@@ -568,21 +988,22 @@ export function ghostGroup(kind: string, skin: string, gx: number, gy: number, l
     opacity: colour === "green" ? 0.95 : colour === "yellow" ? 0.85 : colour === "red" ? 0.75 : 0.6,
     side: THREE.DoubleSide, depthWrite: false });
   const ringZ = hexZ(datumEighths / 8) + 0.22 * U + Math.max(0, level - 1) * LEVEL_H;
+  const roundKind = kind.endsWith("-triangle-round") || kind === "foundation-drum-round";
   const mkRing = (inner: number, outer: number, thetaStart = 0, thetaLength = Math.PI * 2) => {
-    const r = new THREE.Mesh(new THREE.RingGeometry(inner, outer, 4, 1, thetaStart, thetaLength), ringMat);
-    r.rotation.z = Math.PI / 4;
+    const r = new THREE.Mesh(new THREE.RingGeometry(inner, outer, roundKind ? 6 : 4, 1, thetaStart, thetaLength), ringMat);
+    r.rotation.z = roundKind ? 0 : Math.PI / 4;
     r.position.set(x, y, ringZ);
     r.renderOrder = 10;
     g.add(r);
   };
   if (colour === "yellow") {
-    for (let k = 0; k < 4; k++) mkRing(CELL_W * 0.52, CELL_W * 0.58, k * Math.PI / 2 + 0.18, Math.PI / 2 - 0.36);
+    for (let k = 0; k < 4; k++) mkRing(CELL_W * (roundKind ? 0.94 : 0.52), CELL_W * (roundKind ? 1.0 : 0.58), k * Math.PI / 2 + 0.18, Math.PI / 2 - 0.36);
   } else if (colour === "blocked") {
-    mkRing(CELL_W * 0.54, CELL_W * 0.57);
+    mkRing(CELL_W * (roundKind ? 0.96 : 0.54), CELL_W * (roundKind ? 0.99 : 0.57));
     const slash = new THREE.Mesh(new THREE.BoxGeometry(CELL_W * 1.05, 0.05 * U, 0.02), ringMat);
     slash.rotation.z = Math.PI / 4; slash.position.set(x, y, ringZ); slash.renderOrder = 10; g.add(slash);
   } else {
-    mkRing(CELL_W * 0.52, CELL_W * 0.58);
+    mkRing(CELL_W * (roundKind ? 0.94 : 0.52), CELL_W * (roundKind ? 1.0 : 0.58));
     if (colour === "red") for (const a of [Math.PI / 4, -Math.PI / 4]) {
       const bar = new THREE.Mesh(new THREE.BoxGeometry(CELL_W * 0.95, 0.06 * U, 0.02), ringMat);
       bar.rotation.z = a; bar.position.set(x, y, ringZ); bar.renderOrder = 10; g.add(bar);
@@ -615,7 +1036,7 @@ export function pieceThumbnail(kind: string, skin: string): string {
       const flap = box(2.6, 0.1, 0.9, new THREE.MeshStandardMaterial({ color: "#c9a227", roughness: 0.8 }), 0, 0.12, 1.45);
       flap.rotation.x = 0.5; obj.add(env, flap);
     } else {
-      const lvl = kind.startsWith("foundation") || kind === "alchemy-shrine" ? 0 : 1;
+      const lvl = kind.startsWith("foundation") || kind === "alchemy-shrine" || kind === "root-tendril" || kind === "steps" ? 0 : 1;
       obj = snapPieceGroup(fakePiece(kind, skin, 0, 0, lvl, kind === "wall" || kind === "door" || kind === "window" ? 2 : 0, 8));
       if (kind.startsWith("foundation")) {
         // a scrap of ground under the slab so the model reads

@@ -20114,16 +20114,22 @@ export const handlers = {
     // may march to a confluence, and the Hall's size caps the roster.
     // The marked champion is the quiet exception: housed or not, it may
     // always march, and unhoused it stands outside the Hall's count.
-    const housed = await db.select().from(schema.hallResidents)
-      .where(and(
-        eq(schema.hallResidents.ownerKey, ownerKey),
-        eq(schema.hallResidents.awakenedId, parsed.data.awakenedId)
-      )).limit(1);
+    // Housed = resident of the marked chief house while its
+    // benefits stand; grandfathered set-Hall residents until a
+    // house is marked (migration choice, flagged for Nigel).
+    const chief = buildSys.chiefHall(ownerKey);
+    const housed = chief
+      ? (buildSys.housedInChiefHall(ownerKey, parsed.data.awakenedId) ? [1] : [])
+      : await db.select().from(schema.hallResidents)
+        .where(and(
+          eq(schema.hallResidents.ownerKey, ownerKey),
+          eq(schema.hallResidents.awakenedId, parsed.data.awakenedId)
+        )).limit(1);
     const champRows = await db.select().from(schema.tenderChampions)
       .where(eq(schema.tenderChampions.ownerKey, ownerKey)).limit(1);
     const championId = champRows.length ? champRows[0].awakenedId : null;
     const isChampion = championId === parsed.data.awakenedId;
-    if (!housed.length && !isChampion) badRequest("Only housed champions march to a confluence — house this Awokin in your Hall first.");
+    if (!housed.length && !isChampion) badRequest("Only housed champions march to a confluence — house this Awokin in your Hall of Champions first.");
     const already = await db.select().from(schema.confluenceRoster)
       .where(and(
         eq(schema.confluenceRoster.sessionId, parsed.data.sessionId),
@@ -20132,19 +20138,22 @@ export const handlers = {
       )).limit(1);
     if (already.length) badRequest("That Awokin is already committed.");
     if (!(isChampion && !housed.length)) {
-      const hall = await hallBuildingFor(ownerKey);
-      const cap = hall && hall.status === "active" ? (hall.level ?? 1) : 0;
+      const hall = chief ? null : await hallBuildingFor(ownerKey);
+      const cap = chief ? (chief.hallBenefitsActive ? chief.capacity : 0)
+        : hall && hall.status === "active" ? (hall.level ?? 1) : 0;
       const roster = await db.select().from(schema.confluenceRoster)
         .where(and(
           eq(schema.confluenceRoster.sessionId, parsed.data.sessionId),
           eq(schema.confluenceRoster.ownerKey, ownerKey)
         ));
       // An unhoused champion already in the roster doesn't consume a room's slot.
-      const championHoused = championId !== null && (await db.select().from(schema.hallResidents)
-        .where(and(
-          eq(schema.hallResidents.ownerKey, ownerKey),
-          eq(schema.hallResidents.awakenedId, championId)
-        )).limit(1)).length > 0;
+      const championHoused = championId !== null && (chief
+        ? buildSys.housedInChiefHall(ownerKey, championId)
+        : (await db.select().from(schema.hallResidents)
+          .where(and(
+            eq(schema.hallResidents.ownerKey, ownerKey),
+            eq(schema.hallResidents.awakenedId, championId)
+          )).limit(1)).length > 0);
       const counted = roster.filter(r => championHoused || r.awakenedId !== championId).length;
       if (counted >= cap) badRequest(`Your Hall holds ${cap} — it can send no more champions to this confluence.`);
     }
@@ -28518,7 +28527,7 @@ export const handlers = {
     const gameConfig = await loadGameConfig();
     return {
       defs: Object.entries(gameConfig.buildings)
-        .filter(([, d]: any) => d.enabled !== false)
+        .filter(([type, d]: any) => d.enabled !== false && type !== "hall-of-champions") // set Hall retired; mark a house instead
         .map(([type, d]: any) => ({ type, ...d })),
     };
   },
@@ -28674,8 +28683,13 @@ export const handlers = {
     } else if (existing.filter((b: any) => b.buildingType !== "dream-wheat").length >= 2) {
       badRequest("Max 2 buildings per hex.");
     }
-    // Hall of Champions: one per tender, alone on its tile; nothing shares its tile.
+    // The set Hall is retired (Nigel, 2026-12-27): any house may
+    // be marked Hall of Champions. Standing set Halls keep their
+    // form and residents, grandfathered until a house is marked.
     if (parsed.data.buildingType === "hall-of-champions") {
+      badRequest("There is no set Hall to build — build a house with room for each Awokin, a hearth, an attunement shrine and an Awokin forge, then mark it Hall of Champions.");
+    }
+    if (false) {
       const halls = await db.select().from(schema.territoryBuildings)
         .where(and(
           eq(schema.territoryBuildings.ownerKey, ownerKey),
@@ -31119,12 +31133,23 @@ export const handlers = {
     // dwells in the Hall of Champions; in the field it teaches ×1.
     // Before this, the ×2 flowed anywhere and the Hall's training
     // ground meant nothing.
-    const housed = await db.select().from(schema.hallResidents)
-      .where(and(
-        eq(schema.hallResidents.ownerKey, ownerKey),
-        eq(schema.hallResidents.awakenedId, parsed.data.awakenedId)
-      )).limit(1);
-    const multiplier = housed.length ? 2 : 1;
+    // Champion law rides the marked chief house (Nigel,
+    // 2026-12-27). A standing set Hall is grandfathered — its
+    // residents keep the teaching — until a house is marked,
+    // when the mark carries the law and the old Hall stands as
+    // an ordinary building with its form kept.
+    const chief = buildSys.chiefHall(ownerKey);
+    let housedChief = false;
+    if (chief) housedChief = buildSys.housedInChiefHall(ownerKey, parsed.data.awakenedId);
+    else {
+      const housed = await db.select().from(schema.hallResidents)
+        .where(and(
+          eq(schema.hallResidents.ownerKey, ownerKey),
+          eq(schema.hallResidents.awakenedId, parsed.data.awakenedId)
+        )).limit(1);
+      housedChief = housed.length > 0;
+    }
+    const multiplier = housedChief ? 2 : 1;
     const xpGain = parsed.data.energy * multiplier;
     const result = await grantXp(parsed.data.awakenedId, xpGain);
     return { ok: true, xpGain, multiplier, ...result };
@@ -31737,14 +31762,14 @@ export const handlers = {
   },
   async quoteSnapPiece(args: unknown, ctx?: ActionContext) {
     const a = z.object({ kind: z.string(), gx: z.number().int(), gy: z.number().int(),
-      level: z.number().int().min(0).max(6).default(0), rot: z.number().int().min(0).max(3).default(0),
+      level: z.number().int().min(0).max(6).default(0), rot: z.number().int().min(0).max(7).default(0),
       buildingId: z.number().int().nullable().optional() }).parse(args);
     return buildSys.quotePiece(ownerKeyFor(ctx), a.kind, a.gx, a.gy, a.level, a.rot, a.buildingId ?? null);
   },
   async placeSnapPiece(args: unknown, ctx?: ActionContext) {
     const a = z.object({ kind: z.string(), skin: z.string().default("dark-gothic"),
       gx: z.number().int(), gy: z.number().int(), level: z.number().int().min(0).max(6).default(0),
-      rot: z.number().int().min(0).max(3).default(0), buildingId: z.number().int().nullable().optional() }).parse(args);
+      rot: z.number().int().min(0).max(7).default(0), buildingId: z.number().int().nullable().optional() }).parse(args);
     const r = buildSys.placePiece(ownerKeyFor(ctx), { ...a, buildingId: a.buildingId ?? null });
     if (!r.ok) badRequest(r.reason);
     return r;
@@ -31857,6 +31882,30 @@ export const handlers = {
   async nameSnapBuilding(args: unknown, ctx?: ActionContext) {
     const a = z.object({ buildingId: z.number().int(), name: z.string() }).parse(args);
     return buildSys.nameBuilding(ownerKeyFor(ctx), a.buildingId, a.name);
+  },
+  async markHallOfChampions(args: unknown, ctx?: ActionContext) {
+    const a = z.object({ buildingId: z.number().int() }).parse(args);
+    const r = buildSys.markHallOfChampions(ownerKeyFor(ctx), a.buildingId);
+    if (!r.ok) badRequest(r.reason);
+    return r;
+  },
+  async unmarkHallOfChampions(args: unknown, ctx?: ActionContext) {
+    const a = z.object({ buildingId: z.number().int() }).parse(args);
+    const r = buildSys.unmarkHallOfChampions(ownerKeyFor(ctx), a.buildingId);
+    if (!r.ok) badRequest(r.reason);
+    return r;
+  },
+  async forgeMatter(args: unknown, ctx?: ActionContext) {
+    const a = z.object({ buildingId: z.number().int() }).parse(args);
+    const r = buildSys.forgeMatter(ownerKeyFor(ctx), a.buildingId);
+    if (!r.ok) badRequest(r.reason);
+    return r;
+  },
+  async attuneAtShrine(args: unknown, ctx?: ActionContext) {
+    const a = z.object({ buildingId: z.number().int(), element: z.string() }).parse(args);
+    const r = buildSys.attuneAtShrine(ownerKeyFor(ctx), a.buildingId, a.element);
+    if (!r.ok) badRequest(r.reason);
+    return r;
   },
   /**
    * Passive purification: the slow work of presence. Once every 48 hours, a

@@ -105,6 +105,10 @@ export interface SnapBuilding {
   id: number; name: string; skin: string; datumEighths: number; cells: number;
   kind: string; level: number; enclosed: boolean; roofed: boolean; isHome: boolean;
   capacity: number; residents: { awakenedId: number; name: string }[]; permitted: number[];
+  rooms: number; nests: number; isChief: boolean; hallBenefitsActive: boolean;
+  functions: { key: string; piece: string; label: string; grants: string; count: number; present: boolean }[];
+  hallChecklist: { key: string; label: string; ok: boolean; detail: string }[];
+  hallMissing: string[];
   storeWood: number; storeStone: number; upkeepPaidUntil: number;
   upkeepCost: { wood: number; stone: number }; pieces: SnapPiece[];
 }
@@ -1899,6 +1903,13 @@ export const api = {
   homeStoreMove: (args: { buildingId: number; wood: number; stone: number; deposit: boolean }) =>
     post<{ ok: true }>("homeStoreMove", args),
   nameSnapBuilding: (args: { buildingId: number; name: string }) => post<{ ok: true }>("nameSnapBuilding", args),
+  markHallOfChampions: (args: { buildingId: number }) =>
+    post<{ ok: true; message: string; movedFrom: string | null }>("markHallOfChampions", args),
+  unmarkHallOfChampions: (args: { buildingId: number }) =>
+    post<{ ok: true; message: string }>("unmarkHallOfChampions", args),
+  forgeMatter: (args: { buildingId: number }) => post<{ ok: true; dark: number }>("forgeMatter", args),
+  attuneAtShrine: (args: { buildingId: number; element: string }) =>
+    post<{ ok: true; element: string; points: number }>("attuneAtShrine", args),
   getBuildings: () => post<{ buildings: Array<{ id: number; tileId: number; buildingType: string; status: string; readyAt: string | null; element: string | null }> }>("getBuildings", {}),
   placeBuilding: (args: { tileId: number; buildingType: string; element?: string; builderIds?: number[]; wedge?: number }) => post<{ ok: true; building: any }>("placeBuilding", args),
   call: (action: string, args: any) => post<any>(action, args),
