@@ -53,6 +53,7 @@ const bonusLine = (elements: string[]) => {
 };
 
 export interface CompaniesPanelProps {
+  partyMenuOpen: boolean;
   party: PartyView | undefined;
   fieldedIds: number[];
   selectedCompanyId: number | null;
@@ -151,6 +152,7 @@ export default function CompaniesPanel(props: CompaniesPanelProps) {
     <>
       {/* THE PARTY PANEL above the Companies button, right
           side of the world screen (Nigel's picture). */}
+      {props.partyMenuOpen && (
       <div className="companies-rail" data-party-panel="1">
         <section className="party-panel">
           <div className="companies-title">PARTY</div>
@@ -240,8 +242,9 @@ export default function CompaniesPanel(props: CompaniesPanelProps) {
           ★ COMPANIES{companies.length ? ` · ${companies.length}` : ""}
         </button>
       </div>
+      )}
 
-      {open && (
+      {open && props.partyMenuOpen && (
         <section className="companies-panel" data-company-panel="1" aria-label="Companies">
           <button type="button" className="companies-close" aria-label="Close companies"
             onClick={() => setOpen(false)}>✕</button>
