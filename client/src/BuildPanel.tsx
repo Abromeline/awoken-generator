@@ -127,6 +127,7 @@ export default function BuildPanel({ tenderItems, onClose }: {
         <p role="status">
           {quote.ok
             ? <>Ghost: {quote.wood}🪵 {quote.stone}🪨{quote.fillEighths ? ` (levelling fill ${quote.fillEighths}/8)` : ""}
+              {quote.support?.ok ? ` · supported${quote.support.distanceTiles ? `, ${quote.support.distanceTiles} tile${quote.support.distanceTiles === 1 ? "" : "s"} out from the foundation` : ""}${quote.support.via ? ` (${quote.support.via})` : ""}` : ""}
               {quote.territories.map((t) => ` · territory ${t.q},${t.r} ${t.claimed}/289`).join("")}
               {(quote.shortfall.wood || quote.shortfall.stone) ? ` · short ${quote.shortfall.wood}🪵 ${quote.shortfall.stone}🪨` : ""}</>
             : quote.reason}

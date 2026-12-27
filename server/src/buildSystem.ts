@@ -7,6 +7,19 @@
  * assigned to or permitted in, grind + upkeep as active tending
  * (never absence punishment — anti-Duolingo law stands).
  *
+ * STRUCTURAL SUPPORT (Nigel, 2026-12-26 21:09): "a system for
+ * foundational coverage that keeps ceilings and walls from being
+ * placed to far out without structural support. a ceiling needs a
+ * wal of another ceiling to attacth to for support and a
+ * foundation only supports two tiles our from its base" — read as:
+ * a foundation supports tiles up to TWO tiles out from its base
+ * cells; beyond that ceilings and walls refuse. A ceiling
+ * (floor/roof) must attach to a supported wall or another
+ * supported ceiling. A wall must stand on foundation, on a
+ * supported ceiling/floor edge, or attach to a supported wall.
+ * Support traces through the structure to the foundation;
+ * demolishing a piece that holds others up refuses and says so.
+ *
  * Keeper measures (Nigel to price): every cost, rate, time,
  * capacity and bonus below is marked KEEPER.
  *
@@ -185,17 +198,151 @@ export function footprintColumns(kind: string, gx: number, gy: number, rot: numb
   return cols;
 }
 
+/* ── structural support: foundational coverage ─────────── */
+export const FOUNDATION_COVERAGE_TILES = 2; // Nigel: two tiles out from its base
+const VERTICAL = ["wall", "door", "window", "corner-post"];
+const isCeiling = (kind: string) => kind === "floor" || kind.startsWith("roof");
+type PieceLike = { id?: number; kind: string; gx: number; gy: number; level: number; rot: number };
+const asPiece = (p: Row): PieceLike => ({ id: p.id, kind: p.kind, gx: Number(p.gx), gy: Number(p.gy), level: Number(p.level), rot: Number(p.rot) });
+/** Wall segment endpoints on grid points; rot 0/1/2/3 = north/east/south/west edge. */
+function wallSegment(p: PieceLike): [number, number][] {
+  const { gx, gy, rot } = p;
+  return rot === 0 ? [[gx, gy + 1], [gx + 1, gy + 1]]
+    : rot === 1 ? [[gx + 1, gy], [gx + 1, gy + 1]]
+    : rot === 2 ? [[gx, gy], [gx + 1, gy]]
+    : [[gx, gy], [gx, gy + 1]];
+}
+const postPoint = (p: PieceLike): [number, number] =>
+  [p.gx + (p.rot === 1 || p.rot === 2 ? 1 : 0), p.gy + (p.rot === 0 || p.rot === 1 ? 1 : 0)];
+const segKey = (s: [number, number][]) => s.map((q) => q.join(",")).sort().join("|");
+const cellEdgeKeys = (gx: number, gy: number) => [0, 1, 2, 3].map((rot) => segKey(wallSegment({ kind: "wall", gx, gy, level: 0, rot })));
+/** Cells a piece stands over: a wall's edge is shared by two cells,
+ *  a corner post's point by four — coverage reads the nearer cell. */
+function cellsUnder(p: PieceLike): [number, number][] {
+  if (p.kind === "corner-post") {
+    const [px, py] = postPoint(p);
+    return [[px - 1, py - 1], [px, py - 1], [px - 1, py], [px, py]];
+  }
+  if (VERTICAL.includes(p.kind)) {
+    const d = [[0, 1], [1, 0], [0, -1], [-1, 0]][p.rot];
+    return [[p.gx, p.gy], [p.gx + d[0], p.gy + d[1]]];
+  }
+  return [[p.gx, p.gy]];
+}
+/** Tiles out from the nearest foundation base cell (diagonal = 1 tile). */
+function tilesOut(p: PieceLike, foundationCells: [number, number][]): number {
+  let best = Infinity;
+  for (const [cx, cy] of cellsUnder(p))
+    for (const [fx, fy] of foundationCells)
+      best = Math.min(best, Math.max(Math.abs(cx - fx), Math.abs(cy - fy)));
+  return best;
+}
+function verticalsAttach(a: PieceLike, b: PieceLike): boolean {
+  const ptsA = a.kind === "corner-post" ? [postPoint(a)] : wallSegment(a);
+  const ptsB = b.kind === "corner-post" ? [postPoint(b)] : wallSegment(b);
+  return ptsA.some(([x, y]) => ptsB.some(([u, v]) => x === u && y === v));
+}
+/** What holds this piece up, given the already-supported pieces —
+ *  or null when nothing does. Coverage is checked by the caller. */
+function attachmentVia(p: PieceLike, supported: PieceLike[], foundationCells: [number, number][]): string | null {
+  if (p.kind.startsWith("foundation")) return "its own foundation base";
+  if (p.kind === "alchemy-shrine") return "its own ground";
+  if (isCeiling(p.kind)) {
+    const edges = cellEdgeKeys(p.gx, p.gy);
+    for (const s of supported) {
+      if (VERTICAL.includes(s.kind) && s.kind !== "corner-post" && s.level === p.level
+        && edges.includes(segKey(wallSegment(s)))) return "attaches to a wall";
+      if (isCeiling(s.kind) && s.level === p.level && s.id !== p.id
+        && Math.abs(s.gx - p.gx) + Math.abs(s.gy - p.gy) === 1) return "attaches to another ceiling";
+      if (isCeiling(s.kind) && s.level === p.level && s.gx === p.gx && s.gy === p.gy && s.rot !== p.rot)
+        return "attaches to another ceiling";
+    }
+    return null;
+  }
+  if (VERTICAL.includes(p.kind)) {
+    if (p.level === 1 && cellsUnder(p).some(([cx, cy]) => foundationCells.some(([fx, fy]) => fx === cx && fy === cy)))
+      return "stands on the foundation";
+    for (const s of supported) {
+      if (isCeiling(s.kind) && s.level === p.level - 1) {
+        if (p.kind === "corner-post") {
+          const [px, py] = postPoint(p);
+          if (px >= s.gx && px <= s.gx + 1 && py >= s.gy && py <= s.gy + 1) return "stands on a supported ceiling";
+        } else if (cellEdgeKeys(s.gx, s.gy).includes(segKey(wallSegment(p)))) return "stands on a supported ceiling edge";
+      }
+      if (VERTICAL.includes(s.kind) && s.id !== p.id) {
+        // Stacked on the same segment/point one level down, or
+        // attached side-to-side at the same level (shared corner).
+        const stacked = s.level === p.level - 1 && (p.kind === "corner-post" || s.kind === "corner-post"
+          ? verticalsAttach(p, s) && p.gx === s.gx && p.gy === s.gy && p.rot === s.rot && p.kind === s.kind
+          : segKey(wallSegment(p)) === segKey(wallSegment(s)));
+        if (stacked) return "stands on a supported wall";
+        if (s.level === p.level && verticalsAttach(p, s)) return "attaches to a supported wall";
+      }
+    }
+    return null;
+  }
+  // Nest and anything else: stands on foundation or a supported ceiling under it.
+  if (p.level === 1 && foundationCells.some(([fx, fy]) => fx === p.gx && fy === p.gy)) return "stands on the foundation";
+  if (supported.some((s) => isCeiling(s.kind) && s.level === p.level - 1 && s.gx === p.gx && s.gy === p.gy))
+    return "stands on a supported ceiling";
+  return null;
+}
+/** Fixpoint: foundations seed support; a piece joins when something
+ *  already supported holds it and it stands within coverage.
+ *  Ordered (ghost) pieces count, as they did for the old under-check:
+ *  a wall ordered a breath ago can carry the roof ordered next. */
+function supportedPieces(pieces: PieceLike[]): PieceLike[] {
+  const foundationCells = pieces.filter((p) => p.kind.startsWith("foundation"))
+    .map((p) => [p.gx, p.gy] as [number, number]);
+  const supported = pieces.filter((p) => p.kind.startsWith("foundation") || p.kind === "alchemy-shrine");
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const p of pieces) {
+      if (supported.includes(p)) continue;
+      if (tilesOut(p, foundationCells) > FOUNDATION_COVERAGE_TILES) continue;
+      if (attachmentVia(p, supported, foundationCells)) { supported.push(p); grew = true; }
+    }
+  }
+  return supported;
+}
+export interface Support {
+  ok: boolean; verdict: "supported" | "too-far" | "nothing-to-attach" | "no-foundation";
+  distanceTiles: number | null; via?: string; reason?: string;
+}
+export function supportVerdict(candidate: PieceLike, buildingPieces: PieceLike[]): Support {
+  if (candidate.kind.startsWith("foundation") || candidate.kind === "alchemy-shrine")
+    return { ok: true, verdict: "supported", distanceTiles: 0, via: candidate.kind === "alchemy-shrine" ? "its own ground" : "its own foundation base" };
+  const foundationCells = buildingPieces.filter((p) => p.kind.startsWith("foundation"))
+    .map((p) => [p.gx, p.gy] as [number, number]);
+  if (!foundationCells.length)
+    return { ok: false, verdict: "no-foundation", distanceTiles: null, reason: "That piece needs a foundation first — place it on a building." };
+  const dist = tilesOut(candidate, foundationCells);
+  if (dist > FOUNDATION_COVERAGE_TILES)
+    return { ok: false, verdict: "too-far", distanceTiles: dist,
+      reason: `Too far from the foundation — a foundation only supports two tiles out from its base, and that stands ${dist} tiles out. Extend the foundation, or build closer in.` };
+  const via = attachmentVia(candidate, supportedPieces(buildingPieces), foundationCells);
+  if (!via)
+    return { ok: false, verdict: "nothing-to-attach", distanceTiles: dist,
+      reason: isCeiling(candidate.kind)
+        ? "Nothing to attach to — a ceiling needs a wall or another ceiling to attach to for support."
+        : "Nothing to stand on or attach to — a wall must stand on the foundation, on a supported ceiling or floor edge, or attach to a supported wall." };
+  return { ok: true, verdict: "supported", distanceTiles: dist, via };
+}
+
 export interface Quote {
   ok: boolean; reason?: string; wood: number; stone: number;
   fillEighths: number; datumEighths: number; gapEighths: number;
   territories: { tileId: number; q: number; r: number; claimed: number }[];
   footprint: { i: number; j: number; top: number; tileId: number }[];
   shortfall: { wood: number; stone: number };
+  support: Support;
 }
 export function quotePiece(owner: string, kind: string, gx: number, gy: number, level: number, rot: number, buildingId?: number | null): Quote {
   const base = PIECE_COSTS[kind];
   const p = purse(owner);
-  const empty: Quote = { ok: false, wood: 0, stone: 0, fillEighths: 0, datumEighths: 0, gapEighths: 0, territories: [], footprint: [], shortfall: { wood: 0, stone: 0 } };
+  const empty: Quote = { ok: false, wood: 0, stone: 0, fillEighths: 0, datumEighths: 0, gapEighths: 0, territories: [], footprint: [], shortfall: { wood: 0, stone: 0 },
+    support: { ok: false, verdict: "no-foundation", distanceTiles: null } };
   if (!base) return { ...empty, reason: `No such piece: ${kind}` };
   const groundKind = kind.startsWith("foundation") || kind === "alchemy-shrine";
   let footprint: Quote["footprint"] = [];
@@ -231,12 +378,21 @@ export function quotePiece(owner: string, kind: string, gx: number, gy: number, 
     }
     const unclaimed = territories.find((t) => t.claimed < 289);
     if (unclaimed) return { ...empty, territories, reason: `Territory ${unclaimed.q},${unclaimed.r} stands ${unclaimed.claimed}/289 claimed — building waits on the full claim.` };
+    const pieces = all("SELECT * FROM snap_pieces WHERE building_id = ?", buildingId).map(asPiece);
+    const support = supportVerdict({ kind, gx, gy, level, rot }, pieces);
+    if (!support.ok) return { ...empty, territories, datumEighths: datum, support, reason: support.reason };
+    return {
+      ok: true, wood: base.wood, stone: base.stone, fillEighths: 0, datumEighths: datum,
+      gapEighths: 0, territories, footprint, support,
+      shortfall: { wood: Math.max(0, base.wood - p.wood), stone: Math.max(0, base.stone - p.stone) },
+    };
   }
   const fillStone = Math.ceil((fill / 8) * FILL_STONE_PER_COLUMN_BRICK);
   const wood = base.wood, stone = base.stone + fillStone;
   return {
     ok: true, wood, stone, fillEighths: fill, datumEighths: datum,
     gapEighths: 0, territories, footprint,
+    support: supportVerdict({ kind, gx, gy, level, rot }, []),
     shortfall: { wood: Math.max(0, wood - p.wood), stone: Math.max(0, stone - p.stone) },
   };
 }
@@ -323,11 +479,9 @@ export function placePiece(owner: string, a: { kind: string; skin: string; gx: n
   }
   if (!a.kind.startsWith("foundation") && a.kind !== "alchemy-shrine" && !buildingId)
     return { ok: false as const, reason: "That piece needs a foundation first — place it on a building." };
-  if ((a.kind === "wall" || a.kind === "door" || a.kind === "window" || a.kind === "corner-post" || a.kind === "nest") && buildingId) {
-    const under = one(`SELECT id FROM snap_pieces WHERE building_id = ? AND gx = ? AND gy = ? AND level = ? AND (kind LIKE 'foundation%' OR kind = 'floor')`,
-      buildingId, a.gx, a.gy, a.level - 1);
-    if (!under) return { ok: false as const, reason: "No foundation or floor stands under that cell." };
-  }
+  // Structural support (foundational coverage, two tiles out,
+  // ceiling/wall attachment) is judged in the quote below and
+  // refuses there with its reason spoken.
   const q = quotePiece(owner, a.kind, a.gx, a.gy, a.level, a.rot, buildingId);
   if (!q.ok) return { ok: false as const, reason: q.reason ?? "That piece cannot stand there." };
   if (q.shortfall.wood || q.shortfall.stone)
@@ -353,9 +507,18 @@ export function demolishPiece(owner: string, pieceId: number) {
   settleBuild(owner);
   const pc = one("SELECT * FROM snap_pieces WHERE id = ? AND owner_key = ?", pieceId, owner);
   if (!pc) return { ok: false as const, reason: "No such piece of yours." };
-  if (String(pc.kind).startsWith("foundation")) {
-    const above = one("SELECT COUNT(*) AS n FROM snap_pieces WHERE building_id = ? AND gx = ? AND gy = ? AND id != ?", pc.building_id, pc.gx, pc.gy, pieceId);
-    if (Number(above?.n ?? 0) > 0) return { ok: false as const, reason: "Pieces stand on that foundation — take them down first." };
+  if (pc.building_id) {
+    // Nothing may be left standing with no structural support:
+    // refuse demolition that would orphan pieces, and say what
+    // this piece holds up. (Chosen over cascade collapse.)
+    const pieces = all("SELECT * FROM snap_pieces WHERE building_id = ?", pc.building_id).map(asPiece);
+    const before = new Set(supportedPieces(pieces).map((p) => p.id));
+    const after = new Set(supportedPieces(pieces.filter((p) => p.id !== pieceId)).map((p) => p.id));
+    const orphaned = pieces.filter((p) => p.id !== pieceId && before.has(p.id) && !after.has(p.id));
+    if (orphaned.length) {
+      const kinds = [...new Set(orphaned.map((p) => p.kind))].join(", ");
+      return { ok: false as const, reason: `That ${pc.kind} holds up ${orphaned.length} piece${orphaned.length === 1 ? "" : "s"} (${kinds}) — take those down first, or they would stand with no structural support.` };
+    }
   }
   const refundWood = Math.floor(Number(pc.cost_wood) / 2), refundStone = Math.floor(Number(pc.cost_stone) / 2); // KEEPER half
   run("DELETE FROM snap_pieces WHERE id = ?", pieceId);

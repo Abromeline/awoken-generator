@@ -247,6 +247,65 @@ await call("assignHomeResident", { buildingId: small.buildingId, awakenedId: awI
 const over = await call("assignHomeResident", { buildingId: small.buildingId, awakenedId: awIds[1], assign: true }, tokA, true);
 ok("overfill refused at capacity", /houses 2/.test(over.error ?? ""), over.error);
 
+/* §H structural support: foundational coverage (Nigel, 2026-12-26
+   21:09) — two tiles out from the foundation base; a ceiling needs
+   a wall or another ceiling to attach to; walls stand/attach
+   within coverage; demolition may not orphan pieces. */
+console.log("§H structural support");
+let supCell = null;
+{
+  const st = await call("getBuildState", {}, tokA);
+  const occupied = st.buildings.flatMap((bb) => bb.pieces).concat(st.loosePieces);
+  outer: for (let gx = -2; gx <= 1; gx++) for (let gy = -3; gy <= 3; gy++) {
+    // Room for a 4-cell eastward run, no foundation beside the base
+    // cell (so it founds its own building), nothing in the run.
+    if (occupied.some((pp) => pp.kind.startsWith("foundation") && Math.abs(pp.gx - gx) + Math.abs(pp.gy - gy) <= 1)) continue;
+    if (occupied.some((pp) => pp.gy === gy && pp.gx >= gx && pp.gx <= gx + 3)) continue;
+    const q = await call("quoteSnapPiece", { kind: "foundation-square", gx, gy, level: 0, rot: 0 }, tokA);
+    if (q.ok) { supCell = { gx, gy }; break outer; }
+  }
+}
+ok("support test site found", !!supCell, JSON.stringify(supCell));
+const sup = await call("placeSnapPiece", { kind: "foundation-square", skin: "pagoda-lacquer", ...supCell, level: 0, rot: 0 }, tokA);
+const supBid = sup.buildingId;
+await settlePieces();
+const noAttach = await call("quoteSnapPiece", { kind: "roof-shingle", ...supCell, level: 1, rot: 0, buildingId: supBid }, tokA);
+ok("ceiling with no wall/ceiling to attach refused", !noAttach.ok && noAttach.support?.verdict === "nothing-to-attach" && /attach/.test(noAttach.reason ?? ""), noAttach.reason);
+const supWall = await call("placeSnapPiece", { kind: "wall", skin: "pagoda-lacquer", ...supCell, level: 1, rot: 1, buildingId: supBid }, tokA);
+const ceilQuote = await call("quoteSnapPiece", { kind: "roof-shingle", ...supCell, level: 1, rot: 0, buildingId: supBid }, tokA);
+ok("ceiling attached to wall inside coverage allowed", ceilQuote.ok && ceilQuote.support?.ok && /wall/.test(ceilQuote.support.via ?? ""), JSON.stringify(ceilQuote.support));
+await call("placeSnapPiece", { kind: "roof-shingle", skin: "pagoda-lacquer", ...supCell, level: 1, rot: 0, buildingId: supBid }, tokA);
+const ceil1 = await call("placeSnapPiece", { kind: "roof-shingle", skin: "pagoda-lacquer", gx: supCell.gx + 1, gy: supCell.gy, level: 1, rot: 0, buildingId: supBid }, tokA);
+const ceil2Quote = await call("quoteSnapPiece", { kind: "roof-shingle", gx: supCell.gx + 2, gy: supCell.gy, level: 1, rot: 0, buildingId: supBid }, tokA);
+ok("ceiling chain 2 tiles out allowed", ceil2Quote.ok && ceil2Quote.support?.distanceTiles === 2, JSON.stringify(ceil2Quote.support));
+await call("placeSnapPiece", { kind: "roof-shingle", skin: "pagoda-lacquer", gx: supCell.gx + 2, gy: supCell.gy, level: 1, rot: 0, buildingId: supBid }, tokA);
+const ceil3 = await call("quoteSnapPiece", { kind: "roof-shingle", gx: supCell.gx + 3, gy: supCell.gy, level: 1, rot: 0, buildingId: supBid }, tokA);
+ok("ceiling 3rd tile out refused, two-tile law spoken", !ceil3.ok && ceil3.support?.verdict === "too-far" && /two tiles out/.test(ceil3.reason ?? ""), ceil3.reason);
+const ceil3Place = await call("placeSnapPiece", { kind: "roof-shingle", skin: "pagoda-lacquer", gx: supCell.gx + 3, gy: supCell.gy, level: 1, rot: 0, buildingId: supBid }, tokA, true);
+ok("placing 3rd tile out refused at the door too", /two tiles out/.test(ceil3Place.error ?? ""), ceil3Place.error);
+// Wall chain eastward along the north edge: 1 and 2 out attach, 3 refuses.
+await call("placeSnapPiece", { kind: "wall", skin: "pagoda-lacquer", gx: supCell.gx + 1, gy: supCell.gy, level: 1, rot: 0, buildingId: supBid }, tokA);
+const wall2Quote = await call("quoteSnapPiece", { kind: "wall", gx: supCell.gx + 2, gy: supCell.gy, level: 1, rot: 0, buildingId: supBid }, tokA);
+ok("wall 2 tiles out attached to supported wall allowed", wall2Quote.ok && wall2Quote.support?.distanceTiles === 2, JSON.stringify(wall2Quote.support));
+await call("placeSnapPiece", { kind: "wall", skin: "pagoda-lacquer", gx: supCell.gx + 2, gy: supCell.gy, level: 1, rot: 0, buildingId: supBid }, tokA);
+const wall3 = await call("quoteSnapPiece", { kind: "wall", gx: supCell.gx + 3, gy: supCell.gy, level: 1, rot: 0, buildingId: supBid }, tokA);
+ok("wall 3rd tile out refused", !wall3.ok && wall3.support?.verdict === "too-far", wall3.reason);
+// Second-storey wall standing on the supported overhang ceiling.
+const upperQuote = await call("quoteSnapPiece", { kind: "wall", gx: supCell.gx + 1, gy: supCell.gy, level: 2, rot: 0, buildingId: supBid }, tokA);
+ok("second-storey wall on supported ceiling allowed", upperQuote.ok && /ceiling/.test(upperQuote.support?.via ?? ""), JSON.stringify(upperQuote.support));
+const upperWall = await call("placeSnapPiece", { kind: "wall", skin: "pagoda-lacquer", gx: supCell.gx + 1, gy: supCell.gy, level: 2, rot: 0, buildingId: supBid }, tokA);
+await settlePieces();
+// Demolition: a leaf piece comes down; the root wall may not orphan the chain.
+const leafDown = await call("demolishSnapPiece", { pieceId: upperWall.pieceId }, tokA);
+ok("demolishing a piece that holds nothing up allowed", leafDown.ok === true);
+const orphan = await call("demolishSnapPiece", { pieceId: supWall.pieceId }, tokA, true);
+ok("demolition that would orphan pieces refused, holds-up spoken", /holds up/.test(orphan.error ?? ""), orphan.error);
+const supState = await call("getBuildState", {}, tokA);
+const supBuilding = supState.buildings.find((x) => x.id === supBid);
+ok("overhang structure still stands whole after refused demolition",
+  supBuilding.pieces.filter((pp) => pp.state === "standing").length === 7,
+  JSON.stringify(supBuilding.pieces.map((pp) => `${pp.kind}@${pp.gx},${pp.gy}L${pp.level}`)));
+
 /* §G pictures in the real seat */
 console.log("§G pictures");
 const browser = await puppeteer.launch({ headless: true, args: ["--no-sandbox", "--disable-dev-shm-usage", "--mute-audio", "--enable-unsafe-swiftshader", "--use-angle=swiftshader"] });
@@ -278,6 +337,28 @@ await page.screenshot({ path: join(PROOF, "02-homes-assignment.png") });
 await page.evaluate(() => [...document.querySelectorAll("button")].find((x) => /Build/.test(x.textContent))?.click());
 await sleep(1500);
 await page.screenshot({ path: join(PROOF, "03-house-in-world.png") });
+// Support picture: ghost quote refusing the 3rd tile out, in the panel.
+await page.evaluate(() => [...document.querySelectorAll("button")].find((x) => /Build/.test(x.textContent))?.click());
+await sleep(1500);
+await page.evaluate((bid2) => {
+  const sel = document.querySelector('select[aria-label="Building"]');
+  const setter = Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, "value").set;
+  setter.call(sel, String(bid2));
+  sel.dispatchEvent(new Event("input", { bubbles: true }));
+  sel.dispatchEvent(new Event("change", { bubbles: true }));
+}, supBid);
+await sleep(800);
+await page.evaluate(() => [...document.querySelectorAll(".build-panel button")].find((x) => /^Shingle roof/.test(x.textContent))?.click());
+await sleep(500);
+await page.evaluate((label) => document.querySelector(`button[aria-label="${label}"]`)?.click(), `cell ${supCell.gx + 3},${supCell.gy}`);
+await sleep(1500);
+const supportPanel = await page.evaluate(() => document.querySelector(".build-panel")?.textContent ?? "");
+ok("panel ghost quote refuses 3rd tile out with two-tile law", /two tiles out/.test(supportPanel), supportPanel.slice(0, 400));
+await page.evaluate(() => document.querySelector(".build-panel")?.scrollTo(0, 620));
+await sleep(600);
+await page.screenshot({ path: join(PROOF, "04-support-refused-third-tile.png") });
+await page.evaluate(() => [...document.querySelectorAll("button")].find((x) => /Build/.test(x.textContent))?.click());
+await sleep(800);
 // Touch path: tap Build with touchscreen
 await page.touchscreen.tap(1050, 30).catch(() => null);
 await sleep(800);

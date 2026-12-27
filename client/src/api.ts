@@ -120,6 +120,7 @@ export interface SnapQuote {
   datumEighths: number; gapEighths: number;
   territories: { tileId: number; q: number; r: number; claimed: number }[];
   shortfall: { wood: number; stone: number };
+  support?: { ok: boolean; verdict: string; distanceTiles: number | null; via?: string; reason?: string };
 }
 export interface BuildPiece {
   id: number;
