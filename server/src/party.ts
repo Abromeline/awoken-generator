@@ -48,6 +48,23 @@ export function partyIdsFor(ownerKey: string | null | undefined): number[] {
   return rows.map(r => r.awakened_id);
 }
 
+/** A party the Tender cleared on purpose stays cleared
+ *  (Nigel, 2026-12-26): forming a company From Party and
+ *  the party panel's clear/move-out empty the ledger so a
+ *  fresh party can be summoned — the first-three standing
+ *  party must not refill it behind their back. */
+export function partyClearedDeliberately(ownerKey: string | null | undefined): boolean {
+  if (!ownerKey) return false;
+  try {
+    return !!sqlite.prepare("SELECT 1 AS one FROM tender_party_cleared WHERE owner_key = ?").get(ownerKey);
+  } catch { return false; }
+}
+export function markPartyCleared(ownerKey: string): void {
+  sqlite.prepare(
+    "INSERT INTO tender_party_cleared (owner_key, cleared_at) VALUES (?, ?) ON CONFLICT(owner_key) DO UPDATE SET cleared_at = excluded.cleared_at",
+  ).run(ownerKey, Date.now());
+}
+
 export function isPartyMember(ownerKey: string | null | undefined, awakenedId: number): boolean {
   if (!ownerKey || !awakenedId) return false;
   const row = sqlite.prepare(

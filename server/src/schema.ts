@@ -580,6 +580,23 @@ export const tenderParty = sqliteTable("tender_party", {
   addedAt: integer("added_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
 }, (t) => [primaryKey({ columns: [t.ownerKey, t.awakenedId] })]);
 
+// SAVED COMPANIES (Nigel, 2026-12-26): named groups that
+// travel, work and fight together; the leader's face is
+// the mascot. Membership and bonuses live in companies.ts.
+export const tenderCompanies = sqliteTable("tender_companies", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  ownerKey: text("owner_key").notNull(),
+  name: text("name").notNull(),
+  leaderAwakenedId: integer("leader_awakened_id"),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+});
+
+export const tenderCompanyMembers = sqliteTable("tender_company_members", {
+  companyId: integer("company_id").notNull(),
+  awakenedId: integer("awakened_id").notNull(),
+  addedAt: integer("added_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+}, (t) => [primaryKey({ columns: [t.companyId, t.awakenedId] })]);
+
 // Glyph library: SVG symbols for elements, magic, hexes, buffs. Used throughout the game.
 export const glyphs = sqliteTable("glyphs", {
   id: integer("id").primaryKey({ autoIncrement: true }),

@@ -25,7 +25,8 @@ import { adoptVisitorState } from "./adopt.js";
 import { refreshGrimoire, saveGrimoire, spellByKey, hpForCast, spendAttunement, attunementPools, attunementLevel, pageAttunementsFor, pageTotalSlots, pageSlotsCastFor, pageHueFor, fillPageSlot, pourLaidFor, PAGE_SLOTS, SLOT_COST, ENGINE_KEYS, type GrimoireState, type GrimoireSpell } from "./grimoire.js";
 import { liveNodes, liveEdges, liveById, liveAdj, zodiacGraph, upsertNode, deleteNode, addEdge, deleteEdge, resetGraph, FX_PALETTE, BESPOKE_IDS } from "./zodiacLive.js";
 import { workingEffects, skillAttunementGrants, attuneReachFor, summonersPowerFor, fxSum, companyAcBonusFor, companyAttackBonusFor, curseReliefFor, bindingHealBonusFor, bindingHealRangeFor, witchCastCostFor, witchMiscastRefundFor } from "./skills.js";
-import { partyIdsFor, partyCapFor, partyCountFor, tryAddPartyMember, removePartyMember, isPartyMember } from "./party.js";
+import { partyIdsFor, partyCapFor, partyCountFor, tryAddPartyMember, removePartyMember, isPartyMember, partyClearedDeliberately, markPartyCleared } from "./party.js";
+import { companiesFor, companyBonuses, companyBonusesFor, dominantElementOf, formCompany, disbandCompany, addCompanyMember, removeCompanyMember, setCompanyLeader, mergeCompanies } from "./companies.js";
 import { registerPlacementDepartureHook } from "./departureHooks.js";
 // HOMELAND CASTING (Nigel, 2026-10-20): the homeland rolls
 // through the Table's OWN casting reckoning — castModFor is
@@ -5780,7 +5781,10 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
       ? Object.entries(sums).reduce((a, [el, n]) => a + n * (MARCH_SECONDS_PER_HEX[el] ?? 3), 0) / paceTotal
       : MARCH_SECONDS_PER_HEX.neutral;
     const lumber = Math.sqrt(Math.pow(1.0848077, Math.max(1, awokenLevelOf(aw.experience ?? 0)) - 1));
-    const paceSpeed = PASSIVE.workSpeed * MARCH_SECONDS_PER_HEX.stone / (paceSec * lumber);
+    // SAVED COMPANIES: combined elements quicken the work
+    // pace itself (terraform, purify and whim roads alike).
+    const paceSpeed = PASSIVE.workSpeed * MARCH_SECONDS_PER_HEX.stone / (paceSec * lumber)
+      * (1 + companyBonusesFor(ownerKey, p.awakenedId).work);
     // POWER, the payload's own reckoning (layer power +
     // stories + bonus; empowerment's family count is not
     // read here — a Keeper reading, flagged): it sizes the
@@ -12151,6 +12155,9 @@ async function rollShieldFor(awakenedId: number, ownerKey?: string): Promise<num
   // flagged in the build report: the star names dice, not
   // parts, and the parts' dice are the only dice a shield
   // is made of).
+  // SAVED COMPANIES: the company's combined elements add
+  // flat shield as the figure takes the field.
+  if (ownerKey) pool += companyBonusesFor(ownerKey, awakenedId).shield;
   const extra = ownerKey ? fxSum(ownerKey, "shieldDice") : 0;
   if (extra > 0 && layers.length > 0) {
     for (let i = 0; i < extra; i++) {
@@ -18327,7 +18334,8 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
         }
       }
       const roll = homelandDN(20);
-      const bonus = fateStep(f.level) + ((ELEMENT_HIT_BONUS_MIRROR[f.dominant] ?? 0)) + companyAttackBonusFor(progress.classKey, ownerKey) + zAwokinAb; // THE SAGE'S COMPANY ATTACK (companyAttackBonusFor — its base +2 and the zodiac's deepening in one reckoning) + THE ZODIAC'S AWOKIN ATTACK BONUS (Recovery #1)
+      const savedCompanyFight = companyBonusesFor(ownerKey, f.awakenedId).fight; // SAVED COMPANIES: combined elements lend attack and harm
+      const bonus = fateStep(f.level) + ((ELEMENT_HIT_BONUS_MIRROR[f.dominant] ?? 0)) + companyAttackBonusFor(progress.classKey, ownerKey) + zAwokinAb + savedCompanyFight; // THE SAGE'S COMPANY ATTACK (companyAttackBonusFor — its base +2 and the zodiac's deepening in one reckoning) + THE ZODIAC'S AWOKIN ATTACK BONUS (Recovery #1)
       // THE DISTANCE TOLL (Nigel, 2026-11-10): her element
       // strike pays +1 target AC for each hex beyond the
       // first — strikeTargetAcFor (enemyAC.ts) is the one
@@ -18382,6 +18390,7 @@ async function settleHomelandBattle(ownerKey: string, tiles: any[], standTileId:
       // power, summed into raw), so the +2 stands here in
       // the raw harm beside the banners' flat lendings.
       if (f.towerGuard) raw += towerPowerBonus;
+      raw += savedCompanyFight; // the saved company's harm, beside its attack
       const dmg = homelandFateMitigate(raw, targetAC, f.level);
       await hurtDark(target, dmg, f.awakenedId);
       // TIDE BENDING: a landed Tide strike beside real
@@ -18850,6 +18859,7 @@ async function settleHomelandEngines(ownerKey: string): Promise<void> {
 async function fieldFirstThreeParty(ownerKey: string, tiles: any[], standTileId: number): Promise<void> {
   if (!ownerKey.startsWith("tender:")) return;
   if (partyIdsFor(ownerKey).length) return;
+  if (partyClearedDeliberately(ownerKey)) return;
   const roster = sqlite.prepare(
     "SELECT id, dispersed_until AS dispersedUntil FROM awakened WHERE owner_key = ? ORDER BY created_at ASC, id ASC",
   ).all(ownerKey) as { id: number; dispersedUntil: number | null }[];
@@ -18938,6 +18948,44 @@ async function partyViewFor(ownerKey: string) {
   // every party star held, at its deepened grant.
   const count = partyCountFor(ownerKey);
   return { members, deck, cap, size: members.length, level: progress.level, incoming, partyLevel: count.partyLevel, levelBonus: count.levelBonus, musterBonus: count.musterBonus };
+}
+
+
+/** THE SAVED COMPANIES, as the panel reads them (Nigel,
+ *  2026-12-26): each company by its own name (never
+ *  "folder"), its leader whose face is the mascot, its
+ *  members with the faces their cards carry, and the
+ *  combined-element bonuses reckoned server-side — the
+ *  same reckoning the march, the work pace, the strike
+ *  referee and the shield roll spend. The deck hand rides
+ *  along whole, so Choose Awokin and Add Awokin open
+ *  every Awokin the Tender holds. */
+async function companiesViewFor(ownerKey: string) {
+  const face = async (id: number) => {
+    const payload = await awakenedPayloadById(id).catch(() => null);
+    if (!payload) return null;
+    const placed = sqlite.prepare(
+      "SELECT tile_id FROM field_placements WHERE owner_key = ? AND awakened_id = ? LIMIT 1",
+    ).get(ownerKey, id) as { tile_id: number } | undefined;
+    return {
+      awakenedId: payload.id, name: payload.name, imageUrl: payload.image_url,
+      power: payload.power, toughness: payload.toughness, level: payload.level ?? null,
+      element: dominantElementOf(id), fielded: !!placed,
+    };
+  };
+  const companies = [];
+  for (const c of companiesFor(ownerKey)) {
+    const members = [];
+    for (const id of c.memberIds) { const f = await face(id); if (f) members.push(f); }
+    companies.push({
+      id: c.id, name: c.name, leaderAwakenedId: c.leaderAwakenedId,
+      members, bonuses: companyBonuses(c.memberIds),
+    });
+  }
+  const rows = sqlite.prepare("SELECT id FROM awakened WHERE owner_key = ? ORDER BY id").all(ownerKey) as { id: number }[];
+  const deck = [];
+  for (const row of rows) { const f = await face(row.id); if (f) deck.push(f); }
+  return { companies, deck };
 }
 
 /** THE HOMELAND WHEEL'S SUMMON COMPANY (Nigel, 2026-10-22 —
@@ -27905,7 +27953,11 @@ export const handlers = {
     const power = payload?.power ?? layers.reduce((s, l) => s + (l.power ?? 0), 0);
     const energy = steps * (1 + Math.floor((power - 1) / 3));
     const marchCursed = new Map((tiles as any[]).map((t: any) => [t.id, !!t.cursed]));
-    const seconds = marchWeightedSeconds(road, marchSecondsPerHexFor(layers, aw.experience ?? 0), (id) => !!marchCursed.get(id), marchCrowdOf(allPlacements as any[], new Set([awakenedId])));
+    // SAVED COMPANIES (Nigel, 2026-12-26): the company's
+    // combined elements quicken the march — pace bonus
+    // divides the seconds, the road and its prices stand.
+    const companyPace = companyBonusesFor(ownerKey, awakenedId).pace;
+    const seconds = marchWeightedSeconds(road, marchSecondsPerHexFor(layers, aw.experience ?? 0), (id) => !!marchCursed.get(id), marchCrowdOf(allPlacements as any[], new Set([awakenedId]))) / (1 + companyPace);
     if (!(await spendEnergy(actorKeyFor(ctx), energy))) badRequest(`Not enough energy — that march costs ${energy}.`);
     const now = Date.now();
     // THE MARCH'S LANDING, CORRECTED AT THE ORDER (FLOP fix,
@@ -28964,6 +29016,7 @@ export const handlers = {
       badRequest("Your party stands in a running battle at the Table — no member is returned to the deck until the battle ends. Benching is free between battles; mid-battle, only an order given to the creature itself ends its standing.");
     }
     removePartyMember(ownerKey, parsed.data.awakenedId);
+    if (!partyIdsFor(ownerKey).length) markPartyCleared(ownerKey);
     return partyViewFor(ownerKey);
   },
 
@@ -28991,6 +29044,161 @@ export const handlers = {
     const r = await tryAddPartyMember(ownerKey, parsed.data.awakenedId, progress.level);
     if (!r.ok) badRequest(r.reason);
     return { ...(await partyViewFor(ownerKey)), cameOffField: r.cameOffField };
+  },
+
+
+  /** SAVED COMPANIES (Nigel, 2026-12-26): the ledger read
+   *  whole — companies, leaders/mascots, members, bonuses,
+   *  and the deck hand to choose from. */
+  async getCompanies(_args: unknown, ctx?: ActionContext) {
+    if (!ctx?.tender) badRequest("Log in first.");
+    return companiesViewFor(ownerKeyFor(ctx));
+  },
+
+  /** FORM A COMPANY: Choose Awokin names members from the
+   *  whole deck hand; From Party takes the current party
+   *  whole and then CLEARS the party, so more can be
+   *  summoned into a fresh one. No Awokin is lost either
+   *  way — members of another company move, spoken. */
+  async formCompany(args: unknown, ctx?: ActionContext) {
+    if (!ctx?.tender) badRequest("Log in first.");
+    const parsed = z.object({
+      memberIds: z.array(z.number().int().positive()).max(200).optional(),
+      fromParty: z.boolean().optional(),
+      name: z.string().max(60).optional(),
+      leaderAwakenedId: z.number().int().positive().optional(),
+    }).safeParse(args);
+    if (!parsed.success) badRequest("Name the Awokin, or form the company from your party.");
+    const ownerKey = ownerKeyFor(ctx);
+    const memberIds = parsed.data.fromParty ? partyIdsFor(ownerKey) : (parsed.data.memberIds ?? []);
+    if (parsed.data.fromParty && !memberIds.length) {
+      badRequest("Your party stands empty — add Awokin to the party first, or choose them from the deck hand.");
+    }
+    const r = formCompany(ownerKey, memberIds, {
+      name: parsed.data.name, leaderAwakenedId: parsed.data.leaderAwakenedId,
+    });
+    if (!r.ok) badRequest(r.reason);
+    if (parsed.data.fromParty) {
+      // The party clears whole: its members stand in the
+      // company now, and a fresh party can be summoned.
+      sqlite.prepare("DELETE FROM tender_party WHERE owner_key = ?").run(ownerKey);
+      markPartyCleared(ownerKey);
+    }
+    return { ...(await companiesViewFor(ownerKey)), formed: r.company, movedFrom: r.movedFrom ?? [], fromParty: !!parsed.data.fromParty };
+  },
+
+  async disbandCompany(args: unknown, ctx?: ActionContext) {
+    if (!ctx?.tender) badRequest("Log in first.");
+    const parsed = z.object({ companyId: z.number().int().positive() }).safeParse(args);
+    if (!parsed.success) badRequest("Name the company to disband.");
+    const ownerKey = ownerKeyFor(ctx);
+    const r = disbandCompany(ownerKey, parsed.data.companyId);
+    if (!r.ok) badRequest(r.reason);
+    return { ...(await companiesViewFor(ownerKey)), disbanded: r.name };
+  },
+
+  async addCompanyMember(args: unknown, ctx?: ActionContext) {
+    if (!ctx?.tender) badRequest("Log in first.");
+    const parsed = z.object({
+      companyId: z.number().int().positive(), awakenedId: z.number().int().positive(),
+    }).safeParse(args);
+    if (!parsed.success) badRequest("Name the company and the Awokin to add.");
+    const ownerKey = ownerKeyFor(ctx);
+    const r = addCompanyMember(ownerKey, parsed.data.companyId, parsed.data.awakenedId);
+    if (!r.ok) badRequest(r.reason);
+    return { ...(await companiesViewFor(ownerKey)), movedFrom: r.movedFrom ?? [] };
+  },
+
+  async removeCompanyMember(args: unknown, ctx?: ActionContext) {
+    if (!ctx?.tender) badRequest("Log in first.");
+    const parsed = z.object({
+      companyId: z.number().int().positive(), awakenedId: z.number().int().positive(),
+    }).safeParse(args);
+    if (!parsed.success) badRequest("Name the company and the Awokin to remove.");
+    const ownerKey = ownerKeyFor(ctx);
+    const r = removeCompanyMember(ownerKey, parsed.data.companyId, parsed.data.awakenedId);
+    if (!r.ok) badRequest(r.reason);
+    return { ...(await companiesViewFor(ownerKey)), emptied: r.company.memberIds.length === 0 };
+  },
+
+  /** Appoint the leader — the leader's face is the
+   *  company's mascot on the panel. */
+  async setCompanyLeader(args: unknown, ctx?: ActionContext) {
+    if (!ctx?.tender) badRequest("Log in first.");
+    const parsed = z.object({
+      companyId: z.number().int().positive(), awakenedId: z.number().int().positive(),
+    }).safeParse(args);
+    if (!parsed.success) badRequest("Name the company and its leader.");
+    const ownerKey = ownerKeyFor(ctx);
+    const r = setCompanyLeader(ownerKey, parsed.data.companyId, parsed.data.awakenedId);
+    if (!r.ok) badRequest(r.reason);
+    return companiesViewFor(ownerKey);
+  },
+
+  /** MERGE COMPANIES: two become one — members combine,
+   *  the surviving name and leader/mascot are the
+   *  Tender's choosing. */
+  async mergeCompanies(args: unknown, ctx?: ActionContext) {
+    if (!ctx?.tender) badRequest("Log in first.");
+    const parsed = z.object({
+      companyId: z.number().int().positive(), otherCompanyId: z.number().int().positive(),
+      name: z.string().max(60).optional(),
+      leaderAwakenedId: z.number().int().positive().optional(),
+    }).safeParse(args);
+    if (!parsed.success) badRequest("Name the two companies to merge.");
+    const ownerKey = ownerKeyFor(ctx);
+    const r = mergeCompanies(ownerKey, parsed.data.companyId, parsed.data.otherCompanyId, {
+      name: parsed.data.name, leaderAwakenedId: parsed.data.leaderAwakenedId,
+    });
+    if (!r.ok) badRequest(r.reason);
+    return { ...(await companiesViewFor(ownerKey)), merged: r.company };
+  },
+
+  /** SUMMON THE WHOLE PARTY AT ONCE (Nigel, 2026-12-26):
+   *  every party member not already standing is called
+   *  through the one summon road, in party order — each
+   *  cast keeps its own price and its own roll, and the
+   *  answer speaks every landing and every falter. A
+   *  refusal mid-party (the following full, the purse
+   *  empty) stops the calling there and is spoken; those
+   *  already landed stand. */
+  async summonParty(_args: unknown, ctx?: ActionContext) {
+    if (!ctx?.tender) badRequest("Log in first.");
+    const ownerKey = ownerKeyFor(ctx);
+    const ids = partyIdsFor(ownerKey);
+    if (!ids.length) badRequest("Your party stands empty — add Awokin to the party first.");
+    const results: { awakenedId: number; name: string; summoned: boolean; faltered?: boolean; already?: boolean }[] = [];
+    let stopped: string | null = null;
+    for (const id of ids) {
+      const placed = sqlite.prepare(
+        "SELECT id FROM field_placements WHERE owner_key = ? AND awakened_id = ? LIMIT 1",
+      ).get(ownerKey, id) as { id: number } | undefined;
+      const nameRow = sqlite.prepare("SELECT name FROM awakened WHERE id = ?").get(id) as { name: string } | undefined;
+      if (placed) { results.push({ awakenedId: id, name: nameRow?.name ?? "Awokin", summoned: false, already: true }); continue; }
+      try {
+        const r = await this.summonAwoken({ awakenedId: id }, ctx);
+        results.push({ awakenedId: id, name: r.name, summoned: r.summoned, faltered: r.faltered });
+      } catch (e) {
+        stopped = e instanceof Error ? e.message : "The calling stopped.";
+        break;
+      }
+    }
+    return { ok: true as const, results, stopped, party: await partyViewFor(ownerKey) };
+  },
+
+  /** CLEAR THE PARTY: every member returns to the deck.
+   *  Fielded followers keep standing where they stand —
+   *  membership is the ledger, not the ground. */
+  async clearParty(_args: unknown, ctx?: ActionContext) {
+    if (!ctx?.tender) badRequest("Log in first.");
+    const ownerKey = ownerKeyFor(ctx);
+    if (partyBattleSeatFor(ownerKey)) {
+      badRequest("Your party stands in a running battle at the Table — it is not cleared until the battle ends.");
+    }
+    const cleared = partyIdsFor(ownerKey).length;
+    sqlite.prepare("DELETE FROM tender_party WHERE owner_key = ?").run(ownerKey);
+    markPartyCleared(ownerKey);
+    return { ...(await partyViewFor(ownerKey)), cleared };
   },
 
   async uploadGrimoireGlyph(args: unknown) {
@@ -32202,7 +32410,8 @@ async function strikeDarkStructure(
     .sort((a, b) => axialDist(f, a) - axialDist(f, b))[0];
   if (!s) return false;
   const roll = homelandDN(20);
-  const bonus = fateStep(f.level) + (ELEMENT_HIT_BONUS_MIRROR[f.dominant] ?? 0) + companyAttackBonusFor(classKey, ownerKey) + zAwokinAb;
+  const savedCompanyFight = companyBonusesFor(ownerKey, f.awakenedId).fight;
+  const bonus = fateStep(f.level) + (ELEMENT_HIT_BONUS_MIRROR[f.dominant] ?? 0) + companyAttackBonusFor(classKey, ownerKey) + zAwokinAb + savedCompanyFight;
   const targetAC = strikeTargetAcFor(s.ac, strikeHexDistance(f, s));
   const crit = roll >= zCritAt;
   const hit = crit || (roll !== 1 && roll + bonus >= targetAC);
@@ -32215,6 +32424,7 @@ async function strikeDarkStructure(
       if (crit) raw += homelandDN(HOMELAND_FATE_DIE[l.element ?? "neutral"] ?? 6);
     }
     if (crit && zCritHalf > 0) raw = Math.round(raw * (2 + 0.5 * zCritHalf) / 2);
+    raw += savedCompanyFight;
     const dmg = homelandFateMitigate(raw, targetAC, f.level);
     if (dmg > 0) await hurtDarkStructure(ownerKey, s, dmg, f.awakenedId, structDamage);
   }

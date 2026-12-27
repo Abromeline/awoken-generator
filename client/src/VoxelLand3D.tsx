@@ -852,9 +852,9 @@ export interface VoxelLand3DProps {
    *  refusals); this face only names what the hand did. */
   selectedIds?: number[];
   pendingMarchIds?: number[] | null;
-  /** MARCH DEFAULT (Nigel, 2026-12-16): company chosen and
-   *  nothing armed — the left hand orders at once; a left
-   *  drag on open ground free-draws the march line. */
+  /** Retired 2026-12-26 (left chooses, right orders):
+   *  kept in the shape so the seat's wiring stands; the
+   *  left hand never orders now. */
   marchDefaultIds?: number[] | null;
   onMarchFreehand?: (pts: { q: number; r: number }[]) => void;
   onBandSelect?: (ids: number[], clientX: number, clientY: number) => void;
@@ -2326,6 +2326,15 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
      build's editing selection (Nigel, 2026-12-10), and
      nothing here may stand in their road. */
   const pointers = useRef(new Map<number, { x: number; y: number }>());
+  // TOUCH ORDER (Nigel, 2026-12-26): iPad has no right
+  // hand — a long-press on the ground (550ms, unmoved)
+  // with Awokin chosen is the right-click order to that
+  // ground. A tap still chooses/deselects; a drag still
+  // bands or moves the camera, exactly as before.
+  const longPress = useRef<{ timer: number; x: number; y: number; fired: boolean } | null>(null);
+  const clearLongPress = () => {
+    if (longPress.current) { window.clearTimeout(longPress.current.timer); longPress.current = null; }
+  };
   // The Terraform line being drawn with the right hand while
   // the left holds the bricks (Nigel, 2026-12-15).
   const terraformLine = useRef<{ a: { q: number; r: number }; b: { q: number; r: number }; sx: number; sy: number } | null>(null);
@@ -2473,9 +2482,13 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
         e.preventDefault(); // a middle press must not wake the browser's autoscroll
         gesture.current = { ...base, kind: "orbit" };
       } else if (e.button === 2) {
-        // With a March armed the right-drag is the line,
-        // drawn freely (Nigel, 2026-12-16).
-        if (propsRef.current.pendingMarchIds?.length && rt && hostRef.current) {
+        // RIGHT-DRAG ORDERS (Nigel, 2026-12-26): with Awokin
+        // chosen — a selected company or any selection — or
+        // a March armed, the right-drag is the line, drawn
+        // freely; the release orders them along it. An
+        // unmoved right press is the click (cast-cancel,
+        // then the chosen march, then the wheel).
+        if ((propsRef.current.pendingMarchIds?.length || propsRef.current.selectedIds?.length) && rt && hostRef.current) {
           const hp = hostPoint(e.clientX, e.clientY);
           const ax = groundAxial(rt, hostRef.current, hp.x, hp.y);
           gesture.current = { ...base, kind: "line", lineA: ax, path: [hp], axialPath: ax ? [ax] : [] };
@@ -2483,23 +2496,11 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
           gesture.current = { ...base, kind: "right" };
         }
       } else if (e.button === 0) {
-        // MARCH DEFAULT (Nigel, 2026-12-16): chosen with
-        // the left, ordered with the left — a left press
-        // on open ground begins the freehand march line
-        // (an unmoved release is the tap that marches
-        // there); a press on an Awokin, or Shift/Ctrl,
-        // still chooses with the band.
-        const hp = hostPoint(e.clientX, e.clientY);
-        const figKey = rt && hostRef.current ? pickFigureKey(rt, hostRef.current, hp.x, hp.y) : null;
-        const onAwokin = !!figKey?.startsWith("aw:");
-        const onTender = figKey === "tender";
-        if (propsRef.current.marchDefaultIds?.length && !propsRef.current.terraformMode
-            && !e.shiftKey && !e.ctrlKey && !e.metaKey && !onAwokin && !onTender && rt && hostRef.current) {
-          const ax = groundAxial(rt, hostRef.current, hp.x, hp.y);
-          gesture.current = { ...base, kind: "marchline", path: [hp], axialPath: ax ? [ax] : [] };
-        } else {
-          gesture.current = { ...base, kind: "band" };
-        }
+        // LEFT CHOOSES (Nigel, 2026-12-26): a left press
+        // begins the choosing band; an unmoved release is
+        // the tap that selects, reselects, or — on the map
+        // — deselects. Orders ride the right hand.
+        gesture.current = { ...base, kind: "band" };
       } else {
         gesture.current = { ...base, kind: "right", moved: true }; // back/forward buttons: spent
       }
@@ -2511,6 +2512,25 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     const hp = hostPoint(e.clientX, e.clientY);
     const onAwokin = !!propsRef.current.terraformMode || !!(rt && hostRef.current && pickFigureKey(rt, hostRef.current, hp.x, hp.y)?.startsWith("aw:"));
     gesture.current = { ...base, kind: onAwokin ? "band" : "orbit" };
+    // Long-press order, armed only while a choosing stands
+    // and no palette/terraform hand is in play.
+    clearLongPress();
+    if ((propsRef.current.selectedIds?.length || propsRef.current.pendingMarchIds?.length)
+        && !propsRef.current.terraformMode && !propsRef.current.paletteArmed
+        && !propsRef.current.tenderTerraformArmed && rt && hostRef.current) {
+      const cx = e.clientX, cy = e.clientY;
+      const timer = window.setTimeout(() => {
+        if (!longPress.current || gesture.current?.moved) return;
+        longPress.current.fired = true;
+        const host = hostRef.current; const r = rtRef.current;
+        if (!host || !r) return;
+        const hp2 = hostPoint(cx, cy);
+        const axial = groundAxial(r, host, hp2.x, hp2.y);
+        (window as unknown as Record<string, unknown>).__v08LastLongPressOrder = { axial, at: Date.now() };
+        if (axial) propsRef.current.onRightClickGround?.(cx, cy, axial);
+      }, 550);
+      longPress.current = { timer, x: cx, y: cy, fired: false };
+    }
   };
   const onPointerMove = (e: React.PointerEvent) => {
     e.stopPropagation();
@@ -2518,6 +2538,8 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     const prev = pointers.current.get(e.pointerId);
     pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     const gst = gesture.current; if (!gst || !prev) return;
+    if (longPress.current && !longPress.current.fired
+        && Math.hypot(e.clientX - longPress.current.x, e.clientY - longPress.current.y) > 9) clearLongPress();
     if (gst.kind === "palette") { gst.moved = true; paintBrush(e.clientX, e.clientY); return; }
     if (gst.kind === "terraform") {
       gst.moved = true;
@@ -2611,13 +2633,15 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     }
     if (e.pointerType === "mouse" && e.button === 2 && gesture.current?.kind === "terraform") { pointers.current.delete(e.pointerId); return; }
     const gst = gesture.current;
+    const longPressFired = !!longPress.current?.fired;
+    clearLongPress();
     const wasSingle = pointers.current.size === 1;
     pointers.current.delete(e.pointerId);
     if (pointers.current.size > 0) return;
     gesture.current = null;
     clearBrushRings();
     setOverlay(null);
-    if (!cancelled && wasSingle && gst && rt && hostRef.current) {
+    if (!cancelled && wasSingle && gst && rt && hostRef.current && !longPressFired) {
       const host = hostRef.current;
       const hp = hostPoint(e.clientX, e.clientY);
       const p = propsRef.current;
@@ -2812,12 +2836,18 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
         const pts = b ? [...gst.axialPath, b] : gst.axialPath;
         if (pts.length > 1 && p.onMarchFreehand) p.onMarchFreehand(pts);
         else if (gst.lineA && b) p.onMarchLine?.(gst.lineA, b);
-      } else if (gst.kind === "right" && !gst.moved) {
-        const axial = groundAxial(rt, host, hp.x, hp.y);
-        if (axial) p.onRightClickGround?.(e.clientX, e.clientY, axial);
+      } else if ((gst.kind === "right" || gst.kind === "line") && !gst.moved) {
+        // An unmoved right press is the right-click: with a
+        // company chosen it orders them there (Nigel,
+        // 2026-12-26); with a March armed from the wheel it
+        // leaves the March armed, as before; with nothing
+        // chosen the wheel opens (Territory's precedence).
+        if (!p.pendingMarchIds?.length) {
+          const axial = groundAxial(rt, host, hp.x, hp.y);
+          if (axial) p.onRightClickGround?.(e.clientX, e.clientY, axial);
+        }
       }
-      // a moved right press is simply spent, as at home; an
-      // unmoved line press leaves the March armed
+      // a moved right press is simply spent, as at home
     }
     if (rt) scheduleTierCheck(rt);
   };
