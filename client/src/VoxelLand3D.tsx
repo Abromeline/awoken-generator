@@ -873,6 +873,12 @@ export interface VoxelLand3DProps {
    *  keeps every reckoning (the wheel, the march verbs, the
    *  refusals); this face only names what the hand did. */
   selectedIds?: number[];
+  /** SUMMON COMPANY WAITS FOR A TARGET (Nigel, 2026-12-27):
+   *  while armed, the ghost ring rides the pointer over the
+   *  ground — green where the company can muster, red with
+   *  a cross where the ground cannot hold a summoning. The
+   *  tap itself is Territory's, through onTileTap as ever. */
+  summonCompanyArmed?: boolean;
   pendingMarchIds?: number[] | null;
   /** Retired 2026-12-26 (left chooses, right orders):
    *  kept in the shape so the seat's wiring stands; the
@@ -2342,6 +2348,13 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     if (!rt) return;
     applyMood(rt, props.mood?.mood ?? null);
   }, [props.mood]);
+  useEffect(() => {
+    if (!props.summonCompanyArmed && summonRing.current) {
+      rtRef.current?.ringGroup.remove(summonRing.current);
+      summonRing.current = null;
+      (window as unknown as Record<string, unknown>).__v08SummonTarget = null;
+    }
+  }, [props.summonCompanyArmed]);
 
   /* ── THE 3D MOUSE LAW (Nigel, 2026-12-10) ────────────────
      The same hands as awokin.gg's flat face, seated here.
@@ -2405,6 +2418,52 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
   // screen circle the brush first shipped with. The rings
   // stand for the whole stroke and clear on release, when
   // the orders' own mark rings take their place.
+  const summonRing = useRef<THREE.Group | null>(null);
+  const updateSummonRing = (clientX: number, clientY: number) => {
+    const rt = rtRef.current;
+    const w = window as unknown as Record<string, unknown>;
+    if (!propsRef.current.summonCompanyArmed || !rt?.land || !hostRef.current) {
+      if (summonRing.current) { rt?.ringGroup.remove(summonRing.current); summonRing.current = null; }
+      w.__v08SummonTarget = null;
+      return;
+    }
+    const hp = hostPoint(clientX, clientY);
+    const pt = groundPoint(rt, hostRef.current, hp.x, hp.y);
+    if (!pt) { w.__v08SummonTarget = { valid: false, reason: "No ground there" }; return; }
+    const axial = worldToAxialLocal(pt.x, pt.y);
+    const tq = Math.round(axial.q), tr = Math.round(axial.r);
+    const tile = propsRef.current.tiles.find(t => t.q === tq && t.r === tr) as
+      { id: number; z?: number; buildStage?: number } | undefined;
+    const valid = !!tile && (tile.z ?? 0) === 0 && (tile.buildStage ?? 0) !== 1;
+    if (!summonRing.current) {
+      const grp = new THREE.Group();
+      const ring = new THREE.Mesh(
+        new THREE.RingGeometry(1.55, 1.95, 44),
+        new THREE.MeshBasicMaterial({ color: 0x7de08f, transparent: true, opacity: 0.95, side: THREE.DoubleSide, depthTest: false }),
+      );
+      ring.name = "summon-ring"; ring.renderOrder = 9;
+      grp.add(ring);
+      // shape backup, not colour alone: a cross stands in
+      // the ring where the ground refuses
+      for (const rot of [Math.PI / 4, -Math.PI / 4]) {
+        const bar = new THREE.Mesh(
+          new THREE.PlaneGeometry(2.6, 0.34),
+          new THREE.MeshBasicMaterial({ color: 0xff5a4e, transparent: true, opacity: 0.95, side: THREE.DoubleSide, depthTest: false }),
+        );
+        bar.name = "summon-cross"; bar.rotation.z = rot; bar.renderOrder = 9; bar.visible = false;
+        grp.add(bar);
+      }
+      summonRing.current = grp;
+      rt.ringGroup.add(grp);
+    }
+    const grp = summonRing.current;
+    grp.position.set(pt.x, pt.y, pt.z + 0.3);
+    const ring = grp.getObjectByName("summon-ring") as THREE.Mesh;
+    (ring.material as THREE.MeshBasicMaterial).color.set(valid ? 0x7de08f : 0xff5a4e);
+    grp.children.forEach(c => { if (c.name === "summon-cross") c.visible = !valid; });
+    w.__v08SummonTarget = { q: axial.q, r: axial.r, tileId: tile?.id ?? null, valid,
+      reason: valid ? null : tile ? "That ground cannot hold a summoning" : "No ground there" };
+  };
   const brushRings = useRef(new Map<string, THREE.Mesh>());
   const brushRingShape = useRef<{ geo: THREE.RingGeometry; mat: THREE.MeshBasicMaterial } | null>(null);
   const clearBrushRings = () => {
@@ -2455,6 +2514,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
   };
   const onPointerDown = (e: React.PointerEvent) => {
     e.stopPropagation();
+    if (propsRef.current.summonCompanyArmed && e.button === 0) updateSummonRing(e.clientX, e.clientY);
     try { (e.target as HTMLElement).setPointerCapture?.(e.pointerId); } catch { /* synthetic or released pointer */ }
     if (e.pointerType === "mouse") pointers.current.clear(); // one mouse: stale entries never make a pinch
     pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -2627,6 +2687,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
   const onPointerMove = (e: React.PointerEvent) => {
     e.stopPropagation();
     const rt = rtRef.current; if (!rt) return;
+    if (propsRef.current.summonCompanyArmed) updateSummonRing(e.clientX, e.clientY);
     if (buildGhost.active && hostRef.current && (e.pointerType === "mouse" || gesture.current?.kind === "buildghost")) {
       const hp = hostPoint(e.clientX, e.clientY);
       ghostCellAt(rt, hostRef.current, hp.x, hp.y);

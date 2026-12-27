@@ -1589,6 +1589,8 @@ export const api = {
   mergeCompanies: (args: { companyId: number; otherCompanyId: number; name?: string; leaderAwakenedId?: number }) =>
     post<CompaniesView & { merged: { id: number; name: string } }>("mergeCompanies", args),
   summonParty: () => post<{ ok: true; results: { awakenedId: number; name: string; summoned: boolean; faltered?: boolean; already?: boolean }[]; stopped: string | null; party: PartyView }>("summonParty", {}),
+  summonCompany: (args: { companyId: number; tileId: number; q?: number; r?: number }) =>
+    post<{ ok: true; results: { awakenedId: number; name: string; summoned: boolean; faltered?: boolean; already?: boolean; posQ?: number; posR?: number }[]; stopped: string | null; company: { id: number; name: string; memberIds: number[] }; target: { tileId: number; q: number; r: number } }>("summonCompany", args),
   clearParty: () => post<PartyView & { cleared: number }>("clearParty", {}),
   // CALL A REINFORCEMENT (Nigel, 2026-10-23 — Recovery R6):
   // the homeland wheel names a deck Awoken outside the party

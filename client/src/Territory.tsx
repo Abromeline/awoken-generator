@@ -1488,6 +1488,31 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
       ? `${company.name} stands chosen — ${fielded.length} on the field. Right-click to order them, right-drag to draw their line.`
       : `${company.name} stands chosen, but none of its Awokin stand on the field — summon them first.`);
   };
+  // SUMMON COMPANY TO A TARGET (Nigel, 2026-12-27): the
+  // companies menu's Summon company button arms this; the
+  // next ground tap is the muster point, Esc or right-click
+  // puts it down. The ghost ring in the seat is the verdict
+  // at the pointer; the call itself is the server's one
+  // summon road, member by member.
+  const [summonCompanyFor, setSummonCompanyFor] = useState<{ id: number; name: string; memberIds: number[] } | null>(null);
+  const summonCompanyRef = useRef<{ id: number; name: string; memberIds: number[] } | null>(null);
+  const armSummonCompany = (company: CompanyView) => {
+    const armed = { id: company.id, name: company.name, memberIds: company.members.map(m => m.awakenedId) };
+    summonCompanyRef.current = armed;
+    setSummonCompanyFor(armed);
+    setSelectedCompany(armed);
+    setSelectedAwoken(null);
+    setOrdersWheel(null);
+    (window as unknown as Record<string, unknown>).__summonCompanyArmed = armed;
+    showHexNotice(`Summon ${company.name} — click the ground to summon the whole company there. Esc or right-click cancels.`);
+  };
+  const cancelSummonCompany = (spoken = true) => {
+    const armed = summonCompanyRef.current;
+    summonCompanyRef.current = null;
+    setSummonCompanyFor(null);
+    (window as unknown as Record<string, unknown>).__summonCompanyArmed = null;
+    if (spoken && armed) showHexNotice(`The summoning of ${armed.name} is put down.`);
+  };
   const [band, setBand] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
   const bandRef = useRef<{ cx: number; cy: number; sx: number; sy: number; active: boolean } | null>(null);
   // The band's live rect, mirrored into a ref beside the state:
@@ -2153,6 +2178,8 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
     if (hexNoticeTimer.current) window.clearTimeout(hexNoticeTimer.current);
     hexNoticeTimer.current = window.setTimeout(() => setHexNotice(null), 7000);
   };
+  const showHexNoticeRef = useRef(showHexNotice);
+  showHexNoticeRef.current = showHexNotice;
   const refusalText = (e: unknown, fallback: string) =>
     (e as { message?: string })?.message && (e as { message?: string }).message !== "Failed to fetch"
       ? (e as { message?: string }).message as string
@@ -3866,7 +3893,9 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
   // the standing unloads, as at the Table).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") { setTenderRadial(null); setTenderCtl(false); setOrdersWheel(null); setPendingMarch(null); endMapCastRunRef.current(); }
+      if (e.key === "Escape") { setTenderRadial(null); setTenderCtl(false); setOrdersWheel(null); setPendingMarch(null); endMapCastRunRef.current();
+        if (summonCompanyRef.current) { const n = summonCompanyRef.current.name; summonCompanyRef.current = null; setSummonCompanyFor(null);
+          (window as unknown as Record<string, unknown>).__summonCompanyArmed = null; showHexNoticeRef.current?.(`The summoning of ${n} is put down.`); } }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -5737,6 +5766,57 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
     // attunement — and, for cursed ground, its curse health and
     // thorns. The armed flows below keep their taps exactly as
     // they stood; the card is information added, never a step.
+    // SUMMON COMPANY WAITS FOR ITS TARGET (Nigel,
+    // 2026-12-27): this ground tap is the muster point.
+    // Ground that cannot hold a summoning refuses briefly
+    // and the waiting stands; lawful ground calls the
+    // whole company there through the server's one road.
+    if (summonCompanyFor) {
+      const armed = summonCompanyFor;
+      // The muster point is the ground under the pointer —
+      // the same axial the ghost ring verdicts — not the
+      // column pick, which can name a neighbouring tile
+      // whose crown overhangs the point.
+      const groundTile = pt ? (() => {
+        let q = Math.round(pt.q), r = Math.round(pt.r);
+        const s2 = Math.round(-pt.q - pt.r);
+        const dq = Math.abs(q - pt.q), dr = Math.abs(r - pt.r), ds = Math.abs(s2 + pt.q + pt.r);
+        if (dq > dr && dq > ds) q = -r - s2; else if (dr > ds) r = -q - s2;
+        return tiles.find(t => t.q === q && t.r === r);
+      })() : undefined;
+      const gt = (groundTile ?? tiles.find(t => t.id === tile.id)) as any;
+      if (!gt || (gt.z ?? 0) !== 0 || (gt.buildStage ?? 0) === 1) {
+        showHexNotice("That ground cannot hold a summoning — name standing land. Esc or right-click cancels.", true);
+        return;
+      }
+      cancelSummonCompany(false);
+      void (async () => {
+        try {
+          const r = await api.summonCompany({ companyId: armed.id, tileId: gt.id, q: pt?.q, r: pt?.r });
+          await refreshTerritory();
+          await refreshEnergy();
+          const landed = r.results.filter(x => x.summoned).map(x => x.name);
+          const faltered = r.results.filter(x => x.faltered).map(x => x.name);
+          const already = r.results.filter(x => x.already).map(x => x.name);
+          const words: string[] = [];
+          if (landed.length) words.push(`${armed.name} answers — ${landed.join(", ")} stand at the muster point.`);
+          if (already.length) words.push(`${already.join(", ")} already stand on the field.`);
+          if (faltered.length) words.push(`The call falters for ${faltered.join(", ")} — the price is spent, and nothing stands.`);
+          if (r.stopped) words.push(r.stopped);
+          showHexNotice(words.join(" ") || `${armed.name} is called.`, true);
+          // Selection is the company after (Nigel's law for
+          // orders): its fielded members stand chosen.
+          const fieldedIds = r.results.filter(x => x.summoned || x.already).map(x => x.awakenedId);
+          setSelectedCompany({ id: armed.id, name: armed.name, memberIds: armed.memberIds });
+          setSelectedAwoken(null);
+          setSelectedGroup(fieldedIds);
+          (window as unknown as Record<string, unknown>).__summonCompanyLast = r;
+        } catch (err) {
+          showHexNotice(err instanceof Error ? err.message : "The company would not answer.", true);
+        }
+      })();
+      return;
+    }
     setOrbInfo({ kind: "tile", tileId: tile.id, colI: pt?.colI, colJ: pt?.colJ });
     // The 3D seat's tap point may name the tiny column under
     // the tap — the attune pour then lands at column grain
@@ -10377,6 +10457,9 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
     }
   };
   const rightClick3d = (clientX: number, clientY: number, axial: { q: number; r: number }) => {
+    // A waiting summon-company target is put down first
+    // (Nigel, 2026-12-27): right-click cancels the waiting.
+    if (summonCompanyRef.current) { cancelSummonCompany(); return; }
     // The click law whole: a readied working is cancelled
     // first; else the chosen march at once; else the Tender's
     // wheel where the hand rests (client measure in this seat).
@@ -11422,6 +11505,7 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
               strikes={servedStrikes} worldEvents={worldFx} starHexes={starHexes} water={water} bendWork={bendWork}
               weaponStrikes={servedWeaponStrikes}
               onLandStanding={() => setSeatLandReady(true)}
+              summonCompanyArmed={!!summonCompanyFor}
               selectedIds={selectedAwoken !== null ? [selectedAwoken] : selectedGroup}
               pendingMarchIds={pendingMarch?.ids ?? null}
               marchDefaultIds={marchDefaultIds}
@@ -11481,7 +11565,7 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
                 // Attune armed rides the tap point through, so
                 // the pour can land on the tapped tiny column
                 // (Amendment 24), as every armed order here does.
-                if (attuneElement || purifyTargeting || moveTargeting || patrolSettingFor !== null || pendingMarch || islandMarchFor !== null || moonShroomFor !== null || runeFor !== null || shrubFor !== null || cutFor !== null || peakThrowFor !== null) { void handleHexTap(t, tap); return; }
+                if (summonCompanyFor || attuneElement || purifyTargeting || moveTargeting || patrolSettingFor !== null || pendingMarch || islandMarchFor !== null || moonShroomFor !== null || runeFor !== null || shrubFor !== null || cutFor !== null || peakThrowFor !== null) { void handleHexTap(t, tap); return; }
                 if (readyColumnAt(t, tap)) { void handleHexTap(t, tap); return; }
                 // LEFT CHOOSES (Nigel, 2026-12-26, over the
                 // 2026-12-25 ground-tap order): a left tap on
@@ -11521,7 +11605,7 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
                 // the land's door; otherwise his wheel — the
                 // zodiac wheel, with its branches — blooms
                 // where he was touched.
-                if (attuneElement || purifyTargeting || moveTargeting || patrolSettingFor !== null || pendingMarch || islandMarchFor !== null || moonShroomFor !== null || runeFor !== null || shrubFor !== null || cutFor !== null || peakThrowFor !== null) { void handleHexTap(t, tap); return; }
+                if (summonCompanyFor || attuneElement || purifyTargeting || moveTargeting || patrolSettingFor !== null || pendingMarch || islandMarchFor !== null || moonShroomFor !== null || runeFor !== null || shrubFor !== null || cutFor !== null || peakThrowFor !== null) { void handleHexTap(t, tap); return; }
                 if (readyColumnAt(t, tap)) { void handleHexTap(t, tap); return; }
                 // Every hand (2026-12-15, Nigel could not click
                 // him to move): a tap on the Tender pops his
@@ -11532,6 +11616,7 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
               }}
               onTileTap={(t, pt) => { void handleHexTap(t, pt); }}
               onEmptyTap={() => {
+                if (summonCompanyFor) { showHexNotice("No ground there to summon to — click standing land. Esc or right-click cancels.", true); return; }
                 setSelectedAwoken(null); setOrbInfo(null); setSelectedGroup([]); setSelectedCompany(null);
                 setPurifyTargeting(false); setMoveTargeting(false); setTargetHexId(null);
                 clearHexConfirm();
@@ -11540,7 +11625,7 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
           </Suspense>
         </>) : (
         <svg ref={svgRef} viewBox="0 0 500 340" className="territory-svg" data-frame={frameId} style={{ width: "100%", height: "100%" }}
-          onContextMenu={(e) => e.preventDefault()}
+          onContextMenu={(e) => { e.preventDefault(); if (summonCompanyRef.current) cancelSummonCompany(); }}
           onMouseDown={(e) => {
             if (e.button === 2) { // Right press
               // THE LINE (Nigel, 2026-10-22 — the marching-
@@ -12920,6 +13005,7 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
         fieldedIds={placements.map(pl => pl.awakenedId)}
         selectedCompanyId={selectedCompany?.id ?? null}
         onSelectCompany={selectCompanyForOrders}
+        onSummonCompany={armSummonCompany}
         onStats={(id) => setOrbInfo({ kind: "awoken", awakenedId: id })}
         onNotice={showHexNotice}
         onPartyChange={async () => { await partyQ.refetch(); }}
