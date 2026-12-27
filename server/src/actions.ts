@@ -5258,8 +5258,14 @@ const PASSIVE = {
 };
 /** Bricks one Awokin effects at once (Nigel, 2026-12-14):
  *  1 per 2 Power, floor, minimum 1 (flagged reading). */
-const telekineticBricksAtOnce = (power: number) =>
-  Math.max(1, Math.floor(Math.max(0, power) / 2));
+const telekineticBricksAtOnce = (power: number, element?: string) =>
+  // ROOT + ROCK MOVE BRICKS MORE EFFICIENTLY (Nigel,
+  // 2026-12-27): a Rock-attuned Awokin moves a cluster equal
+  // to its Power as ONE chunk; Root carries three quarters
+  // (Keeper measure); every other element keeps 1 per 2.
+  element === "stone" ? Math.max(1, Math.floor(Math.max(0, power)))
+  : element === "root" ? Math.max(1, Math.ceil(Math.max(0, power) * 3 / 4))
+  : Math.max(1, Math.floor(Math.max(0, power) / 2));
 /** Telepathic range in tiles (Keeper reading, flagged):
  *  how far a brick may be moved without the Awokin moving. */
 const telekineticRangeTiles = (power: number) =>
@@ -7144,7 +7150,7 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
       source: { tileId: number; i: number; j: number } | null,
       target: { tileId: number; i: number; j: number } | null,
       pts: Pt[], focus: Pt, streamStartAt: number) => {
-    const startedAt = streamStartAt + seq * PASSIVE.telekineticStaggerMs;
+    const startedAt = streamStartAt + seq * (w.element === "stone" || w.element === "root" ? PASSIVE.telekineticStaggerMs / 2 : PASSIVE.telekineticStaggerMs); // Root/Rock efficiency (Keeper)
     const endsAt = startedAt + flightMs(w, pts);
     sqlite.prepare(`INSERT INTO telekinetic_flights
       (owner_key, placement_id, awakened_id, brick_id, intent, dest_kind, seq,
@@ -7222,7 +7228,7 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
       }
       persist(pair.srcTile.id, pair.src);
       const { pts, focus } = flightWaypoints(intent, destKind, pair, seq);
-      const startedAt = streamStartAt + seq * PASSIVE.telekineticStaggerMs;
+      const startedAt = streamStartAt + seq * (w.element === "stone" || w.element === "root" ? PASSIVE.telekineticStaggerMs / 2 : PASSIVE.telekineticStaggerMs); // Root/Rock efficiency (Keeper)
       const endsAt = startedAt + flightMs(w, pts);
       sqlite.prepare(`INSERT INTO telekinetic_flights
         (owner_key, placement_id, awakened_id, brick_id, intent, dest_kind, seq,
@@ -7945,7 +7951,7 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     };
     const pairs: BrickPair[] = [];
     for (const m of raiseMarks) {
-      if (pairs.length >= telekineticBricksAtOnce(w.power)) break;
+      if (pairs.length >= telekineticBricksAtOnce(w.power, w.element)) break;
       if (!supportedRaise(m)) continue;
       const want = m.c.markElement;
       let src = mineMarks.find((s2) => !usedSrc.has(srcKey(s2)) &&
@@ -7961,7 +7967,7 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
   const minePairs = (w: Worker): BrickPair[] =>
     nearestMarks(w, marks("mine").filter((m) =>
       !claimed("source", m.tile.id, m.c.i, m.c.j, w) && mayTouch(w, m.c) && canDigColumn(m.tile, m.c)))
-      .slice(0, telekineticBricksAtOnce(w.power))
+      .slice(0, telekineticBricksAtOnce(w.power, w.element))
       .map((m) => ({ srcTile: m.tile, src: m.c, tgtTile: m.tile, tgt: m.c }));
   const foundingPairs = (w: Worker, founding: any): BrickPair[] => {
     const home = cleanById.get(w.p.tileId) ?? clean[0];
@@ -7971,7 +7977,7 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
         if (canDigColumn(tile, c) && mayTouch(w, c) && !claimed("source", tile.id, c.i, c.j, w))
           stored.push({ tile, c });
     stored.sort((a, b) => a.c.offset - b.c.offset);
-    const srcs = stored.slice(0, telekineticBricksAtOnce(w.power));
+    const srcs = stored.slice(0, telekineticBricksAtOnce(w.power, w.element));
     if (!srcs.length && home) {
       const edge = [...COLUMN_OWNED_OFFSETS]
         .sort((a, b) => columnHexDist(b.di, b.dj) - columnHexDist(a.di, a.dj))
@@ -8032,7 +8038,7 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     const pairs: BrickPair[] = [];
     const usedSrc = new Set<ColumnState>(), usedTgt = new Set<ColumnState>();
     for (const src of srcs) {
-      if (pairs.length >= telekineticBricksAtOnce(w.power)) break;
+      if (pairs.length >= telekineticBricksAtOnce(w.power, w.element)) break;
       const tgt = tgts.find((c) => c !== src && !usedTgt.has(c) && !usedSrc.has(c));
       if (!tgt) break;
       usedSrc.add(src); usedTgt.add(tgt);
@@ -8148,7 +8154,7 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     if (kind === "dark" && !darkGroundAvailable(w)) return false;
     const pos = lifePosAt(w.life, now);
     const range = telekineticRangeTiles(w.power);
-    const atOnce = telekineticBricksAtOnce(w.power);
+    const atOnce = telekineticBricksAtOnce(w.power, w.element);
     const inRange = cands.filter((c) =>
       Math.hypot(c.at.q - pos.q, c.at.r - pos.r) <= range);
     // ALL LOOT NEAR THEM (Nigel, 2026-12-17: "allow
@@ -8276,7 +8282,13 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     // element Raise a hand could feed, and painted sprigs.
     || sprigMarks().length > 0
     || marks("raise").some((m) => m.c.markElement &&
-      clean.some((t) => t.element === m.c.markElement));
+      clean.some((t) => t.element === m.c.markElement))
+    // A PLAIN Raise mark holds hands too (gap closed
+    // 2026-12-27): hands wait/feed it, never fall to whims
+    // while it stands.
+    || marks("raise").length > 0
+    // Build/flatten orders stand in the ladder (below).
+    || !!buildSys.buildWorkTarget(ownerKey);
 
   const invaderNear = (w: Worker) => {
     const pos = lifePosAt(w.life, now);
@@ -8285,8 +8297,60 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     for(const r of rows){const q=r.posQ??r.tq,rr=r.posR??r.tr;const d=Math.hypot(q-pos.q,rr-pos.r)*17;if(d<bd){bd=d;best={...r,q,r:rr,distCols:d};}}
     return best && bd<=AWOKIN_AWARENESS_COLUMNS ? best : null;
   };
+
+  /* ROCK CHUNK AMMO (Nigel, 2026-12-27): enemies present +
+   * dig orders standing -> a Rock Awokin picks up a chunk
+   * of Power bricks from the dig marks as ONE chunk
+   * (bricks individual entities), throws it to shatter on
+   * the opponent: bricks land on columns around it (real
+   * ground rises), harm = bricks landed, survivor buried
+   * (held + buried face) under them. Bricks conserved:
+   * dug count = landed count. */
+  const rockChunkAmmo = (w: Worker, inv: any): boolean => {
+    if (w.element !== "stone") return false;
+    const dig = nearestMarks(w, marks("mine").filter((m) =>
+      !claimed("source", m.tile.id, m.c.i, m.c.j, w) && mayTouch(w, m.c) && canDigColumn(m.tile, m.c)))
+      .slice(0, Math.max(1, Math.floor(w.power)));
+    if (!dig.length) return false;
+    let dug = 0;
+    for (const m of dig) {
+      m.c.offset -= 1; m.c.mark = null; m.c.markOrder = null;
+      persist(m.tile.id, m.c); dug++;
+    }
+    // Shatter: bricks distribute over columns at/around the
+    // opponent, centre first then ring, each a real brick.
+    const ci = Math.round(inv.q * COLUMN_LATTICE_STEP), cj = Math.round(inv.r * COLUMN_LATTICE_STEP);
+    const spots: [number, number][] = [[0,0], ...COLUMN_AXIAL_DIRS,
+      [2,0],[0,2],[-2,0],[0,-2],[2,-2],[-2,2],[1,1],[-1,-1],[2,-1],[-1,2],[-2,1],[1,-2]];
+    let landed = 0;
+    for (let k = 0; k < dug; k++) {
+      const [di, dj] = spots[k % spots.length];
+      const tile = ownerTileOfColumn(ci + di, cj + dj);
+      if (!tile) continue;
+      const c = colOf(tile.id, ci + di, cj + dj);
+      c.offset += 1; persist(tile.id, c); landed++;
+    }
+    const row = sqlite.prepare("SELECT hp FROM homeland_wanderers WHERE id=?").get(inv.id) as any;
+    if (row) {
+      const next = Number(row.hp ?? 1) - landed;
+      if (next <= 0) sqlite.prepare("DELETE FROM homeland_wanderers WHERE id=?").run(inv.id);
+      else {
+        const until = now + landed * 4000; // KEEPER bury per brick
+        sqlite.prepare("UPDATE homeland_wanderers SET hp=?, held_until=MAX(held_until,?), buried_until=? WHERE id=?")
+          .run(next, until, until, inv.id);
+      }
+    }
+    w.life.intent = "chunk-ammo"; w.life.carried = dug; w.life.job_ref = inv.id;
+    w.life.note = `${w.aw.name} of Rock lifts a chunk of ${dug} bricks from the dig orders and hurls it — it shatters over the opponent, ${landed} bricks burying it.`;
+    events.push(w.life.note);
+    const pos = lifePosAt(w.life, now);
+    leg(w, "toChunk", { q: pos.q, r: pos.r, z: pos.z });
+    w.life.ends_at = now + 2500;
+    changed = true;
+    return true;
+  };
   const chooseNext = async (w: Worker, prepaid = 0): Promise<void> => {
-    { const inv=invaderNear(w); if(inv){ const pos=lifePosAt(w.life,now); const reachCols=(HOMELAND_ELEMENT_REACH[w.element]??2)*0.8; const d=Math.hypot(inv.q-pos.q,inv.r-pos.r)||1; const stop=Math.max(0,d-reachCols/17); const to={q:pos.q+(inv.q-pos.q)/d*stop,r:pos.r+(inv.r-pos.r)/d*stop,z:pos.z}; w.life.intent="defend"; w.life.carried=0; w.life.job_ref=inv.id; w.life.target_tile_id=inv.tileId; w.life.note=`${w.aw.name} moves to attack the invader on purified land.`; events.push(w.life.note); leg(w,"toDefend",to); if(stop<0.01) w.life.ends_at=now+1500; changed=true; return; } }
+    { const inv=invaderNear(w); if(inv){ if (rockChunkAmmo(w, inv)) return; const pos=lifePosAt(w.life,now); const reachCols=(HOMELAND_ELEMENT_REACH[w.element]??2)*0.8; const d=Math.hypot(inv.q-pos.q,inv.r-pos.r)||1; const stop=Math.max(0,d-reachCols/17); const to={q:pos.q+(inv.q-pos.q)/d*stop,r:pos.r+(inv.r-pos.r)/d*stop,z:pos.z}; w.life.intent="defend"; w.life.carried=0; w.life.job_ref=inv.id; w.life.target_tile_id=inv.tileId; w.life.note=`${w.aw.name} moves to attack the invader on purified land.`; events.push(w.life.note); leg(w,"toDefend",to); if(stop<0.01) w.life.ends_at=now+1500; changed=true; return; } }
     // prepaid: one pair/piece a legacy carrier life already
     // paid for before conversion (2026-12-15).
     const raiseMarks = marks("raise").filter((m) => !claimed("target", m.tile.id, m.c.i, m.c.j, w));
@@ -8343,6 +8407,28 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
         await tryLaunchBrickWork(w, "mine", pairs, PASSIVE.mineJobEnergy,
           `${w.aw.name} mines ${pairs.length} marked brick${pairs.length > 1 ? "s" : ""} by mind and streams them underneath, deepening the basin.`,
           false, prepaid);
+        return;
+      }
+    }
+
+    // BUILD / FLATTEN RUNG (Nigel, 2026-12-27): no timers —
+    // a hand travels to the ordered piece / brushed ground
+    // and works it visibly, carried resources at its point
+    // of attention. Ladder: defence > purify > raise > mine
+    // > BUILD/FLATTEN > sprig > loot > founding > whim.
+    {
+      const bt = buildSys.buildWorkTarget(ownerKey);
+      if (bt) {
+        w.life.intent = bt.kind; w.life.carried = Math.min(8, Math.max(1, bt.workTotal - bt.workDone));
+        w.life.job_ref = bt.id;
+        w.life.source_tile_id = null; w.life.source_i = w.life.source_j = null;
+        w.life.target_tile_id = null; w.life.target_i = null; w.life.target_j = null;
+        w.life.note = bt.kind === "build"
+          ? `${w.aw.name} carries wood and stone to the ${bt.pieceKind} and builds it up by hand and mind.`
+          : `${w.aw.name} works the flatten brush ground — mining, shaving and carrying bricks to the datum.`;
+        events.push(w.life.note);
+        leg(w, "toBuild", { q: bt.q, r: bt.r, z: 3 });
+        changed = true;
         return;
       }
     }
@@ -8537,12 +8623,13 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     // 2026-12-23): Sky and Stone bend too — no element
     // is wander-only, and Stone no longer falls through
     // to Fire's imbue. Only the coin flip paces whims.
-    if (Math.random() > 0.5) {
-      chooseWander(w, raiseMarks.length
-        ? "Raise waits — no mined matter feeds it, and none is conjured."
-        : null);
-      return;
-    }
+    // NO IDLE BENDING / NO IDLE WANDER WHIM (Nigel,
+    // 2026-12-27): instead of idle bending, Awokin use
+    // their powers on their dominant element — real world
+    // effect below, every time. Raise with no feed still
+    // speaks, but the hand works its element meanwhile.
+    if (raiseMarks.length && !mineMarks.length)
+      events.push("Raise waits — no mined matter feeds it, and none is conjured.");
     if (!(await spendEnergy(purse, PASSIVE.whimEnergy))) {
       chooseWander(w, "The pool is spent — work eases off to wandering.");
       return;
@@ -8872,6 +8959,31 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
         await chooseNext(w);
         return;
       }
+      case "toChunk": {
+        l.carried = 0;
+        await chooseNext(w);
+        return;
+      }
+      case "toBuild": {
+        // Standing at the work: advance by this hand's
+        // efficiency (Rock/Root faster, Keeper), then
+        // re-choose — the ladder re-reads every act, so a
+        // march/defence/order interrupts between acts and
+        // the piece simply waits, progress standing.
+        const units = w.element === "stone" ? Math.max(2, Math.floor(w.power))
+          : w.element === "root" ? Math.max(2, Math.ceil(w.power * 3 / 4))
+          : Math.max(1, Math.floor(w.power / 2));
+        const res = buildSys.advanceBuildWork(ownerKey, w.aw.id, units);
+        if (res) {
+          changed = true;
+          events.push(res.complete
+            ? (res.kind === "build" ? `The ${res.pieceKind} stands finished — ${w.aw.name} built it.` : `The brushed ground stands flat at its datum — ${w.aw.name} worked it there.`)
+            : `${w.aw.name} works the ${res.kind === "build" ? res.pieceKind : "flattening"} — ${res.workDone}/${res.workTotal}.`);
+        }
+        l.carried = 0;
+        await chooseNext(w);
+        return;
+      }
       case "toSprig": {
         const cap = Math.max(PURIFY_COLUMNS_MIN_PER_ACT, Math.floor(w.power));
         const targets = nearestMarks(w, sprigMarks()).slice(0, cap);
@@ -9061,7 +9173,7 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     if (!(await convertLegacyCarrier(w)) && now >= w.life.ends_at)
       await completeLeg(w);
     else if (now < w.life.ends_at && (ordersWorkable() || invaderNear(w)) &&
-        !["raise", "mine", "purify", "sprig"].includes(w.life.intent) &&
+        !["raise", "mine", "purify", "sprig", "build", "flatten", "chunk-ammo"].includes(w.life.intent) &&
         w.life.phase !== "telekinetic" &&
         // A wandering hand breaks off only when it can
         // actually take a mark — a hand already waiting
@@ -9144,7 +9256,7 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
       intent: w.life.intent, phase: w.life.phase, carried: w.life.carried, carriedBrickId: w.life.carried_brick_id ?? null,
       carriedBrickElement: w.life.carried_brick_id ? ((sqlite.prepare("SELECT element FROM brick_entities WHERE id=?").get(w.life.carried_brick_id) as any)?.element ?? null) : null,
       standing: w.standing, power: w.power,
-      telekineticBricks: telekineticBricksAtOnce(w.power),
+      telekineticBricks: telekineticBricksAtOnce(w.power, w.element),
       telekineticRange: Math.round(telekineticRangeTiles(w.power) * 100) / 100,
       element: w.element, note: w.life.note,
       fromQ: w.life.from_q, fromR: w.life.from_r, fromZ: w.life.from_z,
