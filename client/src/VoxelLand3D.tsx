@@ -7121,8 +7121,8 @@ function syncWater(rt: Runtime, p: VoxelLand3DProps) {
     // Splash particles where the lines meet the water
     // below (Nigel, 2026-12-24): a few dancing droplets
     // leaping and falling back at each fall's foot.
-    const splashPos: number[] = []; const splashSeed: number[] = [];
-    let splashParticles = 0;
+    const splashPos: number[] = []; const splashSeed: number[] = []; const splashOut: number[] = [];
+    let splashParticles = 0, splashInside = 0, splashOutsideMin = Infinity, splashOutsideMax = 0;
     // Nigel photo 2026-12-25: lines spread across the whole
     // hex face; splashes 10% of their former size and never
     // higher than the waterfall brick (one HEX_HEIGHT).
@@ -7208,8 +7208,21 @@ function syncWater(rt: Runtime, p: VoxelLand3DProps) {
         for (let pn = 0; pn < NP && splashParticles < 6000; pn++) {
           const r1 = hash2(col.i * 11 + pn, col.j - pn * 3, 41);
           const r2 = hash2(col.i - pn * 7, col.j * 13 + pn, 53);
-          const ang = r1 * Math.PI * 2, rad = Math.sqrt(r2) * PRISM_R * 1.25;
+          // Nigel photo 2026-12-26: splash dots belong
+          // OUTSIDE the fall hex, not inside its footprint.
+          // Measure the hex boundary in this direction
+          // (corners 30+60k, apothem PRISM_R*cos30) and
+          // place every droplet beyond that edge.
+          const ang = r1 * Math.PI * 2;
+          const delta = ((ang + Math.PI / 6) % (Math.PI / 3)) - Math.PI / 6;
+          const boundary = PRISM_R * Math.cos(Math.PI / 6) / Math.cos(delta);
+          const outside = 1.08 + r2 * 0.38;
+          const rad = boundary * outside;
+          if (rad <= boundary) splashInside++;
+          splashOutsideMin = Math.min(splashOutsideMin, outside);
+          splashOutsideMax = Math.max(splashOutsideMax, outside);
           splashPos.push(at.x + Math.cos(ang) * rad, at.y + Math.sin(ang) * rad, col.bottom + 0.06);
+          splashOut.push(Math.cos(ang), Math.sin(ang));
           splashSeed.push(r1 * 23 + r2 * 41);
           splashParticles++;
         }
@@ -7299,10 +7312,11 @@ function syncWater(rt: Runtime, p: VoxelLand3DProps) {
         const pgeo = new THREE.BufferGeometry();
         pgeo.setAttribute("position", new THREE.Float32BufferAttribute(splashPos, 3));
         pgeo.setAttribute("aSeed", new THREE.Float32BufferAttribute(splashSeed, 1));
+        pgeo.setAttribute("aOut", new THREE.Float32BufferAttribute(splashOut, 2));
         const splashMat = new THREE.ShaderMaterial({
           transparent: true, depthWrite: false,
           uniforms: { uTime: { value: (performance.now() / 1000) % 3600 } },
-          vertexShader: `attribute float aSeed; uniform float uTime; varying float vA;
+          vertexShader: `attribute float aSeed; attribute vec2 aOut; uniform float uTime; varying float vA;
             float hash(float n){ return fract(sin(n) * 43758.5453); }
             void main(){
               float speed = 0.9 + hash(aSeed) * 1.1;
@@ -7313,8 +7327,8 @@ function syncWater(rt: Runtime, p: VoxelLand3DProps) {
               float leap = (0.25 + hash(aSeed * 5.1) * 0.75) * ${SPLASH_MAX_LEAP.toFixed(4)}; // 10% size, under one brick
               pos.z += sin(3.14159 * t) * leap;
               float drift = t * (0.10 + hash(aSeed * 7.7) * 0.25) * 0.1;
-              float ang = hash(aSeed * 9.3) * 6.28318;
-              pos.x += cos(ang) * drift; pos.y += sin(ang) * drift;
+              // drift further OUTSIDE the hex, never back in
+              pos.x += aOut.x * drift; pos.y += aOut.y * drift;
               vA = sin(3.14159 * t);
               vec4 mv = modelViewMatrix * vec4(pos, 1.0);
               gl_PointSize = (2.0 + hash(aSeed * 4.7) * 3.5) * 0.1 * (140.0 / max(1.0, -mv.z));
@@ -7344,7 +7358,8 @@ function syncWater(rt: Runtime, p: VoxelLand3DProps) {
       hexTiles: fallCols.size, tileEquivalents, fallColumns: fallCols.size, edgeTiles, exposedFaces,
       internalFacesSkipped, measured, maxDrop, cells: cells.length, seatedExact, wireframe: 0,
       streakRibbons: 0, shaderStreaks: true, curvedLines, translucentLines: true, splashParticles, foamFans, solidGradient: true,
-      strandFaceMin, strandFaceMax, strandsPerFace: 28, splashScale: SPLASH_SCALE, splashMaxLeap: SPLASH_MAX_LEAP, hexHeight: HEX_HEIGHT, waterColor: "#0a6bbd", at: Date.now() };
+      strandFaceMin, strandFaceMax, strandsPerFace: 28, splashScale: SPLASH_SCALE, splashMaxLeap: SPLASH_MAX_LEAP, hexHeight: HEX_HEIGHT, waterColor: "#0a6bbd",
+      splashInside, splashOutsideMin: splashParticles ? splashOutsideMin : 0, splashOutsideMax, at: Date.now() };
   } else {
     (rt as any).waterfallStreaks=undefined;
     (window as any).__v08Waterfalls={sheets:0,hexTiles:0,fallColumns:0,edgeTiles:0,exposedFaces:0,internalFacesSkipped:0,measured:{radius:0,edge:0,height:0},maxDrop:0,cells:0,seatedExact:0,wireframe:0,streakRibbons:0,foamFans:0,solidGradient:true,at:Date.now()};
