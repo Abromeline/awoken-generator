@@ -1444,6 +1444,10 @@ export interface TelekineticFlight {
   intent: string; destKind: string; seq: number; element: string;
   waypoints: { q: number; r: number; z: number }[];
   focus?: { q: number; r: number; z: number } | null;
+  chunk?: { id: string; mode: string;
+    offset: { q: number; r: number; z: number };
+    anchorWaypoints: { q: number; r: number; z: number }[];
+    peelAt: number } | null;
   sphereRadius?: number;
   loot?: { kind: string; itemKey?: string; element?: string; qty: number };
   startedAt: number; endsAt: number;

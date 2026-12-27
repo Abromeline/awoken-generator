@@ -918,6 +918,10 @@ export const telekineticFlights = sqliteTable("telekinetic_flights", {
   endsAt: integer("ends_at").notNull().default(0),
   createdAt: integer("created_at").notNull().default(0),
   jobRef: integer("job_ref"),
+  chunkId: text("chunk_id"), chunkMode: text("chunk_mode"),
+  chunkOffsetQ: real("chunk_offset_q"), chunkOffsetR: real("chunk_offset_r"),
+  chunkOffsetZ: real("chunk_offset_z"), chunkAnchor: text("chunk_anchor"),
+  chunkPeelAt: integer("chunk_peel_at"),
 });
 
 // DARK MATTER (Nigel, 2026-12-10; amended 2026-12-16):
