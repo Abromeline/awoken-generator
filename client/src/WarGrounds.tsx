@@ -3,6 +3,7 @@ import { api } from "./api";
 import type { TerritoryTile } from "./api";
 import { buildingImage, buildingMenuImage } from "./BuildingMenu";
 import { DreamshroomArraySvg, DreamshroomThumb, dreamshroomGrowth } from "./dreamshroomArray";
+import { ChampionsHallThumb } from "./championsHall";
 
 /**
  * THE WAR-GROUNDS — the fine-edit panel for ONE hex (War-Ground's
@@ -259,7 +260,7 @@ export default function WarGrounds({ tile, standing, tileBuildings, energy, onCl
                 <button key={d.type} className="building-option" disabled={energy < d.cost || seatFull || wedgesFull}
                   onClick={() => onChooseBuilding(d)}
                   title={wedgesFull ? "Every wedge of this hex is planted" : seatFull ? "The building seat is full — the shroom wedges beside it remain" : energy < d.cost ? `Needs ${d.cost}✦` : `Build ${d.name} on this hex`}>
-                  {d.type === "dream-wheat" ? <DreamshroomThumb className="building-thumb" /> : <img src={buildingMenuImage(d.type)} alt={d.name} className="building-thumb" />}
+                  {d.type === "dream-wheat" ? <DreamshroomThumb className="building-thumb" /> : d.type === "hall-of-champions" ? <ChampionsHallThumb className="building-thumb" /> : <img src={buildingMenuImage(d.type)} alt={d.name} className="building-thumb" />}
                   <div className="building-info">
                     <strong>{d.icon} {d.name}</strong>
                     <small>{d.desc}</small>

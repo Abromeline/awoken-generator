@@ -98,6 +98,7 @@ import {
 import { loadImage } from "./wakeShared";
 import { TENDER_CLASSES, tenderPose, tenderDirOf, type TenderClassId, type TenderDir } from "./tenderArt";
 import { buildingImage, dreamWeedStageImage } from "./BuildingMenu";
+import { championsHallParts, championsHallCensus, CHAMPIONS_HALL_BASE_FRACTION } from "./championsHall";
 import { dreamshroomArray, dreamshroomGrowth, dreamshroomStemOffset, dreamshroomStemRadius, DREAMSHROOM_PROFILE, DREAMSHROOM_RIM, DREAMSHROOM_GILL_RINGS, DREAMSHROOM_HUB_Z_FRAC, type DreamshroomSpec } from "./dreamshroomArray";
 import { faceForDrop, orbDiameter } from "./dropFaces";
 import { buildCursedRig, makeShadowPool, makeWebPatch, CURSED_MODEL_SCALE, type CursedRig, type CursedSpeciesName } from "./cursedEnemyRigs";
@@ -477,6 +478,51 @@ function whiteColors(g: THREE.BufferGeometry): THREE.BufferGeometry {
   return g;
 }
 
+
+/* Champions Hall GN mesh (Nigel, 2026-12-26): the Blender
+   Geometry Nodes hall instanced as real geometry in the 3D
+   seat — base diameter 90% of the territory it sits on. */
+function buildChampionsHall(x: number, y: number, z: number, seed: number, level: number, buildFrac: number): THREE.Group {
+  const baseDiameter = TILE_CENTRE_SPACING * CHAMPIONS_HALL_BASE_FRACTION;
+  const solid: THREE.BufferGeometry[] = [], glow: THREE.BufferGeometry[] = [];
+  for (const part of championsHallParts(seed, level, buildFrac)) {
+    let g: THREE.BufferGeometry;
+    const sx = part.sx * baseDiameter, sy = part.sy * baseDiameter, sz = part.sz * baseDiameter;
+    if (part.kind === "cyl") { g = new THREE.CylinderGeometry(sx / 2, sx / 2, sz, 14); g.rotateX(Math.PI / 2); }
+    else if (part.kind === "cone") { g = new THREE.ConeGeometry(sx / 2, sz, 14); g.rotateX(Math.PI / 2); }
+    else if (part.kind === "orb") { g = new THREE.SphereGeometry(sx / 2, 8, 6); }
+    else if (part.kind === "prism") { g = new THREE.ConeGeometry(0.72, 1, 4); g.rotateX(Math.PI / 2); g.rotateZ(Math.PI / 4); g.scale(sx, sy, sz); }
+    else if (part.kind === "arch") {
+      const body = new THREE.BoxGeometry(sx, sy, sz * 0.72); body.translate(0, 0, -sz * 0.14);
+      const point = new THREE.ConeGeometry(sx / 2, sz * 0.34, 4); point.rotateX(Math.PI / 2); point.rotateZ(Math.PI / 4);
+      point.scale(1, sy / Math.max(sx, 0.001) * 0.72, 1); point.translate(0, 0, sz * 0.36);
+      g = mergeGeoms([whiteColors(body), whiteColors(point)]);
+    }
+    else g = new THREE.BoxGeometry(sx, sy, sz);
+    if (part.rotX) g.rotateX(part.rotX);
+    if (part.rotY) g.rotateY(part.rotY);
+    if (part.rotZ) g.rotateZ(part.rotZ);
+    g.translate(x + part.x * baseDiameter, y + part.y * baseDiameter, z + part.z * baseDiameter);
+    const col = new THREE.Color(part.color);
+    const n = g.attributes.position.count, carr = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) { carr[i * 3] = col.r; carr[i * 3 + 1] = col.g; carr[i * 3 + 2] = col.b; }
+    g.setAttribute("color", new THREE.BufferAttribute(carr, 3));
+    (part.emissive ? glow : solid).push(g);
+  }
+  const grp = new THREE.Group();
+  grp.add(new THREE.Mesh(mergeGeoms(solid),
+    new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92, metalness: 0.05, emissive: new THREE.Color("#241c2e"), emissiveIntensity: 0.55 })));
+  if (glow.length) grp.add(new THREE.Mesh(mergeGeoms(glow),
+    new THREE.MeshBasicMaterial({ vertexColors: true })));
+  const hallLight = new THREE.PointLight(0xffb84d, 160, 20, 1.8);
+  hallLight.position.set(x, y - baseDiameter * 0.55, z + baseDiameter * 0.55);
+  grp.add(hallLight);
+  const census = championsHallCensus(seed, level);
+  (window as any).__v08ChampionsHall = { ...census, baseDiameter,
+    territoryWidth: TILE_CENTRE_SPACING, ratio: baseDiameter / TILE_CENTRE_SPACING, sprite: false };
+  return grp;
+}
+
 /* ── grass is grass: modelled blade tufts (the studies') ── */
 function bladeGeometry(): THREE.BufferGeometry {
   const g = new THREE.PlaneGeometry(0.075, 0.62, 1, 2);
@@ -704,6 +750,7 @@ function growShroomArray(x: number, y: number, z: number, seed: number, growth: 
  *  otherwise — minus the one unproven file named above. */
 function seatBuildingArt(type: string, row: { status?: string; readyAt?: string | null; lastHarvestAt?: string | null; growHours?: number; buildingType?: string } | undefined): string {
   if (type === "dream-wheat") return ""; // 3D array stands, no 2D billboard
+  if (type === "hall-of-champions") return ""; // GN mesh stands, no sprite (Nigel, 2026-12-26)
   if (type === "dream-weed") return dreamWeedStageImage(row ?? { status: "active" });
   if (type === "attunement-shrine") return "";
   return buildingImage(type);
@@ -4849,9 +4896,15 @@ function updateStills(rt: Runtime, p: VoxelLand3DProps, loader: THREE.TextureLoa
       rt.stillGroup.add(form.mesh); addGlowLight(form.heart.x, form.heart.y, form.heart.z, 340, 42);
       continue;
     }
+    if (t.building === "hall-of-champions") {
+      const row: any = buildingRowByTile.get(t.id);
+      const frac = row?.status === "building" ? 0.45 : 1;
+      rt.stillGroup.add(buildChampionsHall(gt.cx, gt.cy, hexZ(gt.crown) - 0.1, t.id * 31 + 7, row?.level ?? 4, frac));
+      continue;
+    }
     const url = seatBuildingArt(t.building, buildingRowByTile.get(t.id));
     if (!url) continue;
-    const h = t.building === "watchtower" ? 11 : t.building === "hall-of-champions" ? 9.5 : 7.6;
+    const h = t.building === "watchtower" ? 11 : 7.6;
     const spr = makeSprite(h, 0.9);
     spr.position.set(gt.cx, gt.cy, hexZ(gt.crown) - 0.1);
     rt.stillGroup.add(spr);
