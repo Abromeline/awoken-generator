@@ -1,15 +1,13 @@
-// AWOKIN v0.8 3D — THE SEAT (Piece 1, Nigel 2026-12-05).
-// The 3D build stands as its own version beside the living
-// 2D game: this seat is its door. It is gated to the owner —
-// the workshop's own key is the flag, so Nigel's eyes see
-// the voxel land first and no other Tender does until he
-// says. Inside, it mounts the ordinary Territory with its
-// face turned to the voxel land: the same land record, the
-// same taps, the same outcomes — only the face differs.
-// The 2D homeland is not touched by anything here.
+// AWOKIN 3D — THE SEAT, AND NOW THE TERRAIN ITSELF (Nigel,
+// 2026-12-26): the 2D gamefield is archived and this seat is
+// where the title screen's Terrain button leads, for every
+// Tender from the beginning — no level gate, no donation
+// gate, no workshop key. Inside, it mounts the ordinary
+// Territory with its face turned to the voxel land: the
+// same land record, the same taps, the same outcomes.
 
 import { useEffect, useState } from "react";
-import { api, beaconBurnLine, workshopToken, storeWorkshopToken, type BattleStateView } from "./api";
+import { api, beaconBurnLine, type BattleStateView } from "./api";
 import Territory from "./Territory";
 import Zodiac from "./Zodiac";
 import { DETAIL_LEVELS, getDetailLevel, setDetailLevel, setDetailOwner, type DetailLevel } from "./voxelDetail";
@@ -46,27 +44,20 @@ function ReturnToTenderPageButton() {
 
 export default function VoxelSeat({ tenderItems, assets, tenderName, hasTender, onUpdate }: VoxelSeatProps) {
   const [showZodiac, setShowZodiac] = useState(false);
-  const [unlocked, setUnlocked] = useState<boolean>(() => !!workshopToken());
-  useEffect(() => {
-    if (unlocked) return;
-    api.workshopStatus().then((r: any) => { if (!r.locked || r.remembered) setUnlocked(true); }).catch(() => {});
-  }, [unlocked]);
-  // DIMENSION GATE (Nigel, 2026-12-22): 2D is where a Tender
-  // starts; the 3D land opens at Tender Lv 3, and so does a
-  // donation to the gamemaker at any amount, even $0.00 —
-  // the server's dimensionUnlocked carries both roads
-  // (level >= 3 OR donation stands). The workshop key still
-  // opens it (Nigel's own ground).
-  const [tenderLevel, setTenderLevel] = useState<number | null>(null);
-  const [dimensionUnlocked, setDimensionUnlocked] = useState(false);
-  useEffect(() => {
-    if (!hasTender) return;
-    api.getTenderExp().then((r: any) => { setTenderLevel(r.level ?? null); setDimensionUnlocked(!!r.dimensionUnlocked); }).catch(() => {});
-  }, [hasTender]);
-  const dimensionOpen = unlocked || dimensionUnlocked;
-  const [password, setPassword] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [note, setNote] = useState("");
+  // A patrol sent from the title screen's First Seed banner
+  // rides in through session storage and stands as the
+  // land's initial patrol, exactly as it did on the flat
+  // face. Consumed once, so a later plain visit to the
+  // terrain does not re-send it.
+  const [initialPatrolIds] = useState<number[] | undefined>(() => {
+    try {
+      const raw = sessionStorage.getItem("awokin-patrol-ids");
+      if (!raw) return undefined;
+      sessionStorage.removeItem("awokin-patrol-ids");
+      const ids = JSON.parse(raw);
+      return Array.isArray(ids) && ids.length ? ids.filter((n: unknown) => typeof n === "number") : undefined;
+    } catch { return undefined; }
+  });
   // THE BEACON SWITCH (Nigel, 2026-12-06 — missing from the
   // 3D seat, button and light both): on the flat face the
   // switch stands in App's header beside the Terrain/Return
@@ -130,50 +121,6 @@ export default function VoxelSeat({ tenderItems, assets, tenderName, hasTender, 
     setDetail(level);
   };
 
-  const unlock = async () => {
-    if (!password.trim() || busy) return;
-    setBusy(true); setNote("");
-    try {
-      const r = await api.unlockWorkshop({ password: password.trim() });
-      storeWorkshopToken(r.token);
-      setUnlocked(true);
-    } catch {
-      setNote("That password did not open the workshop.");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  if (!dimensionOpen) {
-    return (
-      <div className="voxel-seat voxel-seat-gate">
-        <header className="voxel-seat-head">
-          <span className="voxel-seat-title">Awokin v0.8 3D</span>
-          <ReturnToTenderPageButton />
-        </header>
-        <div className="voxel-seat-gatebox">
-          <p>The land gains its depth at Tender level 3{tenderLevel !== null ? ` — you stand at level ${tenderLevel}` : ""}. Wake, battle, and purify on the flat land, and the next dimension opens when you reach it. It will be here whenever you arrive.</p>
-          <a className="voxel-seat-back" href="/">Return to the flat land</a>
-          <p>Workshop key:</p>
-          <label>
-            Workshop password
-            <input
-              type="password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              onKeyDown={(e) => { if (e.key === "Enter") void unlock(); }}
-              autoComplete="current-password"
-            />
-          </label>
-          <button type="button" onClick={() => void unlock()} disabled={busy || !password.trim()}>
-            {busy ? "Opening…" : "Open the 3D land"}
-          </button>
-          {note ? <p className="voxel-seat-note">{note}</p> : null}
-        </div>
-      </div>
-    );
-  }
-
   if (!hasTender) {
     return (
       <div className="voxel-seat voxel-seat-gate">
@@ -182,8 +129,8 @@ export default function VoxelSeat({ tenderItems, assets, tenderName, hasTender, 
           <ReturnToTenderPageButton />
         </header>
         <div className="voxel-seat-gatebox">
-          <p>The workshop key opened — but this device carries no Tender sign-in, and the 3D land is the signed-in Tender's own land. Sign in on the homeland first, then come back.</p>
-          <a className="voxel-seat-back" href="/">Go to the homeland</a>
+          <p>This device carries no Tender sign-in, and the 3D land is the signed-in Tender's own land. Sign in on the title screen first, then come back through the Terrain button.</p>
+          <a className="voxel-seat-back" href="/">Go to the title screen</a>
         </div>
       </div>
     );
@@ -218,7 +165,7 @@ export default function VoxelSeat({ tenderItems, assets, tenderName, hasTender, 
       {beaconBattle && <><button type="button" className={`beacon-switch${beaconBattle.lighthouseLit ? " lit" : ""}`} disabled={beaconSwitchBusy} onClick={() => void toggleBeaconLight()}>{beaconBattle.lighthouseLit ? "🔆 Douse the beacon" : "🗼 Light the beacon"}</button><div className="beacon-burn" role="status">{beaconBurnLine(beaconBattle)}</div></>}
       {beaconSwitchNote && <div className="beacon-switch-note" role="status">{beaconSwitchNote}</div>}
       <div className="voxel-seat-body">
-        <Territory face3d tenderItems={tenderItems} assets={assets} onUpdate={onUpdate} onOpenZodiac={() => setShowZodiac(true)} onBeaconBattle={(b) => setBeaconBattle(b)} />
+        <Territory face3d tenderItems={tenderItems} assets={assets} onUpdate={onUpdate} initialPatrolIds={initialPatrolIds} onOpenZodiac={() => setShowZodiac(true)} onBeaconBattle={(b) => setBeaconBattle(b)} />
       </div>
       {showZodiac && <Zodiac onClose={() => setShowZodiac(false)} onChooseClass={() => setShowZodiac(false)} />}
     </div>

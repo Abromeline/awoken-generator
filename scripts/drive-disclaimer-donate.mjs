@@ -76,7 +76,7 @@ console.log("§A status + gate before gift");
 ok("§A anon refused 403", (await status(null)).status === 403);
 ok("§A fresh not granted", (await status(giver.token)).data.granted === false);
 const before = await call("getTenderExp", {}, giver.token);
-ok("§A dimension locked before gift (level<3)", before.level < 3 && before.dimensionUnlocked === false, JSON.stringify({ level: before.level, d: before.dimensionUnlocked }));
+ok("§A dimension open before any gift (gate retired 2026-12-26)", before.level < 3 && before.dimensionUnlocked === true, JSON.stringify({ level: before.level, d: before.dimensionUnlocked }));
 
 console.log("§B checkout amounts");
 const zero = await checkout(giver.token, 0);
@@ -89,7 +89,7 @@ const five = await checkout(giver.token, 500);
 form = new URLSearchParams(lastBody);
 ok("§B $5 checkout unit_amount=500", five.status === 200 && form.get("line_items[0][price_data][unit_amount]") === "500");
 
-console.log("§C webhook grant — $0.00 opens the dimension");
+console.log("§C webhook grant — $0.00 gift recorded (no access rides it)");
 const event = { id: "evt_donate_1", object: "event", type: "checkout.session.completed",
   data: { object: { id: "cs_test_donate_1", object: "checkout.session",
     payment_status: "no_payment_required", amount_total: 0,
@@ -109,11 +109,11 @@ console.log("§D disclaimer + link on entry (source pins)");
 const src = readFileSync(new URL("../client/src/ConstructionDisclaimer.tsx", import.meta.url), "utf8");
 ok("§D heavy under construction", src.includes("heavy under construction"));
 ok("§D one-man team + bear with me + together", src.includes("one-man team") && src.includes("bear with me as we build these worlds"));
-ok("§D donate link + even $0.00 + dimension", src.includes("Donate to the gamemaker") && src.includes("even $0.00") && src.includes("next dimension"));
+ok("§D donate link + even $0.00, no dimension promised", src.includes("Donate to the gamemaker") && src.includes("even $0.00") && !src.includes("grants you access"));
 const app = readFileSync(new URL("../client/src/App.tsx", import.meta.url), "utf8");
 ok("§D mounted on tender face entry", app.includes("<ConstructionDisclaimer />"));
 const seat = readFileSync(new URL("../client/src/VoxelSeat.tsx", import.meta.url), "utf8");
-ok("§D 3D seat reads dimensionUnlocked", seat.includes("dimensionUnlocked") && seat.includes("unlocked || dimensionUnlocked") && seat.includes("if (!dimensionOpen)"));
+ok("§D 3D seat carries no gate", !seat.includes("dimensionOpen") && !seat.includes("gains its depth"));
 
 console.log(`\ndrive-disclaimer-donate: ${pass}/${pass + fail}`);
 child.kill(); mock.close(); db.close();

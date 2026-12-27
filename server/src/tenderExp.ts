@@ -9,9 +9,12 @@
  *          (tier 1 +⌊level/3⌋; restores 5 × tier HP).
  *   Ward, Rune — unlocked at Lv 3.
  *
- * DIMENSION GATE (Nigel, 2026-12-22): 2D is where a
- * Tender starts; the 3D land opens at Tender Lv 3, not
- * before. Wake EXP retuned so the gate is pack-or-time:
+ * DIMENSION GATE RETIRED (Nigel, 2026-12-26): the 2D
+ * gamefield is archived and the 3D terrain stands open to
+ * every Tender from the beginning — dimensionUnlocked is
+ * always true now, kept only so older readers don't break.
+ * The wake EXP rates below stand as they were set when the
+ * gate was pack-or-time (2026-12-22):
  * 4 EXP a wake for the first 40 wakes, then 2, then 1.
  * The free twenty wakes pay 80 EXP = Lv 2 (threshold 50),
  * 70 short of Lv 3 (150). One $5 pack's twenty wakes pay
@@ -27,7 +30,6 @@ import { and, eq } from "drizzle-orm";
 import { heartEffects } from "./skills.js";
 import { entranceSpellKeyFor } from "./entrance.js";
 import { spellPointView, unlockedSpellKeys } from "./spellPoints.js";
-import { donationAccessForOwner } from "./donate.js";
 
 /**
  * Cumulative EXP at which each level is reached (index 0 = Lv 1).
@@ -85,8 +87,6 @@ function legacyWakeExpFor(i: number): number {
   if (i < 40) return 2;
   return 1;
 }
-/** The dimension gate: the 3D land opens at Tender Lv 3. */
-export const DIMENSION_GATE_LEVEL = 3;
 
 /** A Tender's HP, by level (Nigel, 2026-10-16): 20 + 5 per
  *  level. And the shield law that governs how it is ever
@@ -116,12 +116,9 @@ export interface TenderProgressView {
   healTier: number;
   healAmount: number;
   wardRuneUnlocked: boolean;
-  /** Dimension gate: true at Tender Lv 3+, or at any level
-   *  once a donation to the gamemaker stands on the account
-   *  — even $0.00 (Nigel, 2026-12-22). MERGE NOTE with the
-   *  dimension-gate build (f7257e4), which adds this same
-   *  field as level>=3 alone: keep the OR — level road or
-   *  donation road, either opens the 3D land. */
+  /** Always true since 2026-12-26: the 3D terrain is open
+   *  to every Tender from the beginning (the 2D gamefield
+   *  is archived). Kept in the view for older readers. */
   dimensionUnlocked: boolean;
   maxTenderHp: number;
   /** The Class Gate (Nigel, 2026-10-19; the choosing's
@@ -184,7 +181,7 @@ function view(totalExp: number, lifetimeWakes: number, cls?: { classKey: string 
     healTier: healTierForLevel(level),
     healAmount: healAmountForLevel(level),
     wardRuneUnlocked: level >= 3,
-    dimensionUnlocked: level >= DIMENSION_GATE_LEVEL,
+    dimensionUnlocked: true,
     maxTenderHp: tenderMaxHpForLevel(level),
     classKey: cls?.classKey ?? null,
     classRiteAvailable: !!cls?.classKey && !cls.classFreeRiteUsed,
@@ -215,7 +212,6 @@ async function countAwokenHeld(ownerKey: string): Promise<number> {
  *  progress, so the Table, the header and the map never
  *  disagree about the same Tender. */
 function withHeart(ownerKey: string, v: TenderProgressView): TenderProgressView {
-  if (!v.dimensionUnlocked && donationAccessForOwner(ownerKey)) v.dimensionUnlocked = true;
   const h = heartEffects(ownerKey);
   if (h.tenderHp) v.maxTenderHp += h.tenderHp;
   if (h.heal) v.healAmount += h.heal;

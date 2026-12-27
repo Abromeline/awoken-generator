@@ -1,11 +1,11 @@
 // DONATE TO THE GAMEMAKER (Nigel, 2026-12-22): a link on
-// entering the world; any amount — even $0.00 — grants
-// access to the next dimension. The grant hangs on the
-// Tender's own account, recorded by the Stripe webhook
-// (a $0.00 gift rides a no-cost Checkout session, which
-// Stripe completes with no payment method collected).
-// dimensionUnlocked in tenderExp reads this beside the
-// level-3 road: either one opens the 3D land.
+// entering the world; any amount — even $0.00. The gift is
+// recorded on the Tender's own account by the Stripe
+// webhook (a $0.00 gift rides a no-cost Checkout session,
+// which Stripe completes with no payment method collected).
+// Since 2026-12-26 it grants no access — the 3D terrain
+// stands open to every Tender from the beginning — it is
+// simply a gift, and the record is its thank-you ledger.
 import { sqlite } from "./store.js";
 
 export function donationAccessGranted(tenderId: number): boolean {

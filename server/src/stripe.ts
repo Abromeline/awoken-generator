@@ -132,7 +132,8 @@ export async function createBetaCheckoutSession(req: {
 
 /** Donate to the gamemaker (Nigel, 2026-12-22): the Tender
  *  names any amount, even $0.00, and it grants access to
- *  the next dimension. $0.00 rides a no-cost Checkout
+ *  a gift, nothing more (the terrain stands open to every
+ *  Tender since 2026-12-26). $0.00 rides a no-cost Checkout
  *  session (unit_amount 0 — Stripe collects no payment
  *  method and completes it); a positive gift is an
  *  ordinary charge, so it must clear Stripe's minimum
@@ -158,7 +159,7 @@ export async function createDonationCheckoutSession(req: {
           unit_amount: amount,
           product_data: {
             name: "Donation to the gamemaker — Awokin",
-            description: "A gift toward building these worlds. Any amount, even $0.00, opens the next dimension.",
+            description: "A gift toward building these worlds. Any amount, even $0.00, is welcome.",
           },
         },
         quantity: 1,
