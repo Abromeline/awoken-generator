@@ -66,6 +66,10 @@ export const PIECE_COSTS: Record<string, { wood: number; stone: number }> = {
   "roof-triangle-stone": { wood: 0, stone: 6 },
   "alchemy-shrine": { wood: 10, stone: 20 },
   nest: { wood: 4, stone: 0 },
+  // Added for the Champions Hall composed of snap pieces
+  // (Nigel, 2026-12-27) — kit pieces, KEEPER measures to price.
+  "roof-spire-shingle": { wood: 16, stone: 6 },
+  "root-tendril": { wood: 6, stone: 0 },
 };
 export const FILL_STONE_PER_COLUMN_BRICK = 2; // KEEPER
 export const TRANSMUTE = { dark: 10, wood: 6, stone: 8 }; // KEEPER
@@ -263,7 +267,7 @@ function verticalsAttach(a: PieceLike, b: PieceLike): boolean {
  *  or null when nothing does. Coverage is checked by the caller. */
 function attachmentVia(p: PieceLike, supported: PieceLike[], foundationCells: [number, number][]): string | null {
   if (p.kind.startsWith("foundation")) return "its own foundation base";
-  if (p.kind === "alchemy-shrine") return "its own ground";
+  if (p.kind === "alchemy-shrine" || p.kind === "root-tendril") return "its own ground";
   if (isCeiling(p.kind)) {
     const edges = cellEdgeKeys(p.gx, p.gy);
     for (const s of supported) {
@@ -312,7 +316,7 @@ function attachmentVia(p: PieceLike, supported: PieceLike[], foundationCells: [n
 function supportedPieces(pieces: PieceLike[]): PieceLike[] {
   const foundationCells = pieces.filter((p) => p.kind.startsWith("foundation"))
     .map((p) => [p.gx, p.gy] as [number, number]);
-  const supported = pieces.filter((p) => p.kind.startsWith("foundation") || p.kind === "alchemy-shrine");
+  const supported = pieces.filter((p) => p.kind.startsWith("foundation") || p.kind === "alchemy-shrine" || p.kind === "root-tendril");
   let grew = true;
   while (grew) {
     grew = false;
@@ -332,7 +336,7 @@ export function stabilityOf(distanceTiles: number, level: number): { steps: numb
   return { steps, colour: steps >= 3 ? "green" : steps === 2 ? "yellow" : "red" };
 }
 function pieceStability(p: PieceLike, foundationCells: [number, number][]) {
-  if (p.kind.startsWith("foundation") || p.kind === "alchemy-shrine")
+  if (p.kind.startsWith("foundation") || p.kind === "alchemy-shrine" || p.kind === "root-tendril")
     return { distanceTiles: 0, steps: 4, colour: "green" as StabilityColour };
   const d = foundationCells.length ? tilesOut(p, foundationCells) : 99;
   return { distanceTiles: d, ...stabilityOf(d, p.level) };
@@ -365,8 +369,8 @@ export interface Support {
   distanceTiles: number | null; via?: string; reason?: string;
 }
 export function supportVerdict(candidate: PieceLike, buildingPieces: PieceLike[]): Support {
-  if (candidate.kind.startsWith("foundation") || candidate.kind === "alchemy-shrine")
-    return { ok: true, verdict: "supported", colour: "green", stability: 4, distanceTiles: 0, via: candidate.kind === "alchemy-shrine" ? "its own ground" : "its own foundation base" };
+  if (candidate.kind.startsWith("foundation") || candidate.kind === "alchemy-shrine" || candidate.kind === "root-tendril")
+    return { ok: true, verdict: "supported", colour: "green", stability: 4, distanceTiles: 0, via: candidate.kind === "alchemy-shrine" || candidate.kind === "root-tendril" ? "its own ground" : "its own foundation base" };
   const foundationCells = buildingPieces.filter((p) => p.kind.startsWith("foundation"))
     .map((p) => [p.gx, p.gy] as [number, number]);
   if (!foundationCells.length)
@@ -422,7 +426,7 @@ export function quotePiece(owner: string, kind: string, gx: number, gy: number, 
   if (!base) return { ...empty, reason: `No such piece: ${kind}` };
   const conflict = slotConflict(owner, kind, gx, gy, level, rot);
   if (conflict) return { ...empty, reason: conflict };
-  const groundKind = kind.startsWith("foundation") || kind === "alchemy-shrine";
+  const groundKind = kind.startsWith("foundation") || kind === "alchemy-shrine" || kind === "root-tendril";
   let footprint: Quote["footprint"] = [];
   let territories: Quote["territories"] = [];
   let fill = 0, datum = 0;
@@ -513,7 +517,7 @@ function slotConflict(owner: string, kind: string, gx: number, gy: number, level
       if (!kind.includes("triangle") || !String(pc.kind).includes("triangle") || Number(pc.rot) === rot)
         return "A roof piece already covers that cell.";
     }
-    if (kind === pc.kind && ["floor", "alchemy-shrine", "nest", "corner-post"].includes(kind) && Number(pc.rot) === rot)
+    if (kind === pc.kind && ["floor", "alchemy-shrine", "nest", "corner-post", "roof-spire-shingle", "root-tendril"].includes(kind) && Number(pc.rot) === rot)
       return `A ${kind} already stands there.`;
   }
   // The neighbouring cell's opposite edge is the same physical edge.

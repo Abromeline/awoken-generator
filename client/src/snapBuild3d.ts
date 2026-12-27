@@ -39,7 +39,7 @@ function patternTexture(skin: string, kind: "brick" | "shingle" | "flag"): THREE
   g.fillRect(0, 0, 256, 256);
   let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
   if (kind === "brick") {
-    const bh = 21, bw = 52;
+    const bh = 16, bw = 26; // small bricks (Nigel, 2026-12-27)
     for (let row = 0; row * bh < 256; row++) {
       const off = row % 2 ? -bw / 2 : 0;
       for (let x = off; x < 256; x += bw) {
@@ -53,7 +53,7 @@ function patternTexture(skin: string, kind: "brick" | "shingle" | "flag"): THREE
   } else if (kind === "shingle") {
     // Courses overlap downhill, staggered; edge tiles are cut to
     // the panel by the geometry, so courses meet the hip smooth.
-    const ch = 30, tw = 42;
+    const ch = 22, tw = 30;
     for (let row = 8; row >= 0; row--) {
       const off = row % 2 ? -tw / 2 : 0;
       for (let x = off; x < 256; x += tw) {
@@ -81,13 +81,24 @@ function shade(hex: string, v: number): string {
   return `rgb(${r | 0},${g | 0},${b | 0})`;
 }
 const matCache = new Map<string, THREE.Material>();
-function mat(skin: string, kind: "brick" | "shingle" | "flag" | "timber" | "glow" | "door" | "stone"): THREE.Material {
+function mat(skin: string, kind: "brick" | "shingle" | "flag" | "timber" | "glow" | "door" | "stone" | "glass" | "slate" | "slate2" | "root" | "cyan" | "gold"): THREE.Material {
   const key = `${skin}:${kind}`;
   const hit = matCache.get(key); if (hit) return hit;
   const pal = SKIN_PALETTES[skin] ?? SKIN_PALETTES["dark-gothic"];
   let m: THREE.Material;
   if (kind === "brick" || kind === "shingle" || kind === "flag")
     m = new THREE.MeshStandardMaterial({ map: patternTexture(skin, kind), roughness: 0.92 });
+  else if (kind === "glass")
+    // see-through pane (Nigel, 2026-12-27): never a solid yellow block
+    m = new THREE.MeshStandardMaterial({ color: "#ffe2b0", transparent: true, opacity: 0.32, roughness: 0.15, depthWrite: false, emissive: pal.glow, emissiveIntensity: 0.25 });
+  else if (kind === "slate" || kind === "slate2")
+    m = new THREE.MeshStandardMaterial({ color: shade(pal.roof, kind === "slate" ? 1.15 : 0.85), roughness: 0.9 });
+  else if (kind === "root")
+    m = new THREE.MeshStandardMaterial({ color: "#2e2118", roughness: 1 });
+  else if (kind === "cyan")
+    m = new THREE.MeshStandardMaterial({ color: "#19e6f2", emissive: "#19e6f2", emissiveIntensity: 1.8, roughness: 0.4 });
+  else if (kind === "gold")
+    m = new THREE.MeshStandardMaterial({ color: "#a87c2a", roughness: 0.45, metalness: 0.6 });
   else if (kind === "glow")
     m = new THREE.MeshStandardMaterial({ color: pal.glow, emissive: pal.glow, emissiveIntensity: 1.6, roughness: 0.4 });
   else
@@ -156,13 +167,17 @@ function wallGroup(p: SnapPiece): THREE.Group {
     if (horiz) {
       seg(CELL_W, t, 0.45 * U, 0, 0, 0.225 * U); seg(CELL_W, t, 0.35 * U, 0, 0, LEVEL_H - 0.175 * U);
       seg(0.8 * U, t, LEVEL_H - 0.8 * U, -CELL_W / 2 + 0.4 * U, 0, LEVEL_H / 2); seg(0.8 * U, t, LEVEL_H - 0.8 * U, CELL_W / 2 - 0.4 * U, 0, LEVEL_H / 2);
-      seg(CELL_W - 1.6 * U, 0.06 * U, LEVEL_H - 0.8 * U, 0, 0, LEVEL_H / 2, mat(p.skin, "glow"));
-      seg(0.07 * U, 0.09 * U, LEVEL_H - 0.8 * U, 0, 0, LEVEL_H / 2, mat(p.skin, "timber"));
+      seg(CELL_W - 2.1 * U, 0.03 * U, LEVEL_H - 1.05 * U, 0, 0.05 * U, LEVEL_H / 2, mat(p.skin, "glow")); // interior glow behind glass
+      seg(CELL_W - 1.6 * U, 0.05 * U, LEVEL_H - 0.8 * U, 0, -0.02 * U, LEVEL_H / 2, mat(p.skin, "glass"));
+      seg(0.07 * U, 0.1 * U, LEVEL_H - 0.8 * U, 0, -0.03 * U, LEVEL_H / 2, mat(p.skin, "timber")); // mullions
+      seg(CELL_W - 1.6 * U, 0.1 * U, 0.07 * U, 0, -0.03 * U, LEVEL_H / 2, mat(p.skin, "timber"));
     } else {
       seg(t, CELL_W, 0.45 * U, 0, 0, 0.225 * U); seg(t, CELL_W, 0.35 * U, 0, 0, LEVEL_H - 0.175 * U);
       seg(t, 0.8 * U, LEVEL_H - 0.8 * U, 0, -CELL_W / 2 + 0.4 * U, LEVEL_H / 2); seg(t, 0.8 * U, LEVEL_H - 0.8 * U, 0, CELL_W / 2 - 0.4 * U, LEVEL_H / 2);
-      seg(0.06 * U, CELL_W - 1.6 * U, LEVEL_H - 0.8 * U, 0, 0, LEVEL_H / 2, mat(p.skin, "glow"));
-      seg(0.09 * U, 0.07 * U, LEVEL_H - 0.8 * U, 0, 0, LEVEL_H / 2, mat(p.skin, "timber"));
+      seg(0.03 * U, CELL_W - 2.1 * U, LEVEL_H - 1.05 * U, 0.05 * U, 0, LEVEL_H / 2, mat(p.skin, "glow"));
+      seg(0.05 * U, CELL_W - 1.6 * U, LEVEL_H - 0.8 * U, -0.02 * U, 0, LEVEL_H / 2, mat(p.skin, "glass"));
+      seg(0.1 * U, 0.07 * U, LEVEL_H - 0.8 * U, -0.03 * U, 0, LEVEL_H / 2, mat(p.skin, "timber"));
+      seg(0.1 * U, CELL_W - 1.6 * U, 0.07 * U, -0.03 * U, 0, LEVEL_H / 2, mat(p.skin, "timber"));
     }
   } else if (p.kind === "door") {
     const seg = (w: number, d: number, h: number, ox: number, oy: number, oz: number, material = wallMat) =>
@@ -177,9 +192,16 @@ function wallGroup(p: SnapPiece): THREE.Group {
     // The door leaf itself, hinged: shut in its frame, open swung in.
     const leafW = CELL_W - 1.7 * U;
     const hinge = new THREE.Group();
-    const leaf = box(horiz ? leafW : 0.09 * U, horiz ? 0.09 * U : leafW, LEVEL_H - 0.3 * U, mat(p.skin, "door"),
-      horiz ? leafW / 2 : 0, horiz ? 0 : leafW / 2, (LEVEL_H - 0.3 * U) / 2);
-    hinge.add(leaf);
+    for (let i = 0; i < 4; i++) { // plank door, not a slab
+      const at = (i + 0.5) * leafW / 4;
+      hinge.add(box(horiz ? leafW / 4 - 0.015 : 0.09 * U, horiz ? 0.09 * U : leafW / 4 - 0.015,
+        LEVEL_H - 0.3 * U, mat(p.skin, i % 2 ? "timber" : "door"),
+        horiz ? at : 0, horiz ? 0 : at, (LEVEL_H - 0.3 * U) / 2));
+    }
+    for (const bz of [0.28, 0.72]) // iron bands
+      hinge.add(box(horiz ? leafW : 0.12 * U, horiz ? 0.12 * U : leafW, 0.07 * U,
+        new THREE.MeshStandardMaterial({ color: "#33333a", roughness: 0.6, metalness: 0.5 }),
+        horiz ? leafW / 2 : 0, horiz ? 0 : leafW / 2, (LEVEL_H - 0.3 * U) * bz));
     hinge.position.set(horiz ? ex - leafW / 2 : ex, horiz ? ey : ey - leafW / 2, baseZ);
     if (p.doorOpen) hinge.rotation.z = horiz ? -1.9 : 1.9;
     g.add(hinge);
@@ -250,12 +272,187 @@ function shrineGroup(p: SnapPiece): THREE.Group {
   return g;
 }
 
+
+/* ── NEW BUILD-SYSTEM PIECES for the Champions Hall (Nigel,
+   2026-12-27: build the Hall WITH our build system). Pieces the
+   Hall needs that the kit lacked, added to the kit itself:
+   roof-spire-shingle (Housing) and root-tendril (Nature). ── */
+function spireGroup(p: SnapPiece): THREE.Group {
+  const g = new THREE.Group();
+  const { x, y } = cellCentre(p.gx, p.gy);
+  const baseZ = hexZ(p.datumEighths / 8) + 0.16 * U + p.level * LEVEL_H;
+  const R = CELL_W * 0.82, H = 3.2;
+  // crenellated crown ring the spire stands in
+  for (let i = 0; i < 14; i++) {
+    const a = (i / 14) * Math.PI * 2;
+    const m = box(0.16, 0.09, 0.24, mat(p.skin, "stone"), x + Math.cos(a) * R * 0.98, y + Math.sin(a) * R * 0.98, baseZ + 0.1);
+    m.rotation.z = a + Math.PI / 2; g.add(m);
+  }
+  const cone = new THREE.Mesh(new THREE.ConeGeometry(R, H, 18), mat(p.skin, "slate2"));
+  cone.rotation.x = Math.PI / 2; cone.position.set(x, y, baseZ + H / 2);
+  cone.castShadow = true; cone.receiveShadow = true; g.add(cone);
+  // Shingles flat on the cone, courses overlapping downhill,
+  // staggered, width following circumference (Blender law):
+  // tile length axis up-slope, thickness on the surface normal,
+  // length 1.55x course spacing, slight kick bottom-edge proud.
+  const slopeLen = Math.hypot(R, H), rows = 13, tileLen = (slopeLen / rows) * 1.55, KICK = 0.055;
+  let seed = 11; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  for (let row = 0; row < rows; row++) {
+    const t = (row + 0.5) / rows, rr = R * (1 - t), zc = baseZ + t * H;
+    const around = Math.max(6, Math.round((2 * Math.PI * Math.max(rr, 0.05)) / 0.21));
+    const len = Math.min(tileLen, (slopeLen * (1 - t) + 0.04) * 1.35);
+    for (let i = 0; i < around; i++) {
+      const a = ((i + (row % 2) * 0.5) / around) * Math.PI * 2;
+      const ca = Math.cos(a), sa = Math.sin(a);
+      const tangent = new THREE.Vector3(-sa, ca, 0);
+      const upslope = new THREE.Vector3(-R * ca / slopeLen, -R * sa / slopeLen, H / slopeLen);
+      const normal = new THREE.Vector3(H * ca / slopeLen, H * sa / slopeLen, R / slopeLen);
+      const width = (2 * Math.PI * Math.max(rr, 0.05)) / around * 0.94;
+      const tile = new THREE.Mesh(new THREE.BoxGeometry(width, len, 0.035),
+        mat(p.skin, rnd() > 0.5 ? "slate" : "slate2"));
+      const basis = new THREE.Matrix4().makeBasis(tangent, upslope, normal);
+      tile.quaternion.setFromRotationMatrix(basis);
+      tile.rotateX(-KICK);
+      const off = 0.035;
+      tile.position.set(x + ca * (rr + off * H / slopeLen), y + sa * (rr + off * H / slopeLen), zc + off * R / slopeLen);
+      tile.castShadow = true; tile.receiveShadow = true;
+      g.add(tile);
+    }
+  }
+  const finial = new THREE.Mesh(new THREE.SphereGeometry(0.09, 10, 8), mat(p.skin, "gold"));
+  finial.position.set(x, y, baseZ + H + 0.08); g.add(finial);
+  const orb = new THREE.Mesh(new THREE.SphereGeometry(0.075, 10, 8), mat(p.skin, "cyan"));
+  orb.position.set(x, y, baseZ + H + 0.24); g.add(orb);
+  return g;
+}
+function tendrilGroup(p: SnapPiece): THREE.Group {
+  const g = new THREE.Group();
+  const { x, y } = cellCentre(p.gx, p.gy);
+  const baseZ = hexZ(p.datumEighths / 8);
+  const a = p.rot * Math.PI / 2 - Math.PI / 2; // rot 0 faces +y, 1 +x, 2 -y, 3 -x
+  const ca = Math.cos(a), sa = Math.sin(a);
+  for (let sIdx = 0; sIdx < 4; sIdx++) {
+    const f = sIdx / 3, r = -0.25 + f * 0.75, z = baseZ + 0.62 - f * 0.5;
+    const seg = new THREE.Mesh(new THREE.CylinderGeometry(0.13 - f * 0.05, 0.16 - f * 0.05, 0.42, 7), mat(p.skin, "root"));
+    seg.rotation.x = Math.PI / 2;
+    const holder = new THREE.Group(); holder.add(seg);
+    holder.rotation.y = 0; holder.rotation.z = a + Math.PI / 2;
+    seg.position.set(0, 0, 0);
+    holder.position.set(x + ca * r, y + sa * r, z);
+    holder.rotateY(0.85); // lean outward-down
+    seg.castShadow = true;
+    g.add(holder);
+  }
+  for (let tIdx = -1; tIdx <= 1; tIdx++) {
+    const ta = a + tIdx * 0.3;
+    const toe = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.06, 0.42, 6), mat(p.skin, "root"));
+    toe.rotation.x = Math.PI / 2;
+    const holder = new THREE.Group(); holder.add(toe);
+    holder.rotation.z = ta + Math.PI / 2; holder.rotateY(1.25);
+    holder.position.set(x + Math.cos(ta) * 0.55, y + Math.sin(ta) * 0.55, baseZ + 0.06);
+    g.add(holder);
+  }
+  const orb = new THREE.Mesh(new THREE.SphereGeometry(0.07, 10, 8), mat(p.skin, "cyan"));
+  orb.position.set(x + ca * 0.62, y + sa * 0.62, baseZ + 0.16); g.add(orb);
+  return g;
+}
+
+/* ── THE CHAMPIONS HALL, composed of build-system snap pieces
+   (Nigel, 2026-12-27). One piece library: foundations, walls,
+   window walls (see-through glass), door wall, corner posts,
+   floors, shingle roofs + triangle pieces, spires, tendrils —
+   dark gothic skin, base 90% of its territory, overhanging
+   room tiers, level rooms, height reveal while rising. ── */
+export function championsHallGroup(cx: number, cy: number, crown: number, level = 4, buildFrac = 1): THREE.Group {
+  const skin = "dark-gothic", datumEighths = Math.round(crown * 8);
+  const pieces: SnapPiece[] = [];
+  let id = -1000;
+  const add = (kind: string, gx: number, gy: number, lvl: number, rot = 0, doorOpen = false) =>
+    pieces.push({ id: id--, buildingId: null, kind, skin, gx, gy, level: lvl, rot, state: "standing",
+      progress: 1, costWood: 0, costStone: 0, fillEighths: 0, datumEighths, footprint: [],
+      territories: [], builderId: null, doorOpen });
+  // foundation disc: 5 cells across = 88% of territory, scaled to 90%
+  for (let gy = -2; gy <= 2; gy++) {
+    const half = Math.abs(gy) === 2 ? 1 : 2;
+    for (let gx = -half; gx <= half; gx++) add("foundation-square", gx, gy, 0);
+  }
+  // root tendrils gripping the base rim
+  for (const [gx, gy, rot] of [[-2, -1, 3], [2, -1, 1], [-2, 1, 3], [2, 1, 1], [-1, -2, 2], [1, -2, 2], [-1, 2, 0], [1, 2, 0]] as const)
+    add("root-tendril", gx, gy, 0, rot);
+  const tiers = Math.min(4, 1 + Math.floor(Math.max(1, Math.min(10, level)) / 3));
+  const tower = (gx: number, gy: number, topLevel: number) => {
+    for (let lvl = 1; lvl <= topLevel; lvl++) {
+      add("window", gx, gy, lvl, 2);       // front
+      add(lvl % 2 ? "wall" : "window", gx, gy, lvl, 1);       // east
+      add("wall", gx, gy, lvl, 0); add("wall", gx, gy, lvl, 3);
+      if (lvl % 2 === 1) for (let r = 0; r < 4; r++) add("corner-post", gx, gy, lvl, r);
+    }
+    add("roof-spire-shingle", gx, gy, topLevel);
+  };
+  tower(1, 1, 7 + Math.floor(level / 3));   // east, tallest
+  tower(-1, 1, 6);                          // west
+  tower(0, 1, 6);                           // keep between them
+  // ground floor front: real door centre, windows beside
+  add("door", 0, -1, 1, 2, true);
+  add("window", -1, -1, 1, 2); add("window", 1, -1, 1, 2);
+  add("wall", -1, -1, 1, 3); add("wall", 1, -1, 1, 1);
+  add("wall", -1, -1, 1, 0); add("wall", 0, -1, 1, 0); add("wall", 1, -1, 1, 0);
+  // overhanging room tiers up the front
+  for (let t = 0; t < tiers; t++) {
+    const lvl = 2 + t;
+    for (const gx of [-1, 0, 1]) {
+      add("floor", gx, -1, lvl - 1);
+      add("window", gx, -1, lvl, 2);
+      add("wall", gx, -1, lvl, 0);
+    }
+    add("wall", -1, -1, lvl, 3); add("wall", 1, -1, lvl, 1);
+    add("corner-post", -1, -1, lvl, 2); add("corner-post", 1, -1, lvl, 3);
+    if (t === tiers - 1) {
+      for (const gx of [-1, 0, 1]) add("roof-shingle", gx, -1, lvl);
+      add("roof-triangle-shingle", -1, -1, lvl, 3);
+      add("roof-triangle-shingle", 1, -1, lvl, 1);
+    }
+  }
+  // side rooms jutting at odd heights, shingle roofs
+  add("window", 2, -1, 3, 2); add("wall", 2, -1, 3, 1); add("wall", 2, -1, 3, 0); add("wall", 2, -1, 3, 3);
+  add("roof-shingle", 2, -1, 3);
+  add("window", -2, 0, 4, 3); add("wall", -2, 0, 4, 2); add("wall", -2, 0, 4, 0); add("wall", -2, 0, 4, 1);
+  add("roof-shingle", -2, 0, 4, 1);
+  const maxLevel = Math.max(...pieces.map((p) => p.level));
+  const shown = buildFrac >= 1 ? pieces : pieces.filter((p) => p.level <= Math.max(1, maxLevel * buildFrac));
+  const g = new THREE.Group();
+  let meshes = 0;
+  for (const p of shown) {
+    const piece = snapPieceGroup(p);
+    if (piece) { piece.traverse((o) => { if ((o as THREE.Mesh).isMesh) meshes++; }); g.add(piece); }
+  }
+  const centre = cellCentre(0, 0);
+  const baseDiameter = 5 * CELL_W;
+  const scale = (8.05 * 0.90) / baseDiameter; // base = 90% of territory
+  g.scale.set(scale, scale, 1);
+  g.position.set(cx - centre.x * scale, cy - centre.y * scale, 0);
+  const light = new THREE.PointLight(0xffb84d, 55, 20, 1.8);
+  light.position.set(cx, cy - 4, hexZ(crown) + 4);
+  g.add(light);
+  const kinds: Record<string, number> = {};
+  for (const p of shown) kinds[p.kind] = (kinds[p.kind] ?? 0) + 1;
+  (window as unknown as Record<string, unknown>).__v08ChampionsHall = {
+    form: "snap-pieces", pieces: shown.length, meshes, kinds,
+    baseDiameter: baseDiameter * scale, territoryWidth: 8.05, ratio: 0.90, sprite: false,
+    spires: kinds["roof-spire-shingle"] ?? 0, tendrils: kinds["root-tendril"] ?? 0,
+    windows: kinds["window"] ?? 0, doors: kinds["door"] ?? 0, tiers,
+  };
+  return g;
+}
+
 export function snapPieceGroup(p: SnapPiece): THREE.Group | null {
   let piece: THREE.Group | null = null;
   if (p.kind.startsWith("foundation")) piece = foundationGroup(p);
   else if (["wall", "door", "window"].includes(p.kind)) piece = wallGroup(p);
+  else if (p.kind === "roof-spire-shingle") piece = spireGroup(p);
   else if (p.kind.startsWith("roof")) piece = roofGroup(p);
   else if (p.kind === "alchemy-shrine") piece = shrineGroup(p);
+  else if (p.kind === "root-tendril") piece = tendrilGroup(p);
   else if (p.kind === "floor") {
     const { x, y } = cellCentre(p.gx, p.gy);
     piece = new THREE.Group();

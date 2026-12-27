@@ -109,7 +109,7 @@ import starfallMeteorSheet from "./assets/effects/starfall-meteor-sheet.png";
 import { FX_POOL_3D, FX_BURST, FX_DISSOLVE, FX_METEOR, FX_ORBIT_SHARDS, ELEMENT_FX, burstSpecs, dissolveSpecs, purifySpecs, PURIFY_GLOW, fxAt, orbitShardAt, ringAt, clampFx, faceForElement, type FxSpec, webNodeAt, webLinks, ARC_TRACE_BACK } from "./matterFx";
 import type { MovementBuffers } from "./movementStream";
 import type { SnapBuildState } from "./api";
-import { buildSnapGroup, ghostGroup, snapSignature, CELL as BUILD_CELL } from "./snapBuild3d";
+import { buildSnapGroup, ghostGroup, snapSignature, championsHallGroup, CELL as BUILD_CELL } from "./snapBuild3d";
 import { buildGhost, buildHands, onBuildGhost } from "./buildGhost";
 import { orderPrediction } from "./orderPrediction";
 import shrubArt from "./assets/shrubs/shrub.png";
@@ -709,6 +709,7 @@ function seatBuildingArt(type: string, row: { status?: string; readyAt?: string 
   if (type === "dream-wheat") return ""; // 3D array stands, no 2D billboard
   if (type === "dream-weed") return dreamWeedStageImage(row ?? { status: "active" });
   if (type === "attunement-shrine") return "";
+  if (type === "hall-of-champions") return ""; // composed of build-system snap pieces, no sprite
   return buildingImage(type);
 }
 
@@ -5006,6 +5007,13 @@ function updateStills(rt: Runtime, p: VoxelLand3DProps, loader: THREE.TextureLoa
       const sd = seedByTile.get(t.id);
       const form = buildBastionForm(gt.cx, gt.cy, hexZ(gt.crown) - 0.1, `bastion-${t.id}`, sd ? bastionGathered(sd) : 20, rt.glowMat);
       rt.stillGroup.add(form.mesh); addGlowLight(form.heart.x, form.heart.y, form.heart.z, 340, 42);
+      continue;
+    }
+    if (t.building === "hall-of-champions") {
+      const row = buildingRowByTile.get(t.id);
+      const readyAt = row?.readyAt ? Date.parse(row.readyAt) : 0;
+      const buildFrac = row?.status === "building" && readyAt > Date.now() ? 0.55 : 1;
+      rt.stillGroup.add(championsHallGroup(gt.cx, gt.cy, gt.crown, 4, buildFrac));
       continue;
     }
     const url = seatBuildingArt(t.building, buildingRowByTile.get(t.id));
