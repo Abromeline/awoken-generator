@@ -125,6 +125,29 @@ export const PIECE_COSTS: Record<string, { wood: number; stone: number }> = {
   "awokin-forge": { wood: 10, stone: 16 },
   "storage-chest": { wood: 8, stone: 2 },
   mailbox: { wood: 5, stone: 2 },
+  // Gap pieces vs the modern survival-crafter list (Nigel,
+  // 2026-12-28 11:31: "fill the gaps in our system with what
+  // we are missing from that list"). KEEPER measures, Nigel
+  // to price. Grammar: edge pieces stand on cell edges like
+  // walls; cell pieces stand in the cell; hatch/glass cap a
+  // cell like a floor; roof trim caps a roof; pillar/dock
+  // are foundation variants on the same claimed-land law.
+  stairs: { wood: 10, stone: 2 }, "spiral-stairs": { wood: 14, stone: 2 },
+  ladder: { wood: 4, stone: 0 }, ramp: { wood: 8, stone: 2 },
+  "half-wall": { wood: 1, stone: 4 }, "low-wall": { wood: 3, stone: 1 },
+  "beam-horizontal": { wood: 4, stone: 0 }, "beam-vertical": { wood: 3, stone: 1 },
+  "beam-diagonal": { wood: 3, stone: 0 }, gate: { wood: 10, stone: 4 },
+  "double-door": { wood: 12, stone: 6 }, "floor-hatch": { wood: 6, stone: 0 },
+  chimney: { wood: 2, stone: 14 }, balcony: { wood: 8, stone: 2 },
+  awning: { wood: 5, stone: 0 }, "arch-wall": { wood: 2, stone: 9 },
+  "gable-end": { wood: 1, stone: 5 }, "roof-ridge-cap": { wood: 3, stone: 1 },
+  "roof-valley": { wood: 3, stone: 1 }, "roof-corner": { wood: 3, stone: 1 },
+  dormer: { wood: 6, stone: 4 }, "palisade-wall": { wood: 12, stone: 0 },
+  "spike-wall": { wood: 10, stone: 2 }, barricade: { wood: 6, stone: 2 },
+  "crenellated-wall": { wood: 2, stone: 12 }, portcullis: { wood: 8, stone: 8 },
+  "watchtower-platform": { wood: 12, stone: 6 },
+  "foundation-pillar": { wood: 4, stone: 10 }, "foundation-dock": { wood: 10, stone: 4 },
+  "glass-floor": { wood: 4, stone: 6 },
 };
 export const FILL_STONE_PER_COLUMN_BRICK = 2; // KEEPER
 export const TRANSMUTE = { dark: 10, wood: 6, stone: 8 }; // KEEPER
@@ -308,11 +331,20 @@ export function footprintColumns(kind: string, gx: number, gy: number, rot: numb
 export const FOUNDATION_COVERAGE_TILES = 2; // Nigel: two tiles out from its base
 const VERTICAL = ["wall", "door", "window", "corner-post",
   "wall-triangle-round", "door-triangle-round", "window-triangle-round", "corner-post-triangle-round",
-  "wall-eq-triangle", "door-eq-triangle", "window-eq-triangle"];
+  "wall-eq-triangle", "door-eq-triangle", "window-eq-triangle",
+  // Gap edge pieces stand on edges exactly as walls do.
+  "half-wall", "low-wall", "arch-wall", "gable-end", "gate", "double-door",
+  "palisade-wall", "spike-wall", "barricade", "crenellated-wall", "portcullis",
+  "ladder", "beam-vertical"];
+/** Square cell-edge pieces sharing one physical edge slot. */
+export const EDGE_KINDS = ["wall", "door", "window", "half-wall", "low-wall",
+  "arch-wall", "gable-end", "gate", "double-door", "palisade-wall",
+  "spike-wall", "barricade", "crenellated-wall", "portcullis", "ladder"];
+const ROOF_TRIM = ["roof-ridge-cap", "roof-valley", "roof-corner"];
 const isRoundVertical = (kind: string) => kind.endsWith("-triangle-round") && VERTICAL.includes(kind);
 const isEqVertical = (kind: string) => kind.endsWith("-eq-triangle") && VERTICAL.includes(kind);
-const isPost = (kind: string) => kind === "corner-post" || kind === "corner-post-triangle-round";
-const isCeiling = (kind: string) => kind === "floor" || kind === "floor-triangle-round" || kind === "floor-eq-triangle" || kind.startsWith("roof");
+const isPost = (kind: string) => kind === "corner-post" || kind === "corner-post-triangle-round" || kind === "beam-vertical";
+const isCeiling = (kind: string) => kind === "floor" || kind === "floor-hatch" || kind === "glass-floor" || kind === "floor-triangle-round" || kind === "floor-eq-triangle" || kind.startsWith("roof");
 type PieceLike = { id?: number; kind: string; gx: number; gy: number; level: number; rot: number };
 const asPiece = (p: Row): PieceLike => ({ id: p.id, kind: p.kind, gx: Number(p.gx), gy: Number(p.gy), level: Number(p.level), rot: Number(p.rot) });
 /** Wall segment endpoints in cell units; square rot 0/1/2/3 =
@@ -344,7 +376,7 @@ const cellEdgeKeys = (gx: number, gy: number) => [0, 1, 2, 3].map((rot) => segKe
  *  a corner post's point by four — coverage reads the nearer cell. */
 function cellsUnder(p: PieceLike): [number, number][] {
   if (isRoundVertical(p.kind) || isEqVertical(p.kind) || p.kind === "floor-triangle-round" || p.kind === "floor-eq-triangle" || p.kind.startsWith("roof-eq-triangle")) return [[p.gx, p.gy]];
-  if (p.kind === "corner-post") {
+  if (p.kind === "corner-post" || p.kind === "beam-vertical") {
     const [px, py] = postPoint(p);
     return [[px - 1, py - 1], [px, py - 1], [px - 1, py], [px, py]];
   }
@@ -379,6 +411,25 @@ function attachmentVia(p: PieceLike, supported: PieceLike[], foundationCells: [n
     return supported.some((s) => VERTICAL.includes(s.kind) && !isPost(s.kind)
       && s.gx === p.gx && s.gy === p.gy && (s.level === p.level || s.level === p.level - 1))
       ? "bites a supported wall" : null;
+  }
+  if (ROOF_TRIM.includes(p.kind)) {
+    // Roof trim seals a roof junction: it caps a supported
+    // roof piece of the same cell and level, never thin air.
+    return supported.some((s) => s.kind.startsWith("roof") && !ROOF_TRIM.includes(s.kind)
+      && s.gx === p.gx && s.gy === p.gy && s.level === p.level)
+      ? "caps a supported roof" : null;
+  }
+  if (p.kind === "awning" || p.kind === "balcony") {
+    // Both hang on a wall face: a supported wall/door/window
+    // on the same edge at the same level carries them.
+    return supported.some((s) => ["wall", "door", "window", "gate", "double-door"].includes(s.kind)
+      && s.gx === p.gx && s.gy === p.gy && s.level === p.level && s.rot === p.rot)
+      ? "hangs on a supported wall" : null;
+  }
+  if (p.kind === "dormer") {
+    return supported.some((s) => s.kind.startsWith("roof") && !ROOF_TRIM.includes(s.kind)
+      && s.gx === p.gx && s.gy === p.gy && s.level === p.level)
+      ? "stands in a supported roof face" : null;
   }
   if (isCeiling(p.kind)) {
     if (p.kind === "floor-eq-triangle" || p.kind.startsWith("roof-eq-triangle")) {
@@ -416,6 +467,11 @@ function attachmentVia(p: PieceLike, supported: PieceLike[], foundationCells: [n
         && Math.abs(s.gx - p.gx) + Math.abs(s.gy - p.gy) === 1) return "attaches to another ceiling";
       if (isCeiling(s.kind) && s.level === p.level && s.gx === p.gx && s.gy === p.gy && s.rot !== p.rot)
         return "attaches to another ceiling";
+      // A beam across the cell carries a ceiling at its level:
+      // the beam's top is the ceiling plane.
+      if ((s.kind === "beam-horizontal" || s.kind === "beam-diagonal")
+        && s.level === p.level && s.gx === p.gx && s.gy === p.gy)
+        return "attaches to a beam";
     }
     return null;
   }
@@ -668,24 +724,36 @@ function slotConflict(owner: string, kind: string, gx: number, gy: number, level
         if (Math.abs(rot - Number(pc.rot)) !== 2) return "That triangle half already stands there.";
       } else return "A foundation already stands in that cell.";
     }
-    if ((kind === "wall" || kind === "door" || kind === "window") && ["wall", "door", "window"].includes(pc.kind) && Number(pc.rot) === rot)
+    if (EDGE_KINDS.includes(kind) && EDGE_KINDS.includes(String(pc.kind)) && Number(pc.rot) === rot)
       return "That edge already carries a wall piece.";
+    if (["awning", "balcony", "dormer"].includes(kind) && pc.kind === kind && Number(pc.rot) === rot)
+      return `A ${kind} already hangs on that face.`;
+    if (["floor", "floor-hatch", "glass-floor"].includes(kind)
+      && ["floor", "floor-hatch", "glass-floor"].includes(String(pc.kind)))
+      return "That cell already carries a floor piece.";
+    if (ROOF_TRIM.includes(kind) && pc.kind === kind && Number(pc.rot) === rot)
+      return "That roof trim already stands there.";
+    if ((kind === "corner-post" || kind === "beam-vertical")
+      && (pc.kind === "corner-post" || pc.kind === "beam-vertical") && Number(pc.rot) === rot)
+      return "A post already stands on that corner.";
     if (isRoundVertical(kind) && !isPost(kind) && isRoundVertical(String(pc.kind)) && !isPost(String(pc.kind)) && Number(pc.rot) === rot)
       return "That round edge already carries a wall piece.";
     if (isEqVertical(kind) && isEqVertical(String(pc.kind)) && Number(pc.rot) === rot)
       return "That equilateral edge already carries a wall piece.";
-    if (kind.startsWith("roof") && String(pc.kind).startsWith("roof")) {
+    if (kind.startsWith("roof") && !ROOF_TRIM.includes(kind)
+      && String(pc.kind).startsWith("roof") && !ROOF_TRIM.includes(String(pc.kind))) {
       if (!kind.includes("triangle") || !String(pc.kind).includes("triangle") || Number(pc.rot) === rot)
         return "A roof piece already covers that cell.";
     }
-    if (kind === pc.kind && ["floor", "floor-triangle-round", "floor-eq-triangle", "alchemy-shrine", "nest", "corner-post", "corner-post-triangle-round", "roof-spire-shingle", "root-tendril", "steps", "corbel", "hearth", "attunement-shrine", "awokin-forge", "storage-chest", "mailbox"].includes(kind) && Number(pc.rot) === rot)
+    if (kind === pc.kind && ["floor", "floor-triangle-round", "floor-eq-triangle", "alchemy-shrine", "nest", "corner-post", "corner-post-triangle-round", "roof-spire-shingle", "root-tendril", "steps", "corbel", "hearth", "attunement-shrine", "awokin-forge", "storage-chest", "mailbox",
+      "stairs", "spiral-stairs", "ramp", "chimney", "beam-horizontal", "beam-diagonal", "watchtower-platform"].includes(kind) && Number(pc.rot) === rot)
       return `A ${kind} already stands there.`;
   }
   // The neighbouring cell's opposite edge is the same physical edge.
-  if (kind === "wall" || kind === "door" || kind === "window") {
+  if (EDGE_KINDS.includes(kind)) {
     const d = [[0, 1], [1, 0], [0, -1], [-1, 0]][rot];
-    const n = one(`SELECT id FROM snap_pieces WHERE owner_key = ? AND gx = ? AND gy = ? AND level = ? AND rot = ? AND kind IN ('wall','door','window')`,
-      owner, gx + d[0], gy + d[1], level, (rot + 2) % 4);
+    const n = one(`SELECT id FROM snap_pieces WHERE owner_key = ? AND gx = ? AND gy = ? AND level = ? AND rot = ? AND kind IN (${EDGE_KINDS.map(() => "?").join(",")})`,
+      owner, gx + d[0], gy + d[1], level, (rot + 2) % 4, ...EDGE_KINDS);
     if (n) return "That edge already carries a wall piece from the next cell.";
   }
   return null;
@@ -1017,6 +1085,7 @@ export const HOUSE_FUNCTIONS: { key: string; piece: string; label: string; grant
   { key: "room", piece: "nest", label: "Nest", grants: "room for one more resident" },
   { key: "store", piece: "storage-chest", label: "Storage chest", grants: "the house store holds wood and stone" },
   { key: "mail", piece: "mailbox", label: "Mailbox", grants: "resource mail sent and claimed at this house" },
+  { key: "smoke", piece: "chimney", label: "Chimney", grants: "draws hearth smoke clear of the roof" },
 ];
 export const FORGE_COST = { wood: 8, stone: 8, dark: 10 }; // KEEPER
 export const ATTUNE_COST = { dark: 4, points: 6 }; // KEEPER
@@ -1131,7 +1200,7 @@ export function buildingView(owner: string, b: Row) {
   for (const p of standing) if (String(p.kind).startsWith("foundation")) cells.set(`${p.gx},${p.gy}`, { gx: p.gx, gy: p.gy });
   const cellList = [...cells.values()];
   const edgeHas = (gx: number, gy: number, rot: number) => standing.some((p) =>
-    ["wall", "door", "window"].includes(p.kind) && Number(p.level) === 1 &&
+    ["wall", "door", "window", "gate", "double-door", "arch-wall"].includes(p.kind) && Number(p.level) === 1 &&
     ((p.gx === gx && p.gy === gy && Number(p.rot) === rot) ||
      (p.gx === gx + [0, 1, 0, -1][rot] && p.gy === gy + [1, 0, -1, 0][rot] && Number(p.rot) === (rot + 2) % 4)));
   let enclosed = cellList.length > 0;
@@ -1160,8 +1229,8 @@ export function buildingView(owner: string, b: Row) {
   }
   if (roundHubs.size && [...roundHubs.keys()].every((k) => cellList.some((c) => `${c.gx},${c.gy}` === k)))
     enclosed = roundEnclosed;
-  const doors = standing.filter((p) => p.kind === "door" || p.kind === "door-triangle-round" || p.kind === "door-eq-triangle");
-  const roofCells = new Set(standing.filter((p) => String(p.kind).startsWith("roof")).map((p) => `${p.gx},${p.gy}`));
+  const doors = standing.filter((p) => ["door", "door-triangle-round", "door-eq-triangle", "gate", "double-door"].includes(String(p.kind)));
+  const roofCells = new Set(standing.filter((p) => String(p.kind).startsWith("roof") && !ROOF_TRIM.includes(String(p.kind))).map((p) => `${p.gx},${p.gy}`));
   const roundRoofed = [...roundHubs.keys()].every((k) => roofCells.has(k)
     || standing.filter((p) => (p.kind === "floor-triangle-round" || p.kind === "floor-eq-triangle") && `${p.gx},${p.gy}` === k).length >= 6);
   const roofed = cellList.length > 0 && cellList.every((c) => roofCells.has(`${c.gx},${c.gy}`) || roundHubs.has(`${c.gx},${c.gy}`)) && roundRoofed;
@@ -1174,7 +1243,7 @@ export function buildingView(owner: string, b: Row) {
   // floor cell (6 triangle floors = one room). Capacity is
   // rooms + nests, and only in a true home.
   const roundRooms = [...roundHubs.values()].filter((sectors) => sectors.size === 6).length;
-  const upperFloors = standing.filter((p) => p.kind === "floor").length
+  const upperFloors = standing.filter((p) => p.kind === "floor" || p.kind === "floor-hatch" || p.kind === "glass-floor").length
     + Math.floor(standing.filter((p) => p.kind === "floor-triangle-round" || p.kind === "floor-eq-triangle").length / 6);
   const rooms = Math.max(0, size - roundRooms) + roundRooms + upperFloors;
   const capacity = isHome ? rooms + nests : 0; // KEEPER
@@ -1277,8 +1346,8 @@ function doorPermitted(buildingId: number, awakenedId: number | null): boolean {
 }
 export function useDoor(owner: string, pieceId: number, awakenedId: number | null, act: "open" | "shut" | "enter" | "exit", enemy = false) {
   settleBuild(owner);
-  const pc = one("SELECT * FROM snap_pieces WHERE id = ? AND owner_key = ? AND kind IN ('door','door-triangle-round','door-eq-triangle') AND state = 'standing'", pieceId, owner);
-  if (!pc) return { ok: false as const, reason: "No standing door there." };
+  const pc = one("SELECT * FROM snap_pieces WHERE id = ? AND owner_key = ? AND kind IN ('door','door-triangle-round','door-eq-triangle','gate','double-door','portcullis','floor-hatch') AND state = 'standing'", pieceId, owner);
+  if (!pc) return { ok: false as const, reason: "No standing door, gate or hatch there." };
   const permitted = !enemy && doorPermitted(Number(pc.building_id), awakenedId);
   if (act === "open" || act === "shut") {
     if (!permitted) return { ok: false as const, reason: "That door is not theirs to open — only residents and permitted Awokin may." };

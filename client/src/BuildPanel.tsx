@@ -64,6 +64,31 @@ const PIECES: { kind: string; label: string; tab: Tab; level: number }[] = [
   { kind: "storage-chest", label: "Storage chest", tab: "Housing", level: 1 },
   { kind: "mailbox", label: "Mailbox", tab: "Housing", level: 1 },
   { kind: "roof-spire-shingle", label: "Shingle spire", tab: "Housing", level: 1 },
+  // Gap pieces (Nigel, 2026-12-28): stairs, access, trim.
+  { kind: "foundation-pillar", label: "Raised pillar foundation", tab: "Housing", level: 0 },
+  { kind: "foundation-dock", label: "Dock / pier foundation", tab: "Housing", level: 0 },
+  { kind: "stairs", label: "Stairs", tab: "Housing", level: 1 },
+  { kind: "spiral-stairs", label: "Spiral stairs", tab: "Housing", level: 1 },
+  { kind: "ramp", label: "Ramp", tab: "Housing", level: 1 },
+  { kind: "ladder", label: "Ladder", tab: "Housing", level: 1 },
+  { kind: "half-wall", label: "Half wall", tab: "Housing", level: 1 },
+  { kind: "low-wall", label: "Low wall / railing", tab: "Housing", level: 1 },
+  { kind: "beam-horizontal", label: "Beam — horizontal", tab: "Housing", level: 1 },
+  { kind: "beam-vertical", label: "Beam — vertical post", tab: "Housing", level: 1 },
+  { kind: "beam-diagonal", label: "Beam — diagonal brace", tab: "Housing", level: 1 },
+  { kind: "gate", label: "Gate", tab: "Housing", level: 1 },
+  { kind: "double-door", label: "Double door", tab: "Housing", level: 1 },
+  { kind: "floor-hatch", label: "Floor hatch", tab: "Housing", level: 1 },
+  { kind: "glass-floor", label: "Glass floor", tab: "Housing", level: 1 },
+  { kind: "chimney", label: "Chimney", tab: "Housing", level: 1 },
+  { kind: "balcony", label: "Balcony", tab: "Housing", level: 1 },
+  { kind: "awning", label: "Awning", tab: "Housing", level: 1 },
+  { kind: "arch-wall", label: "Arch wall (open)", tab: "Housing", level: 1 },
+  { kind: "gable-end", label: "Gable end", tab: "Housing", level: 1 },
+  { kind: "roof-ridge-cap", label: "Roof ridge cap", tab: "Housing", level: 1 },
+  { kind: "roof-valley", label: "Roof valley", tab: "Housing", level: 1 },
+  { kind: "roof-corner", label: "Roof corner cap", tab: "Housing", level: 1 },
+  { kind: "dormer", label: "Dormer window", tab: "Housing", level: 1 },
   { kind: "flatten-highest", label: "Flatten to highest", tab: "Housing", level: 0 },
   { kind: "flatten-lowest", label: "Flatten to lowest", tab: "Housing", level: 0 },
   { kind: "plant-tree", label: "Plant tree", tab: "Nature", level: 0 },
@@ -71,6 +96,12 @@ const PIECES: { kind: string; label: string; tab: Tab; level: number }[] = [
   { kind: "root-tendril", label: "Root tendril", tab: "Nature", level: 0 },
   { kind: "corner-post", label: "Corner post", tab: "Defences", level: 1 },
   { kind: "corner-post-triangle-round", label: "Round corner post", tab: "Defences", level: 1 },
+  { kind: "palisade-wall", label: "Palisade wall", tab: "Defences", level: 1 },
+  { kind: "spike-wall", label: "Spike wall", tab: "Defences", level: 1 },
+  { kind: "barricade", label: "Barricade", tab: "Defences", level: 1 },
+  { kind: "crenellated-wall", label: "Crenellated wall", tab: "Defences", level: 1 },
+  { kind: "portcullis", label: "Portcullis", tab: "Defences", level: 1 },
+  { kind: "watchtower-platform", label: "Watchtower platform", tab: "Defences", level: 1 },
   { kind: "alchemy-shrine", label: "Alchemy shrine", tab: "Crafting", level: 0 },
   // Crafting, not Nature: the attunement shrine is a working
   // table for element work, like the forge; Nature is planting
@@ -480,13 +511,25 @@ export default function BuildPanel({ tenderItems, onClose }: {
                   <button style={btn} onClick={() => act(() => api.attuneAtShrine({ buildingId: sheetBuilding.id, element: "root" }), "The shrine attunes dark matter to root.")}>Attune 🌑 → root</button>
                 )}
               </div>
-              {sheetBuilding.pieces.filter((p) => p.kind === "door" && p.state === "standing").map((d) => (
+              {sheetBuilding.functions.find((f) => f.key === "smoke")?.present
+                && !sheetBuilding.functions.find((f) => f.key === "rest")?.present && (
+                <p role="status" style={{ color: "#ffd98a", margin: "6px 0" }}>
+                  The chimney stands cold — no hearth inside to draw smoke from.
+                </p>
+              )}
+              {sheetBuilding.pieces.filter((p) => ["door", "gate", "double-door", "portcullis", "floor-hatch"].includes(p.kind) && p.state === "standing").map((d) => {
+                const label = d.kind === "floor-hatch" ? "hatch" : d.kind === "portcullis" ? "portcullis"
+                  : d.kind === "gate" ? "gate" : d.kind === "double-door" ? "double door" : "door";
+                return (
                 <div key={d.id} style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 8 }}>
-                  <button style={btn} disabled={!awokinId} onClick={() => act(() => api.useHomeDoor({ pieceId: d.id, awakenedId: awokinId, act: "enter" }), "They go in, shutting the door behind them.")}>Enter</button>
-                  <button style={btn} disabled={!awokinId} onClick={() => act(() => api.useHomeDoor({ pieceId: d.id, awakenedId: awokinId, act: "exit" }), "They come out.")}>Exit</button>
-                  <button style={btn} onClick={() => act(() => api.useHomeDoor({ pieceId: d.id, act: d.doorOpen ? "shut" : "open" }), d.doorOpen ? "Door shut." : "Door open.")}>{d.doorOpen ? "Shut door" : "Open door"}</button>
+                  {["door", "gate", "double-door"].includes(d.kind) && <>
+                    <button style={btn} disabled={!awokinId} onClick={() => act(() => api.useHomeDoor({ pieceId: d.id, awakenedId: awokinId, act: "enter" }), "They go in, shutting it behind them.")}>Enter</button>
+                    <button style={btn} disabled={!awokinId} onClick={() => act(() => api.useHomeDoor({ pieceId: d.id, awakenedId: awokinId, act: "exit" }), "They come out.")}>Exit</button>
+                  </>}
+                  <button style={btn} onClick={() => act(() => api.useHomeDoor({ pieceId: d.id, act: d.doorOpen ? "shut" : "open" }), d.doorOpen ? `The ${label} shuts.` : `The ${label} opens.`)}>{d.doorOpen ? `Shut ${label}` : `Open ${label}`}</button>
                 </div>
-              ))}
+                );
+              })}
             </>
           )}
         </div>

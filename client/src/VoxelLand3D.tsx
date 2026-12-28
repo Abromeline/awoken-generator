@@ -110,7 +110,7 @@ import starfallMeteorSheet from "./assets/effects/starfall-meteor-sheet.png";
 import { FX_POOL_3D, FX_BURST, FX_DISSOLVE, FX_METEOR, FX_ORBIT_SHARDS, ELEMENT_FX, burstSpecs, dissolveSpecs, purifySpecs, PURIFY_GLOW, fxAt, orbitShardAt, ringAt, clampFx, faceForElement, type FxSpec, webNodeAt, webLinks, ARC_TRACE_BACK } from "./matterFx";
 import type { MovementBuffers } from "./movementStream";
 import type { SnapBuildState } from "./api";
-import { buildSnapGroup, ghostGroup, snapSignature, championsHallGroup, rotCountFor, CELL as BUILD_CELL, SCALE_B, FOUND_H, LEVEL_H as SNAP_LEVEL_H } from "./snapBuild3d";
+import { buildSnapGroup, ghostGroup, snapSignature, championsHallGroup, rotCountFor, CELL as BUILD_CELL, SCALE_B, FOUND_H, LEVEL_H as SNAP_LEVEL_H, GAP_EDGE_KINDS } from "./snapBuild3d";
 import { buildGhost, buildHands, onBuildGhost } from "./buildGhost";
 import { orderPrediction } from "./orderPrediction";
 import shrubArt from "./assets/shrubs/shrub.png";
@@ -1246,12 +1246,12 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   // WALK INSIDE (Scale B): eye at Tender height inside a house.
   const walkRef = useRef<{ active: boolean; x: number; y: number; z: number; yaw: number; pitch: number;
-    buildingId: number | null; savedGoal: { az: number; el: number; radius: number; tx: number; ty: number; tz: number } | null;
-    roofSig: string }>({ active: false, x: 0, y: 0, z: 0, yaw: 0, pitch: 0, buildingId: null, savedGoal: null, roofSig: "" });
+    buildingId: number | null; datumEighths: number; savedGoal: { az: number; el: number; radius: number; tx: number; ty: number; tz: number } | null;
+    roofSig: string }>({ active: false, x: 0, y: 0, z: 0, yaw: 0, pitch: 0, buildingId: null, datumEighths: 0, savedGoal: null, roofSig: "" });
   const [walkInside, setWalkInside] = useState(false);
   const enterWalkInside = () => {
     const rt = rtRef.current; const p = propsRef.current;
-    const doors = (p.snapBuild?.buildings ?? []).flatMap((b) => b.pieces.filter((pc) => pc.kind === "door" && pc.state === "standing")
+    const doors = (p.snapBuild?.buildings ?? []).flatMap((b) => b.pieces.filter((pc) => ["door", "gate", "double-door"].includes(pc.kind) && pc.state === "standing")
       .map((pc) => ({ pc, buildingId: b.id })));
     if (!rt || !doors.length) return false;
     const tender = rt.glides.get("tender");
@@ -1269,7 +1269,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     const { cx, cy } = doorCentre(pc);
     const inward = pc.rot === 0 ? { x: 0, y: -1 } : pc.rot === 1 ? { x: -1, y: 0 } : pc.rot === 2 ? { x: 0, y: 1 } : { x: 1, y: 0 };
     walkRef.current = { active: true, x: cx, y: cy, z: hexZ(pc.datumEighths / 8) + FOUND_H + 1.05,
-      yaw: Math.atan2(inward.y, inward.x), pitch: -0.04, buildingId, savedGoal: { ...rt.goal }, roofSig: "" };
+      yaw: Math.atan2(inward.y, inward.x), pitch: -0.04, buildingId, datumEighths: pc.datumEighths, savedGoal: { ...rt.goal }, roofSig: "" };
     setWalkInside(true);
     (window as unknown as Record<string, unknown>).__v08WalkInside = { active: true, buildingId, at: Date.now() };
     return true;
@@ -2651,7 +2651,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
       const hp = hostPoint(e.clientX, e.clientY);
       const pt = groundPoint(rt, hostRef.current, hp.x, hp.y);
       const nearDoor = pt && (propsRef.current.snapBuild?.buildings ?? []).some((b) => b.pieces.some((pc) => {
-        if (pc.kind !== "door" || pc.state !== "standing") return false;
+        if (!["door", "gate", "double-door"].includes(pc.kind) || pc.state !== "standing") return false;
         const cx = (pc.gx * 3 + 1.5) * LATTICE_S, cy = (pc.gy * 3 + 1.5) * LATTICE_S;
         const ex = cx + (pc.rot === 1 ? 1.5 * LATTICE_S : pc.rot === 3 ? -1.5 * LATTICE_S : 0);
         const ey = cy + (pc.rot === 0 ? 1.5 * LATTICE_S : pc.rot === 2 ? -1.5 * LATTICE_S : 0);
@@ -3220,27 +3220,93 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
       const fwd = (held.has("w") ? 1 : 0) - (held.has("s") ? 1 : 0) - (joy?.y ?? 0);
       if (walkRef.current.active) {
         const w = walkRef.current;
+        // WALK INSIDE, ALL LEVELS (gap pieces, 2026-12-28):
+        // eye height follows the floor under it — stairs,
+        // spiral, ramp and ladder climb level to level;
+        // hatch/glass/balcony/watchtower decks are floors;
+        // an open hatch is a hole. Wall segments read the
+        // level the eye stands on; open gate/double-door/
+        // portcullis/door and the arch pass at the centre,
+        // shut ones and half/low/palisade/spike/barricade/
+        // crenellated walls block.
+        const bld = (propsRef.current.snapBuild?.buildings ?? []).find((b) => b.id === w.buildingId);
+        const pieces = (bld?.pieces ?? []).filter((pc) => pc.state === "standing");
+        const H = SNAP_LEVEL_H, cellW = 3 * LATTICE_S;
+        const base = hexZ(w.datumEighths / 8) + FOUND_H;
+        const eyeFloor = w.z - 1.05;
+        const lvl = Math.max(1, Math.min(6, Math.round((eyeFloor - base) / H) + 1));
+        const centre = (pc: typeof pieces[0]) => ({
+          cx: (pc.gx * 3 + 1.5) * LATTICE_S, cy: (pc.gy * 3 + 1.5) * LATTICE_S });
+        const edgeC = (pc: typeof pieces[0]) => {
+          const { cx, cy } = centre(pc);
+          return { cx, cy,
+            ex: cx + (pc.rot === 1 ? cellW / 2 : pc.rot === 3 ? -cellW / 2 : 0),
+            ey: cy + (pc.rot === 0 ? cellW / 2 : pc.rot === 2 ? -cellW / 2 : 0) };
+        };
+        const floorAt = (x: number, y: number): number => {
+          // Highest floor the eye can step onto (within a
+          // step-up of where it stands) — a rising stair
+          // tread is always just above the eye, a ceiling
+          // slab a full level above never is.
+          let best = base;
+          const consider = (cand: number) => {
+            if (cand <= eyeFloor + 0.6 && cand > best) best = cand;
+            else if (best === base && cand < base) best = cand;
+          };
+          for (const pc of pieces) {
+            const { cx, cy } = centre(pc);
+            const dx = x - cx, dy = y - cy;
+            const inCell = Math.abs(dx) <= cellW / 2 && Math.abs(dy) <= cellW / 2;
+            if ((pc.kind === "stairs" || pc.kind === "ramp") && inCell) {
+              const d = [[0, 1], [1, 0], [0, -1], [-1, 0]][pc.rot];
+              const t = Math.max(0, Math.min(1, 0.5 + (dx * d[0] + dy * d[1]) / cellW));
+              consider(base + (pc.level - 1) * H + t * H);
+            } else if (pc.kind === "spiral-stairs" && inCell && Math.hypot(dx, dy) > 0.12) {
+              const rotA = [0, -Math.PI / 2, Math.PI, Math.PI / 2][pc.rot];
+              let a = Math.atan2(dy, dx) - rotA;
+              a = ((a % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
+              const t = a / (Math.PI * 2);
+              for (const k of [-1, 0, 1]) consider(base + (pc.level - 1 + k) * H + t * H);
+            } else if (inCell && (pc.kind === "floor" || pc.kind === "glass-floor"
+              || (pc.kind === "floor-hatch" && !pc.doorOpen) || pc.kind === "watchtower-platform")) {
+              consider(base + pc.level * H);
+            } else if (pc.kind === "balcony") {
+              const { ex, ey } = edgeC(pc);
+              const d = [[0, 1], [1, 0], [0, -1], [-1, 0]][pc.rot];
+              const v = (x - ex) * d[0] + (y - ey) * d[1];
+              const u = (x - ex) * -d[1] + (y - ey) * d[0];
+              if (Math.abs(u) <= cellW / 2 && v >= -0.05 && v <= 0.68)
+                consider(base + (pc.level - 1) * H);
+            }
+          }
+          return best;
+        };
         if (right || fwd) {
           const n = Math.hypot(right, fwd) || 1, step = 1.7 * 0.05;
           const fx = Math.cos(w.yaw), fy = Math.sin(w.yaw), rx = -Math.sin(w.yaw), ry = Math.cos(w.yaw);
           const mx = (fx * fwd + rx * right) / n * step, my = (fy * fwd + ry * right) / n * step;
-          // Wall segments of the entered house; open door centre passes.
           const segs: [number, number, number, number][] = [];
-          for (const b of propsRef.current.snapBuild?.buildings ?? []) {
-            if (b.id !== w.buildingId) continue;
-            for (const pc of b.pieces) {
-              if (pc.state !== "standing" || pc.level !== 1) continue;
-              if (!["wall", "window", "door"].includes(pc.kind)) continue;
-              const cx = (pc.gx * 3 + 1.5) * LATTICE_S, cy = (pc.gy * 3 + 1.5) * LATTICE_S;
-              const ex = cx + (pc.rot === 1 ? 1.5 * LATTICE_S : pc.rot === 3 ? -1.5 * LATTICE_S : 0);
-              const ey = cy + (pc.rot === 0 ? 1.5 * LATTICE_S : pc.rot === 2 ? -1.5 * LATTICE_S : 0);
-              const horiz = pc.rot === 0 || pc.rot === 2, half = 1.5 * LATTICE_S;
-              if (pc.kind === "door" && pc.doorOpen) {
-                const gap = 0.30;
+          const BLOCK = ["wall", "window", "door", "gate", "double-door", "portcullis",
+            "half-wall", "low-wall", "arch-wall", "gable-end", "palisade-wall",
+            "spike-wall", "barricade", "crenellated-wall"];
+          for (const pc of pieces) {
+            if (pc.level !== lvl) continue;
+            if (BLOCK.includes(pc.kind)) {
+              const { ex, ey } = edgeC(pc);
+              const horiz = pc.rot === 0 || pc.rot === 2, half = cellW / 2;
+              const openGap = pc.kind === "arch-wall"
+                || (["door", "gate", "double-door", "portcullis"].includes(pc.kind) && pc.doorOpen);
+              if (openGap) {
+                const gap = 0.34;
                 if (horiz) segs.push([ex - half, ey, ex - gap, ey], [ex + gap, ey, ex + half, ey]);
                 else segs.push([ex, ey - half, ex, ey - gap], [ex, ey + gap, ex, ey + half]);
               } else if (horiz) segs.push([ex - half, ey, ex + half, ey]);
               else segs.push([ex, ey - half, ex, ey + half]);
+            } else if (pc.kind === "chimney" || pc.kind === "beam-vertical" || pc.kind === "corner-post") {
+              const { cx, cy } = pc.kind === "chimney" ? centre(pc)
+                : { cx: centre(pc).cx + (pc.rot === 1 || pc.rot === 2 ? cellW / 2 : -cellW / 2),
+                    cy: centre(pc).cy + (pc.rot === 0 || pc.rot === 1 ? cellW / 2 : -cellW / 2) };
+              segs.push([cx, cy, cx, cy]);
             }
           }
           const clear = (x: number, y: number) => segs.every(([x1, y1, x2, y2]) => {
@@ -3250,6 +3316,26 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
           });
           if (clear(w.x + mx, w.y)) w.x += mx;
           if (clear(w.x, w.y + my)) w.y += my;
+          // Ladder: moving into it climbs, moving away descends.
+          let onLadder = false;
+          for (const pc of pieces) {
+            if (pc.kind !== "ladder") continue;
+            const { ex, ey } = edgeC(pc);
+            const d = [[0, 1], [1, 0], [0, -1], [-1, 0]][pc.rot];
+            const dist = Math.hypot(w.x - ex, w.y - ey);
+            const lo = base + (pc.level - 1) * H + 1.05, hi = base + pc.level * H + 1.05;
+            if (dist < 0.55 && w.z >= lo - 0.2 && w.z <= hi + 0.2) {
+              onLadder = true;
+              const toward = mx * d[0] + my * d[1];
+              w.z = Math.max(lo, Math.min(hi, w.z + toward * 1.6));
+            }
+          }
+          if (!onLadder) {
+            const desired = floorAt(w.x, w.y) + 1.05;
+            w.z += Math.max(-0.16, Math.min(0.16, desired - w.z));
+          }
+          (window as unknown as Record<string, unknown>).__v08WalkInside =
+            { active: true, buildingId: w.buildingId, x: w.x, y: w.y, z: w.z, level: lvl, at: Date.now() };
         }
         const strideRef0 = propsRef.current.tenderStrideRef; if (strideRef0) strideRef0.current = null;
         return;
@@ -3465,10 +3551,10 @@ function ghostCellAt(rt: Runtime, host: HTMLElement, px: number, py: number): bo
   buildGhost.gx = gx; buildGhost.gy = gy;
   if (!buildGhost.manualRot) {
     let rot = buildGhost.rot;
-    if (["wall", "door", "window"].includes(buildGhost.kind)) {
+    if (["wall", "door", "window", ...GAP_EDGE_KINDS].includes(buildGhost.kind)) {
       const d = [1 - fy, 1 - fx, fy, fx]; // north, east, south, west
       rot = d.indexOf(Math.min(...d));
-    } else if (buildGhost.kind === "corner-post") {
+    } else if (buildGhost.kind === "corner-post" || buildGhost.kind === "beam-vertical") {
       rot = fx > 0.5 ? (fy > 0.5 ? 1 : 2) : (fy > 0.5 ? 0 : 3);
     } else if (buildGhost.kind.endsWith("-triangle-round")) {
       // The sector/edge/corner the pointer stands in, around the hub.
@@ -6292,16 +6378,22 @@ function collisionObstacles(rt: Runtime): CollisionObstacle[] {
   // (Permission itself is the server's law: useHomeDoor.)
   for (const b of p.snapBuild?.buildings ?? []) for (const pc of b.pieces) {
     if (pc.state !== "standing" || pc.level !== 1) continue;
-    if (!["wall", "window"].includes(pc.kind) && !(pc.kind === "door" && !pc.doorOpen)) continue;
+    // Gap defences and shut gate/portcullis/double-door are
+    // solid to bodies at ground level; the arch passes at
+    // its centre (side discs only, below).
+    const solid = ["wall", "window", "half-wall", "low-wall", "palisade-wall",
+      "spike-wall", "barricade", "crenellated-wall", "arch-wall"].includes(pc.kind)
+      || (["door", "gate", "double-door", "portcullis"].includes(pc.kind) && !pc.doorOpen);
+    if (!solid) continue;
     const cx = (pc.gx * 3 + 1.5) * LATTICE_S, cy = (pc.gy * 3 + 1.5) * LATTICE_S;
     const ex = cx + (pc.rot === 1 ? 1.5 * LATTICE_S : pc.rot === 3 ? -1.5 * LATTICE_S : 0);
     const ey = cy + (pc.rot === 0 ? 1.5 * LATTICE_S : pc.rot === 2 ? -1.5 * LATTICE_S : 0);
-    for (const f of [-0.66, 0, 0.66]) {
+    for (const f of pc.kind === "arch-wall" ? [-0.66, 0.66] : [-0.66, 0, 0.66]) {
       const wx = ex + (pc.rot === 0 || pc.rot === 2 ? f * 1.5 * LATTICE_S : 0);
       const wy = ey + (pc.rot === 1 || pc.rot === 3 ? f * 1.5 * LATTICE_S : 0);
       const r = wy / (LATTICE_S * 0.8660254 * 17);
       const q = (wx / LATTICE_S - 8.5 * r) / 17;
-      out.push({ q, r, radius: 0.075, kind: pc.kind === "door" ? "snap-door" : "snap-wall",
+      out.push({ q, r, radius: 0.075, kind: ["door", "gate", "double-door", "portcullis"].includes(pc.kind) ? "snap-door" : "snap-wall",
         baseZ: pc.datumEighths / 8, topZ: pc.datumEighths / 8 + 6 });
     }
   }
