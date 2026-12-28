@@ -2032,23 +2032,9 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
           walk.y + Math.sin(walk.yaw) * Math.cos(walk.pitch), walk.z + Math.sin(walk.pitch));
         rt.walkLight.position.set(walk.x, walk.y, walk.z + 0.35);
         rt.walkLight.intensity = 16;
-        // Roof/upper floor of the entered house fades so the room reads.
-        const sig = `${walk.buildingId}:${rt.stillGroup.children.length}`;
-        if (walk.roofSig !== sig) {
-          walk.roofSig = sig;
-          rt.stillGroup.traverse((o) => {
-            const kind = o.userData?.snapKind as string | undefined;
-            if (!kind || o.userData?.buildingId !== walk.buildingId) return;
-            if (!kind.startsWith("roof") && kind !== "floor") return;
-            o.traverse((m) => {
-              const mesh = m as THREE.Mesh;
-              if (!mesh.isMesh) return;
-              if (!mesh.userData.walkFaded) { mesh.material = (mesh.material as THREE.Material).clone(); mesh.userData.walkFaded = true; }
-              const mat = mesh.material as THREE.MeshStandardMaterial;
-              mat.transparent = true; mat.opacity = 0.10; mat.depthWrite = false;
-            });
-          });
-        }
+        // No roof/ceiling fade inside (Nigel, 2026-12-28): the
+        // faded roof read as gaps in the ceiling. The eye stands
+        // under a solid ceiling underside; looking up sees it.
       } else {
         if (camera.fov !== 42 || camera.near !== 0.5) { camera.fov = 42; camera.near = 0.5; camera.updateProjectionMatrix(); }
         rt.walkLight.intensity = 0;

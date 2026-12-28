@@ -87,15 +87,23 @@ function shade(hex: string, v: number): string {
   return `rgb(${r | 0},${g | 0},${b | 0})`;
 }
 const matCache = new Map<string, THREE.Material>();
-function mat(skin: string, kind: "brick" | "shingle" | "flag" | "timber" | "glow" | "door" | "stone"): THREE.Material {
+function mat(skin: string, kind: "brick" | "shingle" | "flag" | "timber" | "glow" | "glass" | "door" | "stone"): THREE.Material {
   const key = `${skin}:${kind}`;
   const hit = matCache.get(key); if (hit) return hit;
   const pal = SKIN_PALETTES[skin] ?? SKIN_PALETTES["dark-gothic"];
   let m: THREE.Material;
   if (kind === "brick" || kind === "shingle" || kind === "flag")
     m = new THREE.MeshStandardMaterial({ map: patternTexture(skin, kind), roughness: 0.92 });
+  else if (kind === "glass")
+    // Truly transparent pane (Nigel, 2026-12-28): a single plane
+    // at low opacity, skin glow only as a faint warm tint — the
+    // land, sky and figures outside read through it both ways.
+    // depthWrite off so sorting never hides what stands behind.
+    m = new THREE.MeshStandardMaterial({ color: new THREE.Color(pal.glow).lerp(new THREE.Color("#bfe3f2"), 0.72),
+      emissive: pal.glow, emissiveIntensity: 0.03, roughness: 0.06, metalness: 0,
+      transparent: true, opacity: 0.13, depthWrite: false, side: THREE.DoubleSide });
   else if (kind === "glow")
-    m = new THREE.MeshStandardMaterial({ color: pal.glow, emissive: pal.glow, emissiveIntensity: 0.18, roughness: 0.15, transparent: true, opacity: 0.28, side: THREE.DoubleSide }); // see-through glass, warm glow behind
+    m = new THREE.MeshStandardMaterial({ color: pal.glow, emissive: pal.glow, emissiveIntensity: 0.55, roughness: 0.15, transparent: true, opacity: 0.85, side: THREE.DoubleSide });
   else
     m = new THREE.MeshStandardMaterial({ color: kind === "timber" ? pal.timber : kind === "door" ? pal.door : pal.stone, roughness: 0.9 });
   matCache.set(key, m);
@@ -156,21 +164,36 @@ function wallGroup(p: SnapPiece): THREE.Group {
   if (p.kind === "wall") {
     g.add(box(horiz ? CELL_W : t, horiz ? t : CELL_W, LEVEL_H, wallMat, ex, ey, baseZ + LEVEL_H / 2));
   } else if (p.kind === "window") {
-    // Sill, lintel and side cheeks around a glowing arch window.
+    // Sill, lintel and side cheeks around the window opening.
+    // Opening centre is (sill top + lintel bottom)/2 — centring
+    // on LEVEL_H/2 left a sky slit above every pane (2026-12-28).
     const seg = (w: number, d: number, h: number, ox: number, oy: number, oz: number, material = wallMat) =>
       g.add(box(w, d, h, material, ex + ox, ey + oy, baseZ + oz));
+    // One glass plane, never a box: two faces compounded the old
+    // opacity into an opaque cream slab.
+    const pane = (w: number, h: number, ox: number, oy: number, oz: number, flat: boolean) => {
+      // PlaneGeometry stands in XY; lay it into the wall plane
+      // (width across, height up the z axis).
+      const geo = new THREE.PlaneGeometry(w, h);
+      geo.rotateX(Math.PI / 2); // width x, height -> z
+      if (!flat) geo.rotateZ(Math.PI / 2); // width -> y
+      const m = new THREE.Mesh(geo, mat(p.skin, "glass"));
+      m.position.set(ex + ox, ey + oy, baseZ + oz);
+      m.renderOrder = 4; m.userData.snapPart = "glass";
+      g.add(m);
+    };
     if (horiz) {
       seg(CELL_W, t, 0.65, 0, 0, 0.325); seg(CELL_W, t, 0.35, 0, 0, LEVEL_H - 0.175);
-      seg(0.8 * U, t, LEVEL_H - 1.0, -CELL_W / 2 + 0.4 * U, 0, LEVEL_H / 2); seg(0.8 * U, t, LEVEL_H - 1.0, CELL_W / 2 - 0.4 * U, 0, LEVEL_H / 2);
-      seg(CELL_W - 1.6 * U, 0.06 * U, LEVEL_H - 1.0, 0, 0, LEVEL_H / 2, mat(p.skin, "glow"));
-      seg(0.07 * U, 0.09 * U, LEVEL_H - 1.0, 0, 0, LEVEL_H / 2, mat(p.skin, "timber"));
-      seg(CELL_W - 1.6 * U, 0.09 * U, 0.07 * U, 0, 0, LEVEL_H / 2, mat(p.skin, "timber"));
+      seg(0.8 * U, t, LEVEL_H - 1.0, -CELL_W / 2 + 0.4 * U, 0, (0.65 + LEVEL_H - 0.35) / 2); seg(0.8 * U, t, LEVEL_H - 1.0, CELL_W / 2 - 0.4 * U, 0, (0.65 + LEVEL_H - 0.35) / 2);
+      pane(CELL_W - 1.6 * U, LEVEL_H - 1.0, 0, 0, (0.65 + LEVEL_H - 0.35) / 2, true);
+      seg(0.07 * U, 0.09 * U, LEVEL_H - 1.0, 0, 0, (0.65 + LEVEL_H - 0.35) / 2, mat(p.skin, "timber"));
+      seg(CELL_W - 1.6 * U, 0.09 * U, 0.07 * U, 0, 0, (0.65 + LEVEL_H - 0.35) / 2, mat(p.skin, "timber"));
     } else {
       seg(t, CELL_W, 0.65, 0, 0, 0.325); seg(t, CELL_W, 0.35, 0, 0, LEVEL_H - 0.175);
-      seg(t, 0.8 * U, LEVEL_H - 1.0, 0, -CELL_W / 2 + 0.4 * U, LEVEL_H / 2); seg(t, 0.8 * U, LEVEL_H - 1.0, 0, CELL_W / 2 - 0.4 * U, LEVEL_H / 2);
-      seg(0.06 * U, CELL_W - 1.6 * U, LEVEL_H - 1.0, 0, 0, LEVEL_H / 2, mat(p.skin, "glow"));
-      seg(0.09 * U, 0.07 * U, LEVEL_H - 1.0, 0, 0, LEVEL_H / 2, mat(p.skin, "timber"));
-      seg(0.09 * U, CELL_W - 1.6 * U, 0.07 * U, 0, 0, LEVEL_H / 2, mat(p.skin, "timber"));
+      seg(t, 0.8 * U, LEVEL_H - 1.0, 0, -CELL_W / 2 + 0.4 * U, (0.65 + LEVEL_H - 0.35) / 2); seg(t, 0.8 * U, LEVEL_H - 1.0, 0, CELL_W / 2 - 0.4 * U, (0.65 + LEVEL_H - 0.35) / 2);
+      pane(CELL_W - 1.6 * U, LEVEL_H - 1.0, 0, 0, (0.65 + LEVEL_H - 0.35) / 2, false);
+      seg(0.09 * U, 0.07 * U, LEVEL_H - 1.0, 0, 0, (0.65 + LEVEL_H - 0.35) / 2, mat(p.skin, "timber"));
+      seg(0.09 * U, CELL_W - 1.6 * U, 0.07 * U, 0, 0, (0.65 + LEVEL_H - 0.35) / 2, mat(p.skin, "timber"));
     }
   } else if (p.kind === "door") {
     const seg = (w: number, d: number, h: number, ox: number, oy: number, oz: number, material = wallMat) =>
@@ -197,12 +220,19 @@ function wallGroup(p: SnapPiece): THREE.Group {
   return g;
 }
 
-function roofGroup(p: SnapPiece): THREE.Group {
+export interface SnapContext { roofNeighbours?: Set<string> }
+function roofGroup(p: SnapPiece, ctx?: SnapContext): THREE.Group {
   const g = new THREE.Group();
   const { x, y } = cellCentre(p.gx, p.gy);
   const baseZ = hexZ(p.datumEighths / 8) + 0.16 * U + p.level * LEVEL_H;
   const material = mat(p.skin, p.kind.includes("stone") ? "flag" : "shingle");
   const rise = 1.1, over = 0.25 * U;
+  // Solid ceiling underside at wall-top height (Nigel,
+  // 2026-12-28): the room below never sees sky between wall
+  // top and roof, whatever the roof form above it.
+  const ceiling = box(CELL_W, CELL_W, 0.12 * U, mat(p.skin, "timber"), x, y, baseZ - 0.06 * U);
+  ceiling.userData.snapPart = "ceiling";
+  g.add(ceiling);
   if (p.kind.includes("triangle")) {
     // Triangle roof piece: a sloped triangular panel whose outer
     // edge follows the hip/wall line it meets exactly.
@@ -218,18 +248,53 @@ function roofGroup(p: SnapPiece): THREE.Group {
   }
   const slopeLen = Math.hypot(CELL_W / 2 + over, rise);
   const angle = Math.atan2(rise, CELL_W / 2 + over);
+  // Neighbouring roof cells share the junction: gable infill and
+  // eave fascia stand only on exposed ends, never as partitions
+  // between cells of one roof.
+  const rotA = p.rot * Math.PI / 2;
+  const hasNeighbour = (lx: number, ly: number) => {
+    if (!ctx?.roofNeighbours) return false;
+    const wx = Math.round(lx * Math.cos(rotA) - ly * Math.sin(rotA));
+    const wy = Math.round(lx * Math.sin(rotA) + ly * Math.cos(rotA));
+    return ctx.roofNeighbours.has(`${p.gx + wx},${p.gy + wy},${p.level}`);
+  };
+  const holder = new THREE.Group();
+  holder.position.set(x, y, baseZ);
+  holder.rotation.z = rotA;
   for (const side of [-1, 1]) {
     const panel = box(CELL_W + over * 2, slopeLen, 0.09 * U, material, 0, 0, 0);
-    const holder = new THREE.Group();
     panel.position.set(0, side * (CELL_W / 4 + over / 2), rise / 2);
     panel.rotation.x = -side * angle;
     holder.add(panel);
-    holder.position.set(x, y, baseZ);
-    holder.rotation.z = p.rot * Math.PI / 2;
-    g.add(holder);
+    if (!hasNeighbour(0, side)) {
+      // Eave fascia: closes panel underside down to the ceiling
+      // plane at the overhang, no sky slit at eye level.
+      const fascia = box(CELL_W + over * 2, 0.08 * U, 0.34 * U, mat(p.skin, "timber"),
+        0, side * (CELL_W / 2 + over - 0.04 * U), -0.05 * U);
+      fascia.userData.snapPart = "fascia";
+      holder.add(fascia);
+    }
   }
+  for (const end of [-1, 1]) {
+    if (hasNeighbour(end, 0)) continue;
+    // Gable infill: brick triangle from wall top to ridge,
+    // base exactly the cell width, apex exactly the rise —
+    // the open triangle that showed sky from inside is closed.
+    const shape = new THREE.Shape();
+    shape.moveTo(-CELL_W / 2, 0); shape.lineTo(CELL_W / 2, 0); shape.lineTo(0, rise); shape.closePath();
+    const geo = new THREE.ExtrudeGeometry(shape, { depth: 0.18 * U, bevelEnabled: false });
+    // Shape x -> local y, shape y -> local z, extrude -> local x.
+    geo.applyMatrix4(new THREE.Matrix4().makeBasis(
+      new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 0, 1), new THREE.Vector3(1, 0, 0)));
+    const gable = new THREE.Mesh(geo, mat(p.skin, "brick"));
+    gable.position.set(end * (CELL_W / 2) - 0.09 * U, 0, -0.12 * U);
+    gable.castShadow = true; gable.receiveShadow = true;
+    gable.userData.snapPart = "gable";
+    holder.add(gable);
+  }
+  g.add(holder);
   const ridge = box(CELL_W + over * 2, 0.22 * U, 0.16 * U, mat(p.skin, "timber"), x, y, baseZ + rise + 0.04 * U);
-  ridge.rotation.z = p.rot * Math.PI / 2;
+  ridge.rotation.z = rotA;
   g.add(ridge);
   return g;
 }
@@ -258,17 +323,21 @@ function shrineGroup(p: SnapPiece): THREE.Group {
   return g;
 }
 
-export function snapPieceGroup(p: SnapPiece): THREE.Group | null {
+export function snapPieceGroup(p: SnapPiece, ctx?: SnapContext): THREE.Group | null {
   let piece: THREE.Group | null = null;
   if (p.kind.startsWith("foundation")) piece = foundationGroup(p);
   else if (["wall", "door", "window"].includes(p.kind)) piece = wallGroup(p);
-  else if (p.kind.startsWith("roof")) piece = roofGroup(p);
+  else if (p.kind.startsWith("roof")) piece = roofGroup(p, ctx);
   else if (p.kind === "alchemy-shrine") piece = shrineGroup(p);
   else if (p.kind === "floor") {
     const { x, y } = cellCentre(p.gx, p.gy);
     piece = new THREE.Group();
-    piece.add(box(CELL_W, CELL_W, 0.14 * U, mat(p.skin, "timber"), x, y,
-      hexZ(p.datumEighths / 8) + 0.16 * U + p.level * LEVEL_H));
+    // Floor/ceiling slab overlaps the wall thickness on every
+    // side, so its underside meets the walls below with no slit.
+    const slab = box(CELL_W + 0.18 * U, CELL_W + 0.18 * U, 0.14 * U, mat(p.skin, "timber"), x, y,
+      hexZ(p.datumEighths / 8) + 0.16 * U + p.level * LEVEL_H);
+    slab.userData.snapPart = "ceiling";
+    piece.add(slab);
   } else if (p.kind === "corner-post") {
     const { x, y } = cellCentre(p.gx, p.gy);
     const cx = x + (p.rot === 1 || p.rot === 2 ? CELL_W / 2 : -CELL_W / 2);
@@ -456,8 +525,10 @@ export function buildSnapGroup(state: SnapBuildState | undefined, showStability 
   const g = new THREE.Group();
   if (!state) return g;
   const pieces = [...state.buildings.flatMap((b) => b.pieces), ...state.loosePieces];
+  const roofNeighbours = new Set(pieces.filter((p) => p.kind.startsWith("roof") && p.state === "standing")
+    .map((p) => `${p.gx},${p.gy},${p.level}`));
   for (const p of pieces) {
-    const piece = snapPieceGroup(p);
+    const piece = snapPieceGroup(p, { roofNeighbours });
     if (!piece) continue;
     piece.userData.snapKind = p.kind; piece.userData.buildingId = p.buildingId; piece.userData.level = p.level;
     if (p.kind === "foundation-square") {
@@ -491,6 +562,39 @@ export function buildSnapGroup(state: SnapBuildState | undefined, showStability 
       });
     }
     g.add(piece);
+  }
+  // Emitted-geometry census for ceiling/window form: counts of
+  // glass panes, ceilings, gables, fascia, and the measured
+  // ceiling-to-cell width deviation (junction gap).
+  {
+    const census = { glassPanes: 0, glassOpacity: 0, ceilings: 0, gables: 0, fascia: 0, ceilingGapMax: 0 };
+    g.traverse((o) => {
+      const mesh = o as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      const part = mesh.userData.snapPart as string | undefined;
+      if (part === "glass") { census.glassPanes++; census.glassOpacity = (mesh.material as THREE.MeshStandardMaterial).opacity; }
+      else if (part === "ceiling") {
+        census.ceilings++;
+        const bb = new THREE.Box3().setFromObject(mesh);
+        const w = Math.max(bb.max.x - bb.min.x, bb.max.y - bb.min.y);
+        census.ceilingGapMax = Math.max(census.ceilingGapMax, Math.max(0, CELL_W - w));
+      }
+      else if (part === "gable") census.gables++;
+      else if (part === "fascia") census.fascia++;
+    });
+    (window as unknown as Record<string, unknown>).__awokinSnapCensus = census;
+  }
+  // Warm interior light per standing building with windows, so
+  // the room reads through the glass from outside and the pane
+  // carries a subtle glow instead of an opaque cream slab.
+  for (const b of state.buildings) {
+    const wins = b.pieces.filter((p) => p.kind === "window" && p.state === "standing");
+    if (!wins.length) continue;
+    const cx = wins.reduce((a, p) => a + cellCentre(p.gx, p.gy).x, 0) / wins.length;
+    const cy = wins.reduce((a, p) => a + cellCentre(p.gx, p.gy).y, 0) / wins.length;
+    const light = new THREE.PointLight(0xffc37a, 7, 7, 1.8);
+    light.position.set(cx, cy, hexZ(wins[0].datumEighths / 8) + 0.16 * U + LEVEL_H * 0.62);
+    g.add(light);
   }
   for (const t of state.trees) {
     const x = (t.i + t.j / 2) * LATTICE_S, y = (Math.sqrt(3) / 2) * t.j * LATTICE_S;

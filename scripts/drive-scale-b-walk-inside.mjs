@@ -12,7 +12,7 @@ process.env.PORT = "39978";
 delete process.env.DISCORD_CLIENT_ID; delete process.env.DISCORD_CLIENT_SECRET;
 process.chdir(new URL("..", import.meta.url).pathname);
 const BASE = "http://127.0.0.1:39978";
-const PROOF = join(process.env.HOME, "workspace/scale-b-walk-inside-proof-2026-12-27");
+const PROOF = join(process.env.HOME, "workspace/scale-b-ceiling-window-proof-2026-12-28");
 mkdirSync(PROOF, { recursive: true });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let pass = 0, fail = 0;
@@ -122,6 +122,10 @@ ok("wall 1.95 door 1.56 headroom 0.16", census && census.wallH === 1.95 && censu
 ok("foundation edge x3 = territory edge", census?.foundationEdge && Math.abs(3 * census.foundationEdge - census.territoryEdge) < 1e-6,
   JSON.stringify(census));
 ok("invader rescaled 6.8/3", census && Math.abs(census.invaderFigureH - 6.8 / 3) < 1e-9);
+const snap = await page.evaluate(() => window.__awokinSnapCensus ?? null);
+console.log("snap census", JSON.stringify(snap));
+ok("glass panes transparent single plane opacity<=0.15", snap && snap.glassPanes >= 5 && snap.glassOpacity <= 0.15, JSON.stringify(snap));
+ok("ceilings+gables+fascia close roof, junction gap ~0", snap && snap.ceilings >= 6 && snap.gables >= 4 && snap.fascia >= 6 && snap.ceilingGapMax < 1e-9, JSON.stringify(snap));
 // orbit to house: goal target near house centre (gx1.5,gy1 cells -> world approx)
 await page.evaluate(() => {
   const v = window.__v08;
@@ -140,6 +144,20 @@ let walk = await page.evaluate(() => window.__v08.walkInside());
 console.log("walk", JSON.stringify(walk));
 ok("walk inside active at eye height", walk?.active && walk.z > 0.8 && walk.z < 2.2, JSON.stringify(walk));
 await shot("03-inside-room.png");
+// clean frame: hide panels/buttons so window/ceiling form reads
+await page.evaluate(() => {
+  document.querySelectorAll("div").forEach((d) => { if (d.children.length < 6 && d.textContent?.includes("Upon your return")) d.remove(); });
+  const st = document.createElement("style"); st.id = "proof-hide-ui";
+  st.textContent = "button, .party-panel, [class*=party], [class*=whisper], [class*=toast] { display:none !important; }";
+  document.head.appendChild(st);
+});
+await sleep(600);
+await shot("06-inside-window-through.png");
+// pitch eye up to ceiling corner
+await page.mouse.move(550, 500); await page.mouse.down(); await page.mouse.move(550, 260, { steps: 10 }); await page.mouse.up();
+await sleep(600);
+await shot("07-ceiling-corner.png");
+await page.mouse.move(550, 260); await page.mouse.down(); await page.mouse.move(550, 500, { steps: 10 }); await page.mouse.up();
 // drag look + WASD move
 const before = walk;
 await page.mouse.move(550, 380); await page.mouse.down(); await page.mouse.move(700, 340, { steps: 8 }); await page.mouse.up();
@@ -156,7 +174,17 @@ await sleep(800);
 walk = await page.evaluate(() => window.__v08.walkInside());
 ok("Esc steps out", walk && !walk.active);
 await shot("05-outside-again.png");
-writeFileSync(join(PROOF, "census.json"), JSON.stringify({ census, walk }, null, 2));
+await page.evaluate(() => { document.getElementById("proof-hide-ui")?.remove(); window.__v08.orbit(-115, 16, 14, 2.1, 1.4); });
+await sleep(2500);
+await page.evaluate(() => {
+  document.querySelectorAll("div").forEach((d) => { if (d.children.length < 6 && d.textContent?.includes("Upon your return")) d.remove(); });
+  const st = document.createElement("style"); st.id = "proof-hide-ui";
+  st.textContent = "button, [class*=party], [class*=whisper], [class*=toast] { display:none !important; }";
+  document.head.appendChild(st);
+});
+await sleep(500);
+await shot("08-outside-looking-in.png");
+writeFileSync(join(PROOF, "census.json"), JSON.stringify({ census, snap, walk }, null, 2));
 await browser.close();
 console.log(`\ndrive-scale-b-walk-inside: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
