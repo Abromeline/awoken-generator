@@ -524,7 +524,7 @@ const menu = await page.evaluate(() => ({
 }));
 ok("build menu opens: 4 category tabs, housing models scroll", menu.menu
   && JSON.stringify(menu.tabs) === JSON.stringify(["Housing", "Nature", "Defences", "Crafting"])
-  && menu.cards === 29 && menu.thumbs >= 28, JSON.stringify(menu));
+  && menu.cards === 37 && menu.thumbs >= 36, JSON.stringify(menu));
 ok("old clutter gone from build menu", !menu.clutter);
 await shot("01-build-menu-housing.png");
 const tabCards = {};
@@ -539,8 +539,8 @@ const territoryEdge = 9 * (8.05 / 17);
 ok("emitted foundation edge x3 = territory edge (9 columns)",
   edge != null && Math.abs(3 * edge - territoryEdge) < 1e-6,
   `edge ${edge} x3 = ${edge ? 3 * edge : "?"} vs territory ${territoryEdge}`);
-ok("tab sorting census Housing29 Nature3 Defences2 Crafting5",
-  tabCards.Housing === 29 && tabCards.Nature === 3 && tabCards.Defences === 2 && tabCards.Crafting === 5,
+ok("tab sorting census Housing37 Nature3 Defences2 Crafting5",
+  tabCards.Housing === 37 && tabCards.Nature === 3 && tabCards.Defences === 2 && tabCards.Crafting === 5,
   JSON.stringify(tabCards));
 // Take a wall in hand: menu minimises, ghost is the cursor.
 await page.evaluate(() => document.querySelector('.build-piece-card[aria-label="Floor / ceiling"]')?.click());

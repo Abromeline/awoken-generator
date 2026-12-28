@@ -85,6 +85,25 @@ export const PIECE_COSTS: Record<string, { wood: number; stone: number }> = {
   // rot 0..5 names the sector/edge/corner around the hub cell.
   // KEEPER measures, Nigel to price.
   "foundation-triangle-round": { wood: 0, stone: 5 },
+  // Equilateral triangle foundation as its OWN piece (Nigel,
+  // 2026-12-28: "i want the equaladeral foundation to be its
+  // own piece as well that can be combined with others") —
+  // same sector geometry as the round-room triangle (hub to
+  // two corners, every edge one wall panel long), stone/
+  // brick/plank, rot 0..5 in 60-degree steps. Six around a
+  // hub make a hexagon, two a diamond, three a trapezoid;
+  // walls stand on ANY of its three edges (outer edge rot
+  // 0..5, radial edges rot 6..11), floor and roof follow.
+  // KEEPER measures, Nigel to price.
+  "foundation-eq-triangle": { wood: 0, stone: 5 },
+  "foundation-eq-triangle-brick": { wood: 1, stone: 4 },
+  "foundation-eq-triangle-plank": { wood: 5, stone: 0 },
+  "wall-eq-triangle": { wood: 2, stone: 7 },
+  "window-eq-triangle": { wood: 4, stone: 5 },
+  "door-eq-triangle": { wood: 6, stone: 5 },
+  "floor-eq-triangle": { wood: 4, stone: 0 },
+  "roof-eq-triangle-shingle": { wood: 5, stone: 0 },
+  "roof-eq-triangle-stone": { wood: 0, stone: 6 },
   "wall-triangle-round": { wood: 2, stone: 7 },
   "window-triangle-round": { wood: 4, stone: 5 },
   "door-triangle-round": { wood: 6, stone: 5 },
@@ -242,7 +261,7 @@ export const DRUM_RADIUS_CELLS = 2.3; // round drum foundation radius, build cel
 export function footprintColumns(kind: string, gx: number, gy: number, rot: number) {
   const x0 = gx * CELL_COLUMNS, y0 = gy * CELL_COLUMNS;
   const cols: { i: number; j: number }[] = [];
-  if (kind === "foundation-triangle-round" || kind === "foundation-drum-round") {
+  if (kind === "foundation-triangle-round" || kind.startsWith("foundation-eq-triangle") || kind === "foundation-drum-round") {
     // Hub at the cell centre. A round triangle is the equilateral
     // sector hub -> corner rot -> corner rot+1 (corners on the
     // circle of radius one cell at 60-degree steps); six of them
@@ -257,7 +276,7 @@ export function footprintColumns(kind: string, gx: number, gy: number, rot: numb
       for (let i = iMin; i <= iMax; i++) {
         const x = i + j / 2, dx = x - hx, dy = y - hy;
         if (dx * dx + dy * dy > R * R) continue;
-        if (kind === "foundation-triangle-round") {
+        if (kind === "foundation-triangle-round" || kind.startsWith("foundation-eq-triangle")) {
           let a = Math.atan2(dy, dx); if (a < 0) a += Math.PI * 2;
           if (Math.floor(a / (Math.PI / 3)) !== ((rot % 6) + 6) % 6) continue;
         }
@@ -288,10 +307,12 @@ export function footprintColumns(kind: string, gx: number, gy: number, rot: numb
 /* ── structural support: foundational coverage ─────────── */
 export const FOUNDATION_COVERAGE_TILES = 2; // Nigel: two tiles out from its base
 const VERTICAL = ["wall", "door", "window", "corner-post",
-  "wall-triangle-round", "door-triangle-round", "window-triangle-round", "corner-post-triangle-round"];
+  "wall-triangle-round", "door-triangle-round", "window-triangle-round", "corner-post-triangle-round",
+  "wall-eq-triangle", "door-eq-triangle", "window-eq-triangle"];
 const isRoundVertical = (kind: string) => kind.endsWith("-triangle-round") && VERTICAL.includes(kind);
+const isEqVertical = (kind: string) => kind.endsWith("-eq-triangle") && VERTICAL.includes(kind);
 const isPost = (kind: string) => kind === "corner-post" || kind === "corner-post-triangle-round";
-const isCeiling = (kind: string) => kind === "floor" || kind === "floor-triangle-round" || kind.startsWith("roof");
+const isCeiling = (kind: string) => kind === "floor" || kind === "floor-triangle-round" || kind === "floor-eq-triangle" || kind.startsWith("roof");
 type PieceLike = { id?: number; kind: string; gx: number; gy: number; level: number; rot: number };
 const asPiece = (p: Row): PieceLike => ({ id: p.id, kind: p.kind, gx: Number(p.gx), gy: Number(p.gy), level: Number(p.level), rot: Number(p.rot) });
 /** Wall segment endpoints in cell units; square rot 0/1/2/3 =
@@ -306,6 +327,9 @@ const roundCorner = (gx: number, gy: number, k: number): [number, number] => {
 function wallSegment(p: PieceLike): [number, number][] {
   const { gx, gy, rot } = p;
   if (isRoundVertical(p.kind)) return [roundCorner(gx, gy, rot), roundCorner(gx, gy, rot + 1)];
+  if (isEqVertical(p.kind)) return rot < 6
+    ? [roundCorner(gx, gy, rot), roundCorner(gx, gy, rot + 1)]   // outer edge
+    : [[gx + 0.5, gy + 0.5], roundCorner(gx, gy, rot - 6)];      // radial edge hub->corner
   return rot === 0 ? [[gx, gy + 1], [gx + 1, gy + 1]]
     : rot === 1 ? [[gx + 1, gy], [gx + 1, gy + 1]]
     : rot === 2 ? [[gx, gy], [gx + 1, gy]]
@@ -319,7 +343,7 @@ const cellEdgeKeys = (gx: number, gy: number) => [0, 1, 2, 3].map((rot) => segKe
 /** Cells a piece stands over: a wall's edge is shared by two cells,
  *  a corner post's point by four — coverage reads the nearer cell. */
 function cellsUnder(p: PieceLike): [number, number][] {
-  if (isRoundVertical(p.kind) || p.kind === "floor-triangle-round") return [[p.gx, p.gy]];
+  if (isRoundVertical(p.kind) || isEqVertical(p.kind) || p.kind === "floor-triangle-round" || p.kind === "floor-eq-triangle" || p.kind.startsWith("roof-eq-triangle")) return [[p.gx, p.gy]];
   if (p.kind === "corner-post") {
     const [px, py] = postPoint(p);
     return [[px - 1, py - 1], [px, py - 1], [px - 1, py], [px, py]];
@@ -357,6 +381,16 @@ function attachmentVia(p: PieceLike, supported: PieceLike[], foundationCells: [n
       ? "bites a supported wall" : null;
   }
   if (isCeiling(p.kind)) {
+    if (p.kind === "floor-eq-triangle" || p.kind.startsWith("roof-eq-triangle")) {
+      for (const s of supported) {
+        if (isEqVertical(s.kind) && s.gx === p.gx && s.gy === p.gy
+          && s.level === p.level && s.rot === p.rot) return "attaches to the equilateral wall";
+        if ((s.kind === "floor-eq-triangle" || s.kind.startsWith("roof-eq-triangle") || s.kind === "floor-triangle-round")
+          && s.gx === p.gx && s.gy === p.gy && s.level === p.level && s.id !== p.id)
+          return "attaches to another equilateral ceiling";
+      }
+      return null;
+    }
     if (p.kind === "floor-triangle-round") {
       // Caps one sector: attaches to that sector's outer wall,
       // or to a neighbouring sector floor of the same hub.
@@ -393,10 +427,13 @@ function attachmentVia(p: PieceLike, supported: PieceLike[], foundationCells: [n
         if (isRoundVertical(p.kind) && s.kind === "floor-triangle-round"
           && s.gx === p.gx && s.gy === p.gy && (isPost(p.kind) || s.rot === p.rot))
           return "stands on a supported round floor";
+        if (isEqVertical(p.kind) && s.kind === "floor-eq-triangle"
+          && s.gx === p.gx && s.gy === p.gy && (p.rot === s.rot || p.rot === s.rot + 6 || p.rot === s.rot + 7))
+          return "stands on a supported equilateral floor";
         if (isPost(p.kind)) {
           const [px, py] = postPoint(p);
           if (px >= s.gx && px <= s.gx + 1 && py >= s.gy && py <= s.gy + 1) return "stands on a supported ceiling";
-        } else if (!isRoundVertical(p.kind) && cellEdgeKeys(s.gx, s.gy).includes(segKey(wallSegment(p)))) return "stands on a supported ceiling edge";
+        } else if (!isRoundVertical(p.kind) && !isEqVertical(p.kind) && cellEdgeKeys(s.gx, s.gy).includes(segKey(wallSegment(p)))) return "stands on a supported ceiling edge";
       }
       if (VERTICAL.includes(s.kind) && s.id !== p.id) {
         // Stacked on the same segment/point one level down, or
@@ -459,10 +496,12 @@ function footingPiece(p: PieceLike, pieces: PieceLike[]): PieceLike | null {
     if (isCeiling(s.kind) && s.level === p.level - 1) {
       if (isRoundVertical(p.kind) && s.kind === "floor-triangle-round"
         && s.gx === p.gx && s.gy === p.gy && (isPost(p.kind) || s.rot === p.rot)) return s;
+      if (isEqVertical(p.kind) && s.kind === "floor-eq-triangle"
+        && s.gx === p.gx && s.gy === p.gy && (p.rot === s.rot || p.rot === s.rot + 6 || p.rot === s.rot + 7)) return s;
       if (isPost(p.kind)) {
         const [px, py] = postPoint(p);
         if (px >= s.gx && px <= s.gx + 1 && py >= s.gy && py <= s.gy + 1) return s;
-      } else if (!isRoundVertical(p.kind) && cellEdgeKeys(s.gx, s.gy).includes(segKey(wallSegment(p)))) return s;
+      } else if (!isRoundVertical(p.kind) && !isEqVertical(p.kind) && cellEdgeKeys(s.gx, s.gy).includes(segKey(wallSegment(p)))) return s;
     }
     if (VERTICAL.includes(s.kind) && s.level === p.level - 1) {
       const stacked = (isPost(p.kind) || isPost(s.kind))
@@ -534,7 +573,9 @@ export function quotePiece(owner: string, kind: string, gx: number, gy: number, 
   const empty: Quote = { ok: false, wood: 0, stone: 0, fillEighths: 0, datumEighths: 0, gapEighths: 0, territories: [], footprint: [], shortfall: { wood: 0, stone: 0 },
     support: { ok: false, verdict: "no-foundation", colour: "red", stability: 0, distanceTiles: null } };
   if (!base) return { ...empty, reason: `No such piece: ${kind}` };
-  const rotMax = kind.endsWith("-triangle-round") ? 5 : kind === "root-tendril" ? 7 : 3;
+  const rotMax = kind.endsWith("-eq-triangle") && VERTICAL.includes(kind) ? 11
+    : kind.endsWith("-triangle-round") || kind.includes("-eq-triangle") ? 5
+    : kind === "root-tendril" ? 7 : 3;
   if (rot < 0 || rot > rotMax) return { ...empty, reason: `That piece turns 0..${rotMax}, not ${rot}.` };
   const conflict = slotConflict(owner, kind, gx, gy, level, rot);
   if (conflict) return { ...empty, reason: conflict };
@@ -620,8 +661,9 @@ function slotConflict(owner: string, kind: string, gx: number, gy: number, level
   const pieces = all("SELECT * FROM snap_pieces WHERE owner_key = ? AND gx = ? AND gy = ? AND level = ?", owner, gx, gy, level);
   for (const pc of pieces) {
     if (kind.startsWith("foundation") && String(pc.kind).startsWith("foundation")) {
-      if (kind === "foundation-triangle-round" && pc.kind === "foundation-triangle-round") {
-        if (Number(pc.rot) === rot) return "That round triangle already stands there — six sectors make the round room.";
+      const eqSector = (k: string) => k === "foundation-triangle-round" || k.startsWith("foundation-eq-triangle");
+      if (eqSector(kind) && eqSector(String(pc.kind))) {
+        if (Number(pc.rot) === rot) return "That equilateral triangle already stands there — six around the hub make a hexagon.";
       } else if (kind.startsWith("foundation-triangle") && String(pc.kind).startsWith("foundation-triangle") && !kind.includes("round") && !String(pc.kind).includes("round")) {
         if (Math.abs(rot - Number(pc.rot)) !== 2) return "That triangle half already stands there.";
       } else return "A foundation already stands in that cell.";
@@ -630,11 +672,13 @@ function slotConflict(owner: string, kind: string, gx: number, gy: number, level
       return "That edge already carries a wall piece.";
     if (isRoundVertical(kind) && !isPost(kind) && isRoundVertical(String(pc.kind)) && !isPost(String(pc.kind)) && Number(pc.rot) === rot)
       return "That round edge already carries a wall piece.";
+    if (isEqVertical(kind) && isEqVertical(String(pc.kind)) && Number(pc.rot) === rot)
+      return "That equilateral edge already carries a wall piece.";
     if (kind.startsWith("roof") && String(pc.kind).startsWith("roof")) {
       if (!kind.includes("triangle") || !String(pc.kind).includes("triangle") || Number(pc.rot) === rot)
         return "A roof piece already covers that cell.";
     }
-    if (kind === pc.kind && ["floor", "floor-triangle-round", "alchemy-shrine", "nest", "corner-post", "corner-post-triangle-round", "roof-spire-shingle", "root-tendril", "steps", "corbel", "hearth", "attunement-shrine", "awokin-forge", "storage-chest", "mailbox"].includes(kind) && Number(pc.rot) === rot)
+    if (kind === pc.kind && ["floor", "floor-triangle-round", "floor-eq-triangle", "alchemy-shrine", "nest", "corner-post", "corner-post-triangle-round", "roof-spire-shingle", "root-tendril", "steps", "corbel", "hearth", "attunement-shrine", "awokin-forge", "storage-chest", "mailbox"].includes(kind) && Number(pc.rot) === rot)
       return `A ${kind} already stands there.`;
   }
   // The neighbouring cell's opposite edge is the same physical edge.
@@ -1100,7 +1144,7 @@ export function buildingView(owner: string, b: Row) {
   // when all 6 sectors stand and every outer edge carries a
   // wall/window/door at ground level.
   const roundHubs = new Map<string, Set<number>>();
-  for (const p of standing) if (p.kind === "foundation-triangle-round") {
+  for (const p of standing) if (p.kind === "foundation-triangle-round" || String(p.kind).startsWith("foundation-eq-triangle")) {
     const k = `${p.gx},${p.gy}`;
     if (!roundHubs.has(k)) roundHubs.set(k, new Set());
     roundHubs.get(k)!.add(Number(p.rot));
@@ -1110,16 +1154,16 @@ export function buildingView(owner: string, b: Row) {
     const [gx, gy] = k.split(",").map(Number);
     if (sectors.size < 6) roundEnclosed = false;
     for (let rot = 0; rot < 6; rot++)
-      if (!standing.some((p) => isRoundVertical(String(p.kind)) && !isPost(String(p.kind))
+      if (!standing.some((p) => (isRoundVertical(String(p.kind)) || isEqVertical(String(p.kind))) && !isPost(String(p.kind))
         && Number(p.gx) === gx && Number(p.gy) === gy && Number(p.level) === 1 && Number(p.rot) === rot))
         roundEnclosed = false;
   }
   if (roundHubs.size && [...roundHubs.keys()].every((k) => cellList.some((c) => `${c.gx},${c.gy}` === k)))
     enclosed = roundEnclosed;
-  const doors = standing.filter((p) => p.kind === "door" || p.kind === "door-triangle-round");
+  const doors = standing.filter((p) => p.kind === "door" || p.kind === "door-triangle-round" || p.kind === "door-eq-triangle");
   const roofCells = new Set(standing.filter((p) => String(p.kind).startsWith("roof")).map((p) => `${p.gx},${p.gy}`));
   const roundRoofed = [...roundHubs.keys()].every((k) => roofCells.has(k)
-    || standing.filter((p) => p.kind === "floor-triangle-round" && `${p.gx},${p.gy}` === k).length >= 6);
+    || standing.filter((p) => (p.kind === "floor-triangle-round" || p.kind === "floor-eq-triangle") && `${p.gx},${p.gy}` === k).length >= 6);
   const roofed = cellList.length > 0 && cellList.every((c) => roofCells.has(`${c.gx},${c.gy}`) || roundHubs.has(`${c.gx},${c.gy}`)) && roundRoofed;
   const isHome = enclosed && roofed && doors.length > 0;
   const size = cellList.length;
@@ -1131,7 +1175,7 @@ export function buildingView(owner: string, b: Row) {
   // rooms + nests, and only in a true home.
   const roundRooms = [...roundHubs.values()].filter((sectors) => sectors.size === 6).length;
   const upperFloors = standing.filter((p) => p.kind === "floor").length
-    + Math.floor(standing.filter((p) => p.kind === "floor-triangle-round").length / 6);
+    + Math.floor(standing.filter((p) => p.kind === "floor-triangle-round" || p.kind === "floor-eq-triangle").length / 6);
   const rooms = Math.max(0, size - roundRooms) + roundRooms + upperFloors;
   const capacity = isHome ? rooms + nests : 0; // KEEPER
   const residents = all(`SELECT r.awakened_id AS awakenedId, a.name FROM home_residents r
@@ -1233,7 +1277,7 @@ function doorPermitted(buildingId: number, awakenedId: number | null): boolean {
 }
 export function useDoor(owner: string, pieceId: number, awakenedId: number | null, act: "open" | "shut" | "enter" | "exit", enemy = false) {
   settleBuild(owner);
-  const pc = one("SELECT * FROM snap_pieces WHERE id = ? AND owner_key = ? AND kind IN ('door','door-triangle-round') AND state = 'standing'", pieceId, owner);
+  const pc = one("SELECT * FROM snap_pieces WHERE id = ? AND owner_key = ? AND kind IN ('door','door-triangle-round','door-eq-triangle') AND state = 'standing'", pieceId, owner);
   if (!pc) return { ok: false as const, reason: "No standing door there." };
   const permitted = !enemy && doorPermitted(Number(pc.building_id), awakenedId);
   if (act === "open" || act === "shut") {

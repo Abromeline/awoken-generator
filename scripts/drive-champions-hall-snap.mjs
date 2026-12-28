@@ -31,7 +31,7 @@ const panel = readFileSync("client/src/BuildPanel.tsx", "utf8");
 const server = readFileSync("server/src/buildSystem.ts", "utf8");
 check("Hall composed of snap pieces, no sprite", snap.includes("championsHallGroup") && snap.includes("composed of build-system snap pieces") && vox.includes('hall-of-champions") return ""'));
 check("new kit pieces in tabs + server costs", panel.includes('"roof-spire-shingle"') && panel.includes('"root-tendril"') && server.includes('"roof-spire-shingle": { wood: 16') && server.includes('"root-tendril": { wood: 6'));
-check("round-room kit pieces in Housing tab + server costs", ["foundation-triangle-round","wall-triangle-round","window-triangle-round","door-triangle-round","floor-triangle-round","foundation-drum-round","steps","corbel"].every(k => panel.includes(k) && server.includes(k)));
+check("round-room kit pieces in Housing tab + server costs", ["foundation-eq-triangle","wall-triangle-round","window-triangle-round","door-triangle-round","floor-triangle-round","foundation-drum-round","steps","corbel"].every(k => panel.includes(k) && server.includes(k)));
 check("tendril repaired form in library", snap.includes("TENDRIL_FORM") && snap.includes("hip embedded in the drum") && snap.includes("toeAngles"));
 check("furniture kit in tabs + costs", ["hearth","attunement-shrine","awokin-forge","storage-chest","mailbox"].every(k => panel.includes(k) && server.includes(k)));
 check("one derived-function reckoning", server.includes("deriveHouseFunctions") && server.includes("HOUSE_FUNCTIONS") && panel.includes("hallChecklist"));
