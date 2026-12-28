@@ -32218,14 +32218,14 @@ export const handlers = {
   },
   async quoteSnapPiece(args: unknown, ctx?: ActionContext) {
     const a = z.object({ kind: z.string(), gx: z.number().int(), gy: z.number().int(),
-      level: z.number().int().min(0).max(6).default(0), rot: z.number().int().min(0).max(7).default(0),
+      level: z.number().int().min(0).max(6).default(0), rot: z.number().int().min(0).max(11).default(0),
       buildingId: z.number().int().nullable().optional() }).parse(args);
     return buildSys.quotePiece(ownerKeyFor(ctx), a.kind, a.gx, a.gy, a.level, a.rot, a.buildingId ?? null);
   },
   async placeSnapPiece(args: unknown, ctx?: ActionContext) {
     const a = z.object({ kind: z.string(), skin: z.string().default("dark-gothic"),
       gx: z.number().int(), gy: z.number().int(), level: z.number().int().min(0).max(6).default(0),
-      rot: z.number().int().min(0).max(7).default(0), buildingId: z.number().int().nullable().optional() }).parse(args);
+      rot: z.number().int().min(0).max(11).default(0), buildingId: z.number().int().nullable().optional() }).parse(args);
     const r = buildSys.placePiece(ownerKeyFor(ctx), { ...a, buildingId: a.buildingId ?? null });
     if (!r.ok) badRequest(r.reason);
     return r;

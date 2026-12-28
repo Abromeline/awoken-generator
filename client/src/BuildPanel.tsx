@@ -13,7 +13,7 @@
 // from the ✉ in the menu head (and the home sheet).
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type SnapBuildState } from "./api";
-import { SKIN_PALETTES, pieceThumbnail, STABILITY_HEX, rotCountFor } from "./snapBuild3d";
+import { SKIN_PALETTES, pieceThumbnail, onTexLoad, STABILITY_HEX, rotCountFor } from "./snapBuild3d";
 import { buildGhost, buildHands, pokeBuildGhost } from "./buildGhost";
 
 type Tab = "Housing" | "Nature" | "Defences" | "Crafting";
@@ -23,11 +23,26 @@ const TABS: Tab[] = ["Housing", "Nature", "Defences", "Crafting"];
 // Defences is honestly thin, no placeholder pieces. Quarry
 // is crafting/resource work; planting and cutting are nature.
 const PIECES: { kind: string; label: string; tab: Tab; level: number }[] = [
-  { kind: "foundation-square", label: "Square foundation", tab: "Housing", level: 0 },
-  { kind: "foundation-triangle", label: "Triangle foundation", tab: "Housing", level: 0 },
+  { kind: "foundation-square", label: "Stone foundation", tab: "Housing", level: 0 },
+  { kind: "foundation-square-brick", label: "Brick foundation", tab: "Housing", level: 0 },
+  { kind: "foundation-square-plank", label: "Plank foundation", tab: "Housing", level: 0 },
+  // Both triangle foundation types (Nigel, 2026-12-28): the
+  // right-isosceles half-square and the equilateral, each in
+  // stone, brick and plank, labelled by what the player sees.
+  { kind: "foundation-triangle", label: "Half-square triangle foundation — stone", tab: "Housing", level: 0 },
+  { kind: "foundation-triangle-brick", label: "Half-square triangle foundation — brick", tab: "Housing", level: 0 },
+  { kind: "foundation-triangle-plank", label: "Half-square triangle foundation — plank", tab: "Housing", level: 0 },
+  { kind: "foundation-eq-triangle", label: "Equilateral triangle foundation — stone", tab: "Housing", level: 0 },
+  { kind: "foundation-eq-triangle-brick", label: "Equilateral triangle foundation — brick", tab: "Housing", level: 0 },
+  { kind: "foundation-eq-triangle-plank", label: "Equilateral triangle foundation — plank", tab: "Housing", level: 0 },
   // Round rooms from 6 triangles (Nigel, 2026-12-27): six of
   // these triangle cells around one hub make a round room.
-  { kind: "foundation-triangle-round", label: "Round-room triangle", tab: "Housing", level: 0 },
+  { kind: "wall-eq-triangle", label: "Equilateral wall (any edge)", tab: "Housing", level: 1 },
+  { kind: "window-eq-triangle", label: "Equilateral window wall", tab: "Housing", level: 1 },
+  { kind: "door-eq-triangle", label: "Equilateral door wall", tab: "Housing", level: 1 },
+  { kind: "floor-eq-triangle", label: "Equilateral floor triangle", tab: "Housing", level: 1 },
+  { kind: "roof-eq-triangle-shingle", label: "Equilateral shingle roof", tab: "Housing", level: 1 },
+  { kind: "roof-eq-triangle-stone", label: "Equilateral stone roof", tab: "Housing", level: 1 },
   { kind: "foundation-drum-round", label: "Round drum foundation", tab: "Housing", level: 0 },
   { kind: "wall-triangle-round", label: "Round wall", tab: "Housing", level: 1 },
   { kind: "window-triangle-round", label: "Round window wall", tab: "Housing", level: 1 },
@@ -99,6 +114,8 @@ export default function BuildPanel({ tenderItems, onClose }: {
     try { setState(await api.getBuildState()); } catch { /* seat keeps standing */ }
   }, []);
   useEffect(() => { void refresh(); const t = setInterval(refresh, 4000); return () => clearInterval(t); }, [refresh]);
+  // Thumbnails re-render textured when lazy map sets land.
+  useEffect(() => onTexLoad(() => setHudTick((n) => n + 1)), []);
   useEffect(() => {
     buildGhost.menuOpen = true; pokeBuildGhost();
     return () => {
