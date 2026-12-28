@@ -110,7 +110,7 @@ import starfallMeteorSheet from "./assets/effects/starfall-meteor-sheet.png";
 import { FX_POOL_3D, FX_BURST, FX_DISSOLVE, FX_METEOR, FX_ORBIT_SHARDS, ELEMENT_FX, burstSpecs, dissolveSpecs, purifySpecs, PURIFY_GLOW, fxAt, orbitShardAt, ringAt, clampFx, faceForElement, type FxSpec, webNodeAt, webLinks, ARC_TRACE_BACK } from "./matterFx";
 import type { MovementBuffers } from "./movementStream";
 import type { SnapBuildState } from "./api";
-import { buildSnapGroup, ghostGroup, snapSignature, CELL as BUILD_CELL } from "./snapBuild3d";
+import { buildSnapGroup, ghostGroup, snapSignature, CELL as BUILD_CELL, SCALE_B, LEVEL_H as SNAP_LEVEL_H } from "./snapBuild3d";
 import { buildGhost, buildHands, onBuildGhost } from "./buildGhost";
 import { orderPrediction } from "./orderPrediction";
 import shrubArt from "./assets/shrubs/shrub.png";
@@ -1127,6 +1127,7 @@ interface Runtime {
   purifyPoints: { x: number; y: number; z: number }[];
   lastPurifyFx: number;
   glowLights: THREE.PointLight[];
+  walkLight: THREE.PointLight;
   /** The beacon's own light: one dedicated PointLight in
    *  the light box, standing over the first seed's seat —
    *  never counted in the glow registry's cap, so no crowd
@@ -1236,6 +1237,43 @@ function tileLightFragment(t: any): string {
 }
 export default function VoxelLand3D(props: VoxelLand3DProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
+  // WALK INSIDE (Scale B): eye at Tender height inside a house.
+  const walkRef = useRef<{ active: boolean; x: number; y: number; z: number; yaw: number; pitch: number;
+    buildingId: number | null; savedGoal: { az: number; el: number; radius: number; tx: number; ty: number; tz: number } | null;
+    roofSig: string }>({ active: false, x: 0, y: 0, z: 0, yaw: 0, pitch: 0, buildingId: null, savedGoal: null, roofSig: "" });
+  const [walkInside, setWalkInside] = useState(false);
+  const enterWalkInside = () => {
+    const rt = rtRef.current; const p = propsRef.current;
+    const doors = (p.snapBuild?.buildings ?? []).flatMap((b) => b.pieces.filter((pc) => pc.kind === "door" && pc.state === "standing")
+      .map((pc) => ({ pc, buildingId: b.id })));
+    if (!rt || !doors.length) return false;
+    const tender = rt.glides.get("tender");
+    const doorCentre = (pc: typeof doors[0]["pc"]) => {
+      const cx = (pc.gx * 3 + 1.5) * LATTICE_S, cy = (pc.gy * 3 + 1.5) * LATTICE_S;
+      return { cx, cy, ex: cx + (pc.rot === 1 ? 1.5 * LATTICE_S : pc.rot === 3 ? -1.5 * LATTICE_S : 0),
+        ey: cy + (pc.rot === 0 ? 1.5 * LATTICE_S : pc.rot === 2 ? -1.5 * LATTICE_S : 0) };
+    };
+    doors.sort((a, b) => {
+      const da = doorCentre(a.pc), db = doorCentre(b.pc);
+      const tx = tender?.spr.position.x ?? 0, ty = tender?.spr.position.y ?? 0;
+      return Math.hypot(da.ex - tx, da.ey - ty) - Math.hypot(db.ex - tx, db.ey - ty);
+    });
+    const { pc, buildingId } = doors[0];
+    const { cx, cy } = doorCentre(pc);
+    const inward = pc.rot === 0 ? { x: 0, y: -1 } : pc.rot === 1 ? { x: -1, y: 0 } : pc.rot === 2 ? { x: 0, y: 1 } : { x: 1, y: 0 };
+    walkRef.current = { active: true, x: cx, y: cy, z: hexZ(pc.datumEighths / 8) + 0.08 + 1.05,
+      yaw: Math.atan2(inward.y, inward.x), pitch: -0.04, buildingId, savedGoal: { ...rt.goal }, roofSig: "" };
+    setWalkInside(true);
+    (window as unknown as Record<string, unknown>).__v08WalkInside = { active: true, buildingId, at: Date.now() };
+    return true;
+  };
+  const exitWalkInside = () => {
+    const rt = rtRef.current; const w = walkRef.current;
+    if (rt && w.savedGoal) rt.goal = { ...w.savedGoal };
+    w.active = false; w.roofSig = "";
+    setWalkInside(false);
+    (window as unknown as Record<string, unknown>).__v08WalkInside = { active: false, at: Date.now() };
+  };
   const beaconShadowRef = useRef<HTMLDivElement | null>(null);
   const rtRef = useRef<Runtime | null>(null);
   const propsRef = useRef(props);
@@ -1316,6 +1354,8 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     // beacon's own glowing form.
     const beaconLight = new THREE.PointLight(0xcfffd4, 0, 36, 1.9);
     scene.add(beaconLight);
+    const walkLight = new THREE.PointLight(0xffc37a, 0, 10, 1.7); // hearth-warm interior light while inside
+    scene.add(walkLight);
 
     const texLoader = new THREE.TextureLoader();
 
@@ -1899,7 +1939,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     const rt: Runtime = {
       renderer, scene, camera, worldGroup, figureGroup, stillGroup, buildGhostGroup, buildGhostSig: "", flightGroup, rockGroup,
       peaks: new Map(), flownPeaks: new Set(),
-      glides: new Map(), remainderMeshes: new Map(), cursedRigs: new Map(), webPatchMeshes: new Map(), scarMeshes: new Map(), telekineticMeshes: new Map(), tenderHold: null, weapon: null, fallingMeshes: new Map(), ringGroup, rings: new Map(), flights: [], glowLights: [], beaconLight, glowMat, glowBarkMat,
+      glides: new Map(), remainderMeshes: new Map(), cursedRigs: new Map(), webPatchMeshes: new Map(), scarMeshes: new Map(), telekineticMeshes: new Map(), tenderHold: null, weapon: null, fallingMeshes: new Map(), ringGroup, rings: new Map(), flights: [], glowLights: [], beaconLight, walkLight, glowMat, glowBarkMat,
       shroomLights: [], shroomStemMat, shroomCapMat, shroomGillMat,
       shardTex: shardTexture(), hemi, shadowProxies: new Map(), shadowSyncAt: 0, shadowRefreshAt: 0, rain: null,
       tileKeys: null, strikesInit: false, lastStrikeId: 0, lastWeaponAt: 0,
@@ -1984,13 +2024,42 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
       c.az += (g.az - c.az) * k; c.el += (g.el - c.el) * k;
       c.radius += (g.radius - c.radius) * k;
       c.tx += (g.tx - c.tx) * k; c.ty += (g.ty - c.ty) * k; c.tz += (g.tz - c.tz) * k;
-      const ce = Math.cos(c.el), se = Math.sin(c.el);
-      camera.position.set(
-        c.tx + c.radius * ce * Math.cos(c.az),
-        c.ty + c.radius * ce * Math.sin(c.az),
-        c.tz + c.radius * se,
-      );
-      camera.lookAt(c.tx, c.ty, c.tz);
+      const walk = walkRef.current;
+      if (walk.active) {
+        if (camera.fov !== 62 || camera.near !== 0.03) { camera.fov = 62; camera.near = 0.03; camera.updateProjectionMatrix(); }
+        camera.position.set(walk.x, walk.y, walk.z);
+        camera.lookAt(walk.x + Math.cos(walk.yaw) * Math.cos(walk.pitch),
+          walk.y + Math.sin(walk.yaw) * Math.cos(walk.pitch), walk.z + Math.sin(walk.pitch));
+        rt.walkLight.position.set(walk.x, walk.y, walk.z + 0.35);
+        rt.walkLight.intensity = 16;
+        // Roof/upper floor of the entered house fades so the room reads.
+        const sig = `${walk.buildingId}:${rt.stillGroup.children.length}`;
+        if (walk.roofSig !== sig) {
+          walk.roofSig = sig;
+          rt.stillGroup.traverse((o) => {
+            const kind = o.userData?.snapKind as string | undefined;
+            if (!kind || o.userData?.buildingId !== walk.buildingId) return;
+            if (!kind.startsWith("roof") && kind !== "floor") return;
+            o.traverse((m) => {
+              const mesh = m as THREE.Mesh;
+              if (!mesh.isMesh) return;
+              if (!mesh.userData.walkFaded) { mesh.material = (mesh.material as THREE.Material).clone(); mesh.userData.walkFaded = true; }
+              const mat = mesh.material as THREE.MeshStandardMaterial;
+              mat.transparent = true; mat.opacity = 0.10; mat.depthWrite = false;
+            });
+          });
+        }
+      } else {
+        if (camera.fov !== 42 || camera.near !== 0.5) { camera.fov = 42; camera.near = 0.5; camera.updateProjectionMatrix(); }
+        rt.walkLight.intensity = 0;
+        const ce = Math.cos(c.el), se = Math.sin(c.el);
+        camera.position.set(
+          c.tx + c.radius * ce * Math.cos(c.az),
+          c.ty + c.radius * ce * Math.sin(c.az),
+          c.tz + c.radius * se,
+        );
+        camera.lookAt(c.tx, c.ty, c.tz);
+      }
       // the sky rides on the camera — a backdrop, never a
       // place the world can reach or the camera can leave
       rt.skyGroup.position.copy(camera.position);
@@ -2002,7 +2071,8 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
       // the land itself and the shadow takes everything
       // past it, sky included. Throttled: the border moves
       // at camera pace, not frame pace.
-      if (now - lastBeaconShadowAt > 120 && beaconShadowRef.current) {
+      if (walkRef.current.active && beaconShadowRef.current) beaconShadowRef.current.style.background = "transparent";
+      else if (now - lastBeaconShadowAt > 120 && beaconShadowRef.current) {
         lastBeaconShadowAt = now;
         const el = beaconShadowRef.current;
         const tiles = propsRef.current.tiles;
@@ -2073,8 +2143,9 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
         x: rt.weapon.spr.position.x, y: rt.weapon.spr.position.y, z: rt.weapon.spr.position.z } : null,
       movement: () => _propsRef?.current?.movementRef?.current?.stats ?? null,
       project: (q: number, r: number) => projectAxial(rt, host, q, r),
-      orbit: (azDeg: number, elDeg: number, radius: number) => {
+      orbit: (azDeg: number, elDeg: number, radius: number, tx?: number, ty?: number) => {
         rt.goal.az = (azDeg * Math.PI) / 180; rt.goal.el = (elDeg * Math.PI) / 180; rt.goal.radius = radius;
+        if (tx != null) rt.goal.tx = tx; if (ty != null) rt.goal.ty = ty;
         scheduleTierCheck(rt);
       },
       measurePerf: (frames = 90) => measurePerf(rt, frames),
@@ -2083,6 +2154,12 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
         if (level === "near" || level === "far" || level === "full") setDetailLevel(level);
       },
       camera: () => ({ goal: { ...rt.goal }, cam: { ...rt.cam } }),
+      scaleB: () => ({ ...SCALE_B, awokinFigureH: AWOKIN_FIGURE_H, tenderFigureH: TENDER_FIGURE_H,
+        invaderFigureH: INVADER_FIGURE_H, foundationEdge: (window as unknown as Record<string, unknown>).__awokinFoundationEdge ?? null,
+        territoryEdge: 9 * LATTICE_S, snapLevelH: SNAP_LEVEL_H }),
+      walkInside: () => ({ ...walkRef.current }),
+      enterWalkInside: () => enterWalkInside(),
+      exitWalkInside: () => exitWalkInside(),
       projectFigure: (id: number) => {
         const g = rt.glides.get(`aw:${id}`); if (!g) return null;
         return { feet: projectWorld(rt, host, g.spr.position), mid: projectWorld(rt, host, g.spr.position.clone().add(new THREE.Vector3(0, 0, g.spr.scale.y / 2))), height: g.spr.scale.y };
@@ -2380,7 +2457,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
   // the left holds the bricks (Nigel, 2026-12-15).
   const terraformLine = useRef<{ a: { q: number; r: number }; b: { q: number; r: number }; sx: number; sy: number } | null>(null);
   const gesture = useRef<{
-    kind: "band" | "orbit" | "right" | "line" | "pinch" | "terraform" | "marchline" | "palette" | "buildghost";
+    kind: "band" | "orbit" | "right" | "line" | "pinch" | "terraform" | "marchline" | "palette" | "buildghost" | "walklook";
     /** columns the brush has painted this stroke, by key */
     painted?: Map<string, { tileId: number; i: number; j: number }>;
     downX: number; downY: number; moved: boolean; active: boolean;
@@ -2514,6 +2591,24 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
         gesture.current = { downX: e.clientX, downY: e.clientY, moved: false, active: true, pinchD: 0, lineA: null, shift: false, ctrl: false, path: [], axialPath: [], kind: "buildghost" };
         return;
       }
+    }
+    if (walkRef.current.active) {
+      gesture.current = { downX: e.clientX, downY: e.clientY, moved: false, active: true, pinchD: 0, lineA: null,
+        shift: false, ctrl: false, path: [], axialPath: [], kind: "walklook" };
+      return;
+    }
+    // Click a standing door: step inside (Scale B).
+    if (!buildGhost.active && rt && hostRef.current && (e.pointerType !== "mouse" || e.button === 0)) {
+      const hp = hostPoint(e.clientX, e.clientY);
+      const pt = groundPoint(rt, hostRef.current, hp.x, hp.y);
+      const nearDoor = pt && (propsRef.current.snapBuild?.buildings ?? []).some((b) => b.pieces.some((pc) => {
+        if (pc.kind !== "door" || pc.state !== "standing") return false;
+        const cx = (pc.gx * 3 + 1.5) * LATTICE_S, cy = (pc.gy * 3 + 1.5) * LATTICE_S;
+        const ex = cx + (pc.rot === 1 ? 1.5 * LATTICE_S : pc.rot === 3 ? -1.5 * LATTICE_S : 0);
+        const ey = cy + (pc.rot === 0 ? 1.5 * LATTICE_S : pc.rot === 2 ? -1.5 * LATTICE_S : 0);
+        return Math.hypot(pt.x - ex, pt.y - ey) < 0.75;
+      }));
+      if (nearDoor && enterWalkInside()) return;
     }
     // Build menu open, no piece in hand: a click names the
     // building / shrine / tree standing there (its door).
@@ -2664,6 +2759,11 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     }
     const dx = e.clientX - prev.x, dy = e.clientY - prev.y;
     const dist = Math.hypot(e.clientX - gst.downX, e.clientY - gst.downY);
+    if (gst.kind === "walklook") {
+      walkRef.current.yaw -= dx * 0.005;
+      walkRef.current.pitch = clamp(walkRef.current.pitch - dy * 0.004, -1.1, 1.1);
+      gst.moved = true; return;
+    }
     if (gst.kind === "pinch" && pointers.current.size === 2) {
       const [a, b] = [...pointers.current.values()];
       const d = Math.hypot(a.x - b.x, a.y - b.y);
@@ -2792,7 +2892,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
           const g = rt.glides.get(`aw:${pl.awakenedId}`);
           if (!g) continue;
           if (inside(projectWorld(rt, host, g.spr.position)) ||
-              inside(projectWorld(rt, host, g.spr.position.clone().add(new THREE.Vector3(0, 0, 4.2))))) ids.push(pl.awakenedId);
+              inside(projectWorld(rt, host, g.spr.position.clone().add(new THREE.Vector3(0, 0, AWOKIN_FIGURE_H))))) ids.push(pl.awakenedId);
         }
         (window as unknown as Record<string, unknown>).__v08LastBand = { ids, at: Date.now() };
         if (p.terraformMode && rt.land) {
@@ -3051,6 +3151,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     };
     const CODE_KEYS: Record<string, string> = { KeyW: "w", KeyA: "a", KeyS: "s", KeyD: "d" };
     const down = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && walkRef.current.active) { exitWalkInside(); return; }
       const k = CODE_KEYS[e.code] ?? e.key.toLowerCase();
       if (!KEYS.has(k) || e.ctrlKey || e.metaKey || e.altKey || isText(e)) return;
       e.preventDefault();
@@ -3067,6 +3168,42 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
       const joy = propsRef.current.tenderJoystickRef?.current;
       const right = (held.has("d") ? 1 : 0) - (held.has("a") ? 1 : 0) + (joy?.x ?? 0);
       const fwd = (held.has("w") ? 1 : 0) - (held.has("s") ? 1 : 0) - (joy?.y ?? 0);
+      if (walkRef.current.active) {
+        const w = walkRef.current;
+        if (right || fwd) {
+          const n = Math.hypot(right, fwd) || 1, step = 1.7 * 0.05;
+          const fx = Math.cos(w.yaw), fy = Math.sin(w.yaw), rx = -Math.sin(w.yaw), ry = Math.cos(w.yaw);
+          const mx = (fx * fwd + rx * right) / n * step, my = (fy * fwd + ry * right) / n * step;
+          // Wall segments of the entered house; open door centre passes.
+          const segs: [number, number, number, number][] = [];
+          for (const b of propsRef.current.snapBuild?.buildings ?? []) {
+            if (b.id !== w.buildingId) continue;
+            for (const pc of b.pieces) {
+              if (pc.state !== "standing" || pc.level !== 1) continue;
+              if (!["wall", "window", "door"].includes(pc.kind)) continue;
+              const cx = (pc.gx * 3 + 1.5) * LATTICE_S, cy = (pc.gy * 3 + 1.5) * LATTICE_S;
+              const ex = cx + (pc.rot === 1 ? 1.5 * LATTICE_S : pc.rot === 3 ? -1.5 * LATTICE_S : 0);
+              const ey = cy + (pc.rot === 0 ? 1.5 * LATTICE_S : pc.rot === 2 ? -1.5 * LATTICE_S : 0);
+              const horiz = pc.rot === 0 || pc.rot === 2, half = 1.5 * LATTICE_S;
+              if (pc.kind === "door" && pc.doorOpen) {
+                const gap = 0.30;
+                if (horiz) segs.push([ex - half, ey, ex - gap, ey], [ex + gap, ey, ex + half, ey]);
+                else segs.push([ex, ey - half, ex, ey - gap], [ex, ey + gap, ex, ey + half]);
+              } else if (horiz) segs.push([ex - half, ey, ex + half, ey]);
+              else segs.push([ex, ey - half, ex, ey + half]);
+            }
+          }
+          const clear = (x: number, y: number) => segs.every(([x1, y1, x2, y2]) => {
+            const vx = x2 - x1, vy = y2 - y1, len2 = vx * vx + vy * vy || 1;
+            const t = Math.max(0, Math.min(1, ((x - x1) * vx + (y - y1) * vy) / len2));
+            return Math.hypot(x - (x1 + vx * t), y - (y1 + vy * t)) >= 0.16;
+          });
+          if (clear(w.x + mx, w.y)) w.x += mx;
+          if (clear(w.x, w.y + my)) w.y += my;
+        }
+        const strideRef0 = propsRef.current.tenderStrideRef; if (strideRef0) strideRef0.current = null;
+        return;
+      }
       const strideRef = propsRef.current.tenderStrideRef;
       if (!right && !fwd) { if (strideRef) strideRef.current = null; return; }
       // camera-relative ground direction, as moveView reckons it
@@ -3139,6 +3276,16 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     >
       <div ref={beaconShadowRef} data-beacon-shadow="3d" aria-hidden="true"
         style={{ position: "absolute", inset: 0, pointerEvents: "none", zIndex: 1 }} />
+      {(walkInside || (props.snapBuild?.buildings ?? []).some((b) => b.pieces.some((pc) => pc.kind === "door" && pc.state === "standing"))) && (
+        <button type="button" data-walk-inside={walkInside ? "out" : "in"}
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => { e.stopPropagation(); if (walkInside) exitWalkInside(); else enterWalkInside(); }}
+          style={{ position: "absolute", left: "50%", bottom: 104, transform: "translateX(-50%)", zIndex: 5,
+            padding: "10px 18px", borderRadius: 999, border: "1px solid rgba(255,217,138,.7)",
+            background: "rgba(20,16,10,.82)", color: "#ffe6b0", fontSize: 15, cursor: "pointer" }}>
+          {walkInside ? "Step out" : "Step inside"}
+        </button>
+      )}
       {overlay && (
         <svg className={overlay.kind === "band" ? "voxel-band" : overlay.kind === "lasso" ? "voxel-lasso" : "voxel-march-line"}
           style={{ position: "absolute", inset: 0, width: "100%", height: "100%", pointerEvents: "none", zIndex: 2 }}>
@@ -4584,9 +4731,9 @@ function faceTexture(url: string, onReady: (tex: THREE.Texture) => void) {
    proportions; invaders keep their own height for now —
    Nigel named the Awokin, and the dark looming larger is
    his to rule on. */
-const AWOKIN_FIGURE_H = 4.2;
-const TENDER_FIGURE_H = 3.8;
-const INVADER_FIGURE_H = 6.8;
+const AWOKIN_FIGURE_H = 1.4; // Scale B: 4.2 / 3
+const TENDER_FIGURE_H = 3.8 / 3;
+const INVADER_FIGURE_H = 6.8 / 3;
 
 
 /** MATTER FALLS WHERE THE ENEMY DIED (Nigel, 2026-12-16):
@@ -4659,7 +4806,7 @@ function advanceCursed(rt: Runtime, dt: number) {
       entry.heading += diff * Math.min(1, dt * ((wd.species === "mauler" && wd.mode === "charge") || ((wd.species === "fray" || wd.species === "creeper") && wd.mode === "lunge") ? 0 : 5));
     }
     const size = Math.min(2, Math.max(0, wd.sizeClass ?? 0));
-    const scale = (CURSED_MODEL_SCALE[wd.species]?.[size] ?? 1) * 1.6;
+    const scale = (CURSED_MODEL_SCALE[wd.species]?.[size] ?? 1) * 1.6 / 3; // Scale B enemies
     const mode = wd.mode ?? "";
     const dur = CURSED_MODE_MS[mode] ?? 0;
     const modeK = dur && wd.modeUntil ? Math.min(1, Math.max(0, 1 - (wd.modeUntil - now) / dur)) : 0;
@@ -4675,7 +4822,7 @@ function advanceCursed(rt: Runtime, dt: number) {
     } else {
       entry.pool.visible = false;
       entry.rig.group.visible = true;
-      const hover = wd.species === "moth" ? 3.4 * scale : wd.species === "dougie" ? 5.5 : 0; // Dougie flies over the columns
+      const hover = wd.species === "moth" ? 3.4 * scale : wd.species === "dougie" ? 5.5 / 3 : 0; // Dougie flies over the columns
       entry.rig.group.position.set(w.x, w.y,
         (wd.species === "moth" || wd.species === "dougie" ? surf : (g.dispZ ?? surf)) + hover);
       entry.rig.group.quaternion
@@ -5166,6 +5313,9 @@ function updateStills(rt: Runtime, p: VoxelLand3DProps, loader: THREE.TextureLoa
   {
     const nowMs = Date.now();
     let sprigSprites = 0;
+    // no grass through house floors: foundation cells stand clear
+    const floorCells = new Set<string>();
+    for (const b of p.snapBuild?.buildings ?? []) for (const pc of b.pieces) if (pc.kind === "foundation") floorCells.add(`${pc.gx},${pc.gy}`);
     for (const gt of land.tiles) {
       const sprigs = Math.floor(Number((gt.tile as any).sprigs ?? 0));
       if (gt.tile.cursed || sprigs < 1 || sprigSprites >= 260) continue;
@@ -5173,10 +5323,11 @@ function updateStills(rt: Runtime, p: VoxelLand3DProps, loader: THREE.TextureLoa
       const tufts = Math.min(6, 2 + Math.floor(sprigs / 15));
       for (let i = 0; i < tufts && sprigSprites < 260; i++) {
         const f = grassFrameAt(nowMs, gt.tile.id, i);
-        const h = 1.15 * grassThickness(sprigs) * (0.8 + ((gt.tile.id * 7 + i * 13) % 10) / 25);
+        const h = 0.42 * grassThickness(sprigs) // Scale B: grass under figure waist * (0.8 + ((gt.tile.id * 7 + i * 13) % 10) / 25);
         const spr = makeSprite(h, GRASS_SEQS[f.seq].wRel);
         const ox = (((gt.tile.id * 31 + i * 17) % 100) / 100 - 0.5) * 3.4;
         const oy = (((gt.tile.id * 43 + i * 29) % 100) / 100 - 0.5) * 3.4;
+        if (floorCells.has(`${Math.floor((cc.x + ox) / BUILD_CELL)},${Math.floor((cc.y + oy) / BUILD_CELL)}`)) continue;
         spr.position.set(cc.x + ox, cc.y + oy, hexZ(cc.top) - 0.05);
         let bend = 0;
         for (const pl of p.placements) { const pt = land.byTileId.get(pl.tileId); if (pt) bend += bendDeg(gt.tile.q - pt.tile.q, gt.tile.r - pt.tile.r).deg; }
@@ -7934,7 +8085,7 @@ function advanceRain(rt: Runtime, dt: number) {
    air floats fastest, and they can hover in the sky. This
    hover is the one seat every floating figure rides.
    Buildings and seeds are structures — they plant. */
-const FIGURE_HOVER = 0.18;
+const FIGURE_HOVER = 0.06;
 
 function axialWorld(q: number, r: number): { x: number; y: number } {
   const step = 2 * PATCH_RADIUS + 1;

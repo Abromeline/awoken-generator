@@ -43,21 +43,21 @@ export const OBSTACLE_RADIUS_BASTION = 0.26;
  *  figure that must never stand inside a solid. Legs,
  *  sprite margins and weapon orbits may overlap a
  *  face; the core may not. Keeper measures. */
-export const BODY_RADIUS_TENDER = 0.13;
-export const BODY_RADIUS_AWOKIN = 0.14;
+export const BODY_RADIUS_TENDER = 0.13 / 3; // Scale B: figures 1/3
+export const BODY_RADIUS_AWOKIN = 0.14 / 3;
 export const BODY_RADIUS_ENEMY: Record<string, [number, number, number]> = {
-  walker: [0.13, 0.17, 0.23],
-  mauler: [0.15, 0.19, 0.26],
-  worm: [0.12, 0.16, 0.22],
-  moth: [0.11, 0.14, 0.18],
-  fray: [0.10, 0.13, 0.17],
-  creeper: [0.12, 0.16, 0.21],
-  ghost: [0, 0, 0],
-  dougie: [0, 0, 0],
+  walker: [0.0433, 0.0567, 0.0767],
+  mauler: [0.05, 0.0633, 0.0867],
+  worm: [0.04, 0.0533, 0.0733],
+  moth: [0.0367, 0.0467, 0.06],
+  fray: [0.0333, 0.0433, 0.0567],
+  creeper: [0.04, 0.0533, 0.07],
+  ghost: [0.0, 0.0, 0.0],
+  dougie: [0.0, 0.0, 0.0],
 };
 export function enemyBodyRadius(species: string | null | undefined, sizeClass?: number | null): number {
   const row = BODY_RADIUS_ENEMY[species ?? ""];
-  if (!row) return 0.14;
+  if (!row) return 0.14 / 3;
   const size = Math.min(2, Math.max(0, Math.floor(sizeClass ?? 0)));
   return row[size];
 }
