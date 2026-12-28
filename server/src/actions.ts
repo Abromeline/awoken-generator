@@ -5258,8 +5258,14 @@ const PASSIVE = {
 };
 /** Bricks one Awokin effects at once (Nigel, 2026-12-14):
  *  1 per 2 Power, floor, minimum 1 (flagged reading). */
-const telekineticBricksAtOnce = (power: number) =>
-  Math.max(1, Math.floor(Math.max(0, power) / 2));
+const telekineticBricksAtOnce = (power: number, element?: string) =>
+  // ROOT + ROCK MOVE BRICKS MORE EFFICIENTLY (Nigel,
+  // 2026-12-27): a Rock-attuned Awokin moves a cluster equal
+  // to its Power as ONE chunk; Root carries three quarters
+  // (Keeper measure); every other element keeps 1 per 2.
+  element === "stone" ? Math.max(1, Math.floor(Math.max(0, power)))
+  : element === "root" ? Math.max(1, Math.ceil(Math.max(0, power) * 3 / 4))
+  : Math.max(1, Math.floor(Math.max(0, power) / 2));
 /** Telepathic range in tiles (Keeper reading, flagged):
  *  how far a brick may be moved without the Awokin moving. */
 const telekineticRangeTiles = (power: number) =>
@@ -6496,6 +6502,9 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     waypoints: string; placer_power: number | null;
     focus_q: number | null; focus_r: number | null; focus_z: number | null;
     started_at: number; ends_at: number;
+    chunk_id?: string | null; chunk_mode?: string | null;
+    chunk_offset_q?: number | null; chunk_offset_r?: number | null; chunk_offset_z?: number | null;
+    chunk_anchor?: string | null; chunk_peel_at?: number | null;
   };
   const loadFlights = (): FlightRow[] => sqlite.prepare(
     "SELECT * FROM telekinetic_flights WHERE owner_key=? ORDER BY ends_at, seq, id")
@@ -6601,6 +6610,47 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
   const sphereDist = (a: { q: number; r: number; z: number }, b: BrickSphere) =>
     Math.hypot(a.q - b.q, a.r - b.r, (a.z - b.z) * PASSIVE.brickSphereZScale);
   const flightPosAt = (f: FlightRow, atMs: number) => {
+    // CHUNK FLIGHT: one shared anchor road + each brick's
+    // fixed world offset until peel; only then does a brick
+    // leave the configuration for its own landing column.
+    if (f.chunk_id && f.chunk_anchor && f.chunk_peel_at) {
+      try {
+        const anchor = JSON.parse(f.chunk_anchor) as { q: number; r: number; z: number }[];
+        const off = { q: f.chunk_offset_q ?? 0, r: f.chunk_offset_r ?? 0, z: f.chunk_offset_z ?? 0 };
+        if (anchor.length) {
+          if (atMs <= f.chunk_peel_at) {
+            const span = Math.max(1, f.chunk_peel_at - f.started_at);
+            const t = Math.min(1, Math.max(0, (atMs - f.started_at) / span));
+            let total = 0; const lens: number[] = [];
+            for (let k = 1; k < anchor.length; k++) {
+              const d = Math.hypot(anchor[k].q - anchor[k-1].q, anchor[k].r - anchor[k-1].r) + Math.abs(anchor[k].z - anchor[k-1].z) / 17;
+              lens.push(d); total += d;
+            }
+            let want = t * total, pos = anchor[anchor.length - 1];
+            for (let k = 0; k < lens.length; k++) {
+              if (want <= lens[k] || k === lens.length - 1) {
+                const u = lens[k] > 0 ? Math.min(1, want / lens[k]) : 1;
+                pos = { q: anchor[k].q + (anchor[k+1].q - anchor[k].q) * u,
+                  r: anchor[k].r + (anchor[k+1].r - anchor[k].r) * u,
+                  z: anchor[k].z + (anchor[k+1].z - anchor[k].z) * u };
+                break;
+              }
+              want -= lens[k];
+            }
+            return { q: pos.q + off.q, r: pos.r + off.r, z: pos.z + off.z };
+          }
+          const wps = JSON.parse(f.waypoints) as { q: number; r: number; z: number }[];
+          const end = wps[wps.length - 1];
+          const peelStart = { q: anchor[anchor.length-1].q + off.q,
+            r: anchor[anchor.length-1].r + off.r, z: anchor[anchor.length-1].z + off.z };
+          const span = Math.max(1, f.ends_at - f.chunk_peel_at);
+          const t = Math.min(1, Math.max(0, (atMs - f.chunk_peel_at) / span));
+          return { q: peelStart.q + (end.q - peelStart.q) * t,
+            r: peelStart.r + (end.r - peelStart.r) * t,
+            z: peelStart.z + (end.z - peelStart.z) * t };
+        }
+      } catch { /* torn chunk road reads as ordinary flight */ }
+    }
     let pts: { q: number; r: number; z: number }[] = [];
     try { pts = JSON.parse(f.waypoints); } catch { return null; }
     if (!pts.length) return null;
@@ -7144,7 +7194,7 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
       source: { tileId: number; i: number; j: number } | null,
       target: { tileId: number; i: number; j: number } | null,
       pts: Pt[], focus: Pt, streamStartAt: number) => {
-    const startedAt = streamStartAt + seq * PASSIVE.telekineticStaggerMs;
+    const startedAt = streamStartAt + seq * (w.element === "stone" || w.element === "root" ? PASSIVE.telekineticStaggerMs / 2 : PASSIVE.telekineticStaggerMs); // Root/Rock efficiency (Keeper)
     const endsAt = startedAt + flightMs(w, pts);
     sqlite.prepare(`INSERT INTO telekinetic_flights
       (owner_key, placement_id, awakened_id, brick_id, intent, dest_kind, seq,
@@ -7184,6 +7234,75 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     w.life.road_waypoints = cleared.pts ? JSON.stringify(cleared.pts) : null;
     w.life.started_at = now; w.life.ends_at = endsAt;
   };
+
+  /* CHUNK FLIGHT (Nigel, 2026-12-27: "The chunk in air
+   * animation should be actual bricks in the world in
+   * their configuration lifted up and moved as one
+   * piece"): a Rock chunk is not a stream and not a
+   * stand-in mesh. Every brick keeps the exact offset it
+   * held in the world from a shared anchor; the anchor
+   * lifts and travels as one piece, and bricks peel to
+   * their landing columns only at chunk_peel_at — the
+   * distribute / set-down / shatter moment. Same start,
+   * same peel, same landing clock for the whole chunk. */
+  type ChunkRoad = {
+    id: string; mode: string; anchor: Pt[]; focus: Pt;
+    offsets: Pt[]; ends: Pt[]; startedAt: number; peelAt: number; endsAt: number;
+  };
+  const chunkRoad = (w: Worker, mode: string, starts: Pt[], ends: Pt[],
+      destKind: string, streamStartAt: number,
+      under?: { rim: { q: number; r: number }; underZ: number }): ChunkRoad => {
+    const mean = (pts: Pt[]) => ({
+      q: pts.reduce((a, x) => a + x.q, 0) / Math.max(1, pts.length),
+      r: pts.reduce((a, x) => a + x.r, 0) / Math.max(1, pts.length),
+      z: pts.reduce((a, x) => a + x.z, 0) / Math.max(1, pts.length),
+    });
+    const srcAnchor = mean(starts), dstAnchor = mean(ends);
+    const offsets = starts.map((x) => ({
+      q: x.q - srcAnchor.q, r: x.r - srcAnchor.r, z: x.z - srcAnchor.z }));
+    clearMassCache();
+    const topMax = segExtremes(srcAnchor, dstAnchor).topMax;
+    const liftZ = Math.max(srcAnchor.z + 2.2, dstAnchor.z + 2.2,
+      (topMax > -Infinity ? topMax : 0) + 2.2);
+    let anchor: Pt[];
+    if (destKind === "bottom" && under) {
+      const zHigh = highRoadZ(srcAnchor, under.rim, liftZ);
+      anchor = [srcAnchor, { q: srcAnchor.q, r: srcAnchor.r, z: liftZ },
+        { q: under.rim.q, r: under.rim.r, z: zHigh },
+        { q: under.rim.q, r: under.rim.r, z: under.underZ },
+        { q: dstAnchor.q, r: dstAnchor.r, z: under.underZ }];
+    } else {
+      anchor = [srcAnchor, { q: srcAnchor.q, r: srcAnchor.r, z: liftZ },
+        { q: (srcAnchor.q + dstAnchor.q) / 2, r: (srcAnchor.r + dstAnchor.r) / 2, z: liftZ + 0.35 },
+        { q: dstAnchor.q, r: dstAnchor.r, z: liftZ }];
+    }
+    const roadLen = (pts: Pt[]) => pts.reduce((a, x, k) => k === 0 ? 0 :
+      a + Math.hypot(x.q - pts[k-1].q, x.r - pts[k-1].r) + Math.abs(x.z - pts[k-1].z) / 17, 0);
+    const anchorLen = roadLen(anchor);
+    const peelLen = Math.max(...ends.map((end, k) => {
+      const from = { q: anchor[anchor.length-1].q + offsets[k].q,
+        r: anchor[anchor.length-1].r + offsets[k].r,
+        z: anchor[anchor.length-1].z + offsets[k].z };
+      return Math.hypot(end.q - from.q, end.r - from.r) + Math.abs(end.z - from.z) / 17;
+    }), 0.01);
+    const totalMs = Math.max(1200, flightMs(w, anchor) + Math.round(
+      (peelLen / Math.max(0.02, w.paceSpeed * PASSIVE.telekineticSpeedMult)) * 1000));
+    const peelMs = Math.min(totalMs - 500, Math.max(300,
+      Math.round(totalMs * peelLen / Math.max(0.01, anchorLen + peelLen))));
+    return {
+      id: `chunk-${streamStartAt}-${w.p.id}-${Math.floor(Math.random() * 1e9)}`,
+      mode, anchor, offsets, ends,
+      focus: anchor[Math.floor(anchor.length / 2)],
+      startedAt: streamStartAt,
+      peelAt: streamStartAt + totalMs - peelMs,
+      endsAt: streamStartAt + totalMs,
+    };
+  };
+  const chunkWaypoints = (road: ChunkRoad, seq: number): Pt[] => [
+    ...road.anchor.map((pt) => ({ q: pt.q + road.offsets[seq].q,
+      r: pt.r + road.offsets[seq].r, z: pt.z + road.offsets[seq].z })),
+    road.ends[seq],
+  ];
   /* Dig one stream: every brick pulled out at once (the
    * stagger is the stream's spacing in the air, not a
    * pickup delay — each brick levitates at its column
@@ -7193,6 +7312,31 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
   const launchStream = (w: Worker, intent: string, destKind: string,
       pairs: BrickPair[], streamStartAt: number) => {
     const launched: { brickId: number; endsAt: number }[] = [];
+    // Rock moves its Power bricks as ONE chunk in their
+    // world configuration (see chunkRoad); other elements
+    // keep the staggered stream their law names.
+    const chunk = w.element === "stone" && pairs.length > 0 ? (() => {
+      const starts = pairs.map((pair) => ({ ...colPoint(pair.srcTile, pair.src.i, pair.src.j),
+        z: (massAtColumn(pair.src.i, pair.src.j)?.top ?? topOf(pair.srcTile, pair.src.i, pair.src.j)) - 0.45 }));
+      const ends = pairs.map((pair) => {
+        const tgtPt = colPoint(pair.tgtTile, pair.tgt.i, pair.tgt.j);
+        if (destKind === "bottom") return { ...tgtPt, z: underFaceOf(pair.tgtTile, pair.tgt) - 1.05 };
+        if (destKind === "founding") return { ...tgtPt, z: 0 };
+        return { ...tgtPt, z: massAtColumn(pair.tgt.i, pair.tgt.j)?.top
+          ?? crownHexesOf(pair.tgtTile) + pair.tgt.offset };
+      });
+      const mode = intent === "raise" ? "raise-distribute"
+        : intent === "mountain" ? "set-down"
+        : intent === "mine" ? "mine-set-down"
+        : intent === "founding" ? "founding-distribute" : `${intent}-distribute`;
+      const under = destKind === "bottom" ? (() => {
+        const tgtPt = colPoint(pairs[0].tgtTile, pairs[0].tgt.i, pairs[0].tgt.j);
+        const srcPt = colPoint(pairs[0].srcTile, pairs[0].src.i, pairs[0].src.j);
+        const rim = rimPoint(tgtPt, srcPt);
+        return { rim, underZ: underTransitZ(rim, tgtPt, pairs[0].tgtTile, pairs[0].tgt) };
+      })() : undefined;
+      return chunkRoad(w, mode, starts, ends, destKind, streamStartAt, under);
+    })() : null;
     pairs.forEach((pair, seq) => {
       if (!canDigColumn(pair.srcTile, pair.src) || !mayTouch(w, pair.src)) return;
       const brickId = digBrick(ownerKey, pair.srcTile, pair.src, w.p.id, true);
@@ -7221,19 +7365,27 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
         }
       }
       persist(pair.srcTile.id, pair.src);
-      const { pts, focus } = flightWaypoints(intent, destKind, pair, seq);
-      const startedAt = streamStartAt + seq * PASSIVE.telekineticStaggerMs;
-      const endsAt = startedAt + flightMs(w, pts);
+      const { pts, focus } = chunk
+        ? { pts: chunkWaypoints(chunk, seq), focus: chunk.focus }
+        : flightWaypoints(intent, destKind, pair, seq);
+      const startedAt = chunk ? chunk.startedAt
+        : streamStartAt + seq * (w.element === "root" ? PASSIVE.telekineticStaggerMs / 2 : PASSIVE.telekineticStaggerMs);
+      const endsAt = chunk ? chunk.endsAt : startedAt + flightMs(w, pts);
       sqlite.prepare(`INSERT INTO telekinetic_flights
         (owner_key, placement_id, awakened_id, brick_id, intent, dest_kind, seq,
          source_tile_id, source_i, source_j, target_tile_id, target_i, target_j,
-         waypoints, placer_power, started_at, ends_at, created_at, focus_q, focus_r, focus_z)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+         waypoints, placer_power, started_at, ends_at, created_at, focus_q, focus_r, focus_z,
+         chunk_id, chunk_mode, chunk_offset_q, chunk_offset_r, chunk_offset_z, chunk_anchor, chunk_peel_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
         .run(ownerKey, w.p.id, w.aw.id, brickId, intent, destKind, seq,
           pair.srcTile.id, pair.src.i, pair.src.j,
           pair.tgtTile.id, pair.tgt.i, pair.tgt.j,
           JSON.stringify(pts), w.standing, startedAt, endsAt, now,
-          focus.q, focus.r, focus.z);
+          focus.q, focus.r, focus.z,
+          chunk?.id ?? null, chunk?.mode ?? null,
+          chunk?.offsets[seq].q ?? null, chunk?.offsets[seq].r ?? null,
+          chunk?.offsets[seq].z ?? null,
+          chunk ? JSON.stringify(chunk.anchor) : null, chunk?.peelAt ?? null);
       launched.push({ brickId, endsAt });
     });
     return launched;
@@ -7269,6 +7421,7 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     if (!due.length && !pending.length) return;
     let topped = false;
     const lootLanded: any[] = [];
+    const chunkBurials = new Map<string, { enemyId: number; landed: number; q: number; r: number }>();
     batchWrites(() => {
       for (const f of due) {
         if (f.dest_kind === "dark-founding") {
@@ -7361,6 +7514,21 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
             placeBrick(f.brick_id, tgtTile, tgt.i, tgt.j, 0, "founding",
               f.placer_power ?? 0, f.awakened_id,
               tgtTile.element === "root" ? "root" : undefined);
+          } else if (f.dest_kind === "chunk-bury") {
+            // Shatter landing: the chunk held configuration
+            // until peel; each actual brick now stands on
+            // its scatter column, ground risen by that brick.
+            tgt.offset += 1;
+            placeBrick(f.brick_id, tgtTile, tgt.i, tgt.j,
+              crownHexesOf(tgtTile) + tgt.offset, "top",
+              f.placer_power ?? 0, f.awakened_id);
+            topped = true;
+            if (f.job_ref) {
+              const key = f.chunk_id ?? `flight-${f.id}`;
+              const rec = chunkBurials.get(key) ?? { enemyId: f.job_ref, landed: 0,
+                q: f.focus_q ?? 0, r: f.focus_r ?? 0 };
+              rec.landed++; chunkBurials.set(key, rec);
+            }
           }
           tgt.placerPower = f.placer_power; tgt.placerAwakenedId = f.awakened_id;
           persist(tgtTile.id, tgt);
@@ -7373,6 +7541,29 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
           sqlite.prepare("DELETE FROM telekinetic_flights WHERE id=?").run(f.id);
         }
         changed = true;
+      }
+      // Bury settles whole on impact: harm = bricks landed,
+      // only if the opponent still stands under the chunk.
+      for (const rec of chunkBurials.values()) {
+        const row = sqlite.prepare(
+          "SELECT hp, pos_q, pos_r, tile_id FROM homeland_wanderers WHERE id=?").get(rec.enemyId) as any;
+        if (!row) continue;
+        const tile = tileById.get(row.tile_id);
+        const q = row.pos_q ?? tile?.q ?? rec.q, r = row.pos_r ?? tile?.r ?? rec.r;
+        if (Math.hypot(q - rec.q, r - rec.r) > 1) {
+          events.push(`The thrown chunk shatters where the opponent stood — ${rec.landed} bricks land, it had moved clear.`);
+          continue;
+        }
+        const next = Number(row.hp ?? 1) - rec.landed;
+        if (next <= 0) {
+          sqlite.prepare("DELETE FROM homeland_wanderers WHERE id=?").run(rec.enemyId);
+          events.push(`The chunk shatters over the opponent — ${rec.landed} bricks bury it whole.`);
+        } else {
+          const until = now + rec.landed * 4000; // KEEPER bury per brick
+          sqlite.prepare("UPDATE homeland_wanderers SET hp=?, held_until=MAX(held_until,?), buried_until=? WHERE id=?")
+            .run(next, until, until, rec.enemyId);
+          events.push(`The chunk shatters over the opponent — ${rec.landed} bricks bury it.`);
+        }
       }
       flightRows = loadFlights();
       // tops owed, once no bottom of the stream still flies
@@ -7945,7 +8136,7 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     };
     const pairs: BrickPair[] = [];
     for (const m of raiseMarks) {
-      if (pairs.length >= telekineticBricksAtOnce(w.power)) break;
+      if (pairs.length >= telekineticBricksAtOnce(w.power, w.element)) break;
       if (!supportedRaise(m)) continue;
       const want = m.c.markElement;
       let src = mineMarks.find((s2) => !usedSrc.has(srcKey(s2)) &&
@@ -7961,7 +8152,7 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
   const minePairs = (w: Worker): BrickPair[] =>
     nearestMarks(w, marks("mine").filter((m) =>
       !claimed("source", m.tile.id, m.c.i, m.c.j, w) && mayTouch(w, m.c) && canDigColumn(m.tile, m.c)))
-      .slice(0, telekineticBricksAtOnce(w.power))
+      .slice(0, telekineticBricksAtOnce(w.power, w.element))
       .map((m) => ({ srcTile: m.tile, src: m.c, tgtTile: m.tile, tgt: m.c }));
   const foundingPairs = (w: Worker, founding: any): BrickPair[] => {
     const home = cleanById.get(w.p.tileId) ?? clean[0];
@@ -7971,7 +8162,7 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
         if (canDigColumn(tile, c) && mayTouch(w, c) && !claimed("source", tile.id, c.i, c.j, w))
           stored.push({ tile, c });
     stored.sort((a, b) => a.c.offset - b.c.offset);
-    const srcs = stored.slice(0, telekineticBricksAtOnce(w.power));
+    const srcs = stored.slice(0, telekineticBricksAtOnce(w.power, w.element));
     if (!srcs.length && home) {
       const edge = [...COLUMN_OWNED_OFFSETS]
         .sort((a, b) => columnHexDist(b.di, b.dj) - columnHexDist(a.di, a.dj))
@@ -8029,10 +8220,35 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     const tgts = [...cols].filter((c) => !claimed("target", home.id, c.i, c.j, w))
       .sort((a, b) => Number(supported(b)) - Number(supported(a)) ||
         (supported(a) ? b.offset - a.offset : a.offset - b.offset));
+    // ROCK SET-DOWN (Nigel, 2026-12-27): the chunk is
+    // picked from one area and set down elsewhere in the
+    // same configuration — target columns are the source
+    // columns translated whole, never rearranged.
+    if (w.element === "stone" && srcs.length > 1) {
+      const seed = srcs.find((c) => canDigColumn(home, c)) ?? srcs[0];
+      const chunkSrcs = [...srcs].filter((c) => canDigColumn(home, c))
+        .sort((a, b) => Math.hypot(a.i - seed.i, a.j - seed.j) - Math.hypot(b.i - seed.i, b.j - seed.j))
+        .slice(0, telekineticBricksAtOnce(w.power, w.element));
+      const srcKeys = new Set(chunkSrcs.map((c) => `${c.i},${c.j}`));
+      for (const cand of tgts) {
+        const di = cand.i - chunkSrcs[0].i, dj = cand.j - chunkSrcs[0].j;
+        if (!di && !dj) continue;
+        const pairs: BrickPair[] = [];
+        let ok = true;
+        for (const src of chunkSrcs) {
+          const ti = src.i + di, tj = src.j + dj;
+          if (srcKeys.has(`${ti},${tj}`)) { ok = false; break; }
+          const tile = ownerTileOfColumn(ti, tj);
+          if (!tile || tile.cursed || claimed("target", tile.id, ti, tj, w)) { ok = false; break; }
+          pairs.push({ srcTile: home, src, tgtTile: tile, tgt: colOf(tile.id, ti, tj) });
+        }
+        if (ok && pairs.length === chunkSrcs.length) return pairs;
+      }
+    }
     const pairs: BrickPair[] = [];
     const usedSrc = new Set<ColumnState>(), usedTgt = new Set<ColumnState>();
     for (const src of srcs) {
-      if (pairs.length >= telekineticBricksAtOnce(w.power)) break;
+      if (pairs.length >= telekineticBricksAtOnce(w.power, w.element)) break;
       const tgt = tgts.find((c) => c !== src && !usedTgt.has(c) && !usedSrc.has(c));
       if (!tgt) break;
       usedSrc.add(src); usedTgt.add(tgt);
@@ -8148,7 +8364,7 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     if (kind === "dark" && !darkGroundAvailable(w)) return false;
     const pos = lifePosAt(w.life, now);
     const range = telekineticRangeTiles(w.power);
-    const atOnce = telekineticBricksAtOnce(w.power);
+    const atOnce = telekineticBricksAtOnce(w.power, w.element);
     const inRange = cands.filter((c) =>
       Math.hypot(c.at.q - pos.q, c.at.r - pos.r) <= range);
     // ALL LOOT NEAR THEM (Nigel, 2026-12-17: "allow
@@ -8276,7 +8492,13 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     // element Raise a hand could feed, and painted sprigs.
     || sprigMarks().length > 0
     || marks("raise").some((m) => m.c.markElement &&
-      clean.some((t) => t.element === m.c.markElement));
+      clean.some((t) => t.element === m.c.markElement))
+    // A PLAIN Raise mark holds hands too (gap closed
+    // 2026-12-27): hands wait/feed it, never fall to whims
+    // while it stands.
+    || marks("raise").length > 0
+    // Build/flatten orders stand in the ladder (below).
+    || !!buildSys.buildWorkTarget(ownerKey);
 
   const invaderNear = (w: Worker) => {
     const pos = lifePosAt(w.life, now);
@@ -8285,8 +8507,85 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     for(const r of rows){const q=r.posQ??r.tq,rr=r.posR??r.tr;const d=Math.hypot(q-pos.q,rr-pos.r)*17;if(d<bd){bd=d;best={...r,q,r:rr,distCols:d};}}
     return best && bd<=AWOKIN_AWARENESS_COLUMNS ? best : null;
   };
+
+  /* ROCK CHUNK AMMO (Nigel, 2026-12-27): enemies present +
+   * dig orders standing -> a Rock Awokin lifts a chunk of
+   * Power actual bricks from the dig marks in their world
+   * configuration, moves it as one piece, and throws it:
+   * the chunk flies whole, shatters only at peel/impact,
+   * bricks scatter to columns around the opponent (real
+   * ground rises), harm = bricks landed, survivor buried
+   * under them. Harm/bury settle on landing, never at
+   * launch; bricks conserved dug = landed. A march order
+   * mid-flight does not orphan the chunk — its stored
+   * road lands honestly (top-pending alone is struck). */
+  const rockChunkAmmo = (w: Worker, inv: any): boolean => {
+    if (w.element !== "stone") return false;
+    if (flightRows.some((f) => f.intent === "chunk-ammo" && f.job_ref === inv.id)) return false;
+    const dig = nearestMarks(w, marks("mine").filter((m) =>
+      !claimed("source", m.tile.id, m.c.i, m.c.j, w) && mayTouch(w, m.c) && canDigColumn(m.tile, m.c)))
+      .slice(0, Math.max(1, Math.floor(w.power)));
+    if (!dig.length) return false;
+    const ci = Math.round(inv.q * COLUMN_LATTICE_STEP), cj = Math.round(inv.r * COLUMN_LATTICE_STEP);
+    const spots: [number, number][] = [[0,0], ...COLUMN_AXIAL_DIRS,
+      [2,0],[0,2],[-2,0],[0,-2],[2,-2],[-2,2],[1,1],[-1,-1],[2,-1],[-1,2],[-2,1],[1,-2],
+      [3,0],[0,3],[-3,0],[0,-3],[3,-3],[-3,3]];
+    const targets: { tile: any; c: ColumnState }[] = [];
+    for (let k = 0; targets.length < dig.length && k < spots.length * 3; k++) {
+      const [di, dj] = spots[k % spots.length];
+      const tile = ownerTileOfColumn(ci + di, cj + dj);
+      if (!tile) continue;
+      targets.push({ tile, c: colOf(tile.id, ci + di, cj + dj) });
+    }
+    if (!targets.length) return false;
+    const chosen = dig.slice(0, targets.length);
+    const starts = chosen.map((m) => ({ ...colPoint(m.tile, m.c.i, m.c.j),
+      z: (massAtColumn(m.c.i, m.c.j)?.top ?? topOf(m.tile, m.c.i, m.c.j)) - 0.45 }));
+    const ends = targets.map((t) => ({ ...colPoint(t.tile, t.c.i, t.c.j),
+      z: crownHexesOf(t.tile) + t.c.offset }));
+    const road = chunkRoad(w, "throw-shatter-bury", starts, ends, "chunk-bury", now);
+    const launched: { brickId: number; endsAt: number }[] = [];
+    batchWrites(() => {
+      chosen.forEach((m, seq) => {
+        const brickId = digBrick(ownerKey, m.tile, m.c, w.p.id, true);
+        if (!brickId) return;
+        m.c.offset -= 1; m.c.mark = null; m.c.markOrder = null;
+        persist(m.tile.id, m.c);
+        const t = targets[seq];
+        sqlite.prepare(`INSERT INTO telekinetic_flights
+          (owner_key, placement_id, awakened_id, brick_id, intent, dest_kind, seq,
+           source_tile_id, source_i, source_j, target_tile_id, target_i, target_j,
+           waypoints, placer_power, started_at, ends_at, created_at, focus_q, focus_r, focus_z, job_ref,
+           chunk_id, chunk_mode, chunk_offset_q, chunk_offset_r, chunk_offset_z, chunk_anchor, chunk_peel_at)
+          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+          .run(ownerKey, w.p.id, w.aw.id, brickId, "chunk-ammo", "chunk-bury", seq,
+            m.tile.id, m.c.i, m.c.j, t.tile.id, t.c.i, t.c.j,
+            JSON.stringify(chunkWaypoints(road, seq)), w.standing,
+            road.startedAt, road.endsAt, now, inv.q, inv.r, road.focus.z, inv.id,
+            road.id, road.mode, road.offsets[seq].q, road.offsets[seq].r,
+            road.offsets[seq].z, JSON.stringify(road.anchor), road.peelAt);
+        launched.push({ brickId, endsAt: road.endsAt });
+      });
+    });
+    if (!launched.length) return false;
+    flightRows = loadFlights();
+    w.life.intent = "chunk-ammo"; w.life.phase = "telekinetic";
+    w.life.carried = launched.length;
+    w.life.carried_brick_id = launched[0].brickId;
+    w.life.job_ref = inv.id;
+    w.life.source_tile_id = chosen[0].tile.id;
+    w.life.source_i = chosen[0].c.i; w.life.source_j = chosen[0].c.j;
+    w.life.target_tile_id = inv.tileId;
+    w.life.target_i = ci; w.life.target_j = cj;
+    w.life.note = `${w.aw.name} of Rock lifts a chunk of ${launched.length} actual bricks in their configuration from the dig orders and hurls it as one piece — it will shatter over the opponent.`;
+    events.push(w.life.note);
+    const pos = lifePosAt(w.life, now);
+    setEscortRoad(w, pos, { q: inv.q, r: inv.r }, road.focus.z, road.endsAt);
+    changed = true;
+    return true;
+  };
   const chooseNext = async (w: Worker, prepaid = 0): Promise<void> => {
-    { const inv=invaderNear(w); if(inv){ const pos=lifePosAt(w.life,now); const reachCols=(HOMELAND_ELEMENT_REACH[w.element]??2)*0.8; const d=Math.hypot(inv.q-pos.q,inv.r-pos.r)||1; const stop=Math.max(0,d-reachCols/17); const to={q:pos.q+(inv.q-pos.q)/d*stop,r:pos.r+(inv.r-pos.r)/d*stop,z:pos.z}; w.life.intent="defend"; w.life.carried=0; w.life.job_ref=inv.id; w.life.target_tile_id=inv.tileId; w.life.note=`${w.aw.name} moves to attack the invader on purified land.`; events.push(w.life.note); leg(w,"toDefend",to); if(stop<0.01) w.life.ends_at=now+1500; changed=true; return; } }
+    { const inv=invaderNear(w); if(inv){ if (rockChunkAmmo(w, inv)) return; const pos=lifePosAt(w.life,now); const reachCols=(HOMELAND_ELEMENT_REACH[w.element]??2)*0.8; const d=Math.hypot(inv.q-pos.q,inv.r-pos.r)||1; const stop=Math.max(0,d-reachCols/17); const to={q:pos.q+(inv.q-pos.q)/d*stop,r:pos.r+(inv.r-pos.r)/d*stop,z:pos.z}; w.life.intent="defend"; w.life.carried=0; w.life.job_ref=inv.id; w.life.target_tile_id=inv.tileId; w.life.note=`${w.aw.name} moves to attack the invader on purified land.`; events.push(w.life.note); leg(w,"toDefend",to); if(stop<0.01) w.life.ends_at=now+1500; changed=true; return; } }
     // prepaid: one pair/piece a legacy carrier life already
     // paid for before conversion (2026-12-15).
     const raiseMarks = marks("raise").filter((m) => !claimed("target", m.tile.id, m.c.i, m.c.j, w));
@@ -8343,6 +8642,28 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
         await tryLaunchBrickWork(w, "mine", pairs, PASSIVE.mineJobEnergy,
           `${w.aw.name} mines ${pairs.length} marked brick${pairs.length > 1 ? "s" : ""} by mind and streams them underneath, deepening the basin.`,
           false, prepaid);
+        return;
+      }
+    }
+
+    // BUILD / FLATTEN RUNG (Nigel, 2026-12-27): no timers —
+    // a hand travels to the ordered piece / brushed ground
+    // and works it visibly, carried resources at its point
+    // of attention. Ladder: defence > purify > raise > mine
+    // > BUILD/FLATTEN > sprig > loot > founding > whim.
+    {
+      const bt = buildSys.buildWorkTarget(ownerKey);
+      if (bt) {
+        w.life.intent = bt.kind; w.life.carried = Math.min(8, Math.max(1, bt.workTotal - bt.workDone));
+        w.life.job_ref = bt.id;
+        w.life.source_tile_id = null; w.life.source_i = w.life.source_j = null;
+        w.life.target_tile_id = null; w.life.target_i = null; w.life.target_j = null;
+        w.life.note = bt.kind === "build"
+          ? `${w.aw.name} carries wood and stone to the ${bt.pieceKind} and builds it up by hand and mind.`
+          : `${w.aw.name} works the flatten brush ground — mining, shaving and carrying bricks to the datum.`;
+        events.push(w.life.note);
+        leg(w, "toBuild", { q: bt.q, r: bt.r, z: 3 });
+        changed = true;
         return;
       }
     }
@@ -8537,12 +8858,13 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     // 2026-12-23): Sky and Stone bend too — no element
     // is wander-only, and Stone no longer falls through
     // to Fire's imbue. Only the coin flip paces whims.
-    if (Math.random() > 0.5) {
-      chooseWander(w, raiseMarks.length
-        ? "Raise waits — no mined matter feeds it, and none is conjured."
-        : null);
-      return;
-    }
+    // NO IDLE BENDING / NO IDLE WANDER WHIM (Nigel,
+    // 2026-12-27): instead of idle bending, Awokin use
+    // their powers on their dominant element — real world
+    // effect below, every time. Raise with no feed still
+    // speaks, but the hand works its element meanwhile.
+    if (raiseMarks.length && !mineMarks.length)
+      events.push("Raise waits — no mined matter feeds it, and none is conjured.");
     if (!(await spendEnergy(purse, PASSIVE.whimEnergy))) {
       chooseWander(w, "The pool is spent — work eases off to wandering.");
       return;
@@ -8872,6 +9194,31 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
         await chooseNext(w);
         return;
       }
+      case "toChunk": {
+        l.carried = 0;
+        await chooseNext(w);
+        return;
+      }
+      case "toBuild": {
+        // Standing at the work: advance by this hand's
+        // efficiency (Rock/Root faster, Keeper), then
+        // re-choose — the ladder re-reads every act, so a
+        // march/defence/order interrupts between acts and
+        // the piece simply waits, progress standing.
+        const units = w.element === "stone" ? Math.max(2, Math.floor(w.power))
+          : w.element === "root" ? Math.max(2, Math.ceil(w.power * 3 / 4))
+          : Math.max(1, Math.floor(w.power / 2));
+        const res = buildSys.advanceBuildWork(ownerKey, w.aw.id, units);
+        if (res) {
+          changed = true;
+          events.push(res.complete
+            ? (res.kind === "build" ? `The ${res.pieceKind} stands finished — ${w.aw.name} built it.` : `The brushed ground stands flat at its datum — ${w.aw.name} worked it there.`)
+            : `${w.aw.name} works the ${res.kind === "build" ? res.pieceKind : "flattening"} — ${res.workDone}/${res.workTotal}.`);
+        }
+        l.carried = 0;
+        await chooseNext(w);
+        return;
+      }
       case "toSprig": {
         const cap = Math.max(PURIFY_COLUMNS_MIN_PER_ACT, Math.floor(w.power));
         const targets = nearestMarks(w, sprigMarks()).slice(0, cap);
@@ -9061,7 +9408,7 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
     if (!(await convertLegacyCarrier(w)) && now >= w.life.ends_at)
       await completeLeg(w);
     else if (now < w.life.ends_at && (ordersWorkable() || invaderNear(w)) &&
-        !["raise", "mine", "purify", "sprig"].includes(w.life.intent) &&
+        !["raise", "mine", "purify", "sprig", "build", "flatten", "chunk-ammo"].includes(w.life.intent) &&
         w.life.phase !== "telekinetic" &&
         // A wandering hand breaks off only when it can
         // actually take a mark — a hand already waiting
@@ -9132,6 +9479,12 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
         waypoints: JSON.parse(f.waypoints) as { q: number; r: number; z: number }[],
         focus: f.focus_q != null && f.focus_r != null && f.focus_z != null
           ? { q: f.focus_q, r: f.focus_r, z: f.focus_z } : null,
+        chunk: f.chunk_id && f.chunk_anchor && f.chunk_peel_at ? {
+          id: f.chunk_id, mode: f.chunk_mode ?? "chunk",
+          offset: { q: f.chunk_offset_q ?? 0, r: f.chunk_offset_r ?? 0, z: f.chunk_offset_z ?? 0 },
+          anchorWaypoints: JSON.parse(f.chunk_anchor) as { q: number; r: number; z: number }[],
+          peelAt: f.chunk_peel_at,
+        } : null,
         sphereRadius: PASSIVE.brickSphereRadius,
         loot: f.intent === "loot" && f.job_ref ? (() => { const r = sqlite.prepare(
           "SELECT kind, item_key, element, qty FROM loot_retrievals WHERE id=?").get(f.job_ref) as any;
@@ -9144,7 +9497,7 @@ async function passiveLivesTick(ownerKey: string, purse: string) {
       intent: w.life.intent, phase: w.life.phase, carried: w.life.carried, carriedBrickId: w.life.carried_brick_id ?? null,
       carriedBrickElement: w.life.carried_brick_id ? ((sqlite.prepare("SELECT element FROM brick_entities WHERE id=?").get(w.life.carried_brick_id) as any)?.element ?? null) : null,
       standing: w.standing, power: w.power,
-      telekineticBricks: telekineticBricksAtOnce(w.power),
+      telekineticBricks: telekineticBricksAtOnce(w.power, w.element),
       telekineticRange: Math.round(telekineticRangeTiles(w.power) * 100) / 100,
       element: w.element, note: w.life.note,
       fromQ: w.life.from_q, fromR: w.life.from_r, fromZ: w.life.from_z,

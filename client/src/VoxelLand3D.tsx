@@ -5709,6 +5709,51 @@ function advanceTelekinetic(rt: Runtime) {
   const now = Date.now();
   for (const entry of rt.telekineticMeshes.values()) {
     const f = entry.flight;
+    // CHUNK FLIGHT (Nigel, 2026-12-27): actual bricks in
+    // their world configuration, lifted and moved as one
+    // piece — shared anchor road + fixed offset, no bob,
+    // no stagger, no rearrangement until peel.
+    if (f.chunk) {
+      const anchor = f.chunk.anchorWaypoints;
+      let pt: { q: number; r: number; z: number };
+      if (now <= f.chunk.peelAt) {
+        const span = Math.max(1, f.chunk.peelAt - f.startedAt);
+        const t = Math.min(1, Math.max(0, (now - f.startedAt) / span));
+        const lens: number[] = []; let total = 0;
+        for (let k = 1; k < anchor.length; k++) {
+          const d = Math.hypot(anchor[k].q - anchor[k-1].q, anchor[k].r - anchor[k-1].r)
+            + Math.abs(anchor[k].z - anchor[k-1].z) / 17;
+          lens.push(d); total += d;
+        }
+        let want = t * total; pt = anchor[anchor.length - 1];
+        for (let k = 0; k < lens.length; k++) {
+          if (want <= lens[k] || k === lens.length - 1) {
+            const u = lens[k] > 0 ? Math.min(1, want / lens[k]) : 1;
+            pt = { q: anchor[k].q + (anchor[k+1].q - anchor[k].q) * u,
+              r: anchor[k].r + (anchor[k+1].r - anchor[k].r) * u,
+              z: anchor[k].z + (anchor[k+1].z - anchor[k].z) * u };
+            break;
+          }
+          want -= lens[k];
+        }
+        pt = { q: pt.q + f.chunk.offset.q, r: pt.r + f.chunk.offset.r, z: pt.z + f.chunk.offset.z };
+      } else {
+        const end = f.waypoints[f.waypoints.length - 1];
+        const peelStart = { q: anchor[anchor.length-1].q + f.chunk.offset.q,
+          r: anchor[anchor.length-1].r + f.chunk.offset.r,
+          z: anchor[anchor.length-1].z + f.chunk.offset.z };
+        const span = Math.max(1, f.endsAt - f.chunk.peelAt);
+        const t = Math.min(1, Math.max(0, (now - f.chunk.peelAt) / span));
+        pt = { q: peelStart.q + (end.q - peelStart.q) * t,
+          r: peelStart.r + (end.r - peelStart.r) * t,
+          z: peelStart.z + (end.z - peelStart.z) * t };
+      }
+      const w = axialWorld(pt.q, pt.r);
+      entry.grp.position.set(w.x, w.y, hexZ(pt.z));
+      entry.grp.rotation.set(0, 0, 0);
+      entry.grp.visible = true;
+      continue;
+    }
     const span = Math.max(1, f.endsAt - f.startedAt);
     const t = Math.min(1, Math.max(0, (now - f.startedAt) / span));
     let want = t * entry.total;
@@ -8056,6 +8101,34 @@ function readStats(rt: Runtime) {
     telekineticFocus: [...rt.telekineticMeshes.values()].map((e) => ({
       flightId: e.flight.id, awakenedId: e.flight.awakenedId,
       focus: e.flight.focus ?? null, sphereRadius: e.flight.sphereRadius ?? null })),
+    chunkFlights: (() => {
+      const groups = new Map<string, typeof rt.telekineticMeshes extends Map<number, infer V> ? V[] : never>();
+      for (const e of rt.telekineticMeshes.values()) {
+        if (!e.flight.chunk) continue;
+        const list = groups.get(e.flight.chunk.id) ?? [];
+        list.push(e); groups.set(e.flight.chunk.id, list);
+      }
+      const step = 2 * PATCH_RADIUS + 1;
+      return [...groups.entries()].map(([id, list]) => {
+        const first = list[0];
+        let maxDeviation = 0;
+        for (const e of list) {
+          const dx = e.grp.position.x - first.grp.position.x;
+          const dy = e.grp.position.y - first.grp.position.y;
+          const j = dy / (LATTICE_S * (Math.sqrt(3) / 2));
+          const i = dx / LATTICE_S - j / 2;
+          const dq = i / step - ((e.flight.chunk!.offset.q) - (first.flight.chunk!.offset.q));
+          const dr = j / step - ((e.flight.chunk!.offset.r) - (first.flight.chunk!.offset.r));
+          const dz = (e.grp.position.z - first.grp.position.z) / HEX_HEIGHT
+            - ((e.flight.chunk!.offset.z) - (first.flight.chunk!.offset.z));
+          maxDeviation = Math.max(maxDeviation, Math.hypot(dq, dr, dz / 17));
+        }
+        return { id, mode: first.flight.chunk!.mode, count: list.length,
+          brickIds: list.map((e) => e.flight.brickId),
+          peelAt: first.flight.chunk!.peelAt, startedAt: first.flight.startedAt,
+          endsAt: first.flight.endsAt, maxOffsetDeviation: maxDeviation };
+      });
+    })(),
     brickCollision: {
       flyingSpheres: rt.telekineticMeshes.size,
       sphereRadiusTiles: [...rt.telekineticMeshes.values()][0]?.flight.sphereRadius ?? 0.14,

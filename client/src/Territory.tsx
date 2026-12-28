@@ -3142,7 +3142,10 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
       busy = false;
     };
     void tick();
-    const iv = window.setInterval(() => { void tick(); }, 1200);
+    // 600 ms: a leg that ends waits for this tick to choose
+    // the next work — at 1.2 s figures arrived, stood, then
+    // lurched on (the stutter). Busy guard stands.
+    const iv = window.setInterval(() => { void tick(); }, 600);
     return () => { alive = false; window.clearInterval(iv); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [face3d]);

@@ -53,7 +53,15 @@ export class MovementBuffers {
     // would compress a second of road into one instant —
     // the jump, again. Server spacing survives the burst.
     if (typeof frame.t === "number") {
-      if (this.clockOffset === null) this.clockOffset = atMs - frame.t;
+      // Track the offset, don't freeze it at first frame:
+      // a frozen offset drifts against the server clock and
+      // the render moment slides into the newest sample,
+      // where holding reads as stop-start stutter. Ease
+      // toward the freshest (smallest) observed offset.
+      const observed = atMs - frame.t;
+      if (this.clockOffset === null) this.clockOffset = observed;
+      else if (observed < this.clockOffset) this.clockOffset = observed;
+      else this.clockOffset += Math.min(2, (observed - this.clockOffset) * 0.02);
       atMs = frame.t + this.clockOffset;
     }
     for (const row of frame.f) {
@@ -131,9 +139,25 @@ export class MovementBuffers {
         };
       }
     }
-    // render moment past the newest sample (a beat is late):
-    // hold the newest place — never extrapolate a figure
-    // into ground the server has not named.
+    // Render moment past the newest sample (a beat is
+    // late): carry the figure on its last velocity for up
+    // to 250 ms instead of holding it dead — holding was
+    // the stop-start stutter Nigel sees (2026-12-27): move,
+    // freeze a beat, lurch. Bounded, so a figure never
+    // runs far into ground the server has not named; the
+    // next sample reconciles inside the buffer.
+    const prev = track[track.length - 2];
+    if (prev && newest.t > prev.t) {
+      const over = Math.min(250, renderT - newest.t);
+      if (over > 0) {
+        const vq = (newest.q - prev.q) / (newest.t - prev.t);
+        const vr = (newest.r - prev.r) / (newest.t - prev.t);
+        const speed = Math.hypot(vq, vr);
+        const cap = 0.0012; // tiles/ms, above any true pace
+        const k = speed > cap ? cap / speed : 1;
+        return { q: newest.q + vq * k * over, r: newest.r + vr * k * over, z: newest.z };
+      }
+    }
     return { q: newest.q, r: newest.r, z: newest.z };
   }
 

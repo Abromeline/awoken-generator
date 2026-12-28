@@ -108,7 +108,7 @@ export function ensureBuildTables() {
     cost_wood INTEGER NOT NULL DEFAULT 0, cost_stone INTEGER NOT NULL DEFAULT 0,
     fill_eighths INTEGER NOT NULL DEFAULT 0, datum_eighths INTEGER NOT NULL DEFAULT 0,
     footprint TEXT NOT NULL DEFAULT '[]', territories TEXT NOT NULL DEFAULT '[]',
-    builder_id INTEGER, door_open INTEGER NOT NULL DEFAULT 0,
+    builder_id INTEGER, door_open INTEGER NOT NULL DEFAULT 0, work_done INTEGER NOT NULL DEFAULT 0,
     placed_at INTEGER NOT NULL DEFAULT 0, ready_at INTEGER NOT NULL DEFAULT 0);
   CREATE TABLE IF NOT EXISTS snap_trees (
     id INTEGER PRIMARY KEY AUTOINCREMENT, owner_key TEXT NOT NULL,
@@ -530,13 +530,64 @@ function fieldedBuilder(owner: string): number | null {
   const r = one("SELECT awakened_id AS id FROM field_placements WHERE owner_key = ? ORDER BY id LIMIT 1", owner);
   return r ? Number(r.id) : null;
 }
+
+/** Work units a piece wants: its escrowed cost points (KEEPER
+ *  floor so a cheap piece still takes a visible act). */
+export function pieceWorkTotal(p: Row): number {
+  return Math.max(4, Number(p.cost_wood ?? 0) + Number(p.cost_stone ?? 0));
+}
+const cellToQR = (gx: number, gy: number) => {
+  const x = (gx + 0.5) * CELL_COLUMNS, y = (gy + 0.5) * CELL_COLUMNS;
+  const j = (2 * y) / Math.sqrt(3), i = x - j / 2;
+  return { q: i / STEP, r: j / STEP };
+};
+/** Oldest standing build/flatten order a hand can work, with
+ *  where to stand. Build pieces first (oldest), then flatten. */
+export function buildWorkTarget(owner: string) {
+  ensureBuildTables();
+  const pc = one("SELECT * FROM snap_pieces WHERE owner_key = ? AND state = 'ordered' ORDER BY id LIMIT 1", owner);
+  if (pc) return { kind: "build" as const, id: Number(pc.id), pieceKind: String(pc.kind),
+    ...cellToQR(Number(pc.gx), Number(pc.gy)),
+    workDone: Number(pc.work_done ?? 0), workTotal: pieceWorkTotal(pc) };
+  const fo = one("SELECT * FROM flatten_orders WHERE owner_key = ? AND state = 'working' ORDER BY id LIMIT 1", owner);
+  if (fo) {
+    const cols = JSON.parse(fo.columns_json) as { i: number; j: number }[];
+    const ci = cols.reduce((a, c) => a + c.i, 0) / Math.max(1, cols.length);
+    const cj = cols.reduce((a, c) => a + c.j, 0) / Math.max(1, cols.length);
+    return { kind: "flatten" as const, id: Number(fo.id), pieceKind: "flatten",
+      q: ci / STEP, r: cj / STEP,
+      workDone: Number(fo.applied_eighths), workTotal: Number(fo.work_eighths) };
+  }
+  return null;
+}
+/** A named Awokin does `units` of build/flatten work standing
+ *  at the order. The ONLY road a piece rises or ground
+ *  flattens. Returns what advanced, or null if no order. */
+export function advanceBuildWork(owner: string, builderId: number, units: number) {
+  ensureBuildTables();
+  const t = buildWorkTarget(owner);
+  if (!t || units <= 0) return null;
+  if (t.kind === "build") {
+    const pc = one("SELECT * FROM snap_pieces WHERE id = ?", t.id)!;
+    const done = Math.min(t.workTotal, Number(pc.work_done ?? 0) + units);
+    const standing = done >= t.workTotal;
+    run("UPDATE snap_pieces SET work_done = ?, builder_id = ?, state = ? WHERE id = ?",
+      done, builderId, standing ? "standing" : "ordered", t.id);
+    return { ...t, workDone: done, complete: standing, advanced: units };
+  }
+  const applied = applyFlattenWork(owner, t.id, units);
+  const fo = one("SELECT * FROM flatten_orders WHERE id = ?", t.id)!;
+  run("UPDATE flatten_orders SET builder_id = ? WHERE id = ?", builderId, t.id);
+  return { ...t, workDone: Number(fo.applied_eighths),
+    complete: fo.state === "done", advanced: applied };
+}
 export function settleBuild(owner: string, now = Date.now()) {
   ensureBuildTables();
-  // Pieces rise while a builder stands fielded; carried-in share = progress.
-  const builder = fieldedBuilder(owner);
-  for (const pc of all("SELECT * FROM snap_pieces WHERE owner_key = ? AND state = 'ordered'", owner)) {
-    if (builder && now >= Number(pc.ready_at)) run("UPDATE snap_pieces SET state = 'standing', builder_id = COALESCE(builder_id, ?) WHERE id = ?", builder, pc.id);
-  }
+  // NO TIMER SETTLEMENT for build/flatten (Nigel, 2026-12-27:
+  // "why do build and flatten run on their own timers?" — they
+  // were a Keeper shortcut, wrong). Pieces and flatten orders
+  // advance ONLY through advanceBuildWork, called by a named
+  // Awokin standing at the work in the priority ladder.
   for (const job of all("SELECT * FROM transmute_jobs WHERE owner_key = ? AND state = 'working' AND ready_at <= ?", owner, now)) {
     addRes(owner, job.output === "wood" ? job.amount : 0, job.output === "stone" ? job.amount : 0);
     run("UPDATE transmute_jobs SET state = 'done' WHERE id = ?", job.id);
@@ -545,7 +596,6 @@ export function settleBuild(owner: string, now = Date.now()) {
     addRes(owner, homeYield(owner, t.tile_id, TREE_WOOD_YIELD), 0);
     run("UPDATE snap_trees SET state = 'felled' WHERE id = ?", t.id);
   }
-  settleFlatten(owner, now);
   for (const q of all("SELECT * FROM quarry_jobs WHERE owner_key = ? AND state = 'working' AND ready_at <= ?", owner, now)) {
     const c = one("SELECT offset_cubes AS o FROM territory_column_state WHERE owner_key = ? AND tile_id = ? AND col_i = ? AND col_j = ?", owner, q.tile_id, q.col_i, q.col_j);
     if (c && Number(c.o) > -2) {
@@ -714,42 +764,43 @@ export function orderFlatten(owner: string, gx0: number, gy0: number, gx1: numbe
     owner, mode, q.datumEighths, JSON.stringify(r.cols), q.workEighths, q.stoneNeeded, builder, now, now + duration);
   return { ok: true as const, orderId: Number(ins.lastInsertRowid), builderId: builder, quote: q, purse: purse(owner) };
 }
-function settleFlatten(owner: string, now: number) {
-  for (const o of all("SELECT * FROM flatten_orders WHERE owner_key = ? AND state = 'working'", owner)) {
-    const cols = JSON.parse(o.columns_json) as { tileId: number; i: number; j: number; top: number; crown: number }[];
-    const span = Math.max(1, Number(o.ready_at) - Number(o.created_at));
-    const frac = Math.max(0, Math.min(1, (now - Number(o.created_at)) / span));
-    const targetApplied = Math.floor(Number(o.work_eighths) * frac);
-    let applied = Number(o.applied_eighths);
-    if (targetApplied <= applied) continue;
-    // Work column by column in brush order; each eighth cut
-    // banks 1 stone, each eighth filled was escrowed at order.
-    let budget = targetApplied - applied;
-    let stoneDelta = 0;
-    for (const c of cols) {
-      if (!budget) break;
-      const delta = Number(o.datum_eighths) - c.top; // signed, from order-time top
-      // how much of this column's work already stands: read live top
-      const live = one("SELECT offset_cubes AS o, surface_eighths AS e FROM territory_column_state WHERE owner_key = ? AND tile_id = ? AND col_i = ? AND col_j = ?", owner, c.tileId, c.i, c.j);
-      const liveTop = c.crown + (live ? Number(live.o) * 8 + Number(live.e) : 0);
-      const remaining = Number(o.datum_eighths) - liveTop;
-      if (!remaining || Math.sign(remaining) !== Math.sign(delta)) continue;
-      const step = Math.sign(remaining) * Math.min(budget, Math.abs(remaining));
-      const total = (liveTop - c.crown) + step;
-      const offset = Math.floor(total / 8), eighths = total - offset * 8;
-      run(`INSERT INTO territory_column_state (owner_key, tile_id, col_i, col_j, offset_cubes, surface_eighths)
-        VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(owner_key, tile_id, col_i, col_j)
-        DO UPDATE SET offset_cubes = excluded.offset_cubes, surface_eighths = excluded.surface_eighths`,
-        owner, c.tileId, c.i, c.j, offset, eighths);
-      if (step < 0) stoneDelta += -step; // cut matter banks as stone
-      budget -= Math.abs(step);
-      applied += Math.abs(step);
-    }
-    if (stoneDelta) addRes(owner, 0, stoneDelta);
-    const done = applied >= Number(o.work_eighths);
-    run("UPDATE flatten_orders SET applied_eighths = ?, state = ? WHERE id = ?",
-      applied, done ? "done" : "working", o.id);
+function applyFlattenWork(owner: string, orderId: number, budgetUnits: number): number {
+  const o = one("SELECT * FROM flatten_orders WHERE id = ? AND owner_key = ? AND state = 'working'", orderId, owner);
+  if (!o) return 0;
+  const cols = JSON.parse(o.columns_json) as { tileId: number; i: number; j: number; top: number; crown: number }[];
+  let applied = Number(o.applied_eighths);
+  let budget = Math.max(0, Math.floor(budgetUnits));
+  const startApplied = applied;
+  let stoneDelta = 0;
+  for (const c of cols) {
+    if (!budget) break;
+    const delta = Number(o.datum_eighths) - c.top;
+    const live = one("SELECT offset_cubes AS o, surface_eighths AS e FROM territory_column_state WHERE owner_key = ? AND tile_id = ? AND col_i = ? AND col_j = ?", owner, c.tileId, c.i, c.j);
+    const liveTop = c.crown + (live ? Number(live.o) * 8 + Number(live.e) : 0);
+    const remaining = Number(o.datum_eighths) - liveTop;
+    if (!remaining || Math.sign(remaining) !== Math.sign(delta)) continue;
+    const step = Math.sign(remaining) * Math.min(budget, Math.abs(remaining));
+    const total = (liveTop - c.crown) + step;
+    const offset = Math.floor(total / 8), eighths = total - offset * 8;
+    run(`INSERT INTO territory_column_state (owner_key, tile_id, col_i, col_j, offset_cubes, surface_eighths)
+      VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(owner_key, tile_id, col_i, col_j)
+      DO UPDATE SET offset_cubes = excluded.offset_cubes, surface_eighths = excluded.surface_eighths`,
+      owner, c.tileId, c.i, c.j, offset, eighths);
+    if (step < 0) stoneDelta += -step;
+    budget -= Math.abs(step);
+    applied += Math.abs(step);
   }
+  if (stoneDelta) addRes(owner, 0, stoneDelta);
+  // Done when every column stands at datum (work_eighths was
+  // the order-time measure; live ground is the truth).
+  const remainingWork = cols.some((c) => {
+    const live = one("SELECT offset_cubes AS o, surface_eighths AS e FROM territory_column_state WHERE owner_key = ? AND tile_id = ? AND col_i = ? AND col_j = ?", owner, c.tileId, c.i, c.j);
+    const liveTop = c.crown + (live ? Number(live.o) * 8 + Number(live.e) : 0);
+    return liveTop !== Number(o.datum_eighths) && Math.sign(Number(o.datum_eighths) - liveTop) === Math.sign(Number(o.datum_eighths) - c.top);
+  });
+  run("UPDATE flatten_orders SET applied_eighths = ?, state = ? WHERE id = ?",
+    applied, remainingWork ? "working" : "done", o.id);
+  return applied - startApplied;
 }
 export function flattenOrders(owner: string) {
   ensureBuildTables(); settleBuild(owner);
@@ -799,9 +850,8 @@ export function buildingView(owner: string, b: Row) {
 function pieceView(p: Row, siblings: PieceLike[] = []) {
   const cells = siblings.filter((s) => s.kind.startsWith("foundation")).map((s) => [s.gx, s.gy] as [number, number]);
   const stab = pieceStability(asPiece(p), cells);
-  const now = Date.now();
-  const span = Math.max(1, Number(p.ready_at) - Number(p.placed_at));
-  const progress = p.state === "standing" ? 1 : Math.max(0, Math.min(1, (now - Number(p.placed_at)) / span));
+  const total = pieceWorkTotal(p);
+  const progress = p.state === "standing" ? 1 : Math.max(0, Math.min(1, Number(p.work_done ?? 0) / total));
   return {
     id: p.id, buildingId: p.building_id, kind: p.kind, skin: p.skin,
     gx: p.gx, gy: p.gy, level: p.level, rot: p.rot, state: p.state, progress,
