@@ -66,6 +66,39 @@ export const PIECE_COSTS: Record<string, { wood: number; stone: number }> = {
   "roof-triangle-stone": { wood: 0, stone: 6 },
   "alchemy-shrine": { wood: 10, stone: 20 },
   nest: { wood: 4, stone: 0 },
+  // Added for the Champions Hall composed of snap pieces
+  // (Nigel, 2026-12-27) — kit pieces, KEEPER measures to price.
+  "roof-spire-shingle": { wood: 16, stone: 6 },
+  "root-tendril": { wood: 6, stone: 0 },
+  // Round rooms from 6 triangles (Nigel, 2026-12-27: "we can
+  // make 'round' rooms with 6 triangles"): six equilateral
+  // triangle cells meeting at a centre hub make a hexagonal
+  // room; wall/window/door pieces stand on its 6 outer edges,
+  // corner posts on its 6 corners, triangle floors cap it.
+  // rot 0..5 names the sector/edge/corner around the hub cell.
+  // KEEPER measures, Nigel to price.
+  "foundation-triangle-round": { wood: 0, stone: 5 },
+  "wall-triangle-round": { wood: 2, stone: 7 },
+  "window-triangle-round": { wood: 4, stone: 5 },
+  "door-triangle-round": { wood: 6, stone: 5 },
+  "corner-post-triangle-round": { wood: 2, stone: 2 },
+  "floor-triangle-round": { wood: 4, stone: 0 },
+  // The traction-city drum the Hall stands in, and the pieces
+  // its form wants: stone steps, diagonal corbel timbers.
+  "foundation-drum-round": { wood: 0, stone: 60 },
+  steps: { wood: 0, stone: 8 },
+  corbel: { wood: 3, stone: 0 },
+  // Furniture & crafting tables (Nigel, 2026-12-27: "each house
+  // is a hall of heroes... different levels of rooms and
+  // functionality based on the furniture and crafting tables
+  // inside"). A contents piece grants its function to the house
+  // it stands in — see HOUSE_FUNCTIONS, the one reckoning.
+  // KEEPER measures, Nigel to price.
+  hearth: { wood: 6, stone: 10 },
+  "attunement-shrine": { wood: 8, stone: 12 },
+  "awokin-forge": { wood: 10, stone: 16 },
+  "storage-chest": { wood: 8, stone: 2 },
+  mailbox: { wood: 5, stone: 2 },
 };
 export const FILL_STONE_PER_COLUMN_BRICK = 2; // KEEPER
 export const TRANSMUTE = { dark: 10, wood: 6, stone: 8 }; // KEEPER
@@ -145,6 +178,11 @@ export function ensureBuildTables() {
     col_i INTEGER NOT NULL, col_j INTEGER NOT NULL, awakened_id INTEGER,
     state TEXT NOT NULL DEFAULT 'working', ready_at INTEGER NOT NULL, created_at INTEGER NOT NULL);
   `);
+  // Hall of Champions designation (Nigel, 2026-12-27): the
+  // Tender marks any house as chief; one per Tender.
+  const cols = sqlite.prepare("PRAGMA table_info(snap_buildings)").all() as Row[];
+  if (!cols.some((c) => c.name === "hall_chief"))
+    sqlite.exec("ALTER TABLE snap_buildings ADD COLUMN hall_chief INTEGER NOT NULL DEFAULT 0");
 }
 
 type Row = Record<string, any>;
@@ -193,9 +231,34 @@ function ownerTileOf(owner: string, i: number, j: number): Row | null {
   return null;
 }
 /** Whole hex columns whose centres fall in a build cell (or its triangle half). */
+export const DRUM_RADIUS_CELLS = 2.3; // round drum foundation radius, build cells
 export function footprintColumns(kind: string, gx: number, gy: number, rot: number) {
   const x0 = gx * CELL_COLUMNS, y0 = gy * CELL_COLUMNS;
   const cols: { i: number; j: number }[] = [];
+  if (kind === "foundation-triangle-round" || kind === "foundation-drum-round") {
+    // Hub at the cell centre. A round triangle is the equilateral
+    // sector hub -> corner rot -> corner rot+1 (corners on the
+    // circle of radius one cell at 60-degree steps); six of them
+    // meet at the hub with no gap and no overlap. The drum is
+    // the disc of DRUM_RADIUS_CELLS around the same hub.
+    const hx = x0 + CELL_COLUMNS / 2, hy = y0 + CELL_COLUMNS / 2;
+    const R = kind === "foundation-drum-round" ? DRUM_RADIUS_CELLS * CELL_COLUMNS : CELL_COLUMNS;
+    const jMin = Math.floor((hy - R) / SQRT3_2) - 1, jMax = Math.ceil((hy + R) / SQRT3_2) + 1;
+    for (let j = jMin; j <= jMax; j++) {
+      const y = SQRT3_2 * j;
+      const iMin = Math.floor(hx - R - j / 2) - 1, iMax = Math.ceil(hx + R - j / 2) + 1;
+      for (let i = iMin; i <= iMax; i++) {
+        const x = i + j / 2, dx = x - hx, dy = y - hy;
+        if (dx * dx + dy * dy > R * R) continue;
+        if (kind === "foundation-triangle-round") {
+          let a = Math.atan2(dy, dx); if (a < 0) a += Math.PI * 2;
+          if (Math.floor(a / (Math.PI / 3)) !== ((rot % 6) + 6) % 6) continue;
+        }
+        cols.push({ i, j });
+      }
+    }
+    return cols;
+  }
   const jMin = Math.floor(y0 / SQRT3_2) - 1, jMax = Math.ceil((y0 + CELL_COLUMNS) / SQRT3_2) + 1;
   for (let j = jMin; j <= jMax; j++) {
     const y = SQRT3_2 * j;
@@ -217,25 +280,39 @@ export function footprintColumns(kind: string, gx: number, gy: number, rot: numb
 
 /* ── structural support: foundational coverage ─────────── */
 export const FOUNDATION_COVERAGE_TILES = 2; // Nigel: two tiles out from its base
-const VERTICAL = ["wall", "door", "window", "corner-post"];
-const isCeiling = (kind: string) => kind === "floor" || kind.startsWith("roof");
+const VERTICAL = ["wall", "door", "window", "corner-post",
+  "wall-triangle-round", "door-triangle-round", "window-triangle-round", "corner-post-triangle-round"];
+const isRoundVertical = (kind: string) => kind.endsWith("-triangle-round") && VERTICAL.includes(kind);
+const isPost = (kind: string) => kind === "corner-post" || kind === "corner-post-triangle-round";
+const isCeiling = (kind: string) => kind === "floor" || kind === "floor-triangle-round" || kind.startsWith("roof");
 type PieceLike = { id?: number; kind: string; gx: number; gy: number; level: number; rot: number };
 const asPiece = (p: Row): PieceLike => ({ id: p.id, kind: p.kind, gx: Number(p.gx), gy: Number(p.gy), level: Number(p.level), rot: Number(p.rot) });
-/** Wall segment endpoints on grid points; rot 0/1/2/3 = north/east/south/west edge. */
+/** Wall segment endpoints in cell units; square rot 0/1/2/3 =
+ *  north/east/south/west edge. A round-triangle wall stands on
+ *  outer edge rot of the hexagonal room whose hub is the cell
+ *  centre: endpoints are hub + corner rot and hub + corner
+ *  rot+1, corners one cell out at 60-degree steps. */
+const roundCorner = (gx: number, gy: number, k: number): [number, number] => {
+  const a = ((k % 6) + 6) % 6 * Math.PI / 3;
+  return [gx + 0.5 + Math.cos(a), gy + 0.5 + Math.sin(a)];
+};
 function wallSegment(p: PieceLike): [number, number][] {
   const { gx, gy, rot } = p;
+  if (isRoundVertical(p.kind)) return [roundCorner(gx, gy, rot), roundCorner(gx, gy, rot + 1)];
   return rot === 0 ? [[gx, gy + 1], [gx + 1, gy + 1]]
     : rot === 1 ? [[gx + 1, gy], [gx + 1, gy + 1]]
     : rot === 2 ? [[gx, gy], [gx + 1, gy]]
     : [[gx, gy], [gx, gy + 1]];
 }
 const postPoint = (p: PieceLike): [number, number] =>
-  [p.gx + (p.rot === 1 || p.rot === 2 ? 1 : 0), p.gy + (p.rot === 0 || p.rot === 1 ? 1 : 0)];
-const segKey = (s: [number, number][]) => s.map((q) => q.join(",")).sort().join("|");
+  p.kind === "corner-post-triangle-round" ? roundCorner(p.gx, p.gy, p.rot)
+  : [p.gx + (p.rot === 1 || p.rot === 2 ? 1 : 0), p.gy + (p.rot === 0 || p.rot === 1 ? 1 : 0)];
+const segKey = (s: [number, number][]) => s.map((q) => q.map((v) => Math.round(v * 1000)).join(",")).sort().join("|");
 const cellEdgeKeys = (gx: number, gy: number) => [0, 1, 2, 3].map((rot) => segKey(wallSegment({ kind: "wall", gx, gy, level: 0, rot })));
 /** Cells a piece stands over: a wall's edge is shared by two cells,
  *  a corner post's point by four — coverage reads the nearer cell. */
 function cellsUnder(p: PieceLike): [number, number][] {
+  if (isRoundVertical(p.kind) || p.kind === "floor-triangle-round") return [[p.gx, p.gy]];
   if (p.kind === "corner-post") {
     const [px, py] = postPoint(p);
     return [[px - 1, py - 1], [px, py - 1], [px - 1, py], [px, py]];
@@ -255,19 +332,44 @@ function tilesOut(p: PieceLike, foundationCells: [number, number][]): number {
   return best;
 }
 function verticalsAttach(a: PieceLike, b: PieceLike): boolean {
-  const ptsA = a.kind === "corner-post" ? [postPoint(a)] : wallSegment(a);
-  const ptsB = b.kind === "corner-post" ? [postPoint(b)] : wallSegment(b);
-  return ptsA.some(([x, y]) => ptsB.some(([u, v]) => x === u && y === v));
+  const ptsA = isPost(a.kind) ? [postPoint(a)] : wallSegment(a);
+  const ptsB = isPost(b.kind) ? [postPoint(b)] : wallSegment(b);
+  return ptsA.some(([x, y]) => ptsB.some(([u, v]) => Math.abs(x - u) < 1e-6 && Math.abs(y - v) < 1e-6));
 }
 /** What holds this piece up, given the already-supported pieces —
  *  or null when nothing does. Coverage is checked by the caller. */
 function attachmentVia(p: PieceLike, supported: PieceLike[], foundationCells: [number, number][]): string | null {
   if (p.kind.startsWith("foundation")) return "its own foundation base";
-  if (p.kind === "alchemy-shrine") return "its own ground";
+  if (p.kind === "alchemy-shrine" || p.kind === "root-tendril" || p.kind === "steps") return "its own ground";
+  if (p.kind === "steps") return "its own ground";
+  if (p.kind === "corbel") {
+    // A diagonal bracket: it must bite a supported wall of its
+    // own cell at its level or the level below.
+    return supported.some((s) => VERTICAL.includes(s.kind) && !isPost(s.kind)
+      && s.gx === p.gx && s.gy === p.gy && (s.level === p.level || s.level === p.level - 1))
+      ? "bites a supported wall" : null;
+  }
   if (isCeiling(p.kind)) {
+    if (p.kind === "floor-triangle-round") {
+      // Caps one sector: attaches to that sector's outer wall,
+      // or to a neighbouring sector floor of the same hub.
+      for (const s of supported) {
+        if (isRoundVertical(s.kind) && !isPost(s.kind) && s.gx === p.gx && s.gy === p.gy
+          && s.level === p.level && s.rot === p.rot) return "attaches to the round wall";
+        if (s.kind === "floor-triangle-round" && s.gx === p.gx && s.gy === p.gy
+          && s.level === p.level && s.id !== p.id) return "attaches to another round floor";
+      }
+      return null;
+    }
+    if (p.kind === "roof-spire-shingle") {
+      // A spire centred on the hub caps a round room: it stands
+      // on the ring of round walls at its level.
+      if (supported.some((s) => isRoundVertical(s.kind) && !isPost(s.kind)
+        && s.gx === p.gx && s.gy === p.gy && s.level === p.level)) return "stands on the round wall ring";
+    }
     const edges = cellEdgeKeys(p.gx, p.gy);
     for (const s of supported) {
-      if (VERTICAL.includes(s.kind) && s.kind !== "corner-post" && s.level === p.level
+      if (VERTICAL.includes(s.kind) && !isPost(s.kind) && s.level === p.level
         && edges.includes(segKey(wallSegment(s)))) return "attaches to a wall";
       if (isCeiling(s.kind) && s.level === p.level && s.id !== p.id
         && Math.abs(s.gx - p.gx) + Math.abs(s.gy - p.gy) === 1) return "attaches to another ceiling";
@@ -281,15 +383,18 @@ function attachmentVia(p: PieceLike, supported: PieceLike[], foundationCells: [n
       return "stands on the foundation";
     for (const s of supported) {
       if (isCeiling(s.kind) && s.level === p.level - 1) {
-        if (p.kind === "corner-post") {
+        if (isRoundVertical(p.kind) && s.kind === "floor-triangle-round"
+          && s.gx === p.gx && s.gy === p.gy && (isPost(p.kind) || s.rot === p.rot))
+          return "stands on a supported round floor";
+        if (isPost(p.kind)) {
           const [px, py] = postPoint(p);
           if (px >= s.gx && px <= s.gx + 1 && py >= s.gy && py <= s.gy + 1) return "stands on a supported ceiling";
-        } else if (cellEdgeKeys(s.gx, s.gy).includes(segKey(wallSegment(p)))) return "stands on a supported ceiling edge";
+        } else if (!isRoundVertical(p.kind) && cellEdgeKeys(s.gx, s.gy).includes(segKey(wallSegment(p)))) return "stands on a supported ceiling edge";
       }
       if (VERTICAL.includes(s.kind) && s.id !== p.id) {
         // Stacked on the same segment/point one level down, or
         // attached side-to-side at the same level (shared corner).
-        const stacked = s.level === p.level - 1 && (p.kind === "corner-post" || s.kind === "corner-post"
+        const stacked = s.level === p.level - 1 && (isPost(p.kind) || isPost(s.kind)
           ? verticalsAttach(p, s) && p.gx === s.gx && p.gy === s.gy && p.rot === s.rot && p.kind === s.kind
           : segKey(wallSegment(p)) === segKey(wallSegment(s)));
         if (stacked) return "stands on a supported wall";
@@ -312,7 +417,7 @@ function attachmentVia(p: PieceLike, supported: PieceLike[], foundationCells: [n
 function supportedPieces(pieces: PieceLike[]): PieceLike[] {
   const foundationCells = pieces.filter((p) => p.kind.startsWith("foundation"))
     .map((p) => [p.gx, p.gy] as [number, number]);
-  const supported = pieces.filter((p) => p.kind.startsWith("foundation") || p.kind === "alchemy-shrine");
+  const supported = pieces.filter((p) => p.kind.startsWith("foundation") || p.kind === "alchemy-shrine" || p.kind === "root-tendril" || p.kind === "steps");
   let grew = true;
   while (grew) {
     grew = false;
@@ -332,7 +437,7 @@ export function stabilityOf(distanceTiles: number, level: number): { steps: numb
   return { steps, colour: steps >= 3 ? "green" : steps === 2 ? "yellow" : "red" };
 }
 function pieceStability(p: PieceLike, foundationCells: [number, number][]) {
-  if (p.kind.startsWith("foundation") || p.kind === "alchemy-shrine")
+  if (p.kind.startsWith("foundation") || p.kind === "alchemy-shrine" || p.kind === "root-tendril" || p.kind === "steps")
     return { distanceTiles: 0, steps: 4, colour: "green" as StabilityColour };
   const d = foundationCells.length ? tilesOut(p, foundationCells) : 99;
   return { distanceTiles: d, ...stabilityOf(d, p.level) };
@@ -345,13 +450,15 @@ function footingPiece(p: PieceLike, pieces: PieceLike[]): PieceLike | null {
   for (const s of pieces) {
     if (s.id === p.id) continue;
     if (isCeiling(s.kind) && s.level === p.level - 1) {
-      if (p.kind === "corner-post") {
+      if (isRoundVertical(p.kind) && s.kind === "floor-triangle-round"
+        && s.gx === p.gx && s.gy === p.gy && (isPost(p.kind) || s.rot === p.rot)) return s;
+      if (isPost(p.kind)) {
         const [px, py] = postPoint(p);
         if (px >= s.gx && px <= s.gx + 1 && py >= s.gy && py <= s.gy + 1) return s;
-      } else if (cellEdgeKeys(s.gx, s.gy).includes(segKey(wallSegment(p)))) return s;
+      } else if (!isRoundVertical(p.kind) && cellEdgeKeys(s.gx, s.gy).includes(segKey(wallSegment(p)))) return s;
     }
     if (VERTICAL.includes(s.kind) && s.level === p.level - 1) {
-      const stacked = (p.kind === "corner-post" || s.kind === "corner-post")
+      const stacked = (isPost(p.kind) || isPost(s.kind))
         ? p.gx === s.gx && p.gy === s.gy && p.rot === s.rot && p.kind === s.kind
         : segKey(wallSegment(p)) === segKey(wallSegment(s));
       if (stacked) return s;
@@ -365,8 +472,8 @@ export interface Support {
   distanceTiles: number | null; via?: string; reason?: string;
 }
 export function supportVerdict(candidate: PieceLike, buildingPieces: PieceLike[]): Support {
-  if (candidate.kind.startsWith("foundation") || candidate.kind === "alchemy-shrine")
-    return { ok: true, verdict: "supported", colour: "green", stability: 4, distanceTiles: 0, via: candidate.kind === "alchemy-shrine" ? "its own ground" : "its own foundation base" };
+  if (candidate.kind.startsWith("foundation") || candidate.kind === "alchemy-shrine" || candidate.kind === "root-tendril" || candidate.kind === "steps")
+    return { ok: true, verdict: "supported", colour: "green", stability: 4, distanceTiles: 0, via: candidate.kind.startsWith("foundation") ? "its own foundation base" : "its own ground" };
   const foundationCells = buildingPieces.filter((p) => p.kind.startsWith("foundation"))
     .map((p) => [p.gx, p.gy] as [number, number]);
   if (!foundationCells.length)
@@ -420,9 +527,11 @@ export function quotePiece(owner: string, kind: string, gx: number, gy: number, 
   const empty: Quote = { ok: false, wood: 0, stone: 0, fillEighths: 0, datumEighths: 0, gapEighths: 0, territories: [], footprint: [], shortfall: { wood: 0, stone: 0 },
     support: { ok: false, verdict: "no-foundation", colour: "red", stability: 0, distanceTiles: null } };
   if (!base) return { ...empty, reason: `No such piece: ${kind}` };
+  const rotMax = kind.endsWith("-triangle-round") ? 5 : kind === "root-tendril" ? 7 : 3;
+  if (rot < 0 || rot > rotMax) return { ...empty, reason: `That piece turns 0..${rotMax}, not ${rot}.` };
   const conflict = slotConflict(owner, kind, gx, gy, level, rot);
   if (conflict) return { ...empty, reason: conflict };
-  const groundKind = kind.startsWith("foundation") || kind === "alchemy-shrine";
+  const groundKind = kind.startsWith("foundation") || kind === "alchemy-shrine" || kind === "root-tendril" || kind === "steps";
   let footprint: Quote["footprint"] = [];
   let territories: Quote["territories"] = [];
   let fill = 0, datum = 0;
@@ -504,16 +613,21 @@ function slotConflict(owner: string, kind: string, gx: number, gy: number, level
   const pieces = all("SELECT * FROM snap_pieces WHERE owner_key = ? AND gx = ? AND gy = ? AND level = ?", owner, gx, gy, level);
   for (const pc of pieces) {
     if (kind.startsWith("foundation") && String(pc.kind).startsWith("foundation")) {
-      if (kind === "foundation-square" || pc.kind === "foundation-square") return "A foundation already stands in that cell.";
-      if (Math.abs(rot - Number(pc.rot)) !== 2) return "That triangle half already stands there.";
+      if (kind === "foundation-triangle-round" && pc.kind === "foundation-triangle-round") {
+        if (Number(pc.rot) === rot) return "That round triangle already stands there — six sectors make the round room.";
+      } else if (kind === "foundation-triangle" && pc.kind === "foundation-triangle") {
+        if (Math.abs(rot - Number(pc.rot)) !== 2) return "That triangle half already stands there.";
+      } else return "A foundation already stands in that cell.";
     }
     if ((kind === "wall" || kind === "door" || kind === "window") && ["wall", "door", "window"].includes(pc.kind) && Number(pc.rot) === rot)
       return "That edge already carries a wall piece.";
+    if (isRoundVertical(kind) && !isPost(kind) && isRoundVertical(String(pc.kind)) && !isPost(String(pc.kind)) && Number(pc.rot) === rot)
+      return "That round edge already carries a wall piece.";
     if (kind.startsWith("roof") && String(pc.kind).startsWith("roof")) {
       if (!kind.includes("triangle") || !String(pc.kind).includes("triangle") || Number(pc.rot) === rot)
         return "A roof piece already covers that cell.";
     }
-    if (kind === pc.kind && ["floor", "alchemy-shrine", "nest", "corner-post"].includes(kind) && Number(pc.rot) === rot)
+    if (kind === pc.kind && ["floor", "floor-triangle-round", "alchemy-shrine", "nest", "corner-post", "corner-post-triangle-round", "roof-spire-shingle", "root-tendril", "steps", "corbel", "hearth", "attunement-shrine", "awokin-forge", "storage-chest", "mailbox"].includes(kind) && Number(pc.rot) === rot)
       return `A ${kind} already stands there.`;
   }
   // The neighbouring cell's opposite edge is the same physical edge.
@@ -628,15 +742,24 @@ export function placePiece(owner: string, a: { kind: string; skin: string; gx: n
   // (extending the flat plane); otherwise it founds a new building.
   if (a.kind.startsWith("foundation") && !buildingId) {
     const adj = one(`SELECT building_id AS b FROM snap_pieces WHERE owner_key = ? AND kind LIKE 'foundation%'
-      AND ABS(gx - ?) + ABS(gy - ?) = 1 AND building_id IS NOT NULL LIMIT 1`, owner, a.gx, a.gy);
+      AND ABS(gx - ?) + ABS(gy - ?) <= 1 AND building_id IS NOT NULL LIMIT 1`, owner, a.gx, a.gy);
     if (adj) buildingId = Number(adj.b);
   }
-  if (!a.kind.startsWith("foundation") && a.kind !== "alchemy-shrine" && !buildingId)
+  if (!a.kind.startsWith("foundation") && a.kind !== "alchemy-shrine" && a.kind !== "root-tendril" && a.kind !== "steps" && !buildingId)
     buildingId = bestBuildingFor(owner, a.kind, a.gx, a.gy, a.level, a.rot);
   // Structural support (foundational coverage, two tiles out,
   // ceiling/wall attachment) is judged in the quote below and
   // refuses there with its reason spoken.
   const q = quotePiece(owner, a.kind, a.gx, a.gy, a.level, a.rot, buildingId);
+  if (a.kind === "alchemy-shrine" && !buildingId) {
+    // Containment grammar: a contents piece counts for the house
+    // it stands in/on (same building), and an alchemy shrine on
+    // the ground beside a house (within one cell of its
+    // foundation) counts for that house too.
+    const adj = one(`SELECT building_id AS b FROM snap_pieces WHERE owner_key = ? AND kind LIKE 'foundation%'
+      AND ABS(gx - ?) <= 1 AND ABS(gy - ?) <= 1 AND building_id IS NOT NULL LIMIT 1`, owner, a.gx, a.gy);
+    if (adj) buildingId = Number(adj.b);
+  }
   if (!q.ok) return { ok: false as const, reason: q.reason ?? "That piece cannot stand there." };
   if (q.shortfall.wood || q.shortfall.stone)
     return { ok: false as const, reason: `Short ${q.shortfall.wood} wood and ${q.shortfall.stone} stone for that piece.`, quote: q };
@@ -811,6 +934,145 @@ export function flattenOrders(owner: string) {
 }
 
 /* ── homes ─────────────────────────────────────────────── */
+/* ── EVERY HOUSE A HALL OF HEROES IN KIND (Nigel, 2026-12-27:
+   "instead of having a set building for the hall of heros we can
+   allow a tender to mark any of their building as the hall of
+   champions it just needs room for each awokin, a hearth, an
+   attunement shrine and awokin forge" + "each house is a hall
+   of heroes they just have different levels of rooms and
+   functionality based on the furniture and crafting tables
+   inside each house").
+
+   ONE authority: deriveHouseFunctions reckons a house's
+   functions from its standing contents. The building card, the
+   designation check, the benefits and the pause reasons all
+   read this reckoning — no second copy anywhere.
+
+   Containment grammar (plain): a contents piece counts for the
+   house whose building it was placed in/on (standing on its
+   foundation or a supported floor of it); an alchemy shrine on
+   the ground within one cell of the foundation counts too.
+   Adding or demolishing furniture changes function live.
+
+   Marking = naming the Tender's CHIEF house. Lesser houses
+   function fully at their furniture level unmarked; designation
+   adds champion law only. Requirements lapse -> benefits PAUSE
+   with the reason spoken; nothing decays, no punishment. */
+export const HOUSE_FUNCTIONS: { key: string; piece: string; label: string; grants: string }[] = [
+  { key: "rest", piece: "hearth", label: "Hearth", grants: "warmth and rest recovery for residents" },
+  { key: "attune", piece: "attunement-shrine", label: "Attunement shrine", grants: "attune dark matter into an element" },
+  { key: "forge", piece: "awokin-forge", label: "Awokin forge", grants: "forge wood and stone back into dark matter" },
+  { key: "transmute", piece: "alchemy-shrine", label: "Alchemy shrine", grants: "transmute dark matter into wood or stone" },
+  { key: "room", piece: "nest", label: "Nest", grants: "room for one more resident" },
+  { key: "store", piece: "storage-chest", label: "Storage chest", grants: "the house store holds wood and stone" },
+  { key: "mail", piece: "mailbox", label: "Mailbox", grants: "resource mail sent and claimed at this house" },
+];
+export const FORGE_COST = { wood: 8, stone: 8, dark: 10 }; // KEEPER
+export const ATTUNE_COST = { dark: 4, points: 6 }; // KEEPER
+
+export function deriveHouseFunctions(standing: Row[], house: {
+  isHome: boolean; capacity: number; residentCount: number; isChief: boolean;
+}) {
+  const functions = HOUSE_FUNCTIONS.map((f) => ({
+    ...f, count: standing.filter((p) => p.kind === f.piece).length,
+    present: standing.some((p) => p.kind === f.piece),
+  }));
+  const has = (key: string) => functions.find((f) => f.key === key)!.present;
+  const roomOk = house.isHome && house.capacity > 0 && house.residentCount <= house.capacity;
+  const checklist = [
+    { key: "room", label: "Room for each housed Awokin", ok: roomOk,
+      detail: !house.isHome ? "not a home yet — enclose, door and roof it"
+        : house.residentCount > house.capacity ? `${house.residentCount} housed, room for ${house.capacity}`
+        : `room for ${house.capacity}, ${house.residentCount} housed` },
+    { key: "rest", label: "A hearth", ok: has("rest"), detail: has("rest") ? "hearth standing" : "no hearth inside" },
+    { key: "attune", label: "An attunement shrine", ok: has("attune"), detail: has("attune") ? "shrine standing" : "no attunement shrine inside" },
+    { key: "forge", label: "An Awokin forge", ok: has("forge"), detail: has("forge") ? "forge standing" : "no Awokin forge inside" },
+  ];
+  const missing = checklist.filter((c) => !c.ok).map((c) => c.label.toLowerCase());
+  return {
+    functions, checklist, missing,
+    benefitsActive: house.isChief && missing.length === 0,
+  };
+}
+
+/** The Tender's chief house (marked Hall of Champions), reckoned
+ *  live, or null. Champion law reads this and nothing else. */
+export function chiefHall(owner: string) {
+  ensureBuildTables(); settleBuild(owner);
+  const b = one("SELECT * FROM snap_buildings WHERE owner_key = ? AND hall_chief = 1", owner);
+  return b ? buildingView(owner, b) : null;
+}
+export function markHallOfChampions(owner: string, buildingId: number) {
+  ensureBuildTables(); settleBuild(owner);
+  const b = one("SELECT * FROM snap_buildings WHERE id = ? AND owner_key = ?", buildingId, owner);
+  if (!b) return { ok: false as const, reason: "No such building of yours." };
+  const view = buildingView(owner, b);
+  if (view.hallMissing.length)
+    return { ok: false as const, missing: view.hallMissing, checklist: view.hallChecklist,
+      reason: `This house cannot be marked Hall of Champions yet — it still needs ${view.hallMissing.join(", ")}.` };
+  const prev = one("SELECT id, name FROM snap_buildings WHERE owner_key = ? AND hall_chief = 1 AND id <> ?", owner, buildingId);
+  run("UPDATE snap_buildings SET hall_chief = 0 WHERE owner_key = ?", owner);
+  run("UPDATE snap_buildings SET hall_chief = 1 WHERE id = ?", buildingId);
+  const name = view.name || `${view.kind} ${view.id}`;
+  return { ok: true as const, movedFrom: prev ? (prev.name || `building ${prev.id}`) : null,
+    message: prev
+      ? `${name} is now your Hall of Champions. The mark moves from ${prev.name || `building ${prev.id}`}, which stands as an ordinary house again.`
+      : `${name} is now your Hall of Champions.`,
+    building: buildingView(owner, one("SELECT * FROM snap_buildings WHERE id = ?", buildingId)!) };
+}
+export function unmarkHallOfChampions(owner: string, buildingId: number) {
+  ensureBuildTables();
+  const b = one("SELECT * FROM snap_buildings WHERE id = ? AND owner_key = ?", buildingId, owner);
+  if (!b) return { ok: false as const, reason: "No such building of yours." };
+  if (!b.hall_chief) return { ok: false as const, reason: "That house does not carry the mark." };
+  run("UPDATE snap_buildings SET hall_chief = 0 WHERE id = ?", buildingId);
+  return { ok: true as const, message: "The mark is lifted. The house stands as an ordinary house, its furniture still working.",
+    building: buildingView(owner, one("SELECT * FROM snap_buildings WHERE id = ?", buildingId)!) };
+}
+/** Champion law's one question: does this Awokin dwell in the
+ *  chief house while its benefits stand? */
+export function housedInChiefHall(owner: string, awakenedId: number): boolean {
+  const chief = chiefHall(owner);
+  if (!chief || !chief.hallBenefitsActive) return false;
+  return chief.residents.some((r: any) => r.awakenedId === awakenedId);
+}
+function houseFunction(owner: string, buildingId: number, key: string) {
+  const b = one("SELECT * FROM snap_buildings WHERE id = ? AND owner_key = ?", buildingId, owner);
+  if (!b) return { ok: false as const, reason: "No such building of yours." };
+  const view = buildingView(owner, b);
+  const fn = view.functions.find((f) => f.key === key)!;
+  if (!fn.present)
+    return { ok: false as const, reason: `No ${fn.label.toLowerCase()} stands in that house — build one inside and the house gains that work.` };
+  return { ok: true as const, view };
+}
+export function forgeMatter(owner: string, buildingId: number) {
+  settleBuild(owner);
+  const gate = houseFunction(owner, buildingId, "forge");
+  if (!gate.ok) return gate;
+  const p = purse(owner);
+  if (p.wood < FORGE_COST.wood || p.stone < FORGE_COST.stone)
+    return { ok: false as const, reason: `The forge takes ${FORGE_COST.wood} wood and ${FORGE_COST.stone} stone a working.` };
+  addRes(owner, -FORGE_COST.wood, -FORGE_COST.stone);
+  run("UPDATE tender_progress SET shadow_matter = shadow_matter + ? WHERE owner_key = ?", FORGE_COST.dark, owner);
+  return { ok: true as const, dark: FORGE_COST.dark, purse: purse(owner) };
+}
+export function attuneAtShrine(owner: string, buildingId: number, element: string) {
+  settleBuild(owner);
+  if (!["root", "tide", "sky", "stone", "fire"].includes(element))
+    return { ok: false as const, reason: "Name an element: root, tide, sky, stone or fire." };
+  const gate = houseFunction(owner, buildingId, "attune");
+  if (!gate.ok) return gate;
+  if (purse(owner).darkMatter < ATTUNE_COST.dark)
+    return { ok: false as const, reason: `The shrine takes ${ATTUNE_COST.dark} dark matter a working.` };
+  run("UPDATE tender_progress SET shadow_matter = shadow_matter - ? WHERE owner_key = ?", ATTUNE_COST.dark, owner);
+  run(`INSERT INTO aspect_attunement (owner_key, element, points, lifetime_gains, updated_at) VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT(owner_key, element) DO UPDATE SET points = points + excluded.points,
+      lifetime_gains = lifetime_gains + excluded.points, updated_at = excluded.updated_at`,
+    owner, element, ATTUNE_COST.points, ATTUNE_COST.points, Date.now());
+  const row = one("SELECT points FROM aspect_attunement WHERE owner_key = ? AND element = ?", owner, element);
+  return { ok: true as const, element, points: row?.points ?? ATTUNE_COST.points, purse: purse(owner) };
+}
+
 export function buildingView(owner: string, b: Row) {
   const pieces = all("SELECT * FROM snap_pieces WHERE building_id = ? ORDER BY id", b.id);
   const standing = pieces.filter((p) => p.state === "standing");
@@ -826,21 +1088,58 @@ export function buildingView(owner: string, b: Row) {
     const n = `${c.gx + [0, 1, 0, -1][rot]},${c.gy + [1, 0, -1, 0][rot]}`;
     if (!cells.has(n) && !edgeHas(c.gx, c.gy, rot)) enclosed = false;
   }
-  const doors = standing.filter((p) => p.kind === "door");
+  // A round room encloses by its 6 outer edges, not cell edges:
+  // a hub cell whose foundations are round triangles is enclosed
+  // when all 6 sectors stand and every outer edge carries a
+  // wall/window/door at ground level.
+  const roundHubs = new Map<string, Set<number>>();
+  for (const p of standing) if (p.kind === "foundation-triangle-round") {
+    const k = `${p.gx},${p.gy}`;
+    if (!roundHubs.has(k)) roundHubs.set(k, new Set());
+    roundHubs.get(k)!.add(Number(p.rot));
+  }
+  let roundEnclosed = roundHubs.size > 0;
+  for (const [k, sectors] of roundHubs) {
+    const [gx, gy] = k.split(",").map(Number);
+    if (sectors.size < 6) roundEnclosed = false;
+    for (let rot = 0; rot < 6; rot++)
+      if (!standing.some((p) => isRoundVertical(String(p.kind)) && !isPost(String(p.kind))
+        && Number(p.gx) === gx && Number(p.gy) === gy && Number(p.level) === 1 && Number(p.rot) === rot))
+        roundEnclosed = false;
+  }
+  if (roundHubs.size && [...roundHubs.keys()].every((k) => cellList.some((c) => `${c.gx},${c.gy}` === k)))
+    enclosed = roundEnclosed;
+  const doors = standing.filter((p) => p.kind === "door" || p.kind === "door-triangle-round");
   const roofCells = new Set(standing.filter((p) => String(p.kind).startsWith("roof")).map((p) => `${p.gx},${p.gy}`));
-  const roofed = cellList.length > 0 && cellList.every((c) => roofCells.has(`${c.gx},${c.gy}`));
+  const roundRoofed = [...roundHubs.keys()].every((k) => roofCells.has(k)
+    || standing.filter((p) => p.kind === "floor-triangle-round" && `${p.gx},${p.gy}` === k).length >= 6);
+  const roofed = cellList.length > 0 && cellList.every((c) => roofCells.has(`${c.gx},${c.gy}`) || roundHubs.has(`${c.gx},${c.gy}`)) && roundRoofed;
   const isHome = enclosed && roofed && doors.length > 0;
   const size = cellList.length;
   const kind = size <= 16 ? "house" : size <= 48 ? "fort" : "castle"; // KEEPER size bands, area-equivalent at 3-column cells
   const nests = standing.filter((p) => p.kind === "nest").length;
-  const capacity = isHome ? size + nests : 0; // KEEPER: one resident per 3-column cell, plus nests
+  // Room grammar (plain): one room per enclosed foundation cell
+  // (a 6-triangle round hub is one room), plus one per upper
+  // floor cell (6 triangle floors = one room). Capacity is
+  // rooms + nests, and only in a true home.
+  const roundRooms = [...roundHubs.values()].filter((sectors) => sectors.size === 6).length;
+  const upperFloors = standing.filter((p) => p.kind === "floor").length
+    + Math.floor(standing.filter((p) => p.kind === "floor-triangle-round").length / 6);
+  const rooms = Math.max(0, size - roundRooms) + roundRooms + upperFloors;
+  const capacity = isHome ? rooms + nests : 0; // KEEPER
   const residents = all(`SELECT r.awakened_id AS awakenedId, a.name FROM home_residents r
     JOIN awakened a ON a.id = r.awakened_id WHERE r.building_id = ?`, b.id);
   const permitted = all("SELECT awakened_id AS awakenedId FROM home_permissions WHERE building_id = ?", b.id).map((r) => r.awakenedId);
+  const reckoning = deriveHouseFunctions(standing, {
+    isHome, capacity, residentCount: residents.length, isChief: !!b.hall_chief,
+  });
   return {
     id: b.id, name: b.name, skin: b.skin, datumEighths: b.datum_eighths,
     cells: size, kind, level: 1 + Math.floor(size / 16), enclosed, roofed,
-    isHome, capacity, residents, permitted,
+    isHome, capacity, residents, permitted, rooms, nests,
+    isChief: !!b.hall_chief, functions: reckoning.functions,
+    hallChecklist: reckoning.checklist, hallMissing: reckoning.missing,
+    hallBenefitsActive: reckoning.benefitsActive,
     storeWood: b.store_wood, storeStone: b.store_stone,
     upkeepPaidUntil: b.upkeep_paid_until,
     upkeepCost: { wood: Math.max(1, Math.ceil(size / 4)), stone: Math.max(1, Math.ceil(size / 4)) }, // KEEPER per period, area-equivalent
@@ -927,7 +1226,7 @@ function doorPermitted(buildingId: number, awakenedId: number | null): boolean {
 }
 export function useDoor(owner: string, pieceId: number, awakenedId: number | null, act: "open" | "shut" | "enter" | "exit", enemy = false) {
   settleBuild(owner);
-  const pc = one("SELECT * FROM snap_pieces WHERE id = ? AND owner_key = ? AND kind = 'door' AND state = 'standing'", pieceId, owner);
+  const pc = one("SELECT * FROM snap_pieces WHERE id = ? AND owner_key = ? AND kind IN ('door','door-triangle-round') AND state = 'standing'", pieceId, owner);
   if (!pc) return { ok: false as const, reason: "No standing door there." };
   const permitted = !enemy && doorPermitted(Number(pc.building_id), awakenedId);
   if (act === "open" || act === "shut") {
@@ -958,6 +1257,8 @@ export function restAtHome(owner: string, awakenedId: number) {
   if (Number(b.upkeep_paid_until) < Date.now())
     return { ok: false as const, reason: "The home's upkeep stands unpaid — its bonuses wait on tending. Nothing decays; pay when you choose." };
   const view = buildingView(owner, b);
+  if (!view.functions.find((f) => f.key === "rest")!.present)
+    return { ok: false as const, reason: "No hearth stands in that house — warmth and rest come from a hearth inside." };
   const charges = Math.min(view.capacity, Number(st.rested_charges) + 1);
   run("UPDATE awokin_home_state SET rested_charges = ?, last_rest_at = ? WHERE awakened_id = ?", charges, Date.now(), awakenedId);
   // Recovery: field HP mends twice as fast at home (KEEPER +4 a rest).
@@ -990,6 +1291,8 @@ export function payUpkeep(owner: string, buildingId: number) {
 export function homeStore(owner: string, buildingId: number, wood: number, stone: number, deposit: boolean) {
   const b = one("SELECT * FROM snap_buildings WHERE id = ? AND owner_key = ?", buildingId, owner);
   if (!b) return { ok: false as const, reason: "No such building of yours." };
+  const gate = houseFunction(owner, buildingId, "store");
+  if (!gate.ok) return gate;
   wood = Math.max(0, Math.floor(wood)); stone = Math.max(0, Math.floor(stone));
   if (deposit) {
     const p = purse(owner);
@@ -1061,6 +1364,12 @@ export function quarry(owner: string, i: number, j: number, awakenedId?: number 
 }
 export function sendResourceMail(owner: string, toName: string, wood: number, stone: number, note: string) {
   settleBuild(owner);
+  // Mail is a house function now: a mailbox standing in any of
+  // the Tender's houses carries their resource mail.
+  const hasMailbox = all("SELECT id FROM snap_buildings WHERE owner_key = ?", owner)
+    .some((b) => buildingView(owner, b).functions.find((f) => f.key === "mail")!.present);
+  if (!hasMailbox)
+    return { ok: false as const, reason: "No mailbox stands in any of your houses — build one inside a house and its mail is yours." };
   wood = Math.max(0, Math.floor(wood)); stone = Math.max(0, Math.floor(stone));
   if (!wood && !stone) return { ok: false as const, reason: "Mail carries wood, stone, or both." };
   const tender = one("SELECT id, tender_name AS name FROM tenders WHERE LOWER(tender_name) = LOWER(?)", toName.trim());

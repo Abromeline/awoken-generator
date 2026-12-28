@@ -110,7 +110,7 @@ import starfallMeteorSheet from "./assets/effects/starfall-meteor-sheet.png";
 import { FX_POOL_3D, FX_BURST, FX_DISSOLVE, FX_METEOR, FX_ORBIT_SHARDS, ELEMENT_FX, burstSpecs, dissolveSpecs, purifySpecs, PURIFY_GLOW, fxAt, orbitShardAt, ringAt, clampFx, faceForElement, type FxSpec, webNodeAt, webLinks, ARC_TRACE_BACK } from "./matterFx";
 import type { MovementBuffers } from "./movementStream";
 import type { SnapBuildState } from "./api";
-import { buildSnapGroup, ghostGroup, snapSignature, CELL as BUILD_CELL } from "./snapBuild3d";
+import { buildSnapGroup, ghostGroup, snapSignature, championsHallGroup, rotCountFor, CELL as BUILD_CELL } from "./snapBuild3d";
 import { buildGhost, buildHands, onBuildGhost } from "./buildGhost";
 import { orderPrediction } from "./orderPrediction";
 import shrubArt from "./assets/shrubs/shrub.png";
@@ -774,6 +774,7 @@ function seatBuildingArt(type: string, row: { status?: string; readyAt?: string 
   if (type === "hall-of-champions") return ""; // GN mesh stands, no sprite (Nigel, 2026-12-26)
   if (type === "dream-weed") return dreamWeedStageImage(row ?? { status: "active" });
   if (type === "attunement-shrine") return "";
+  if (type === "hall-of-champions") return ""; // composed of build-system snap pieces, no sprite
   return buildingImage(type);
 }
 
@@ -3038,7 +3039,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
       if (buildGhost.active) {
         const dir = e.deltaY < 0 ? 1 : -1;
         if (e.shiftKey) {
-          buildGhost.rot = (buildGhost.rot + dir + 4) % 4;
+          const rc = rotCountFor(buildGhost.kind); buildGhost.rot = (buildGhost.rot + dir + rc) % rc;
           buildGhost.manualRot = true;
         } else if (!buildGhost.kind.startsWith("foundation") && buildGhost.kind !== "alchemy-shrine"
             && !["plant-tree", "cut-tree", "quarry-stone"].includes(buildGhost.kind)) {
@@ -3334,6 +3335,15 @@ function ghostCellAt(rt: Runtime, host: HTMLElement, px: number, py: number): bo
       rot = d.indexOf(Math.min(...d));
     } else if (buildGhost.kind === "corner-post") {
       rot = fx > 0.5 ? (fy > 0.5 ? 1 : 2) : (fy > 0.5 ? 0 : 3);
+    } else if (buildGhost.kind.endsWith("-triangle-round")) {
+      // The sector/edge/corner the pointer stands in, around the hub.
+      let a = Math.atan2(fy - 0.5, fx - 0.5); if (a < 0) a += Math.PI * 2;
+      rot = buildGhost.kind.startsWith("corner-post")
+        ? Math.round(a / (Math.PI / 3)) % 6
+        : Math.floor(a / (Math.PI / 3)) % 6;
+    } else if (buildGhost.kind === "root-tendril") {
+      let a = Math.atan2(fy - 0.5, fx - 0.5) + Math.PI / 2; if (a < 0) a += Math.PI * 2;
+      rot = Math.round(a / (Math.PI / 4)) % 8;
     }
     if (rot !== buildGhost.rot) { buildGhost.rot = rot; changed = true; }
   }
@@ -5165,9 +5175,10 @@ function updateStills(rt: Runtime, p: VoxelLand3DProps, loader: THREE.TextureLoa
       continue;
     }
     if (t.building === "hall-of-champions") {
-      const row: any = buildingRowByTile.get(t.id);
-      const frac = row?.status === "building" ? 0.45 : 1;
-      rt.stillGroup.add(buildChampionsHall(gt.cx, gt.cy, hexZ(gt.crown) - 0.1, t.id * 31 + 7, row?.level ?? 4, frac));
+      const row = buildingRowByTile.get(t.id);
+      const readyAt = row?.readyAt ? Date.parse(row.readyAt) : 0;
+      const buildFrac = row?.status === "building" && readyAt > Date.now() ? 0.55 : 1;
+      rt.stillGroup.add(championsHallGroup(gt.cx, gt.cy, gt.crown, 4, buildFrac));
       continue;
     }
     const url = seatBuildingArt(t.building, buildingRowByTile.get(t.id));
