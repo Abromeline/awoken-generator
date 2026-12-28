@@ -214,7 +214,7 @@ let seatStats = null;
 for (let i = 0; i < 60; i++) {
   const st = await page.evaluate(() => ({
     v08: !!window.__v08,
-    party: !!document.querySelector("[data-party-panel]"),
+    party: !!document.querySelector("[data-party-menu-button]"),
     curtain: !!document.querySelector(".terrain-curtain"), rafQ: window.__rafQueue?.length ?? -1,
     stats: (() => { try { const x = window.__v08?.stats(); return x ? { tiles: x.tiles, chunks: x.chunks, queued: x.queued, figures: x.figures, detail: x.detail } : null; } catch { return null; } })(),
   })).catch(() => null);
@@ -341,6 +341,7 @@ console.log("§C party panel above Companies button");
 
 /* §B form both ways */
 console.log("§B form company — Choose Awokin, then From Party");
+await clickSel("[data-party-menu-button]");
 await clickSel("[data-companies-button]");
 await clickSel("[data-form-company]");
 {
