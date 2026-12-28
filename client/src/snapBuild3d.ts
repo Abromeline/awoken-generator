@@ -247,7 +247,7 @@ function sectorShape(rot: number): THREE.Shape {
 function limb(a: THREE.Vector3, b: THREE.Vector3, r0: number, r1: number,
   material: THREE.Material, role = ""): THREE.Mesh {
   const dir = b.clone().sub(a), len = dir.length();
-  const m = new THREE.Mesh(new THREE.CylinderGeometry(r1, r0, len, 7), material);
+  const m = new THREE.Mesh(new THREE.CylinderGeometry(r1, r0, len, 7, 1, true), material);
   m.position.copy(a).add(b).multiplyScalar(0.5);
   m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize());
   m.castShadow = true; m.receiveShadow = true;
@@ -302,7 +302,8 @@ function foundationGroup(p: SnapPiece): THREE.Group {
   const foundTop = mat(p.skin, foundKind === "stone" ? "flag" : foundKind, CELL_W, CELL_W);
   const foundExtrude: THREE.Material[] = [mat(p.skin, foundKind === "stone" ? "flag" : foundKind, 1, 1), mat(p.skin, foundKind, 1, 1)];
   const fillMat = mat(p.skin, p.kind.endsWith("-plank") ? "timber" : "stone", 0.55, 0.55);
-  for (const c of p.footprint) {
+  const raised = p.kind === "foundation-pillar" || p.kind === "foundation-dock";
+  for (const c of raised ? [] : p.footprint) {
     const topZ = hexZ(c.top / 8);
     const h = Math.max(0.02, datumZ - topZ);
     const geo = new THREE.CylinderGeometry(HEX_EDGE, HEX_EDGE, h, 6);
@@ -356,6 +357,37 @@ function foundationGroup(p: SnapPiece): THREE.Group {
     m.position.set(x, y, datumZ); m.castShadow = true; m.receiveShadow = true;
     m.userData.snapPart = "foundation-slab";
     g.add(m);
+  } else if (raised) {
+    // Raised pillar / dock foundation: the same thick slab
+    // top at the same plane (walls stand true), carried on
+    // pillars or pier posts with air underneath — no stepped
+    // fill. Dock wears plank decking and pier rails.
+    const dock = p.kind === "foundation-dock";
+    const slab = box(CELL_W, CELL_W, FOUND_H,
+      [foundSide, foundSide, foundSide, foundSide,
+       dock ? mat(p.skin, "floor", CELL_W, CELL_W) : foundTop,
+       mat(p.skin, "stone", CELL_W, CELL_W)],
+      x, y, datumZ + FOUND_H / 2);
+    slab.userData.snapPart = "foundation-slab";
+    g.add(slab);
+    const legM = dock ? mat(p.skin, "timber", 0.2, 1.4) : mat(p.skin, "stone", 0.3, 1.4);
+    for (const [lx, ly] of [[-1, -1], [1, -1], [1, 1], [-1, 1]] as const) {
+      const leg = box(dock ? 0.16 : 0.3, dock ? 0.16 : 0.3, 1.5, legM,
+        x + lx * (CELL_W / 2 - 0.22), y + ly * (CELL_W / 2 - 0.22), datumZ - 0.72);
+      leg.userData.snapPart = dock ? "dock-pier" : "foundation-pillar-leg";
+      g.add(leg);
+    }
+    if (dock) {
+      for (const side of [-1]) {
+        const rail = box(CELL_W, 0.07, 0.07, mat(p.skin, "beam", CELL_W, 0.1), x, y + side * (CELL_W / 2 - 0.05), datumZ + FOUND_H + 0.72);
+        g.add(rail);
+        for (const lx of [-1, 1]) g.add(box(0.08, 0.08, 0.75, mat(p.skin, "timber", 0.1, 0.75),
+          x + lx * (CELL_W / 2 - 0.08), y + side * (CELL_W / 2 - 0.05), datumZ + FOUND_H + 0.37));
+      }
+    } else {
+      const brace = box(CELL_W - 0.3, 0.12, 0.16, mat(p.skin, "beam", CELL_W, 0.16), x, y, datumZ - 0.28);
+      g.add(brace);
+    }
   } else {
     const slab = box(CELL_W, CELL_W, FOUND_H,
       [foundSide, foundSide, foundSide, foundSide, foundTop, mat(p.skin, "stone", CELL_W, CELL_W)],
@@ -519,7 +551,7 @@ function corbelGroup(p: SnapPiece): THREE.Group {
   return g;
 }
 
-export interface SnapContext { roofNeighbours?: Set<string> }
+export interface SnapContext { roofNeighbours?: Set<string>; chimneySmoke?: boolean }
 function roofGroup(p: SnapPiece, ctx?: SnapContext): THREE.Group {
   const g = new THREE.Group();
   const { x, y } = cellCentre(p.gx, p.gy);
@@ -1048,9 +1080,322 @@ function furnitureGroup(p: SnapPiece): THREE.Group {
   g.add(local);
   return g;
 }
+
+/* ── GAP PIECES (Nigel, 2026-12-28 11:31: "fill the gaps in
+   our system with what we are missing from that list") —
+   the modern survival-crafter pieces the kit lacked. Same
+   grammar as the standing kit: edge pieces on cell edges,
+   cell pieces in the cell, hatch/glass cap like a floor,
+   roof trim caps a roof. Texture carries the detail (full
+   Poly Haven map sets via mat()); geometry is silhouette
+   and openings only, census in buildSnapGroup. Local frame:
+   x across, +y outward/rise direction, z up from floor. ── */
+export const GAP_EDGE_KINDS = ["half-wall", "low-wall", "arch-wall", "gable-end",
+  "gate", "double-door", "palisade-wall", "spike-wall", "barricade",
+  "crenellated-wall", "portcullis", "ladder", "awning", "balcony", "dormer"];
+export const GAP_CELL_KINDS = ["stairs", "spiral-stairs", "ramp", "chimney",
+  "beam-horizontal", "beam-diagonal", "watchtower-platform"];
+export const GAP_CEILING_KINDS = ["floor-hatch", "glass-floor",
+  "roof-ridge-cap", "roof-valley", "roof-corner"];
+const GAP_KINDS = [...GAP_EDGE_KINDS, ...GAP_CELL_KINDS, ...GAP_CEILING_KINDS, "beam-vertical"];
+
+function gapPieceGroup(p: SnapPiece, ctx?: SnapContext): THREE.Group {
+  const g = new THREE.Group();
+  const { x, y } = cellCentre(p.gx, p.gy);
+  const W = CELL_W, H = LEVEL_H, t = 0.2 * U;
+  const skin = p.skin;
+  const brick = mat(skin, "brick"), stone = mat(skin, "stone", W, H),
+    timber = mat(skin, "timber", 0.18, H), beam = mat(skin, "beam", W, 0.16),
+    plank = mat(skin, "plank", W, H), doorM = mat(skin, "door", W, H),
+    iron = mat(skin, "iron", W, 0.14), shingle = mat(skin, "shingle", W, 0.8);
+  const local = new THREE.Group();
+  const baseZ = hexZ(p.datumEighths / 8) + FOUND_H + (p.level - 1) * H;
+  const ceilZ = hexZ(p.datumEighths / 8) + FOUND_H + p.level * H;
+  const B = (w: number, d: number, h: number, m: THREE.Material | THREE.Material[], bx: number, by: number, bz: number) => {
+    const mesh = box(w, d, h, m, bx, by, bz); local.add(mesh); return mesh;
+  };
+  const cone = (r: number, h: number, m: THREE.Material, bx: number, by: number, bz: number, seg = 6) => {
+    const mesh = new THREE.Mesh(new THREE.ConeGeometry(r, h, seg, 1, true), m);
+    mesh.rotation.x = Math.PI / 2; mesh.position.set(bx, by, bz);
+    mesh.castShadow = true; mesh.receiveShadow = true; local.add(mesh); return mesh;
+  };
+  const cyl = (r: number, h: number, m: THREE.Material, bx: number, by: number, bz: number, seg = 7) => {
+    const mesh = new THREE.Mesh(new THREE.CylinderGeometry(r, r, h, seg, 1, true), m);
+    mesh.rotation.x = Math.PI / 2; mesh.position.set(bx, by, bz);
+    mesh.castShadow = true; mesh.receiveShadow = true; local.add(mesh); return mesh;
+  };
+
+  if (GAP_EDGE_KINDS.includes(p.kind)) {
+    const ex = x + (p.rot === 1 ? W / 2 : p.rot === 3 ? -W / 2 : 0);
+    const ey = y + (p.rot === 0 ? W / 2 : p.rot === 2 ? -W / 2 : 0);
+    local.position.set(ex, ey, p.kind === "dormer" ? ceilZ : baseZ);
+    local.rotation.z = [0, -Math.PI / 2, Math.PI, Math.PI / 2][p.rot];
+    switch (p.kind) {
+      case "half-wall":
+        B(W, t, H / 2, brick, 0, 0, H / 4);
+        B(W, t + 0.08, 0.07, beam, 0, 0, H / 2 + 0.035);
+        break;
+      case "low-wall": // railing: posts, two rails, balusters
+        for (const px of [-W / 2 + 0.06, W / 2 - 0.06]) B(0.09, 0.09, 0.92, timber, px, 0, 0.46);
+        B(W, 0.07, 0.07, beam, 0, 0, 0.9); B(W, 0.06, 0.06, beam, 0, 0, 0.45);
+        for (let i = 0; i < 5; i++) B(0.045, 0.045, 0.82, timber, -W / 2 + 0.24 + i * (W - 0.48) / 4, 0, 0.45);
+        break;
+      case "arch-wall": { // wall panel with open arch, no leaf
+        const shape = new THREE.Shape();
+        shape.moveTo(-W / 2, 0); shape.lineTo(W / 2, 0); shape.lineTo(W / 2, H); shape.lineTo(-W / 2, H); shape.closePath();
+        const hole = new THREE.Path();
+        const aw = 0.85;
+        hole.moveTo(-aw / 2, 0); hole.lineTo(-aw / 2, 1.18);
+        hole.quadraticCurveTo(-aw / 2, DOOR_H - 0.03, 0, DOOR_H);
+        hole.quadraticCurveTo(aw / 2, DOOR_H - 0.03, aw / 2, 1.18);
+        hole.lineTo(aw / 2, 0); hole.closePath();
+        shape.holes.push(hole);
+        const mesh = new THREE.Mesh(new THREE.ExtrudeGeometry(shape, { depth: t, bevelEnabled: false, curveSegments: 6 }), mat(skin, "brick", 1, 1));
+        mesh.rotation.x = Math.PI / 2; mesh.position.y = t / 2;
+        mesh.castShadow = true; mesh.receiveShadow = true; local.add(mesh);
+        B(W, 0.24 * U, 0.14 * U, beam, 0, 0, H - 0.02 * U);
+        break;
+      }
+      case "gable-end": { // triangle cap closing the roof gable
+        const shape = new THREE.Shape();
+        shape.moveTo(-W / 2, 0); shape.lineTo(W / 2, 0); shape.lineTo(0, 1.1); shape.closePath();
+        const mesh = new THREE.Mesh(new THREE.ExtrudeGeometry(shape, { depth: t, bevelEnabled: false }), mat(skin, "brick", 1, 1));
+        mesh.rotation.x = Math.PI / 2; mesh.position.y = t / 2;
+        mesh.castShadow = true; mesh.receiveShadow = true; local.add(mesh);
+        break;
+      }
+      case "gate": case "double-door": {
+        for (const px of [-W / 2 + 0.07, W / 2 - 0.07]) B(0.14, 0.16, H, timber, px, 0, H / 2);
+        B(W, 0.14, 0.14, beam, 0, 0, H - 0.07);
+        const leafW = p.kind === "gate" ? W - 0.28 : (W - 0.28) / 2;
+        const mkLeaf = (hingeX: number, dir: number) => {
+          const hinge = new THREE.Group(); hinge.position.set(hingeX, 0, 0);
+          const leaf = box(leafW, 0.06, DOOR_H, doorM, dir * leafW / 2, 0, DOOR_H / 2);
+          hinge.add(leaf);
+          for (const bz of p.kind === "gate" ? [0.35, 1.05] : [0.7])
+            hinge.add(box(leafW - 0.04, 0.03, 0.06, iron, dir * leafW / 2, 0.05, bz));
+          hinge.add(box(0.07, 0.07, 0.07, mat(skin, "gold"), dir * (leafW - 0.12), 0.07, 0.8));
+          if (p.doorOpen) hinge.rotation.z = dir * -1.7;
+          local.add(hinge);
+        };
+        if (p.kind === "gate") mkLeaf(-W / 2 + 0.14, 1);
+        else { mkLeaf(-W / 2 + 0.14, 1); mkLeaf(W / 2 - 0.14, -1); }
+        break;
+      }
+      case "palisade-wall": {
+        const logM = mat(skin, "root", 0.5, H);
+        for (let i = 0; i < 5; i++) {
+          const lx = -W / 2 + 0.15 + i * (W - 0.3) / 4;
+          cyl(0.13, H, logM, lx, 0, H / 2, 6);
+          cone(0.13, 0.3, logM, lx, 0, H + 0.15, 6);
+        }
+        B(W, 0.07, 0.09, beam, 0, -0.14, H * 0.62); B(W, 0.07, 0.09, beam, 0, -0.14, H * 0.25);
+        break;
+      }
+      case "spike-wall": {
+        B(W, t, H * 0.42, brick, 0, 0, H * 0.21);
+        B(W, 0.08, 0.08, beam, 0, 0.1, H * 0.46);
+        for (let i = 0; i < 6; i++) {
+          const sx = -W / 2 + 0.13 + i * (W - 0.26) / 5;
+          const spike = cone(0.055, 0.55, timber, sx, 0.22, H * 0.52, 6);
+          spike.rotation.x = Math.PI / 2 - 0.7; // angled outward
+        }
+        break;
+      }
+      case "barricade": {
+        for (const [bx, tilt] of [[-W / 4, 0.5], [W / 4, -0.5]] as const) {
+          const cross = B(0.12, 0.07, 1.5, plank, bx, 0, 0.62); cross.rotation.y = tilt;
+          const cross2 = B(0.12, 0.07, 1.5, plank, bx, 0.02, 0.62); cross2.rotation.y = -tilt;
+        }
+        B(W, 0.07, 0.16, plank, 0, -0.05, 0.95); B(W, 0.07, 0.16, plank, 0, -0.05, 0.4);
+        break;
+      }
+      case "crenellated-wall": {
+        B(W, t + 0.06, H * 0.72, brick, 0, 0, H * 0.36);
+        B(W, t + 0.22, 0.08, stone, 0, -0.05, H * 0.72 + 0.04); // walk ledge
+        for (let i = 0; i < 4; i++)
+          B(0.2, t + 0.04, 0.34, brick, -W / 2 + 0.18 + i * (W - 0.36) / 3, 0.03, H * 0.72 + 0.25);
+        break;
+      }
+      case "portcullis": {
+        for (const px of [-W / 2 + 0.08, W / 2 - 0.08]) B(0.16, 0.2, H, stone, px, 0, H / 2);
+        B(W, 0.2, 0.2, stone, 0, 0, H - 0.1);
+        const lift = p.doorOpen ? H * 0.62 : 0;
+        for (let i = 0; i < 5; i++)
+          B(0.05, 0.05, DOOR_H, iron, -W / 2 + 0.28 + i * (W - 0.56) / 4, 0, DOOR_H / 2 + lift);
+        for (const bz of [0.3, 0.95]) B(W - 0.3, 0.05, 0.06, iron, 0, 0.02, bz + lift);
+        break;
+      }
+      case "ladder": {
+        for (const px of [-0.24, 0.24]) {
+          const rail = B(0.07, 0.07, H + 0.3, timber, px, 0, (H + 0.3) / 2);
+          rail.rotation.x = 0.1;
+        }
+        for (let i = 0; i < 6; i++) B(0.52, 0.05, 0.05, beam, 0, -0.02 - i * 0.012, 0.28 + i * (H - 0.3) / 5);
+        break;
+      }
+      case "awning": {
+        const slope = B(W, 0.85, 0.06, shingle, 0, 0.42, H - 0.28);
+        slope.rotation.x = 0.42;
+        for (const px of [-W / 2 + 0.15, W / 2 - 0.15])
+          local.add(limb(V3(px, 0.02, H - 0.85), V3(px, 0.72, H - 0.42), 0.04, 0.035, timber));
+        break;
+      }
+      case "balcony": {
+        B(W, 0.62, 0.09, mat(skin, "floor", W, 0.62), 0, 0.34, -0.045); // deck at floor level
+        B(W, 0.06, 0.06, beam, 0, 0.62, 0.88);
+        for (const px of [-W / 2 + 0.05, 0, W / 2 - 0.05]) B(0.07, 0.07, 0.9, timber, px, 0.62, 0.45);
+        for (const px of [-W / 2 + 0.03, W / 2 - 0.03]) B(0.06, 0.62, 0.06, beam, px, 0.34, 0.88);
+        for (const px of [-W / 3, W / 3])
+          local.add(limb(V3(px, 0.02, -0.75), V3(px, 0.58, -0.1), 0.055, 0.045, timber));
+        break;
+      }
+      case "dormer": {
+        // Cheeks, glazed front and mini gable standing in the
+        // roof face at the cell edge, sill at ceiling plane.
+        for (const px of [-0.34, 0.34]) B(0.07, 0.62, 0.78, brick, px, -0.2, 0.39);
+        B(0.75, 0.08, 0.78, brick, 0, 0.12, 0.39);
+        const glass = new THREE.Mesh(new THREE.PlaneGeometry(0.46, 0.52), mat(skin, "glass"));
+        glass.rotation.x = Math.PI / 2; glass.position.set(0, 0.165, 0.44);
+        glass.renderOrder = 4; glass.userData.snapPart = "glass"; local.add(glass);
+        B(0.05, 0.04, 0.52, timber, 0, 0.17, 0.44);
+        B(0.62, 0.16, 0.07, stone, 0, 0.14, 0.14); // sill
+        for (const side of [-1, 1]) {
+          const panel = B(0.55, 0.78, 0.06, shingle, side * 0.2, -0.16, 0.92);
+          panel.rotation.y = side * 0.62;
+        }
+        break;
+      }
+    }
+  } else if (p.kind === "beam-vertical") {
+    const cx = x + (p.rot === 1 || p.rot === 2 ? W / 2 : -W / 2);
+    const cy = y + (p.rot === 0 || p.rot === 1 ? W / 2 : -W / 2);
+    local.position.set(cx, cy, baseZ);
+    B(0.2, 0.2, H, mat(skin, "beam", 0.22, H), 0, 0, H / 2);
+    B(0.34, 0.34, 0.16, stone, 0, 0, 0.08);
+    B(0.3, 0.3, 0.14, timber, 0, 0, H - 0.07); // capital
+  } else if (GAP_CEILING_KINDS.includes(p.kind)) {
+    local.position.set(x, y, ceilZ);
+    local.rotation.z = [0, -Math.PI / 2, Math.PI, Math.PI / 2][p.rot];
+    if (p.kind === "floor-hatch") {
+      const frameM = mat(skin, "beam", W, 0.14);
+      B(W, 0.14, 0.1, frameM, 0, W / 2 - 0.07, 0); B(W, 0.14, 0.1, frameM, 0, -W / 2 + 0.07, 0);
+      B(0.14, W - 0.28, 0.1, frameM, W / 2 - 0.07, 0, 0); B(0.14, W - 0.28, 0.1, frameM, -W / 2 + 0.07, 0, 0);
+      const hinge = new THREE.Group(); hinge.position.set(0, -W / 2 + 0.14, 0.02);
+      const leaf = box(W - 0.3, W - 0.3, 0.07, mat(skin, "floor", W, W), 0, (W - 0.3) / 2, 0);
+      hinge.add(leaf);
+      hinge.add(box(0.3, 0.05, 0.05, iron, 0, W - 0.55, 0.06));
+      if (p.doorOpen) hinge.rotation.x = -1.85; // trapdoor swung up
+      local.add(hinge);
+    } else if (p.kind === "glass-floor") {
+      const frameM = mat(skin, "beam", W, 0.14);
+      B(W, 0.14, 0.1, frameM, 0, W / 2 - 0.07, 0); B(W, 0.14, 0.1, frameM, 0, -W / 2 + 0.07, 0);
+      B(0.14, W - 0.28, 0.1, frameM, W / 2 - 0.07, 0, 0); B(0.14, W - 0.28, 0.1, frameM, -W / 2 + 0.07, 0, 0);
+      const pane = new THREE.Mesh(new THREE.PlaneGeometry(W - 0.24, W - 0.24), mat(skin, "glass"));
+      pane.position.z = 0.01; pane.renderOrder = 4; pane.userData.snapPart = "glass";
+      local.add(pane);
+      B(W - 0.24, 0.06, 0.05, timber, 0, 0, 0.02);
+    } else if (p.kind === "roof-ridge-cap") {
+      for (const side of [-1, 1]) {
+        const cap = B(W + 0.12, 0.42, 0.07, shingle, 0, side * 0.16, 1.1 + 0.1);
+        cap.rotation.x = -side * 0.72;
+      }
+    } else if (p.kind === "roof-valley") {
+      for (const side of [-1, 1]) {
+        const cap = B(W + 0.12, 0.42, 0.07, mat(skin, "roofStone", W, 0.42), 0, side * 0.16, 0.32);
+        cap.rotation.x = side * 0.72; // inverted pair, the valley channel
+      }
+    } else if (p.kind === "roof-corner") {
+      cone(0.42, 0.55, shingle, W / 2 - 0.1, 0, 1.1 + 0.24, 4);
+      B(0.3, 0.3, 0.12, stone, W / 2 - 0.1, 0, 1.08);
+    }
+  } else { // cell pieces
+    local.position.set(x, y, baseZ);
+    local.rotation.z = [0, -Math.PI / 2, Math.PI, Math.PI / 2][p.rot];
+    switch (p.kind) {
+      case "stairs": {
+        const steps = 7;
+        for (let i = 0; i < steps; i++) {
+          const tz = (i + 1) * H / steps, ty = -W / 2 + (i + 0.5) * W / steps;
+          B(W * 0.72, W / steps + 0.03, 0.09, mat(skin, "floor", W * 0.72, 0.24), 0, ty, tz - 0.045);
+        }
+        for (const px of [-W * 0.38, W * 0.38])
+          local.add(limb(V3(px, -W / 2, 0.06), V3(px, W / 2, H - 0.12), 0.055, 0.055, timber));
+        break;
+      }
+      case "spiral-stairs": {
+        cyl(0.09, H + 0.5, timber, 0, 0, (H + 0.5) / 2, 7);
+        const treads = 10;
+        for (let i = 0; i < treads; i++) {
+          const a0 = (i / treads) * Math.PI * 2, a1 = ((i + 1.15) / treads) * Math.PI * 2;
+          const shape = new THREE.Shape();
+          shape.moveTo(0, 0);
+          shape.lineTo(Math.cos(a0) * W * 0.46, Math.sin(a0) * W * 0.46);
+          shape.lineTo(Math.cos(a1) * W * 0.46, Math.sin(a1) * W * 0.46);
+          shape.closePath();
+          const tread = new THREE.Mesh(new THREE.ExtrudeGeometry(shape, { depth: 0.07, bevelEnabled: false }),
+            mat(skin, "floor", 1, 1));
+          tread.position.z = (i + 1) * H / treads - 0.07;
+          tread.castShadow = true; tread.receiveShadow = true; local.add(tread);
+        }
+        break;
+      }
+      case "ramp": {
+        const slopeLen = Math.hypot(W, H);
+        const deck = B(W * 0.72, slopeLen, 0.08, plank, 0, 0, H / 2);
+        deck.rotation.x = Math.atan2(H, W);
+        for (const px of [-W * 0.38, W * 0.38])
+          local.add(limb(V3(px, -W / 2, 0.5), V3(px, W / 2, H + 0.35), 0.045, 0.045, timber));
+        break;
+      }
+      case "chimney": {
+        B(0.46, 0.46, H * 1.7, brick, 0, 0, H * 0.85);
+        B(0.62, 0.62, 0.14, stone, 0, 0, H * 1.7 + 0.07);
+        cyl(0.14, 0.34, mat(skin, "foundBrick", 0.9, 0.34), 0, 0, H * 1.7 + 0.3, 8);
+        if (ctx?.chimneySmoke) {
+          // Smoke only when a hearth stands in the building —
+          // a cold chimney draws nothing (spoken in the card).
+          for (let i = 0; i < 3; i++) {
+            const puff = cone(0.13 + i * 0.07, 0.34, new THREE.MeshStandardMaterial({
+              color: "#cfd4de", transparent: true, opacity: 0.32 - i * 0.07, roughness: 1, depthWrite: false }),
+              i * 0.09, -i * 0.04, H * 1.7 + 0.62 + i * 0.3, 7);
+            puff.userData.snapPart = "chimney-smoke";
+          }
+        }
+        break;
+      }
+      case "beam-horizontal":
+        B(W, 0.2, 0.24, beam, 0, 0, H - 0.12);
+        for (const px of [-W / 2 + 0.12, W / 2 - 0.12]) B(0.16, 0.26, 0.3, timber, px, 0, H - 0.36);
+        break;
+      case "beam-diagonal": {
+        const brace = limb(V3(-W / 2 + 0.1, -W / 2 + 0.1, 0.1), V3(W / 2 - 0.1, W / 2 - 0.1, H - 0.1), 0.09, 0.09, beam);
+        local.add(brace);
+        B(0.24, 0.24, 0.18, timber, -W / 2 + 0.12, -W / 2 + 0.12, 0.09);
+        B(0.24, 0.24, 0.18, timber, W / 2 - 0.12, W / 2 - 0.12, H - 0.2);
+        break;
+      }
+      case "watchtower-platform": {
+        B(W, W, 0.1, mat(skin, "floor", W, W), 0, 0, H - 0.05);
+        for (const [px, py] of [[-1, -1], [1, -1], [1, 1], [-1, 1]] as const) {
+          B(0.14, 0.14, H + 0.85, timber, px * (W / 2 - 0.1), py * (W / 2 - 0.1), (H + 0.85) / 2);
+        }
+        B(W, 0.06, 0.06, beam, 0, W / 2 - 0.06, H + 0.82);
+        B(W, 0.06, 0.06, beam, 0, -W / 2 + 0.06, H + 0.82);
+        B(0.06, W, 0.06, beam, W / 2 - 0.06, 0, H + 0.82);
+        B(0.06, W, 0.06, beam, -W / 2 + 0.06, 0, H + 0.82);
+        break;
+      }
+    }
+  }
+  g.add(local);
+  return g;
+}
+
 export function snapPieceGroup(p: SnapPiece, ctx?: SnapContext): THREE.Group | null {
   let piece: THREE.Group | null = null;
-  if (p.kind.startsWith("foundation")) piece = foundationGroup(p);
+  if (GAP_KINDS.includes(p.kind)) piece = gapPieceGroup(p, ctx);
+  else if (p.kind.startsWith("foundation")) piece = foundationGroup(p);
   else if (["wall", "door", "window", "wall-triangle-round", "door-triangle-round", "window-triangle-round",
     "wall-eq-triangle", "door-eq-triangle", "window-eq-triangle"].includes(p.kind)) piece = wallGroup(p);
   else if (["hearth", "attunement-shrine", "awokin-forge", "storage-chest", "mailbox"].includes(p.kind)) piece = furnitureGroup(p);
@@ -1253,7 +1598,9 @@ export function pieceThumbnail(kind: string, skin: string): string {
       flap.rotation.x = 0.5; obj.add(env, flap);
     } else {
       const lvl = kind.startsWith("foundation") || kind === "alchemy-shrine" || kind === "root-tendril" || kind === "steps" ? 0 : 1;
-      obj = snapPieceGroup(fakePiece(kind, skin, 0, 0, lvl, kind === "wall" || kind === "door" || kind === "window" ? 2 : 0, 8));
+      obj = snapPieceGroup(fakePiece(kind, skin, 0, 0, lvl,
+        ["wall", "door", "window", ...GAP_EDGE_KINDS].includes(kind) ? 2 : 0, 8),
+        { chimneySmoke: kind === "chimney" });
       // No ground scrap under foundation models (Nigel,
       // 2026-12-28): the menu example is the piece itself,
       // textured stone/brick/plank, nothing extra.
@@ -1282,8 +1629,12 @@ export function buildSnapGroup(state: SnapBuildState | undefined, showStability 
   const pieces = [...state.buildings.flatMap((b) => b.pieces), ...state.loosePieces];
   const roofNeighbours = new Set(pieces.filter((p) => p.kind.startsWith("roof") && p.state === "standing")
     .map((p) => `${p.gx},${p.gy},${p.level}`));
+  const hearthBuildings = new Set(state.buildings
+    .filter((b) => b.pieces.some((q) => q.kind === "hearth" && q.state === "standing"))
+    .map((b) => b.id));
   for (const p of pieces) {
-    const piece = snapPieceGroup(p, { roofNeighbours });
+    const piece = snapPieceGroup(p, { roofNeighbours,
+      chimneySmoke: p.buildingId != null && hearthBuildings.has(p.buildingId) });
     if (!piece) continue;
     piece.userData.snapKind = p.kind; piece.userData.buildingId = p.buildingId; piece.userData.level = p.level;
     if (p.kind.startsWith("foundation")) {
@@ -1345,7 +1696,7 @@ export function buildSnapGroup(state: SnapBuildState | undefined, showStability 
   // glass panes, ceilings, gables, fascia, and the measured
   // ceiling-to-cell width deviation (junction gap).
   {
-    const census = { glassPanes: 0, glassOpacity: 0, ceilings: 0, gables: 0, fascia: 0, ceilingGapMax: 0 };
+    const census = { glassPanes: 0, glassOpacity: 0, ceilings: 0, gables: 0, fascia: 0, ceilingGapMax: 0, chimneySmoke: 0 };
     g.traverse((o) => {
       const mesh = o as THREE.Mesh;
       if (!mesh.isMesh) return;
@@ -1358,6 +1709,7 @@ export function buildSnapGroup(state: SnapBuildState | undefined, showStability 
         census.ceilingGapMax = Math.max(census.ceilingGapMax, Math.max(0, CELL_W - w));
       }
       else if (part === "gable") census.gables++;
+      else if (part === "chimney-smoke") census.chimneySmoke++;
       else if (part === "fascia") census.fascia++;
     });
     (window as unknown as Record<string, unknown>).__awokinSnapCensus = census;
