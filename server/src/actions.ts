@@ -24566,7 +24566,17 @@ export const handlers = {
    *  This road replaces deployAwoken whole: the hand-card →
    *  tile-tap fielding is retired (the hand stays the
    *  collection). */
-  async summonAwoken(args: unknown, ctx?: ActionContext) {
+  async summonAwoken(args: unknown, ctx?: ActionContext,
+    internal?: { targetTileId: number; targetQ: number; targetR: number }) {
+    // INTERNAL TARGET (Nigel, 2026-12-27): summonCompany alone
+    // names a landing ground through this third argument —
+    // never a client door, so no single Awokin can be called
+    // to arbitrary ground through the API. The cast itself
+    // (price, roll, falter, court/staged/dispersed refusals)
+    // is this one road whole; only the landing, the follow
+    // flag and the party enrolment differ: a company summoned
+    // to a point stands under orders there, not in the
+    // following, so the following gate does not bar it.
     const ownerKey = landKeyFor(ctx);
     const parsed = z.object({ awakenedId: z.number().int().positive() }).safeParse(args);
     if (!parsed.success) badRequest("A summon names the Awokin to call.");
@@ -24626,7 +24636,7 @@ export const handlers = {
     // following refuses the cast whole, before any price is
     // charged: the way past is orders, spoken in the refusal.
     const followCap = partyCapFor(actorKeyFor(ctx), progress.level);
-    const followingCount = (await db.select({ follow: schema.fieldPlacements.follow }).from(schema.fieldPlacements)
+    const followingCount = internal ? 0 : (await db.select({ follow: schema.fieldPlacements.follow }).from(schema.fieldPlacements)
       .where(and(eq(schema.fieldPlacements.ownerKey, ownerKey), eq(schema.fieldPlacements.actorKey, actorKeyFor(ctx))))).filter(p => p.follow === 1).length;
     if (followingCount >= followCap) {
       badRequest(`Your following stands full — ${followCap} at your side, and a summon follows by default. Give orders to one who follows you — a march, a patrol — and her spot frees for the next call. (The width is reckoned: 3 to start, plus a spot for every party star you hold.)`);
@@ -24653,7 +24663,9 @@ export const handlers = {
       if (p.marchPath) { try { const r = JSON.parse(p.marchPath); if (Array.isArray(r) && r[r.length - 1] === tileId) return n + 1; } catch { /* broken roads hold no room */ } }
       return n;
     }, 0);
-    const candidates = (tiles as any[])
+    const candidates = internal
+      ? (tiles as any[]).filter(t => t.id === internal.targetTileId && (t.z ?? 0) === 0 && (t.buildStage ?? 0) !== 1)
+      : (tiles as any[])
       .filter(t => hexDistTiles(t, standTile) <= 1 && (t.z ?? 0) === 0 && (t.buildStage ?? 0) !== 1)
       .sort((a, b) => (a.id === standTile.id ? 0 : 1) - (b.id === standTile.id ? 0 : 1)
         || hexDistTiles(a, standTile) - hexDistTiles(b, standTile) || a.id - b.id);
@@ -24670,8 +24682,14 @@ export const handlers = {
     // crowd's tax on pace and cadence stands untouched.
     // Only ground that does not exist at all refuses
     // otherwise, in the older words.
-    if (!candidates.length) badRequest("No ground at your side can hold them — there is no land at your side to stand on.");
-    const landing = candidates.find(t => loadOf(t.id) < 4);
+    if (!candidates.length) badRequest(internal
+      ? "That ground cannot hold a summoning — name standing land, not a floating isle or stone still gathering."
+      : "No ground at your side can hold them — there is no land at your side to stand on.");
+    // A company summoned to a named point rings around it on
+    // that ground however many stand there already — the
+    // overcrowd tally guards the Tender's side, not an
+    // explicit muster point the Tender chose.
+    const landing = internal ? candidates[0] : candidates.find(t => loadOf(t.id) < 4);
     if (!landing) badRequest("No ground at your side can take another standing — every hex beside you already holds four or more who are not of your party. Step to clearer ground, or let the crowd move on.");
     // THE PURSE, BEFORE THE ROLL — a faltering call spends it.
     if (!(await spendEnergy(actorKeyFor(ctx), cost))) badRequest(`Not enough energy — ${payload.name} costs ✦${cost}.`);
@@ -24691,7 +24709,9 @@ export const handlers = {
       return { ok: true as const, summoned: false as const, faltered: true as const, name: payload.name, roll, gift, summonersPower: sp, curse, dc, cost, refunded };
     }
     const bornShield = await rollShieldFor(awakenedId, ownerKey);
-    const summonPoint = pillarFreePoint(standingPillars(ownerKey), landing.q, landing.r);
+    const summonPoint = internal
+      ? pillarFreePoint(standingPillars(ownerKey), internal.targetQ, internal.targetR)
+      : pillarFreePoint(standingPillars(ownerKey), landing.q, landing.r);
     await db.insert(schema.fieldPlacements).values({
       ownerKey, actorKey: actorKeyFor(ctx), awakenedId, tileId: landing.id,
       // A SUMMONED AWOKEN FOLLOWS ITS TENDER (Nigel,
@@ -24703,7 +24723,7 @@ export const handlers = {
       // placement births — the seed's deploy, the bastion
       // return — deliberately stay follow 0: fighters under
       // orders.)
-      follow: 1,
+      follow: internal ? 0 : 1,
       // Born standing on a real free point (Nigel,
       // 2026-10-23): the landing tile's centre — its own
       // spot on the record from its first breath, never a
@@ -24724,11 +24744,11 @@ export const handlers = {
     // a join would lift the creature OFF the field it has
     // just taken). A member already standing in the ledger
     // keeps her earlier seat untouched.
-    if (!isPartyMember(ownerKey, awakenedId)) {
+    if (!internal && !isPartyMember(ownerKey, awakenedId)) {
       sqlite.prepare("INSERT INTO tender_party (owner_key, awakened_id, added_at) VALUES (?, ?, ?)")
         .run(ownerKey, awakenedId, Date.now());
     }
-    return { ok: true as const, summoned: true as const, faltered: false as const, name: payload.name, tileId: landing.id, roll, gift, summonersPower: sp, curse, dc, cost };
+    return { ok: true as const, summoned: true as const, faltered: false as const, name: payload.name, tileId: landing.id, posQ: summonPoint.q, posR: summonPoint.r, roll, gift, summonersPower: sp, curse, dc, cost };
   },
 
 
@@ -29265,6 +29285,89 @@ export const handlers = {
       }
     }
     return { ok: true as const, results, stopped, party: await partyViewFor(ownerKey) };
+  },
+
+  /** SUMMON THE WHOLE COMPANY TO A TARGET (Nigel,
+   *  2026-12-27: "companies menue needs a summon company
+   *  button. uppon clicking it waits for a target in the
+   *  world to summon the whole company to"): every member
+   *  not already standing is called through the one summon
+   *  road to ring around the named ground — each cast its
+   *  own price and roll, every falter spoken. Members
+   *  already on the field stand where they stand (one body,
+   *  one place) and are spoken as already. A refusal
+   *  mid-company (purse empty, court, dispersed) stops the
+   *  calling there and is spoken; those landed stand. */
+  async summonCompany(args: unknown, ctx?: ActionContext) {
+    if (!ctx?.tender) badRequest("Log in first.");
+    const parsed = z.object({
+      companyId: z.number().int().positive(),
+      tileId: z.number().int().positive(),
+      q: z.number().finite().optional(),
+      r: z.number().finite().optional(),
+    }).safeParse(args);
+    if (!parsed.success) badRequest("Name the company and the ground to summon it to.");
+    const ownerKey = ownerKeyFor(ctx);
+    const landKey = landKeyFor(ctx);
+    const company = companiesFor(ownerKey).find(c => c.id === parsed.data.companyId);
+    if (!company) badRequest("That company does not stand in your ledger.");
+    if (!company.memberIds.length) badRequest(`${company.name} stands empty — add Awokin to it first.`);
+    const tile = sqlite.prepare(
+      "SELECT id,q,r,z,build_stage AS buildStage FROM territory_tiles WHERE id=? AND owner_key=?",
+    ).get(parsed.data.tileId, landKey) as { id: number; q: number; r: number; z: number | null; buildStage: number | null } | undefined;
+    if (!tile) badRequest("That ground is not on this land — name standing land to summon to.");
+    if ((tile.z ?? 0) !== 0 || (tile.buildStage ?? 0) === 1) {
+      badRequest("That ground cannot hold a summoning — name standing land, not a floating isle or stone still gathering.");
+    }
+    // The muster point: the tapped point, kept inside the
+    // named tile's own ground; members ring around it in
+    // axial directions, second ring wider — never stacked.
+    const clampIn = (v: number | undefined, c: number) =>
+      v == null ? c : c + Math.max(-0.42, Math.min(0.42, v - c));
+    const centreQ = clampIn(parsed.data.q, tile.q), centreR = clampIn(parsed.data.r, tile.r);
+    const dirs: [number, number][] = [[1, 0], [1, -1], [0, -1], [-1, 0], [-1, 1], [0, 1]];
+    const ringPoint = (i: number) => {
+      if (i === 0) return { q: centreQ, r: centreR };
+      const ring = Math.floor((i - 1) / 6) + 1;
+      const [dq, dr] = dirs[(i - 1) % 6];
+      const rad = 0.19 * ring;
+      return { q: centreQ + dq * rad, r: centreR + dr * rad };
+    };
+    const results: { awakenedId: number; name: string; summoned: boolean; faltered?: boolean; already?: boolean; posQ?: number; posR?: number }[] = [];
+    let stopped: string | null = null;
+    // Ring slots already taken on this ground (an earlier
+    // call's landed members, a falter retried) are skipped —
+    // members never stack on one point across calls either.
+    const taken = (sqlite.prepare(
+      "SELECT pos_q AS q, pos_r AS r FROM field_placements WHERE owner_key=? AND tile_id=? AND pos_q IS NOT NULL",
+    ).all(landKey, tile.id) as { q: number; r: number }[]);
+    let slot = 0;
+    const nextRingPoint = (): { q: number; r: number } => {
+      for (;;) {
+        const pt = nextRingPoint();
+        if (!taken.some(t => Math.hypot(t.q - pt.q, t.r - pt.r) < 0.09)) { taken.push(pt); return pt; }
+      }
+    };
+    for (const id of company.memberIds) {
+      const placed = sqlite.prepare(
+        "SELECT id FROM field_placements WHERE owner_key = ? AND awakened_id = ? LIMIT 1",
+      ).get(landKey, id) as { id: number } | undefined;
+      const nameRow = sqlite.prepare("SELECT name FROM awakened WHERE id = ?").get(id) as { name: string } | undefined;
+      if (placed) { results.push({ awakenedId: id, name: nameRow?.name ?? "Awokin", summoned: false, already: true }); continue; }
+      const pt = ringPoint(slot++);
+      try {
+        const r = await this.summonAwoken({ awakenedId: id }, ctx,
+          { targetTileId: tile.id, targetQ: pt.q, targetR: pt.r });
+        results.push({ awakenedId: id, name: r.name, summoned: r.summoned, faltered: r.faltered,
+          ...("posQ" in r ? { posQ: r.posQ, posR: r.posR } : {}) });
+      } catch (e) {
+        stopped = e instanceof Error ? e.message : "The calling stopped.";
+        break;
+      }
+    }
+    return { ok: true as const, results, stopped,
+      company: { id: company.id, name: company.name, memberIds: company.memberIds },
+      target: { tileId: tile.id, q: centreQ, r: centreR } };
   },
 
   /** CLEAR THE PARTY: every member returns to the deck.

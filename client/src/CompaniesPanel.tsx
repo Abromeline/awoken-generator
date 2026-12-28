@@ -58,6 +58,10 @@ export interface CompaniesPanelProps {
   fieldedIds: number[];
   selectedCompanyId: number | null;
   onSelectCompany: (company: CompanyView | null) => void;
+  /** SUMMON COMPANY (Nigel, 2026-12-27): the button arms a
+   *  target in the world; Territory owns the waiting, the
+   *  ghost ring and the call. */
+  onSummonCompany: (company: CompanyView) => void;
   onStats: (awakenedId: number) => void;
   onNotice: (msg: string) => void;
   onPartyChange: () => Promise<void>;
@@ -313,6 +317,10 @@ export default function CompaniesPanel(props: CompaniesPanelProps) {
                             : "One element, standing alone"}
                         </div>
                         <div className="companies-btn-row">
+                          <button type="button" className="companies-btn summon" disabled={busy || !active.members.length}
+                            data-summon-company={active.id}
+                            title={`Summon ${active.name} to a target in the world`}
+                            onClick={() => { setOpen(false); props.onSummonCompany(active); }}>✦ Summon company</button>
                           <button type="button" className="companies-btn gold" aria-pressed={appointing}
                             onClick={() => setAppointing(v => !v)}>Appoint leader</button>
                           <button type="button" className="companies-btn summon"
