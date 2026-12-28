@@ -217,7 +217,7 @@ await page.goto(`${BASE}/3d`, { waitUntil: "domcontentloaded", timeout: 90000 })
 await page.bringToFront();
 for (let i = 0; i < 60; i++) {
   const st = await page.evaluate(() => ({
-    v08: !!window.__v08, party: !!document.querySelector("[data-party-panel]"),
+    v08: !!window.__v08, party: !!document.querySelector("[data-party-menu-button]"),
     curtain: !!document.querySelector(".terrain-curtain"),
   })).catch(() => null);
   if (st?.v08 && st.party && (!st.curtain || i >= 25)) break;
@@ -276,8 +276,14 @@ const ghostPoint = async (q, r, wantValid) => {
   }
   return base;
 };
-const armViaPanel = async () => {
+const openCompanies = async () => {
+  // Push 247: companies door stands inside the party menu.
+  const hasDoor = await page.evaluate(() => !!document.querySelector("[data-companies-button]"));
+  if (!hasDoor) await clickSel("[data-party-menu-button]");
   await clickSel("[data-companies-button]");
+};
+const armViaPanel = async () => {
+  await openCompanies();
   await sleep(600);
   const btn = await page.evaluate((id) => !!document.querySelector(`[data-summon-company="${id}"]`), companyId);
   if (!btn) throw new Error("summon company button missing");
@@ -287,7 +293,7 @@ const armViaPanel = async () => {
 
 /* §B panel button, waiting, cancel, invalid, valid */
 console.log("§B summon company button waits for a target");
-await clickSel("[data-companies-button]");
+await openCompanies();
 await sleep(800);
 await shot("01-companies-panel-summon-button.png");
 {
