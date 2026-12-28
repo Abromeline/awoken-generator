@@ -61,7 +61,6 @@ import Battleground from "./Battleground";
 import BuildingMenu, { buildingImage, dreamWeedStageImage } from "./BuildingMenu";
 import { DreamshroomArraySvg, dreamshroomGrowth } from "./dreamshroomArray";
 import { ChampionsHallSvg, CHAMPIONS_HALL_BASE_FRACTION } from "./championsHall";
-import WarGrounds from "./WarGrounds";
 import type { MapWorking, GrimoireState, PackView, BuildPiece, MoonShroom, RuneStanding, Shrub, DarkGrowth, WardingView, AlchemyView, StarSeed, IncursionColumn, LootEntry, DropEventView, RoomPackMode, BattleStateView } from "./api";
 import { BACKPACK_FACE, faceForDrop, filterForDrop, dropSize, type DropLike } from "./dropFaces";
 import {
@@ -1430,7 +1429,7 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
   // here now. The last tap names what stands; an empty-map tap
   // dismisses it with the choosing, as selections already close.
   const [orbInfo, setOrbInfo] = useState<{ kind: "tile"; tileId: number; colI?: number; colJ?: number } | { kind: "awoken"; awakenedId: number } | null>(null);
-  const [wgTileId, setWgTileId] = useState<number | null>(null); // War-Grounds fine-edit panel: the tile under the warden's hand
+  const [partyMenuOpen, setPartyMenuOpen] = useState(false); // Party menu (Nigel, 2026-12-27): the old War-Grounds button seat
   // The marching layer (War-Ground, Nigel 2026-10-16): patrol roads
   // are data; positions are derived. Setting state + the march clock.
   const [patrolSettingFor, setPatrolSettingFor] = useState<number | null>(null);
@@ -1487,6 +1486,31 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
     showHexNotice(fielded.length
       ? `${company.name} stands chosen — ${fielded.length} on the field. Right-click to order them, right-drag to draw their line.`
       : `${company.name} stands chosen, but none of its Awokin stand on the field — summon them first.`);
+  };
+  // SUMMON COMPANY TO A TARGET (Nigel, 2026-12-27): the
+  // companies menu's Summon company button arms this; the
+  // next ground tap is the muster point, Esc or right-click
+  // puts it down. The ghost ring in the seat is the verdict
+  // at the pointer; the call itself is the server's one
+  // summon road, member by member.
+  const [summonCompanyFor, setSummonCompanyFor] = useState<{ id: number; name: string; memberIds: number[] } | null>(null);
+  const summonCompanyRef = useRef<{ id: number; name: string; memberIds: number[] } | null>(null);
+  const armSummonCompany = (company: CompanyView) => {
+    const armed = { id: company.id, name: company.name, memberIds: company.members.map(m => m.awakenedId) };
+    summonCompanyRef.current = armed;
+    setSummonCompanyFor(armed);
+    setSelectedCompany(armed);
+    setSelectedAwoken(null);
+    setOrdersWheel(null);
+    (window as unknown as Record<string, unknown>).__summonCompanyArmed = armed;
+    showHexNotice(`Summon ${company.name} — click the ground to summon the whole company there. Esc or right-click cancels.`);
+  };
+  const cancelSummonCompany = (spoken = true) => {
+    const armed = summonCompanyRef.current;
+    summonCompanyRef.current = null;
+    setSummonCompanyFor(null);
+    (window as unknown as Record<string, unknown>).__summonCompanyArmed = null;
+    if (spoken && armed) showHexNotice(`The summoning of ${armed.name} is put down.`);
   };
   const [band, setBand] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
   const bandRef = useRef<{ cx: number; cy: number; sx: number; sy: number; active: boolean } | null>(null);
@@ -2153,6 +2177,8 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
     if (hexNoticeTimer.current) window.clearTimeout(hexNoticeTimer.current);
     hexNoticeTimer.current = window.setTimeout(() => setHexNotice(null), 7000);
   };
+  const showHexNoticeRef = useRef(showHexNotice);
+  showHexNoticeRef.current = showHexNotice;
   const refusalText = (e: unknown, fallback: string) =>
     (e as { message?: string })?.message && (e as { message?: string }).message !== "Failed to fetch"
       ? (e as { message?: string }).message as string
@@ -2710,24 +2736,6 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
     api.markFrontLesson({ lessonKey: "ceremony" }).catch(() => {});
   };
   const bastionQ = useQuery({ queryKey: ["bastion"], queryFn: () => api.getBastion(), refetchInterval: 30000 });
-  const handleFetchSeed = async (seedId: number, awakenedIds: number[]) => {
-    try {
-      await api.fetchSeed({ seedId, awakenedIds });
-      showHexNotice("The fetch party rides — may they come home heavy.");
-      void seedsQ.refetch();
-      void refreshTerritory();
-    } catch (e) { showHexNotice(refusalText(e, "The fetch could not ride.")); }
-  };
-  const handleHoldSeed = async (seedId: number) => {
-    try {
-      await api.holdSeed({ seedId });
-      showHexNotice("The bastion rises — the seed is HELD.");
-      void seedsQ.refetch();
-      void refreshTerritory();
-      const rb = await api.getBuildings();
-      setBuildings(rb.buildings);
-    } catch (e) { showHexNotice(refusalText(e, "The hold could not be raised.")); }
-  };
   const [showTargetMap, setShowTargetMap] = useState(false);
 
   // Hand = Awoken not on field
@@ -3134,7 +3142,10 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
       busy = false;
     };
     void tick();
-    const iv = window.setInterval(() => { void tick(); }, 1200);
+    // 600 ms: a leg that ends waits for this tick to choose
+    // the next work — at 1.2 s figures arrived, stood, then
+    // lurched on (the stutter). Busy guard stands.
+    const iv = window.setInterval(() => { void tick(); }, 600);
     return () => { alive = false; window.clearInterval(iv); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [face3d]);
@@ -3866,7 +3877,9 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
   // the standing unloads, as at the Table).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") { setTenderRadial(null); setTenderCtl(false); setOrdersWheel(null); setPendingMarch(null); endMapCastRunRef.current(); }
+      if (e.key === "Escape") { setTenderRadial(null); setTenderCtl(false); setOrdersWheel(null); setPendingMarch(null); endMapCastRunRef.current();
+        if (summonCompanyRef.current) { const n = summonCompanyRef.current.name; summonCompanyRef.current = null; setSummonCompanyFor(null);
+          (window as unknown as Record<string, unknown>).__summonCompanyArmed = null; showHexNoticeRef.current?.(`The summoning of ${n} is put down.`); } }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -5737,6 +5750,57 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
     // attunement — and, for cursed ground, its curse health and
     // thorns. The armed flows below keep their taps exactly as
     // they stood; the card is information added, never a step.
+    // SUMMON COMPANY WAITS FOR ITS TARGET (Nigel,
+    // 2026-12-27): this ground tap is the muster point.
+    // Ground that cannot hold a summoning refuses briefly
+    // and the waiting stands; lawful ground calls the
+    // whole company there through the server's one road.
+    if (summonCompanyFor) {
+      const armed = summonCompanyFor;
+      // The muster point is the ground under the pointer —
+      // the same axial the ghost ring verdicts — not the
+      // column pick, which can name a neighbouring tile
+      // whose crown overhangs the point.
+      const groundTile = pt ? (() => {
+        let q = Math.round(pt.q), r = Math.round(pt.r);
+        const s2 = Math.round(-pt.q - pt.r);
+        const dq = Math.abs(q - pt.q), dr = Math.abs(r - pt.r), ds = Math.abs(s2 + pt.q + pt.r);
+        if (dq > dr && dq > ds) q = -r - s2; else if (dr > ds) r = -q - s2;
+        return tiles.find(t => t.q === q && t.r === r);
+      })() : undefined;
+      const gt = (groundTile ?? tiles.find(t => t.id === tile.id)) as any;
+      if (!gt || (gt.z ?? 0) !== 0 || (gt.buildStage ?? 0) === 1) {
+        showHexNotice("That ground cannot hold a summoning — name standing land. Esc or right-click cancels.", true);
+        return;
+      }
+      cancelSummonCompany(false);
+      void (async () => {
+        try {
+          const r = await api.summonCompany({ companyId: armed.id, tileId: gt.id, q: pt?.q, r: pt?.r });
+          await refreshTerritory();
+          await refreshEnergy();
+          const landed = r.results.filter(x => x.summoned).map(x => x.name);
+          const faltered = r.results.filter(x => x.faltered).map(x => x.name);
+          const already = r.results.filter(x => x.already).map(x => x.name);
+          const words: string[] = [];
+          if (landed.length) words.push(`${armed.name} answers — ${landed.join(", ")} stand at the muster point.`);
+          if (already.length) words.push(`${already.join(", ")} already stand on the field.`);
+          if (faltered.length) words.push(`The call falters for ${faltered.join(", ")} — the price is spent, and nothing stands.`);
+          if (r.stopped) words.push(r.stopped);
+          showHexNotice(words.join(" ") || `${armed.name} is called.`, true);
+          // Selection is the company after (Nigel's law for
+          // orders): its fielded members stand chosen.
+          const fieldedIds = r.results.filter(x => x.summoned || x.already).map(x => x.awakenedId);
+          setSelectedCompany({ id: armed.id, name: armed.name, memberIds: armed.memberIds });
+          setSelectedAwoken(null);
+          setSelectedGroup(fieldedIds);
+          (window as unknown as Record<string, unknown>).__summonCompanyLast = r;
+        } catch (err) {
+          showHexNotice(err instanceof Error ? err.message : "The company would not answer.", true);
+        }
+      })();
+      return;
+    }
     setOrbInfo({ kind: "tile", tileId: tile.id, colI: pt?.colI, colJ: pt?.colJ });
     // The 3D seat's tap point may name the tiny column under
     // the tap — the attune pour then lands at column grain
@@ -8708,53 +8772,6 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
       </g>
     ) : null;
 
-    // War-Grounds guide (Nigel, 2026-10-16): while the dock stands
-    // open, every hex where a work may be laid — an Awoken standing,
-    // the ground uncursed — wears a dotted outline on the map, and
-    // tapping one moves the dock to that hex. The hex the dock
-    // currently holds is ringed solid.
-    const wgGuideLayer = wgTileId !== null ? (
-      <g key="wg-guide">
-        {tiles.filter(t => !t.cursed && placements.some(p => p.tileId === t.id)).map(t => {
-          const { cx, cy } = tilePos(t);
-          const pts = hexCellVertices(cx, cy, size).map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(" ");
-          const isOpen = t.id === wgTileId;
-          return (
-            <polygon key={t.id} points={pts}
-              fill={isOpen ? "rgba(255,215,0,0.10)" : "rgba(255,215,0,0.03)"}
-              stroke={isOpen ? "#ffd700" : "rgba(255,215,0,0.75)"}
-              strokeWidth={(isOpen ? 2.5 : 2) / zoom}
-              strokeDasharray={isOpen ? undefined : `${1 / zoom} ${6 / zoom}`}
-              strokeLinecap="round"
-              style={{ cursor: "pointer" }}
-              onClick={(e) => { e.stopPropagation(); setWgTileId(t.id); }}
-            />
-          );
-        })}
-      </g>
-    ) : null;
-    // Attunement labels (Nigel, 2026-10-17): while the
-    // War-Grounds stand open, every hex its company is attuning
-    // wears a label above it — the dominant element's glyph and
-    // the net points of that element influencing its attunement,
-    // served by the same net press that pours the bank.
-    const wgAttuneLayer = wgTileId !== null ? (
-      <g key="wg-attune" pointerEvents="none">
-        {tiles.filter(t => !t.cursed && ((t as any).pressPts ?? 0) > 0).map(t => {
-          const { cx, cy } = tilePos(t);
-          const el = (t as any).pressEl as string;
-          const pts = (t as any).pressPts as number;
-          const col = elementPalette[el as keyof typeof elementPalette] ?? "#d4af6a";
-          return (
-            <g key={t.id}>
-              <rect x={cx - size * 0.62} y={cy - size * 1.36} width={size * 1.24} height={size * 0.46} rx={size * 0.23} fill="rgba(8,6,10,0.88)" stroke={col} strokeWidth={1.4 / zoom} />
-              <g transform={`translate(${cx - size * 0.55}, ${cy - size * 1.215})`}><ElementGlyph element={el as GlyphElement} color={col} width={size * 0.42} height={size * 0.168} /></g>
-              <text x={cx + size * 0.24} y={cy - size * 1.02} textAnchor="middle" fontSize={size * 0.30} fill="#f0e6cc">{pts}</text>
-            </g>
-          );
-        })}
-      </g>
-    ) : null;
     // THE SEED-CALM (Nigel, 2026-10-17; its map readings
     // struck 2026-10-25): a lying seed lowers the curse's
     // strength around it, and that reckoning still runs on
@@ -10022,8 +10039,6 @@ export default function Territory({ face3d, tenderItems, assets, onUpdate, initi
           {buildingElements}
           {buildFloorsLayer}
           {workingsLayer}
-          {wgGuideLayer}
-          {wgAttuneLayer}
           {standingsAll}
         </g>
         <g key="land-front-top" className="land-cam" transform={camTransform}>
@@ -10221,7 +10236,7 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
   // apear so i could not give them orders"). The defect, named
   // exactly: on the homeland a non-mouse drag armed the band
   // ONLY while the War-Grounds dock stood open (onPointerDown's
-  // wgTileId gate), so a finger or pencil drag in the map's
+  // gate), so a finger or pencil drag in the map's
   // normal posture panned the screen and never chose anyone —
   // and even with the dock open, the completion lived only in
   // the map div's own onPointerUp, so a release over the dock
@@ -10377,6 +10392,9 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
     }
   };
   const rightClick3d = (clientX: number, clientY: number, axial: { q: number; r: number }) => {
+    // A waiting summon-company target is put down first
+    // (Nigel, 2026-12-27): right-click cancels the waiting.
+    if (summonCompanyRef.current) { cancelSummonCompany(); return; }
     // The click law whole: a readied working is cancelled
     // first; else the chosen march at once; else the Tender's
     // wheel where the hand rests (client measure in this seat).
@@ -11268,7 +11286,7 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
           // that never held in the map's normal posture, and
           // it is why a touch-chosen group got no orders menu.
           const p = svgPoint(e.clientX, e.clientY);
-          if (p && (wgTileId !== null || pressBeginsOnAwoken(p))) {
+          if (p && pressBeginsOnAwoken(p)) {
             bandRef.current = { cx: e.clientX, cy: e.clientY, sx: p.x, sy: p.y, active: false };
           } else {
             panDragRef.current = { cx: e.clientX, cy: e.clientY, panX: pan.x, panY: pan.y, moved: false };
@@ -11422,6 +11440,7 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
               strikes={servedStrikes} worldEvents={worldFx} starHexes={starHexes} water={water} bendWork={bendWork}
               weaponStrikes={servedWeaponStrikes}
               onLandStanding={() => setSeatLandReady(true)}
+              summonCompanyArmed={!!summonCompanyFor}
               selectedIds={selectedAwoken !== null ? [selectedAwoken] : selectedGroup}
               pendingMarchIds={pendingMarch?.ids ?? null}
               marchDefaultIds={marchDefaultIds}
@@ -11481,7 +11500,7 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
                 // Attune armed rides the tap point through, so
                 // the pour can land on the tapped tiny column
                 // (Amendment 24), as every armed order here does.
-                if (attuneElement || purifyTargeting || moveTargeting || patrolSettingFor !== null || pendingMarch || islandMarchFor !== null || moonShroomFor !== null || runeFor !== null || shrubFor !== null || cutFor !== null || peakThrowFor !== null) { void handleHexTap(t, tap); return; }
+                if (summonCompanyFor || attuneElement || purifyTargeting || moveTargeting || patrolSettingFor !== null || pendingMarch || islandMarchFor !== null || moonShroomFor !== null || runeFor !== null || shrubFor !== null || cutFor !== null || peakThrowFor !== null) { void handleHexTap(t, tap); return; }
                 if (readyColumnAt(t, tap)) { void handleHexTap(t, tap); return; }
                 // LEFT CHOOSES (Nigel, 2026-12-26, over the
                 // 2026-12-25 ground-tap order): a left tap on
@@ -11521,7 +11540,7 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
                 // the land's door; otherwise his wheel — the
                 // zodiac wheel, with its branches — blooms
                 // where he was touched.
-                if (attuneElement || purifyTargeting || moveTargeting || patrolSettingFor !== null || pendingMarch || islandMarchFor !== null || moonShroomFor !== null || runeFor !== null || shrubFor !== null || cutFor !== null || peakThrowFor !== null) { void handleHexTap(t, tap); return; }
+                if (summonCompanyFor || attuneElement || purifyTargeting || moveTargeting || patrolSettingFor !== null || pendingMarch || islandMarchFor !== null || moonShroomFor !== null || runeFor !== null || shrubFor !== null || cutFor !== null || peakThrowFor !== null) { void handleHexTap(t, tap); return; }
                 if (readyColumnAt(t, tap)) { void handleHexTap(t, tap); return; }
                 // Every hand (2026-12-15, Nigel could not click
                 // him to move): a tap on the Tender pops his
@@ -11532,6 +11551,7 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
               }}
               onTileTap={(t, pt) => { void handleHexTap(t, pt); }}
               onEmptyTap={() => {
+                if (summonCompanyFor) { showHexNotice("No ground there to summon to — click standing land. Esc or right-click cancels.", true); return; }
                 setSelectedAwoken(null); setOrbInfo(null); setSelectedGroup([]); setSelectedCompany(null);
                 setPurifyTargeting(false); setMoveTargeting(false); setTargetHexId(null);
                 clearHexConfirm();
@@ -11540,7 +11560,7 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
           </Suspense>
         </>) : (
         <svg ref={svgRef} viewBox="0 0 500 340" className="territory-svg" data-frame={frameId} style={{ width: "100%", height: "100%" }}
-          onContextMenu={(e) => e.preventDefault()}
+          onContextMenu={(e) => { e.preventDefault(); if (summonCompanyRef.current) cancelSummonCompany(); }}
           onMouseDown={(e) => {
             if (e.button === 2) { // Right press
               // THE LINE (Nigel, 2026-10-22 — the marching-
@@ -12916,10 +12936,12 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
           party panel above the Companies button, right side;
           the ledger panel opens over it. */}
       <CompaniesPanel
+        partyMenuOpen={partyMenuOpen}
         party={partyQ.data}
         fieldedIds={placements.map(pl => pl.awakenedId)}
         selectedCompanyId={selectedCompany?.id ?? null}
         onSelectCompany={selectCompanyForOrders}
+        onSummonCompany={armSummonCompany}
         onStats={(id) => setOrbInfo({ kind: "awoken", awakenedId: id })}
         onNotice={showHexNotice}
         onPartyChange={async () => { await partyQ.refetch(); }}
@@ -13088,25 +13110,19 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
       </button>
       )}
 
-      {/* War-Grounds button — the fine-edit panel from the map screen
-          itself (Nigel, 2026-10-16): one tap opens the panel on the
-          selected Awoken's hex (or the first stationed Awoken's), the
-          same panel the stance picker opens. (It stood shut while
-          the retired mirror battle ran; the living battle shuts
-          nothing — the Token Strip, 2026-10-23.) */}
+      {/* Party menu button (Nigel, 2026-12-27): the War-Grounds
+          functions are removed whole; this seat is the party
+          menu's door — one tap opens party + companies. */}
       <button
-        className={`wg-toggle ${wgTileId !== null ? "open" : ""}`}
-        onClick={() => {
-          if (wgTileId !== null) { setWgTileId(null); return; }
-          const sel = selectedAwoken !== null ? placements.find(p => p.awakenedId === selectedAwoken) : undefined;
-          const target = sel ?? placements[0];
-          if (!target) { showHexNotice("Station an Awokin on the field first — the War-Grounds open on the hex an Awokin stands on."); return; }
-          setWgTileId(target.tileId);
-          showHexNotice("The War-Grounds are open.");
-        }}
-        title="War-Grounds — fine work on one hex: buildings, readings"
+        className={`party-toggle ${partyMenuOpen ? "open" : ""}`}
+        data-party-menu-button="1"
+        aria-pressed={partyMenuOpen}
+        aria-label="Party menu"
+        onClick={() => setPartyMenuOpen(v => !v)}
+        title="Party — move Awokin in and out, summon together, companies"
       >
-        <svg viewBox="0 0 32 32"><path d="M10 27 V5"/><path d="M10 6 C13.5 4.6 16.5 7 21.5 5.4 V12.4 C16.5 14 13.5 11.4 10 12.8"/><path d="M6 27 H14"/></svg>
+        <svg viewBox="0 0 32 32" aria-hidden="true"><circle cx="12" cy="11" r="4"/><circle cx="21" cy="13" r="3.2"/><path d="M4 26 C4 20 8 17.5 12 17.5 C16 17.5 20 20 20 26"/><path d="M20.5 18.2 C24 18.6 27 21 27.5 26"/></svg>
+        <span className="party-toggle-label">Party</span>
       </button>
 
       {/* THE CONSTRUCTION'S DOOR IS THE BUILDING MENU NOW
@@ -13501,56 +13517,6 @@ function HallPanel({ tenderItems, onUpdate, onChampionChange }: { tenderItems: a
               </div>
             </div>
           </div>
-        );
-      })()}
-      {/* War-Grounds fine-edit panel (War-Ground, Nigel 2026-10-15):
-          one hex enlarged — the building seat, the seed missions,
-          the tile's readings. All actions ride existing server law. */}
-      {wgTileId !== null && (() => {
-        const tile = tiles.find(t => t.id === wgTileId);
-        if (!tile) return null;
-        const standing = placements
-          .filter(p => p.tileId === tile.id)
-          .map(p => {
-            const a = tenderItems.find(x => x.id === p.awakenedId);
-            return a ? {
-              id: a.id, name: a.name, power: a.power, stance: p.stance, level: a.level,
-            } : null;
-          })
-          .filter(Boolean) as { id: number; name: string; power: number; stance: string; level?: number }[];
-        return (
-          <WarGrounds
-            seed={seedsQ.data?.seeds.find(sd => sd.tileId === tile.id) ?? null}
-            fieldParty={placements.map(p => {
-              const a = tenderItems.find(x => x.id === p.awakenedId);
-              return a ? { awakenedId: a.id, name: a.name, marching: !!(p as any).marchPath } : null;
-            }).filter(Boolean) as { awakenedId: number; name: string; marching: boolean }[]}
-            onFetchSeed={handleFetchSeed}
-            onHoldSeed={handleHoldSeed}
-            tile={tile}
-            standing={standing}
-            tileBuildings={buildings.filter(b => b.tileId === tile.id)}
-            energy={energy}
-            onClose={() => { setWgTileId(null); }}
-            onChooseBuilding={(def) => {
-              setSelectedBuilding(def);
-              setPendingTile(tile.id);
-              setSelectedBuilders([]);
-              setWgTileId(null);
-            }}
-            onDemolish={async (buildingId) => {
-              try {
-                await api.demolishBuilding({ buildingId });
-                const rb = await api.getBuildings();
-                setBuildings(rb.buildings);
-                onUpdate();
-                showHexNotice("The building comes down. The hex keeps the ground it stood on.");
-              } catch (e) {
-                showHexNotice(e instanceof Error ? e.message : "The building would not come down.");
-              }
-            }}
-            onClaimSpark={tile.spark ? () => { setWgTileId(null); void handleSparkClick(tile.id); } : undefined}
-          />
         );
       })()}
       {/* The patrol bar — while a road is being laid (War-Ground,

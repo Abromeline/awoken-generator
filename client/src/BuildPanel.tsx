@@ -13,7 +13,7 @@
 // from the ✉ in the menu head (and the home sheet).
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type SnapBuildState } from "./api";
-import { SKIN_PALETTES, pieceThumbnail, STABILITY_HEX } from "./snapBuild3d";
+import { SKIN_PALETTES, pieceThumbnail, STABILITY_HEX, rotCountFor } from "./snapBuild3d";
 import { buildGhost, buildHands, pokeBuildGhost } from "./buildGhost";
 
 type Tab = "Housing" | "Nature" | "Defences" | "Crafting";
@@ -23,8 +23,22 @@ const TABS: Tab[] = ["Housing", "Nature", "Defences", "Crafting"];
 // Defences is honestly thin, no placeholder pieces. Quarry
 // is crafting/resource work; planting and cutting are nature.
 const PIECES: { kind: string; label: string; tab: Tab; level: number }[] = [
-  { kind: "foundation-square", label: "Square foundation", tab: "Housing", level: 0 },
-  { kind: "foundation-triangle", label: "Triangle foundation", tab: "Housing", level: 0 },
+  { kind: "foundation-square", label: "Stone foundation", tab: "Housing", level: 0 },
+  { kind: "foundation-square-brick", label: "Brick foundation", tab: "Housing", level: 0 },
+  { kind: "foundation-square-plank", label: "Plank foundation", tab: "Housing", level: 0 },
+  { kind: "foundation-triangle", label: "Stone triangle foundation", tab: "Housing", level: 0 },
+  { kind: "foundation-triangle-brick", label: "Brick triangle foundation", tab: "Housing", level: 0 },
+  { kind: "foundation-triangle-plank", label: "Plank triangle foundation", tab: "Housing", level: 0 },
+  // Round rooms from 6 triangles (Nigel, 2026-12-27): six of
+  // these triangle cells around one hub make a round room.
+  { kind: "foundation-triangle-round", label: "Round-room triangle", tab: "Housing", level: 0 },
+  { kind: "foundation-drum-round", label: "Round drum foundation", tab: "Housing", level: 0 },
+  { kind: "wall-triangle-round", label: "Round wall", tab: "Housing", level: 1 },
+  { kind: "window-triangle-round", label: "Round window wall", tab: "Housing", level: 1 },
+  { kind: "door-triangle-round", label: "Round door wall", tab: "Housing", level: 1 },
+  { kind: "floor-triangle-round", label: "Round floor triangle", tab: "Housing", level: 1 },
+  { kind: "steps", label: "Stone steps", tab: "Housing", level: 0 },
+  { kind: "corbel", label: "Corbel timber", tab: "Housing", level: 1 },
   { kind: "wall", label: "Wall", tab: "Housing", level: 1 },
   { kind: "door", label: "Door wall", tab: "Housing", level: 1 },
   { kind: "window", label: "Window wall", tab: "Housing", level: 1 },
@@ -34,12 +48,24 @@ const PIECES: { kind: string; label: string; tab: Tab; level: number }[] = [
   { kind: "roof-triangle-shingle", label: "Triangle shingle roof", tab: "Housing", level: 1 },
   { kind: "roof-triangle-stone", label: "Triangle stone roof", tab: "Housing", level: 1 },
   { kind: "nest", label: "Nest", tab: "Housing", level: 1 },
+  // Furniture & crafting tables: function follows contents.
+  { kind: "hearth", label: "Hearth", tab: "Housing", level: 1 },
+  { kind: "storage-chest", label: "Storage chest", tab: "Housing", level: 1 },
+  { kind: "mailbox", label: "Mailbox", tab: "Housing", level: 1 },
+  { kind: "roof-spire-shingle", label: "Shingle spire", tab: "Housing", level: 1 },
   { kind: "flatten-highest", label: "Flatten to highest", tab: "Housing", level: 0 },
   { kind: "flatten-lowest", label: "Flatten to lowest", tab: "Housing", level: 0 },
   { kind: "plant-tree", label: "Plant tree", tab: "Nature", level: 0 },
   { kind: "cut-tree", label: "Cut grown tree", tab: "Nature", level: 0 },
+  { kind: "root-tendril", label: "Root tendril", tab: "Nature", level: 0 },
   { kind: "corner-post", label: "Corner post", tab: "Defences", level: 1 },
+  { kind: "corner-post-triangle-round", label: "Round corner post", tab: "Defences", level: 1 },
   { kind: "alchemy-shrine", label: "Alchemy shrine", tab: "Crafting", level: 0 },
+  // Crafting, not Nature: the attunement shrine is a working
+  // table for element work, like the forge; Nature is planting
+  // and roots. Distinct from the alchemy shrine.
+  { kind: "attunement-shrine", label: "Attunement shrine", tab: "Crafting", level: 1 },
+  { kind: "awokin-forge", label: "Awokin forge", tab: "Crafting", level: 1 },
   { kind: "quarry-stone", label: "Quarry stone", tab: "Crafting", level: 0 },
   { kind: "mail-resources", label: "Mail resources", tab: "Crafting", level: 0 },
 ];
@@ -87,7 +113,7 @@ export default function BuildPanel({ tenderItems, onClose }: {
   }, []);
 
   const act = async (fn: () => Promise<unknown>, done: string) => {
-    try { await fn(); setNote(done); await refresh(); }
+    try { const r = await fn() as { message?: string }; setNote(r?.message ?? done); await refresh(); }
     catch (e) { setNote((e as { message?: string })?.message ?? "That was refused."); }
   };
 
@@ -308,7 +334,7 @@ export default function BuildPanel({ tenderItems, onClose }: {
           {buildGhost.reason && <span style={{ color: "#ffd98a" }}>{buildGhost.reason}</span>}
           <button style={btn} aria-label="Floor down" onClick={() => { buildGhost.level = Math.max(1, buildGhost.level - 1); requote(); }}>▼</button>
           <button style={btn} aria-label="Floor up" onClick={() => { buildGhost.level = Math.min(6, buildGhost.level + 1); requote(); }}>▲</button>
-          <button style={btn} aria-label="Rotate" onClick={() => { buildGhost.rot = (buildGhost.rot + 1) % 4; buildGhost.manualRot = true; requote(); }}>⟳</button>
+          <button style={btn} aria-label="Rotate" onClick={() => { buildGhost.rot = (buildGhost.rot + 1) % rotCountFor(buildGhost.kind); buildGhost.manualRot = true; requote(); }}>⟳</button>
           <button style={sel} onClick={() => void place()}>Place</button>
           <button style={btn} onClick={putDown}>Menu</button>
         </div>
@@ -379,11 +405,45 @@ export default function BuildPanel({ tenderItems, onClose }: {
           {sheet.type === "home" && sheetBuilding && (
             <>
               <p style={{ margin: "6px 0" }}>
-                {sheetBuilding.cells} cells · level {sheetBuilding.level}
+                {sheetBuilding.rooms} room{sheetBuilding.rooms === 1 ? "" : "s"} · level {sheetBuilding.level}
                 {sheetBuilding.isHome ? ` · home for ${sheetBuilding.capacity}` : " · not a home yet (enclose, door, roof)"}
+                {sheetBuilding.isChief ? " · ★ Hall of Champions" : ""}
                 <br />Residents: {sheetBuilding.residents.map((r) => r.name).join(", ") || "none"}
                 <br />Store: {sheetBuilding.storeWood}🪵 {sheetBuilding.storeStone}🪨
               </p>
+              {/* Function follows furniture: what stands inside
+                  is what this house does. Shape + word, never
+                  colour alone. */}
+              <div aria-label="House functions" style={{ display: "flex", flexDirection: "column", gap: 2, margin: "6px 0" }}>
+                {sheetBuilding.functions.map((f) => (
+                  <span key={f.key} style={{ opacity: f.present ? 1 : 0.55 }}>
+                    {f.present ? "✓" : "○"} {f.label}{f.count > 1 ? ` ×${f.count}` : ""} — {f.present ? f.grants : "not inside"}
+                  </span>
+                ))}
+              </div>
+              {sheetBuilding.isChief && !sheetBuilding.hallBenefitsActive && (
+                <p role="status" style={{ color: "#ffd98a", margin: "6px 0" }}>
+                  ★ Hall benefits pause — this house still needs {sheetBuilding.hallMissing.join(", ")}.
+                  Nothing decays; restore it and the benefits resume.
+                </p>
+              )}
+              {!sheetBuilding.isChief && (
+                <div aria-label="Hall of Champions checklist" style={{ display: "flex", flexDirection: "column", gap: 2, margin: "6px 0" }}>
+                  <strong>Hall of Champions</strong>
+                  {sheetBuilding.hallChecklist.map((c) => (
+                    <span key={c.key} style={{ opacity: c.ok ? 1 : 0.75 }}>
+                      {c.ok ? "✓" : "✗"} {c.label} — {c.detail}
+                    </span>
+                  ))}
+                </div>
+              )}
+              <div style={{ margin: "8px 0" }}>
+                {sheetBuilding.isChief
+                  ? <button style={btn} onClick={() => act(() => api.unmarkHallOfChampions({ buildingId: sheetBuilding.id }), "The mark is lifted.")}>Unmark Hall of Champions</button>
+                  : <button style={{ ...sel, width: "100%", padding: "9px 10px", fontWeight: 700 }}
+                      onClick={() => act(() => api.markHallOfChampions({ buildingId: sheetBuilding.id }), "Marked Hall of Champions.")}>
+                      ★ Mark as Hall of Champions</button>}
+              </div>
               <select style={{ ...btn, width: "100%" }} value={awokinId ?? ""}
                 onChange={(e) => setAwokinId(e.target.value ? Number(e.target.value) : null)} aria-label="Awokin">
                 <option value="">Choose an Awokin…</option>
@@ -400,6 +460,12 @@ export default function BuildPanel({ tenderItems, onClose }: {
                 <button style={btn} disabled={!awokinId} onClick={() => act(() => api.restAtHome({ awakenedId: awokinId! }), "Rested at home.")}>Rest</button>
                 <button style={btn} disabled={!awokinId} onClick={() => act(() => api.spendRestedCharge({ awakenedId: awokinId! }), "Rested charge spent.")}>Spend rested</button>
                 <button style={btn} onClick={() => setSheet({ type: "mail", id: 0 })}>✉ Mail</button>
+                {sheetBuilding.functions.find((f) => f.key === "forge")?.present && (
+                  <button style={btn} onClick={() => act(() => api.forgeMatter({ buildingId: sheetBuilding.id }), "The forge works wood and stone back into dark matter.")}>Forge 8🪵 8🪨 → 🌑</button>
+                )}
+                {sheetBuilding.functions.find((f) => f.key === "attune")?.present && (
+                  <button style={btn} onClick={() => act(() => api.attuneAtShrine({ buildingId: sheetBuilding.id, element: "root" }), "The shrine attunes dark matter to root.")}>Attune 🌑 → root</button>
+                )}
               </div>
               {sheetBuilding.pieces.filter((p) => p.kind === "door" && p.state === "standing").map((d) => (
                 <div key={d.id} style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 8 }}>

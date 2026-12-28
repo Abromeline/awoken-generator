@@ -686,8 +686,11 @@ body.defeat-flash {
 }
 .castle-toggle:hover { background: rgba(184,155,94,0.2); }
 .castle-toggle.open { background: rgba(184,155,94,0.3); border-color: #ffd700; box-shadow: 0 0 16px rgba(255,215,0,0.4); }
-/* War-Grounds toggle — sits above the castle button, same family */
-.wg-toggle {
+/* Party menu toggle — the old War-Grounds seat, above the castle button */
+.party-toggle { flex-direction: column; gap: 0; color: #ffeebb; }
+.party-toggle svg { width: 26px; height: 26px; fill: none; stroke: #ffeebb; stroke-width: 2; stroke-linecap: round; }
+.party-toggle-label { font-size: 10px; line-height: 1; letter-spacing: 0.04em; }
+.party-toggle {
   position: fixed; right: 52px; top: 280px;
   width: 56px; height: 56px; border-radius: 50%;
   background: rgba(20,20,35,0.9); border: 2px solid #b89b5e;
@@ -695,8 +698,8 @@ body.defeat-flash {
   display: flex; align-items: center; justify-content: center;
   transition: all 0.2s;
 }
-.wg-toggle:hover { background: rgba(184,155,94,0.2); }
-.wg-toggle.open { background: rgba(184,155,94,0.3); border-color: #ffd700; box-shadow: 0 0 16px rgba(255,215,0,0.4); }
+.party-toggle:hover { background: rgba(184,155,94,0.2); }
+.party-toggle.open { background: rgba(184,155,94,0.3); border-color: #ffd700; box-shadow: 0 0 16px rgba(255,215,0,0.4); }
 /* THE PIECES MENU (2026-10-28, the pieces-faces-menu build) —
    the construction's choosing seat inside the building panel:
    each piece choice a button made FROM the piece's own drawn
@@ -2991,54 +2994,6 @@ body.defeat-flash {
 .story-form-foot button{min-height:40px;padding:8px 16px;cursor:pointer}
 .story-card-stage{position:fixed;left:-10000px;top:0;width:340px;pointer-events:none}
 
-/* The War-Grounds fine-edit panel (War-Ground, Nigel 2026-10-15):
-   one enlarged hex — fat edges for walls, the building seat, the
-   tile's readings written plainly. */
-/* The War-Grounds dock (Nigel, 2026-10-16): NOT a map-covering modal —
-   a left-side dock, mirroring the building panel on the right, so the
-   map stays in view while fine work is done. The attunement card
-   (z-index 50) floats above its top corner, never covered. */
-.wg-dock {
-  position: fixed; left: 0; top: 0; bottom: 0; z-index: 42;
-  width: 33.333vw; min-width: 330px; max-width: 440px;
-  background: rgba(10,10,25,0.97); border-right: 2px solid #b89b5e;
-  overflow-y: auto; padding: 18px 16px 24px;
-}
-@media (max-width: 700px) { .wg-dock { width: 92vw; min-width: 0; } }
-.wg-panel { position: relative; width: 100%; }
-.wg-panel h3 { text-align: center; margin: 0 0 16px 0; }
-/* A work armed in the radial's Binding menu, waiting on its edge. */
-.wg-armed {
-  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
-  border: 1px solid #ffd700; border-radius: 8px;
-  background: rgba(50,40,10,0.35); padding: 8px 10px; margin: 0 0 10px 0;
-  font-size: 12px; color: #ffe9a8;
-}
-.wg-sub { text-align: center; margin: -6px 0 6px; }
-.wg-hex-wrap { display: flex; justify-content: center; }
-.wg-note { text-align: center; margin: 4px 0 10px; }
-.wg-readings { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; margin: 8px 0; }
-.wg-reading { background: rgba(255,255,255,0.05); border: 1px solid #444; border-radius: 999px; padding: 3px 10px; font-size: 12px; }
-.wg-standing-chip { border-color: #b89b5e; color: #e8d9a8; }
-.wg-chooser { border: 1px solid #b89b5e; border-radius: 8px; padding: 10px; margin: 8px 0 10px; background: rgba(184,155,94,0.06); }
-.wg-chooser h4 { margin: 0 0 8px; color: #e8d9a8; text-align: center; }
-.wg-works { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-.wg-work-btn { font-family: inherit; background: #26263a; color: #e9e2cf; border: 1px solid #55556a; border-radius: 6px; padding: 8px 10px; cursor: pointer; font-size: 13px; text-align: left; }
-.wg-work-btn:hover { border-color: #b89b5e; }
-.wg-work-btn:disabled { opacity: 0.42; cursor: not-allowed; }
-.wg-work-btn small { display: block; color: #b8b0a0; font-size: 11.5px; margin-top: 2px; }
-.wg-cost { color: #ffcc88; }
-.wg-teach-row { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; margin-top: 8px; }
-.wg-teach-note { text-align: center; margin: 8px 4px 0; }
-.wg-sel-blurb { text-align: center; margin: 0 4px 8px; }
-.wg-sel-actions { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; }
-.wg-spark { display: block; margin: 6px auto 2px; }
-.wg-buildings { margin-top: 14px; border-top: 1px solid #333; padding-top: 10px; }
-.wg-buildings h4 { margin: 0 0 8px; color: #b89b5e; text-align: center; }
-.wg-building-row { display: flex; align-items: center; gap: 10px; background: rgba(255,255,255,0.04); border: 1px solid #444; border-radius: 8px; padding: 8px 10px; margin-bottom: 8px; }
-.wg-building-info { flex: 1; display: flex; flex-direction: column; gap: 2px; }
-.wg-building-info small { color: #b8b8b8; }
-.wg-picker { display: flex; flex-direction: column; gap: 8px; max-height: 300px; overflow-y: auto; }
 
 /* Lore's seed: the Awoken's own prompt, opening its Stories tab. */
 .story-prompt{margin:0 0 16px;padding:12px 14px;border-left:3px solid #b89b5e;background:rgba(184,155,94,.10);border-radius:0 6px 6px 0}
@@ -3148,14 +3103,6 @@ body.defeat-flash {
    of the curse's attention above the battle trigger — a violet
    bar that reddens as it fills, the warnings beneath it. */
 
-/* THE SEED MISSIONS in the War-Grounds (the Columns, 2026-10-17) */
-.wg-seed{border:1px solid #6e5a1e;background:rgba(24,18,4,.65);border-radius:6px;padding:10px 12px;margin:10px 0}
-.wg-seed.corrupted{border-color:#4a2a6e;background:rgba(16,8,26,.65)}
-.wg-seed p{font-size:13px;line-height:1.5;margin:6px 0}
-.wg-fetch{margin-top:8px}
-.wg-fetch-label{font-size:12px;color:#cbbd8a}
-.wg-fetch-row{display:block;font-size:13px;margin:4px 0}
-.wg-fetch-row input{margin-right:8px}
 
 /* ── THE SKILL ZODIAC (2026-10-17) ─────────────────────── */
 .zodiac-overlay{position:fixed;inset:0;z-index:80;background:rgba(7,6,12,0.96);overflow:auto;padding:14px}
@@ -3465,7 +3412,7 @@ body.defeat-flash {
 /* — The Wax Seal: dark worked wax, pitted, swirled, grainy at
    the rim, stamped hard and melting — one drip escaping.
    Colour rides three variables; the base wax is crimson. — */
-.aspect-fab, .castle-toggle, .wg-toggle, .champion-fab, .legends-fab, .acorn-btn, .celestial-orb{
+.aspect-fab, .castle-toggle, .party-toggle, .champion-fab, .legends-fab, .acorn-btn, .celestial-orb{
   --wax-base:radial-gradient(circle at 34% 28%, #8e3a28, #671f12 46%, #471209 78%, #2c0904);
   --wax-ring:rgba(30,4,0,0.62);
   --wax-drip:radial-gradient(circle at 40% 30%, #671f12, #3d0e06 75%);
@@ -3490,7 +3437,7 @@ body.defeat-flash {
 .celestial-orb{position:relative}
 .acorn-btn{display:grid; place-items:center}
 /* The stamped ring. */
-.aspect-fab::before, .castle-toggle::before, .wg-toggle::before, .champion-fab::before,
+.aspect-fab::before, .castle-toggle::before, .party-toggle::before, .champion-fab::before,
 .legends-fab::before, .acorn-btn::before, .celestial-orb::before{
   content:""; position:absolute; inset:8px; border-radius:48% 52% 46% 54% / 54% 47% 53% 46%;
   border:1.5px solid var(--wax-ring);
@@ -3500,7 +3447,7 @@ body.defeat-flash {
 }
 .celestial-orb::before{inset:5px}
 /* The escaping drip. */
-.aspect-fab::after, .castle-toggle::after, .wg-toggle::after, .champion-fab::after,
+.aspect-fab::after, .castle-toggle::after, .party-toggle::after, .champion-fab::after,
 .legends-fab::after, .acorn-btn::after, .celestial-orb::after{
   content:""; position:absolute; bottom:-4px; left:57%; width:13px; height:11px;
   border-radius:46% 54% 62% 38%; background:var(--wax-drip);
@@ -3509,7 +3456,7 @@ body.defeat-flash {
 }
 .celestial-orb::after{width:8px; height:7px; bottom:-3px}
 /* The glyph: fine pale line-work struck into the wax. */
-.aspect-fab svg, .castle-toggle svg, .wg-toggle svg, .champion-fab svg,
+.aspect-fab svg, .castle-toggle svg, .party-toggle svg, .champion-fab svg,
 .legends-fab svg, .acorn-btn svg{
   width:58%; height:58%; position:relative; z-index:2;
   fill:none; stroke:#eed49e; stroke-width:1.6; stroke-linecap:round; stroke-linejoin:round;
@@ -3531,7 +3478,7 @@ body.defeat-flash {
   --wax-ring:rgba(2,8,20,0.62);
   --wax-drip:radial-gradient(circle at 40% 30%, #1d3355, #0c1a2e 75%);
 }
-.wg-toggle, .champion-fab{ /* war & the star — dark violet */
+.party-toggle, .champion-fab{ /* war & the star — dark violet */
   --wax-base:radial-gradient(circle at 34% 28%, #513a70, #372257 46%, #221238 78%, #150a24);
   --wax-ring:rgba(10,2,24,0.62);
   --wax-drip:radial-gradient(circle at 40% 30%, #372257, #180c2a 75%);
@@ -3543,12 +3490,12 @@ body.defeat-flash {
 }
 /* Lit seals: the open door, the chosen toggle, the inviting
    acorn — wax with light behind it (the demo's lit state). */
-.aspect-fab.active, .castle-toggle.open, .wg-toggle.open, .acorn-btn{
+.aspect-fab.active, .castle-toggle.open, .party-toggle.open, .acorn-btn{
   background:var(--waxbg);
   box-shadow:inset 0 2px 3px rgba(255,190,150,0.38), inset 0 -9px 13px rgba(0,0,0,0.62), inset 3px 0 7px rgba(255,170,130,0.12), inset -4px 0 8px rgba(0,0,0,0.35), 0 5px 9px rgba(0,0,0,0.66), 0 0 22px rgba(232,213,160,0.45);
 }
-.aspect-fab.active svg, .castle-toggle.open svg, .wg-toggle.open svg, .acorn-btn svg{stroke:#ffeec2}
-.aspect-fab:hover, .castle-toggle:hover, .wg-toggle:hover, .champion-fab:hover,
+.aspect-fab.active svg, .castle-toggle.open svg, .party-toggle.open svg, .acorn-btn svg{stroke:#ffeec2}
+.aspect-fab:hover, .castle-toggle:hover, .party-toggle:hover, .champion-fab:hover,
 .legends-fab:hover, .acorn-btn:hover, .celestial-orb:hover{
   background:var(--waxbg); filter:brightness(1.1);
 }

@@ -53,10 +53,15 @@ const bonusLine = (elements: string[]) => {
 };
 
 export interface CompaniesPanelProps {
+  partyMenuOpen: boolean;
   party: PartyView | undefined;
   fieldedIds: number[];
   selectedCompanyId: number | null;
   onSelectCompany: (company: CompanyView | null) => void;
+  /** SUMMON COMPANY (Nigel, 2026-12-27): the button arms a
+   *  target in the world; Territory owns the waiting, the
+   *  ghost ring and the call. */
+  onSummonCompany: (company: CompanyView) => void;
   onStats: (awakenedId: number) => void;
   onNotice: (msg: string) => void;
   onPartyChange: () => Promise<void>;
@@ -151,6 +156,7 @@ export default function CompaniesPanel(props: CompaniesPanelProps) {
     <>
       {/* THE PARTY PANEL above the Companies button, right
           side of the world screen (Nigel's picture). */}
+      {props.partyMenuOpen && (
       <div className="companies-rail" data-party-panel="1">
         <section className="party-panel">
           <div className="companies-title">PARTY</div>
@@ -240,8 +246,9 @@ export default function CompaniesPanel(props: CompaniesPanelProps) {
           ★ COMPANIES{companies.length ? ` · ${companies.length}` : ""}
         </button>
       </div>
+      )}
 
-      {open && (
+      {open && props.partyMenuOpen && (
         <section className="companies-panel" data-company-panel="1" aria-label="Companies">
           <button type="button" className="companies-close" aria-label="Close companies"
             onClick={() => setOpen(false)}>✕</button>
@@ -310,6 +317,10 @@ export default function CompaniesPanel(props: CompaniesPanelProps) {
                             : "One element, standing alone"}
                         </div>
                         <div className="companies-btn-row">
+                          <button type="button" className="companies-btn summon" disabled={busy || !active.members.length}
+                            data-summon-company={active.id}
+                            title={`Summon ${active.name} to a target in the world`}
+                            onClick={() => { setOpen(false); props.onSummonCompany(active); }}>✦ Summon company</button>
                           <button type="button" className="companies-btn gold" aria-pressed={appointing}
                             onClick={() => setAppointing(v => !v)}>Appoint leader</button>
                           <button type="button" className="companies-btn summon"

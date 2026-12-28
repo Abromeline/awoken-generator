@@ -72,10 +72,19 @@ db.prepare("INSERT INTO field_placements (owner_key, awakened_id, tile_id, place
   .run(ownerA, awIds[0], tile0.id, Date.now(), Date.now());
 db.prepare("INSERT INTO tender_party (owner_key, awakened_id, added_at) VALUES (?, ?, ?)").run(ownerA, awIds[1], Date.now());
 
-const settlePieces = async () => {
-  db.prepare("UPDATE snap_pieces SET ready_at = ? WHERE owner_key = ? AND state = 'ordered'").run(Date.now() - 1000, ownerA);
-  return call("getBuildState", {}, tokA);
+// WORK, NOT TIMERS (2026-12-27): pieces/flatten advance only
+// by Awokin work in the ladder — drive the passive tick,
+// forcing leg/flight clocks past, until no order stands.
+const workUntilDone = async () => {
+  for (let k = 0; k < 400; k++) {
+    const pending = db.prepare("SELECT (SELECT COUNT(*) FROM snap_pieces WHERE owner_key=? AND state='ordered') + (SELECT COUNT(*) FROM flatten_orders WHERE owner_key=? AND state='working') AS n").get(ownerA, ownerA).n;
+    if (!pending) break;
+    try { db.prepare("UPDATE passive_lives SET ends_at=? WHERE owner_key=?").run(Date.now()-1, ownerA); } catch {}
+    try { db.prepare("UPDATE telekinetic_flights SET ends_at=?,started_at=? WHERE owner_key=?").run(Date.now()-1, Date.now()-5000, ownerA); } catch {}
+    await call("passiveLivesTick", {}, tokA);
+  }
 };
+const settlePieces = async () => { await workUntilDone(); return call("getBuildState", {}, tokA); };
 
 /* §A claim gate + two-territory foundation + fill cost */
 console.log("§A claimed gate, spanning, fill");
@@ -163,6 +172,11 @@ for (const [kind, gx, gy, rot] of walls) {
 await call("placeSnapPiece", { kind: "roof-shingle", skin: "mossy-rootbound", gx: 0, gy: 0, level: 1, rot: 0, buildingId: bid }, tokA);
 await call("placeSnapPiece", { kind: "roof-triangle-shingle", skin: "mossy-rootbound", gx: 1, gy: 0, level: 1, rot: 1, buildingId: bid }, tokA);
 await call("placeSnapPiece", { kind: "nest", skin: "mossy-rootbound", gx: 0, gy: 0, level: 1, rot: 0, buildingId: bid }, tokA);
+// Furniture grants function (Nigel, 2026-12-27): hearth for rest,
+// storage chest for the store, mailbox for mail.
+await call("placeSnapPiece", { kind: "hearth", skin: "mossy-rootbound", gx: 1, gy: 0, level: 1, rot: 2, buildingId: bid }, tokA);
+await call("placeSnapPiece", { kind: "storage-chest", skin: "mossy-rootbound", gx: 0, gy: 0, level: 1, rot: 2, buildingId: bid }, tokA);
+await call("placeSnapPiece", { kind: "mailbox", skin: "mossy-rootbound", gx: 1, gy: 0, level: 1, rot: 0, buildingId: bid }, tokA);
 let state = await settlePieces();
 let b = state.buildings.find((x) => x.id === bid);
 ok("enclosed+door+roof recognised as home", b?.isHome === true, JSON.stringify({ e: b?.enclosed, r: b?.roofed, cells: b?.cells }));
@@ -381,8 +395,7 @@ console.log("§I flatten brush");
   const stone0 = await stoneNow(), terr0 = terrainSum();
   const fo = await call("orderFlatten", { gx0: cell.gx, gy0: cell.gy, gx1: cell.gx, gy1: cell.gy, mode: "lowest" }, tokA);
   ok("flatten-to-lowest ordered, named builder", fo.ok && !!fo.builderId, JSON.stringify(fo).slice(0, 160));
-  db.prepare("UPDATE flatten_orders SET ready_at = ? WHERE id = ?").run(Date.now() - 1000, fo.orderId);
-  await call("getBuildState", {}, tokA);
+  await workUntilDone(); await call("getBuildState", {}, tokA);
   ok("flattened to lowest: every top at datum", terrainSum() === terr0 - cols.filter((c, n) => n % 2).length * 12, `${terr0} -> ${terrainSum()}`);
   ok("matter conserved: cut stone banked", (await stoneNow()) === stone0 + cols.filter((c, n) => n % 2).length * 12, `${stone0} -> ${await stoneNow()}`);
   // now raise half a brick, flatten to highest fills the rest
@@ -391,8 +404,7 @@ console.log("§I flatten brush");
   const fo2 = await call("orderFlatten", { gx0: cell.gx, gy0: cell.gy, gx1: cell.gx, gy1: cell.gy, mode: "highest" }, tokA);
   ok("flatten-to-highest ordered", fo2.ok && fo2.quote.fillEighths === cols.filter((c, n) => !(n % 2)).length * 8, JSON.stringify(fo2.quote));
   ok("fill stone escrowed at order", (await stoneNow()) === stone1 - cols.filter((c, n) => !(n % 2)).length * 8);
-  db.prepare("UPDATE flatten_orders SET ready_at = ? WHERE id = ?").run(Date.now() - 1000, fo2.orderId);
-  await call("getBuildState", {}, tokA);
+  await workUntilDone(); await call("getBuildState", {}, tokA);
   ok("flattened to highest: every top at datum", terrainSum() === terr1 + cols.filter((c, n) => !(n % 2)).length * 8, `${terr1} -> ${terrainSum()}`);
   ok("matter conserved: stone became ground", (await stoneNow()) + terrainSum() === stone1 + terr1);
   const far = await call("quoteFlatten", { gx0: 40, gy0: 40, gx1: 40, gy1: 40, mode: "lowest" }, tokA);
@@ -512,7 +524,7 @@ const menu = await page.evaluate(() => ({
 }));
 ok("build menu opens: 4 category tabs, housing models scroll", menu.menu
   && JSON.stringify(menu.tabs) === JSON.stringify(["Housing", "Nature", "Defences", "Crafting"])
-  && menu.cards === 13 && menu.thumbs >= 12, JSON.stringify(menu));
+  && menu.cards === 29 && menu.thumbs >= 28, JSON.stringify(menu));
 ok("old clutter gone from build menu", !menu.clutter);
 await shot("01-build-menu-housing.png");
 const tabCards = {};
@@ -527,8 +539,8 @@ const territoryEdge = 9 * (8.05 / 17);
 ok("emitted foundation edge x3 = territory edge (9 columns)",
   edge != null && Math.abs(3 * edge - territoryEdge) < 1e-6,
   `edge ${edge} x3 = ${edge ? 3 * edge : "?"} vs territory ${territoryEdge}`);
-ok("tab sorting census Housing13 Nature2 Defences1 Crafting3",
-  tabCards.Housing === 13 && tabCards.Nature === 2 && tabCards.Defences === 1 && tabCards.Crafting === 3,
+ok("tab sorting census Housing29 Nature3 Defences2 Crafting5",
+  tabCards.Housing === 29 && tabCards.Nature === 3 && tabCards.Defences === 2 && tabCards.Crafting === 5,
   JSON.stringify(tabCards));
 // Take a wall in hand: menu minimises, ghost is the cursor.
 await page.evaluate(() => document.querySelector('.build-piece-card[aria-label="Floor / ceiling"]')?.click());
@@ -679,6 +691,7 @@ await sleep(1500);
 ok("touch tap opens build menu", await page.evaluate(() => !!document.querySelector(".build-menu")));
 const wallCard = await page.evaluate(() => {
   const c = document.querySelector('.build-piece-card[aria-label="Wall"]');
+  c?.scrollIntoView({ block: "center" });
   const r = c?.getBoundingClientRect();
   return r ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : null;
 });

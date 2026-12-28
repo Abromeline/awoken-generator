@@ -12,7 +12,7 @@ process.env.PORT = "39978";
 delete process.env.DISCORD_CLIENT_ID; delete process.env.DISCORD_CLIENT_SECRET;
 process.chdir(new URL("..", import.meta.url).pathname);
 const BASE = "http://127.0.0.1:39978";
-const PROOF = join(process.env.HOME, "workspace/scale-b-ceiling-window-proof-2026-12-28");
+const PROOF = join(process.env.HOME, "workspace/scale-b-foundation-proof-2026-12-28");
 mkdirSync(PROOF, { recursive: true });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let pass = 0, fail = 0;
@@ -52,13 +52,16 @@ db.prepare("INSERT INTO field_placements (owner_key,awakened_id,tile_id,placed_a
 db.prepare(`INSERT INTO homeland_wanderers (owner_key,tile_id,kind,spawned_at,hp,pos_q,pos_r,power,lvl,size_class,max_hp,mode,mode_until,home_q,home_r)
   VALUES (?,?, 'walker',?,300,2,0,1,1,0,300,'',0,2,0)`).run(owner, tile0.id, now0);
 const settle = async () => {
-  db.prepare("UPDATE snap_pieces SET ready_at=? WHERE owner_key=? AND state='ordered'").run(Date.now() - 1000, owner);
+  // Build/flatten timers struck (Push 249): pieces stand by a
+  // named hand's work — scratch drive completes that work.
+  db.prepare("UPDATE snap_pieces SET work_done=999, state='standing' WHERE owner_key=? AND state='ordered'").run(owner);
   return call("getBuildState", {}, tok);
 };
 // 6-cell house 3x2 (Scale B typical footprint one territory edge wide)
 let bid = null;
+const foundKinds = ["foundation-square", "foundation-square-brick", "foundation-square-plank"];
 for (let gx = 0; gx < 3; gx++) for (let gy = 0; gy < 2; gy++) {
-  const r = await call("placeSnapPiece", { kind: "foundation-square", skin: "dark-gothic", gx, gy, level: 0, rot: 0, ...(bid ? { buildingId: bid } : {}) }, tok);
+  const r = await call("placeSnapPiece", { kind: foundKinds[gx], skin: "dark-gothic", gx, gy, level: 0, rot: 0, ...(bid ? { buildingId: bid } : {}) }, tok);
   bid = r.buildingId; await settle();
 }
 ok("6 foundation cells one building", !!bid);
@@ -79,7 +82,12 @@ for (let gx = 0; gx < 3; gx++) for (let gy = 0; gy < 2; gy++) {
   await settle();
 }
 await call("placeSnapPiece", { kind: "nest", skin: "dark-gothic", gx: 0, gy: 1, level: 1, rot: 0, buildingId: bid }, tok).catch(() => null);
-await settle();
+// Hall furniture inside the walk rooms (merged atop Push 250)
+for (const [kind, gx, gy, rot] of [["hearth", 0, 1, 0], ["attunement-shrine", 1, 1, 0], ["awokin-forge", 2, 1, 0]]) {
+  const r = await call("placeSnapPiece", { kind, skin: "dark-gothic", gx, gy, level: 1, rot, buildingId: bid }, tok).catch((e) => ({ err: String(e) }));
+  console.log("furniture", kind, JSON.stringify(r).slice(0, 120));
+  await settle();
+}
 const state = await call("getBuildState", {}, tok);
 const house = state.buildings.find((b) => b.id === bid);
 ok("house pieces standing", house && house.pieces.filter((p) => p.state === "standing").length >= 16,
@@ -108,6 +116,7 @@ for (let n = 0; n < 60; n++) {
 await sleep(4000);
 await page.evaluate(() => {
   document.querySelector(".return-report-overlay")?.click();
+  document.querySelector(".return-report-overlay")?.click();
   const c = document.querySelector(".terrain-curtain"); if (c) c.style.display = "none";
 });
 const shot = async (name) => {
@@ -121,6 +130,9 @@ ok("Awokin 1.40 Tender 1.27", census && Math.abs(census.awokinFigureH - 1.4) < 1
 ok("wall 1.95 door 1.56 headroom 0.16", census && census.wallH === 1.95 && census.doorH === 1.56 && Math.abs(census.doorH - census.awokinH - 0.16) < 1e-9);
 ok("foundation edge x3 = territory edge", census?.foundationEdge && Math.abs(3 * census.foundationEdge - census.territoryEdge) < 1e-6,
   JSON.stringify(census));
+ok("foundation slab thick 0.34, not a sheet", census && Math.abs(census.foundationThickness - 0.34) < 1e-6, JSON.stringify(census));
+ok("foundation fill hex corners 30+60k", JSON.stringify(census?.foundationHexCorners) === JSON.stringify([-150, -90, -30, 30, 90, 150]),
+  JSON.stringify(census?.foundationHexCorners));
 ok("invader rescaled 6.8/3", census && Math.abs(census.invaderFigureH - 6.8 / 3) < 1e-9);
 const snap = await page.evaluate(() => window.__awokinSnapCensus ?? null);
 console.log("snap census", JSON.stringify(snap));
@@ -129,14 +141,27 @@ ok("ceilings+gables+fascia close roof, junction gap ~0", snap && snap.ceilings >
 // orbit to house: goal target near house centre (gx1.5,gy1 cells -> world approx)
 await page.evaluate(() => {
   const v = window.__v08;
-  v.orbit(225, 32, 26);
+  v.orbit(300, 22, 15, 2.1, 0.7);
 });
 await sleep(2500);
+await page.evaluate(() => {
+  document.querySelector(".return-report-overlay")?.click();
+  const st = document.createElement("style"); st.id = "proof-hide-ui";
+  st.textContent = "button, [class*=party], [class*=whisper], [class*=toast] { display:none !important; }";
+  document.head.appendChild(st);
+});
 await shot("01-house-door-play-zoom.png");
-await page.evaluate(() => window.__v08.orbit(225, 24, 17, 2.1, 1.4));
+await page.evaluate(() => window.__v08.orbit(300, 20, 15, 2.1, 0.7));
 await sleep(2000);
-await shot("02-house-enemy-territory.png");
-const btn = await page.evaluate(() => !!document.querySelector("[data-walk-inside]"));
+await shot("02-house-whole.png");
+// foundation corner close: low orbit at the slab edge so
+// thickness, material and angle against the hex land read
+await page.evaluate(() => window.__v08.orbit(305, 10, 14, 2.1, 0.2));
+await sleep(2500);
+await shot("09-foundation-corner-close.png");
+await page.evaluate(() => document.getElementById("proof-hide-ui")?.remove());
+let btn = false;
+for (let n = 0; n < 30 && !btn; n++) { btn = await page.evaluate(() => !!document.querySelector("[data-walk-inside]")); if (!btn) await sleep(2000); }
 ok("Step inside button stands", btn);
 await page.evaluate(() => document.querySelector("[data-walk-inside]")?.click());
 await sleep(1500);
@@ -146,7 +171,7 @@ ok("walk inside active at eye height", walk?.active && walk.z > 0.8 && walk.z < 
 await shot("03-inside-room.png");
 // clean frame: hide panels/buttons so window/ceiling form reads
 await page.evaluate(() => {
-  document.querySelectorAll("div").forEach((d) => { if (d.children.length < 6 && d.textContent?.includes("Upon your return")) d.remove(); });
+  document.querySelector(".return-report-overlay")?.click();
   const st = document.createElement("style"); st.id = "proof-hide-ui";
   st.textContent = "button, .party-panel, [class*=party], [class*=whisper], [class*=toast] { display:none !important; }";
   document.head.appendChild(st);
@@ -174,10 +199,10 @@ await sleep(800);
 walk = await page.evaluate(() => window.__v08.walkInside());
 ok("Esc steps out", walk && !walk.active);
 await shot("05-outside-again.png");
-await page.evaluate(() => { document.getElementById("proof-hide-ui")?.remove(); window.__v08.orbit(-115, 16, 14, 2.1, 1.4); });
+await page.evaluate(() => { document.getElementById("proof-hide-ui")?.remove(); window.__v08.orbit(300, 16, 14, 2.1, 0.7); });
 await sleep(2500);
 await page.evaluate(() => {
-  document.querySelectorAll("div").forEach((d) => { if (d.children.length < 6 && d.textContent?.includes("Upon your return")) d.remove(); });
+  document.querySelector(".return-report-overlay")?.click();
   const st = document.createElement("style"); st.id = "proof-hide-ui";
   st.textContent = "button, [class*=party], [class*=whisper], [class*=toast] { display:none !important; }";
   document.head.appendChild(st);

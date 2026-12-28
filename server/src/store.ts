@@ -961,7 +961,10 @@ sqlite.exec(`CREATE TABLE IF NOT EXISTS telekinetic_flights (
   ends_at INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL DEFAULT 0,
   focus_q REAL, focus_r REAL, focus_z REAL,
-  job_ref INTEGER
+  job_ref INTEGER,
+  chunk_id TEXT, chunk_mode TEXT,
+  chunk_offset_q REAL, chunk_offset_r REAL, chunk_offset_z REAL,
+  chunk_anchor TEXT, chunk_peel_at INTEGER
 )`);
 sqlite.exec(`CREATE INDEX IF NOT EXISTS idx_telekinetic_flights_owner ON telekinetic_flights (owner_key, ends_at)`);
 { const flightCols = sqlite.prepare(`PRAGMA table_info(telekinetic_flights)`).all() as { name: string }[];
@@ -980,6 +983,16 @@ sqlite.exec(`CREATE INDEX IF NOT EXISTS idx_telekinetic_flights_owner ON telekin
   }
   if (!flightCols.some((c) => c.name === "job_ref")) {
     sqlite.exec(`ALTER TABLE telekinetic_flights ADD COLUMN job_ref INTEGER`);
+  }
+  // CHUNK FLIGHT (Nigel, 2026-12-27): actual bricks lifted
+  // in their world configuration and moved as one piece.
+  // chunk_anchor is the shared anchor road; each brick's
+  // offset from it never changes until chunk_peel_at.
+  for (const [col, type] of [["chunk_id","TEXT"],["chunk_mode","TEXT"],
+      ["chunk_offset_q","REAL"],["chunk_offset_r","REAL"],["chunk_offset_z","REAL"],
+      ["chunk_anchor","TEXT"],["chunk_peel_at","INTEGER"]] as const) {
+    if (!flightCols.some((c) => c.name === col))
+      sqlite.exec(`ALTER TABLE telekinetic_flights ADD COLUMN ${col} ${type}`);
   }
   // ALL WORK TELEKINETIC (2026-12-15): a loot flight holds
   // no brick and names no target column, so the old NOT
@@ -1007,15 +1020,20 @@ sqlite.exec(`CREATE INDEX IF NOT EXISTS idx_telekinetic_flights_owner ON telekin
         ends_at INTEGER NOT NULL DEFAULT 0,
         created_at INTEGER NOT NULL DEFAULT 0,
         focus_q REAL, focus_r REAL, focus_z REAL,
-        job_ref INTEGER
+        job_ref INTEGER,
+        chunk_id TEXT, chunk_mode TEXT,
+        chunk_offset_q REAL, chunk_offset_r REAL, chunk_offset_z REAL,
+        chunk_anchor TEXT, chunk_peel_at INTEGER
       );
       INSERT INTO telekinetic_flights_new
         (id, owner_key, placement_id, awakened_id, brick_id, intent, dest_kind, seq,
          source_tile_id, source_i, source_j, target_tile_id, target_i, target_j,
-         waypoints, placer_power, started_at, ends_at, created_at, focus_q, focus_r, focus_z, job_ref)
+         waypoints, placer_power, started_at, ends_at, created_at, focus_q, focus_r, focus_z, job_ref,
+         chunk_id, chunk_mode, chunk_offset_q, chunk_offset_r, chunk_offset_z, chunk_anchor, chunk_peel_at)
         SELECT id, owner_key, placement_id, awakened_id, brick_id, intent, dest_kind, seq,
          source_tile_id, source_i, source_j, target_tile_id, target_i, target_j,
-         waypoints, placer_power, started_at, ends_at, created_at, focus_q, focus_r, focus_z, job_ref
+         waypoints, placer_power, started_at, ends_at, created_at, focus_q, focus_r, focus_z, job_ref,
+         chunk_id, chunk_mode, chunk_offset_q, chunk_offset_r, chunk_offset_z, chunk_anchor, chunk_peel_at
         FROM telekinetic_flights;
       DROP TABLE telekinetic_flights;
       ALTER TABLE telekinetic_flights_new RENAME TO telekinetic_flights;

@@ -110,7 +110,7 @@ import starfallMeteorSheet from "./assets/effects/starfall-meteor-sheet.png";
 import { FX_POOL_3D, FX_BURST, FX_DISSOLVE, FX_METEOR, FX_ORBIT_SHARDS, ELEMENT_FX, burstSpecs, dissolveSpecs, purifySpecs, PURIFY_GLOW, fxAt, orbitShardAt, ringAt, clampFx, faceForElement, type FxSpec, webNodeAt, webLinks, ARC_TRACE_BACK } from "./matterFx";
 import type { MovementBuffers } from "./movementStream";
 import type { SnapBuildState } from "./api";
-import { buildSnapGroup, ghostGroup, snapSignature, CELL as BUILD_CELL, SCALE_B, LEVEL_H as SNAP_LEVEL_H } from "./snapBuild3d";
+import { buildSnapGroup, ghostGroup, snapSignature, championsHallGroup, rotCountFor, CELL as BUILD_CELL, SCALE_B, FOUND_H, LEVEL_H as SNAP_LEVEL_H } from "./snapBuild3d";
 import { buildGhost, buildHands, onBuildGhost } from "./buildGhost";
 import { orderPrediction } from "./orderPrediction";
 import shrubArt from "./assets/shrubs/shrub.png";
@@ -774,6 +774,7 @@ function seatBuildingArt(type: string, row: { status?: string; readyAt?: string 
   if (type === "hall-of-champions") return ""; // GN mesh stands, no sprite (Nigel, 2026-12-26)
   if (type === "dream-weed") return dreamWeedStageImage(row ?? { status: "active" });
   if (type === "attunement-shrine") return "";
+  if (type === "hall-of-champions") return ""; // composed of build-system snap pieces, no sprite
   return buildingImage(type);
 }
 
@@ -873,6 +874,12 @@ export interface VoxelLand3DProps {
    *  keeps every reckoning (the wheel, the march verbs, the
    *  refusals); this face only names what the hand did. */
   selectedIds?: number[];
+  /** SUMMON COMPANY WAITS FOR A TARGET (Nigel, 2026-12-27):
+   *  while armed, the ghost ring rides the pointer over the
+   *  ground — green where the company can muster, red with
+   *  a cross where the ground cannot hold a summoning. The
+   *  tap itself is Territory's, through onTileTap as ever. */
+  summonCompanyArmed?: boolean;
   pendingMarchIds?: number[] | null;
   /** Retired 2026-12-26 (left chooses, right orders):
    *  kept in the shape so the seat's wiring stands; the
@@ -1261,7 +1268,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     const { pc, buildingId } = doors[0];
     const { cx, cy } = doorCentre(pc);
     const inward = pc.rot === 0 ? { x: 0, y: -1 } : pc.rot === 1 ? { x: -1, y: 0 } : pc.rot === 2 ? { x: 0, y: 1 } : { x: 1, y: 0 };
-    walkRef.current = { active: true, x: cx, y: cy, z: hexZ(pc.datumEighths / 8) + 0.08 + 1.05,
+    walkRef.current = { active: true, x: cx, y: cy, z: hexZ(pc.datumEighths / 8) + FOUND_H + 1.05,
       yaw: Math.atan2(inward.y, inward.x), pitch: -0.04, buildingId, savedGoal: { ...rt.goal }, roofSig: "" };
     setWalkInside(true);
     (window as unknown as Record<string, unknown>).__v08WalkInside = { active: true, buildingId, at: Date.now() };
@@ -2142,6 +2149,8 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
       camera: () => ({ goal: { ...rt.goal }, cam: { ...rt.cam } }),
       scaleB: () => ({ ...SCALE_B, awokinFigureH: AWOKIN_FIGURE_H, tenderFigureH: TENDER_FIGURE_H,
         invaderFigureH: INVADER_FIGURE_H, foundationEdge: (window as unknown as Record<string, unknown>).__awokinFoundationEdge ?? null,
+        foundationThickness: (window as unknown as Record<string, unknown>).__awokinFoundationThickness ?? null,
+        foundationHexCorners: (window as unknown as Record<string, unknown>).__awokinFoundationHexCorners ?? null,
         territoryEdge: 9 * LATTICE_S, snapLevelH: SNAP_LEVEL_H }),
       walkInside: () => ({ ...walkRef.current }),
       enterWalkInside: () => enterWalkInside(),
@@ -2405,6 +2414,13 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
     if (!rt) return;
     applyMood(rt, props.mood?.mood ?? null);
   }, [props.mood]);
+  useEffect(() => {
+    if (!props.summonCompanyArmed && summonRing.current) {
+      rtRef.current?.ringGroup.remove(summonRing.current);
+      summonRing.current = null;
+      (window as unknown as Record<string, unknown>).__v08SummonTarget = null;
+    }
+  }, [props.summonCompanyArmed]);
 
   /* ── THE 3D MOUSE LAW (Nigel, 2026-12-10) ────────────────
      The same hands as awokin.gg's flat face, seated here.
@@ -2468,6 +2484,52 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
   // screen circle the brush first shipped with. The rings
   // stand for the whole stroke and clear on release, when
   // the orders' own mark rings take their place.
+  const summonRing = useRef<THREE.Group | null>(null);
+  const updateSummonRing = (clientX: number, clientY: number) => {
+    const rt = rtRef.current;
+    const w = window as unknown as Record<string, unknown>;
+    if (!propsRef.current.summonCompanyArmed || !rt?.land || !hostRef.current) {
+      if (summonRing.current) { rt?.ringGroup.remove(summonRing.current); summonRing.current = null; }
+      w.__v08SummonTarget = null;
+      return;
+    }
+    const hp = hostPoint(clientX, clientY);
+    const pt = groundPoint(rt, hostRef.current, hp.x, hp.y);
+    if (!pt) { w.__v08SummonTarget = { valid: false, reason: "No ground there" }; return; }
+    const axial = worldToAxialLocal(pt.x, pt.y);
+    const tq = Math.round(axial.q), tr = Math.round(axial.r);
+    const tile = propsRef.current.tiles.find(t => t.q === tq && t.r === tr) as
+      { id: number; z?: number; buildStage?: number } | undefined;
+    const valid = !!tile && (tile.z ?? 0) === 0 && (tile.buildStage ?? 0) !== 1;
+    if (!summonRing.current) {
+      const grp = new THREE.Group();
+      const ring = new THREE.Mesh(
+        new THREE.RingGeometry(1.55, 1.95, 44),
+        new THREE.MeshBasicMaterial({ color: 0x7de08f, transparent: true, opacity: 0.95, side: THREE.DoubleSide, depthTest: false }),
+      );
+      ring.name = "summon-ring"; ring.renderOrder = 9;
+      grp.add(ring);
+      // shape backup, not colour alone: a cross stands in
+      // the ring where the ground refuses
+      for (const rot of [Math.PI / 4, -Math.PI / 4]) {
+        const bar = new THREE.Mesh(
+          new THREE.PlaneGeometry(2.6, 0.34),
+          new THREE.MeshBasicMaterial({ color: 0xff5a4e, transparent: true, opacity: 0.95, side: THREE.DoubleSide, depthTest: false }),
+        );
+        bar.name = "summon-cross"; bar.rotation.z = rot; bar.renderOrder = 9; bar.visible = false;
+        grp.add(bar);
+      }
+      summonRing.current = grp;
+      rt.ringGroup.add(grp);
+    }
+    const grp = summonRing.current;
+    grp.position.set(pt.x, pt.y, pt.z + 0.3);
+    const ring = grp.getObjectByName("summon-ring") as THREE.Mesh;
+    (ring.material as THREE.MeshBasicMaterial).color.set(valid ? 0x7de08f : 0xff5a4e);
+    grp.children.forEach(c => { if (c.name === "summon-cross") c.visible = !valid; });
+    w.__v08SummonTarget = { q: axial.q, r: axial.r, tileId: tile?.id ?? null, valid,
+      reason: valid ? null : tile ? "That ground cannot hold a summoning" : "No ground there" };
+  };
   const brushRings = useRef(new Map<string, THREE.Mesh>());
   const brushRingShape = useRef<{ geo: THREE.RingGeometry; mat: THREE.MeshBasicMaterial } | null>(null);
   const clearBrushRings = () => {
@@ -2518,6 +2580,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
   };
   const onPointerDown = (e: React.PointerEvent) => {
     e.stopPropagation();
+    if (propsRef.current.summonCompanyArmed && e.button === 0) updateSummonRing(e.clientX, e.clientY);
     try { (e.target as HTMLElement).setPointerCapture?.(e.pointerId); } catch { /* synthetic or released pointer */ }
     if (e.pointerType === "mouse") pointers.current.clear(); // one mouse: stale entries never make a pinch
     pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -2708,6 +2771,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
   const onPointerMove = (e: React.PointerEvent) => {
     e.stopPropagation();
     const rt = rtRef.current; if (!rt) return;
+    if (propsRef.current.summonCompanyArmed) updateSummonRing(e.clientX, e.clientY);
     if (buildGhost.active && hostRef.current && (e.pointerType === "mouse" || gesture.current?.kind === "buildghost")) {
       const hp = hostPoint(e.clientX, e.clientY);
       ghostCellAt(rt, hostRef.current, hp.x, hp.y);
@@ -3063,7 +3127,7 @@ export default function VoxelLand3D(props: VoxelLand3DProps) {
       if (buildGhost.active) {
         const dir = e.deltaY < 0 ? 1 : -1;
         if (e.shiftKey) {
-          buildGhost.rot = (buildGhost.rot + dir + 4) % 4;
+          const rc = rotCountFor(buildGhost.kind); buildGhost.rot = (buildGhost.rot + dir + rc) % rc;
           buildGhost.manualRot = true;
         } else if (!buildGhost.kind.startsWith("foundation") && buildGhost.kind !== "alchemy-shrine"
             && !["plant-tree", "cut-tree", "quarry-stone"].includes(buildGhost.kind)) {
@@ -3406,6 +3470,15 @@ function ghostCellAt(rt: Runtime, host: HTMLElement, px: number, py: number): bo
       rot = d.indexOf(Math.min(...d));
     } else if (buildGhost.kind === "corner-post") {
       rot = fx > 0.5 ? (fy > 0.5 ? 1 : 2) : (fy > 0.5 ? 0 : 3);
+    } else if (buildGhost.kind.endsWith("-triangle-round")) {
+      // The sector/edge/corner the pointer stands in, around the hub.
+      let a = Math.atan2(fy - 0.5, fx - 0.5); if (a < 0) a += Math.PI * 2;
+      rot = buildGhost.kind.startsWith("corner-post")
+        ? Math.round(a / (Math.PI / 3)) % 6
+        : Math.floor(a / (Math.PI / 3)) % 6;
+    } else if (buildGhost.kind === "root-tendril") {
+      let a = Math.atan2(fy - 0.5, fx - 0.5) + Math.PI / 2; if (a < 0) a += Math.PI * 2;
+      rot = Math.round(a / (Math.PI / 4)) % 8;
     }
     if (rot !== buildGhost.rot) { buildGhost.rot = rot; changed = true; }
   }
@@ -5237,9 +5310,10 @@ function updateStills(rt: Runtime, p: VoxelLand3DProps, loader: THREE.TextureLoa
       continue;
     }
     if (t.building === "hall-of-champions") {
-      const row: any = buildingRowByTile.get(t.id);
-      const frac = row?.status === "building" ? 0.45 : 1;
-      rt.stillGroup.add(buildChampionsHall(gt.cx, gt.cy, hexZ(gt.crown) - 0.1, t.id * 31 + 7, row?.level ?? 4, frac));
+      const row = buildingRowByTile.get(t.id);
+      const readyAt = row?.readyAt ? Date.parse(row.readyAt) : 0;
+      const buildFrac = row?.status === "building" && readyAt > Date.now() ? 0.55 : 1;
+      rt.stillGroup.add(championsHallGroup(gt.cx, gt.cy, gt.crown, 4, buildFrac));
       continue;
     }
     const url = seatBuildingArt(t.building, buildingRowByTile.get(t.id));
@@ -5301,7 +5375,7 @@ function updateStills(rt: Runtime, p: VoxelLand3DProps, loader: THREE.TextureLoa
     let sprigSprites = 0;
     // no grass through house floors: foundation cells stand clear
     const floorCells = new Set<string>();
-    for (const b of p.snapBuild?.buildings ?? []) for (const pc of b.pieces) if (pc.kind === "foundation") floorCells.add(`${pc.gx},${pc.gy}`);
+    for (const b of p.snapBuild?.buildings ?? []) for (const pc of b.pieces) if (pc.kind.startsWith("foundation")) floorCells.add(`${pc.gx},${pc.gy}`);
     for (const gt of land.tiles) {
       const sprigs = Math.floor(Number((gt.tile as any).sprigs ?? 0));
       if (gt.tile.cursed || sprigs < 1 || sprigSprites >= 260) continue;
@@ -5785,6 +5859,51 @@ function advanceTelekinetic(rt: Runtime) {
   const now = Date.now();
   for (const entry of rt.telekineticMeshes.values()) {
     const f = entry.flight;
+    // CHUNK FLIGHT (Nigel, 2026-12-27): actual bricks in
+    // their world configuration, lifted and moved as one
+    // piece — shared anchor road + fixed offset, no bob,
+    // no stagger, no rearrangement until peel.
+    if (f.chunk) {
+      const anchor = f.chunk.anchorWaypoints;
+      let pt: { q: number; r: number; z: number };
+      if (now <= f.chunk.peelAt) {
+        const span = Math.max(1, f.chunk.peelAt - f.startedAt);
+        const t = Math.min(1, Math.max(0, (now - f.startedAt) / span));
+        const lens: number[] = []; let total = 0;
+        for (let k = 1; k < anchor.length; k++) {
+          const d = Math.hypot(anchor[k].q - anchor[k-1].q, anchor[k].r - anchor[k-1].r)
+            + Math.abs(anchor[k].z - anchor[k-1].z) / 17;
+          lens.push(d); total += d;
+        }
+        let want = t * total; pt = anchor[anchor.length - 1];
+        for (let k = 0; k < lens.length; k++) {
+          if (want <= lens[k] || k === lens.length - 1) {
+            const u = lens[k] > 0 ? Math.min(1, want / lens[k]) : 1;
+            pt = { q: anchor[k].q + (anchor[k+1].q - anchor[k].q) * u,
+              r: anchor[k].r + (anchor[k+1].r - anchor[k].r) * u,
+              z: anchor[k].z + (anchor[k+1].z - anchor[k].z) * u };
+            break;
+          }
+          want -= lens[k];
+        }
+        pt = { q: pt.q + f.chunk.offset.q, r: pt.r + f.chunk.offset.r, z: pt.z + f.chunk.offset.z };
+      } else {
+        const end = f.waypoints[f.waypoints.length - 1];
+        const peelStart = { q: anchor[anchor.length-1].q + f.chunk.offset.q,
+          r: anchor[anchor.length-1].r + f.chunk.offset.r,
+          z: anchor[anchor.length-1].z + f.chunk.offset.z };
+        const span = Math.max(1, f.endsAt - f.chunk.peelAt);
+        const t = Math.min(1, Math.max(0, (now - f.chunk.peelAt) / span));
+        pt = { q: peelStart.q + (end.q - peelStart.q) * t,
+          r: peelStart.r + (end.r - peelStart.r) * t,
+          z: peelStart.z + (end.z - peelStart.z) * t };
+      }
+      const w = axialWorld(pt.q, pt.r);
+      entry.grp.position.set(w.x, w.y, hexZ(pt.z));
+      entry.grp.rotation.set(0, 0, 0);
+      entry.grp.visible = true;
+      continue;
+    }
     const span = Math.max(1, f.endsAt - f.startedAt);
     const t = Math.min(1, Math.max(0, (now - f.startedAt) / span));
     let want = t * entry.total;
@@ -8132,6 +8251,34 @@ function readStats(rt: Runtime) {
     telekineticFocus: [...rt.telekineticMeshes.values()].map((e) => ({
       flightId: e.flight.id, awakenedId: e.flight.awakenedId,
       focus: e.flight.focus ?? null, sphereRadius: e.flight.sphereRadius ?? null })),
+    chunkFlights: (() => {
+      const groups = new Map<string, typeof rt.telekineticMeshes extends Map<number, infer V> ? V[] : never>();
+      for (const e of rt.telekineticMeshes.values()) {
+        if (!e.flight.chunk) continue;
+        const list = groups.get(e.flight.chunk.id) ?? [];
+        list.push(e); groups.set(e.flight.chunk.id, list);
+      }
+      const step = 2 * PATCH_RADIUS + 1;
+      return [...groups.entries()].map(([id, list]) => {
+        const first = list[0];
+        let maxDeviation = 0;
+        for (const e of list) {
+          const dx = e.grp.position.x - first.grp.position.x;
+          const dy = e.grp.position.y - first.grp.position.y;
+          const j = dy / (LATTICE_S * (Math.sqrt(3) / 2));
+          const i = dx / LATTICE_S - j / 2;
+          const dq = i / step - ((e.flight.chunk!.offset.q) - (first.flight.chunk!.offset.q));
+          const dr = j / step - ((e.flight.chunk!.offset.r) - (first.flight.chunk!.offset.r));
+          const dz = (e.grp.position.z - first.grp.position.z) / HEX_HEIGHT
+            - ((e.flight.chunk!.offset.z) - (first.flight.chunk!.offset.z));
+          maxDeviation = Math.max(maxDeviation, Math.hypot(dq, dr, dz / 17));
+        }
+        return { id, mode: first.flight.chunk!.mode, count: list.length,
+          brickIds: list.map((e) => e.flight.brickId),
+          peelAt: first.flight.chunk!.peelAt, startedAt: first.flight.startedAt,
+          endsAt: first.flight.endsAt, maxOffsetDeviation: maxDeviation };
+      });
+    })(),
     brickCollision: {
       flyingSpheres: rt.telekineticMeshes.size,
       sphereRadiusTiles: [...rt.telekineticMeshes.values()][0]?.flight.sphereRadius ?? 0.14,

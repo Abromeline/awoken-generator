@@ -105,6 +105,10 @@ export interface SnapBuilding {
   id: number; name: string; skin: string; datumEighths: number; cells: number;
   kind: string; level: number; enclosed: boolean; roofed: boolean; isHome: boolean;
   capacity: number; residents: { awakenedId: number; name: string }[]; permitted: number[];
+  rooms: number; nests: number; isChief: boolean; hallBenefitsActive: boolean;
+  functions: { key: string; piece: string; label: string; grants: string; count: number; present: boolean }[];
+  hallChecklist: { key: string; label: string; ok: boolean; detail: string }[];
+  hallMissing: string[];
   storeWood: number; storeStone: number; upkeepPaidUntil: number;
   upkeepCost: { wood: number; stone: number }; pieces: SnapPiece[];
 }
@@ -1444,6 +1448,10 @@ export interface TelekineticFlight {
   intent: string; destKind: string; seq: number; element: string;
   waypoints: { q: number; r: number; z: number }[];
   focus?: { q: number; r: number; z: number } | null;
+  chunk?: { id: string; mode: string;
+    offset: { q: number; r: number; z: number };
+    anchorWaypoints: { q: number; r: number; z: number }[];
+    peelAt: number } | null;
   sphereRadius?: number;
   loot?: { kind: string; itemKey?: string; element?: string; qty: number };
   startedAt: number; endsAt: number;
@@ -1589,6 +1597,8 @@ export const api = {
   mergeCompanies: (args: { companyId: number; otherCompanyId: number; name?: string; leaderAwakenedId?: number }) =>
     post<CompaniesView & { merged: { id: number; name: string } }>("mergeCompanies", args),
   summonParty: () => post<{ ok: true; results: { awakenedId: number; name: string; summoned: boolean; faltered?: boolean; already?: boolean }[]; stopped: string | null; party: PartyView }>("summonParty", {}),
+  summonCompany: (args: { companyId: number; tileId: number; q?: number; r?: number }) =>
+    post<{ ok: true; results: { awakenedId: number; name: string; summoned: boolean; faltered?: boolean; already?: boolean; posQ?: number; posR?: number }[]; stopped: string | null; company: { id: number; name: string; memberIds: number[] }; target: { tileId: number; q: number; r: number } }>("summonCompany", args),
   clearParty: () => post<PartyView & { cleared: number }>("clearParty", {}),
   // CALL A REINFORCEMENT (Nigel, 2026-10-23 — Recovery R6):
   // the homeland wheel names a deck Awoken outside the party
@@ -1899,6 +1909,13 @@ export const api = {
   homeStoreMove: (args: { buildingId: number; wood: number; stone: number; deposit: boolean }) =>
     post<{ ok: true }>("homeStoreMove", args),
   nameSnapBuilding: (args: { buildingId: number; name: string }) => post<{ ok: true }>("nameSnapBuilding", args),
+  markHallOfChampions: (args: { buildingId: number }) =>
+    post<{ ok: true; message: string; movedFrom: string | null }>("markHallOfChampions", args),
+  unmarkHallOfChampions: (args: { buildingId: number }) =>
+    post<{ ok: true; message: string }>("unmarkHallOfChampions", args),
+  forgeMatter: (args: { buildingId: number }) => post<{ ok: true; dark: number }>("forgeMatter", args),
+  attuneAtShrine: (args: { buildingId: number; element: string }) =>
+    post<{ ok: true; element: string; points: number }>("attuneAtShrine", args),
   getBuildings: () => post<{ buildings: Array<{ id: number; tileId: number; buildingType: string; status: string; readyAt: string | null; element: string | null }> }>("getBuildings", {}),
   placeBuilding: (args: { tileId: number; buildingType: string; element?: string; builderIds?: number[]; wedge?: number }) => post<{ ok: true; building: any }>("placeBuilding", args),
   call: (action: string, args: any) => post<any>(action, args),
